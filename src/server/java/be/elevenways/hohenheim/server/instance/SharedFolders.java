@@ -323,6 +323,54 @@ public final class SharedFolders {
         return archived;
     }
 
+    /**
+     * @return every folder an app owns as a hold under {@code label} would hold it, its copy's place fixed by the label
+     * @throws Violations {@code instance_backup_folder_failed} naming a folder whose server is gone
+     */
+    public static @NonNull List<InstanceVolumes.Planned> plannedHolds(@NonNull List<Row> folders,
+                                                                    @NonNull String label) {
+        List<InstanceVolumes.Planned> planned = new ArrayList<>();
+        for (Row folder : folders) {
+            Row server = serverOf(folder);
+            try {
+                if (server == null || RemoteFolders.isRemote(folder)) {
+                    throw new IllegalStateException("its server is gone");
+                }
+                StorageAreas.Area area = areaOf(folder, server);
+                String hostPath = pathOn(area, folder.get(SharedFolderModel.NAME));
+                VolumeOperations operations = StorageAreas.operations(server, area);
+                planned.add(new InstanceVolumes.Planned(folder, hostPath, operations.holdPath(hostPath, label), label,
+                    operations));
+            } catch (RuntimeException unheld) {
+                throw folderFailed(folder, unheld);
+            }
+        }
+        return planned;
+    }
+
+    /** @return the name a folder an app owns carries in its backup: the app's own name for it, else its stored one */
+    public static @NonNull String backupNameOf(@NonNull Row folder) {
+        Integer owner = folder.get(SharedFolderModel.OWNER_APP_ID);
+        String stored = folder.get(SharedFolderModel.NAME);
+        String own = owner == null ? null : ownName(owner, stored);
+        return own == null ? stored : own;
+    }
+
+    /** @return the folders' uses as a backup's manifest names them, each by its computer, in one read per table */
+    public static @NonNull Map<Integer, List<BackupManifest.FolderUse>> usesOf(@NonNull List<Row> folders) {
+        return folders.isEmpty() ? Map.of() : keptUses(folders);
+    }
+
+    /** @return what a folder holds as its storage counts it against its size limit, null where it cannot say */
+    public static @Nullable Long usedBytesOf(@NonNull Row folder) {
+        return usedBytes(folder);
+    }
+
+    /** @return a folder's size limit as its backup carries it, null for none */
+    public static @Nullable Long limitOfFolder(@NonNull Row folder) {
+        return limitOf(folder);
+    }
+
     /** @return the backup's refusal naming the folder it could not read and why */
     private static @NonNull RuntimeException folderFailed(@NonNull Row folder, @NonNull RuntimeException failed) {
         Integer owner = folder.get(SharedFolderModel.OWNER_APP_ID);

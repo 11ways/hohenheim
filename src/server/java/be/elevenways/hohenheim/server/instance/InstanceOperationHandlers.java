@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations.ConsoleCommandInput;
@@ -27,6 +28,8 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
+import be.elevenways.hohenheim.server.backup.BackupRun;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
@@ -168,17 +171,22 @@ public final class InstanceOperationHandlers {
                 .applies(InstanceOperationHandlers::authored)
                 .availability(Availability.judgedByHandler(backupAvailability))
             .handle(InstanceOperationHandlers::backup);
+        // A restart of Hohenheim while its copies are sent follows the backup's helper again from what its run kept.
         OperationHandlers.attach(InstanceOperations.BACK_UP_NOW).source(SUBJECTS)
                 .applies(InstanceOperationHandlers::authored)
                 .availability(backupAvailability)
-            .handle(call -> {
-                Integer backup = backup(call);
-                // The backup it made, by its code: what a read of the run says once it is done.
-                call.reportStepDone(HohenheimMicrocopy.INSTANCE.of("back_up_app_now_done").withArg("backup",
-                    Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID,
-                        String.valueOf(backup)))));
-                return backup;
-            });
+                .resumes(run -> {
+                    if (run.state().get(InstanceOperationHandlers.FOLLOWED_BACKUP) instanceof Number backup) {
+                        try {
+                            BorgBackups.followAgain(backup.intValue(), backupRun(run));
+                        } catch (InterruptedException stopping) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                })
+            .handle(call -> new InstanceBackups(new InstanceService(), refused ->
+                new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "Backup prerequisite refused",
+                    StoredRefusalWords.wordsOf(refused)).asFinalReport()).backupNow(instanceId(call), backupRun(call)));
         // Only an app whose source is bound to a git provider has somewhere to register a webhook; the provider kind
         // and a working HTTPS address decide whether it can now (GitWebhookProvisioning).
         OperationHandlers.attach(InstanceOperations.CONNECT_WEBHOOK).source(SUBJECTS)
@@ -901,6 +909,99 @@ public final class InstanceOperationHandlers {
         return new InstanceBackups(new InstanceService(), refused ->
             new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "Backup prerequisite refused",
                 StoredRefusalWords.wordsOf(refused)).asFinalReport()).backupNow(instanceId(call));
+    }
+
+    /** What a resumed backup's run keeps: the row its sending follows. */
+    private static final String FOLLOWED_BACKUP = "backup";
+
+    /** @return a background run of Back up now as a backup reports into it */
+    private static @NonNull BackupRun backupRun(@NonNull OperationCall<Row, Void> call) {
+        return new BackupRun() {
+            @Override
+            public void stepDone(@NonNull Microcopy detail) {
+                call.reportStepDone(detail);
+            }
+
+            @Override
+            public void stepSkipped() {
+                call.reportStepSkipped();
+            }
+
+            @Override
+            public void stepUndone(@NonNull Microcopy why) {
+                call.reportStepUndone(why);
+            }
+
+            @Override
+            public void progress(@NonNull Microcopy line) {
+                call.progress().reportProgressMessage(call.subjectAccess().text(line));
+            }
+
+            @Override
+            public void outcome(@NonNull Microcopy outcome) {
+                call.reportOutcome(outcome);
+            }
+
+            @Override
+            public void onStop(@NonNull Runnable listener) {
+                call.onStopRequested(listener);
+            }
+
+            @Override
+            public boolean stopAsked() {
+                return call.stopRequested();
+            }
+
+            @Override
+            public void following(int backupId) {
+                call.keepToResume(Map.of(FOLLOWED_BACKUP, backupId));
+            }
+        };
+    }
+
+    /** @return a resumed run of Back up now as the backup it follows again reports into it */
+    private static @NonNull BackupRun backupRun(OperationResumer.@NonNull Resumed run) {
+        return new BackupRun() {
+            @Override
+            public void stepDone(@NonNull Microcopy detail) {
+                run.reportStepDone(detail);
+            }
+
+            @Override
+            public void stepSkipped() {
+                run.progress().reportProgressPart();
+            }
+
+            @Override
+            public void stepUndone(@NonNull Microcopy why) {
+                run.reportStepUndone(why);
+            }
+
+            @Override
+            public void progress(@NonNull Microcopy line) {
+                run.progress().reportProgressMessage(HohenheimViolations.textOf(line));
+            }
+
+            @Override
+            public void outcome(@NonNull Microcopy outcome) {
+                run.reportOutcome(outcome);
+            }
+
+            @Override
+            public void onStop(@NonNull Runnable listener) {
+                run.onStopRequested(listener);
+            }
+
+            @Override
+            public boolean stopAsked() {
+                return run.stopRequested();
+            }
+
+            @Override
+            public void following(int backupId) {
+                run.keepToResume(Map.of(FOLLOWED_BACKUP, backupId));
+            }
+        };
     }
 
     private static @NonNull Integer snapshot(@NonNull OperationCall<Row, SnapshotInput> call) {

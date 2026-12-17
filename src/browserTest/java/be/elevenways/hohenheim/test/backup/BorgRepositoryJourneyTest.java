@@ -1,13 +1,18 @@
 package be.elevenways.hohenheim.test.backup;
 
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.borg.BorgAddress;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.backup.borg.BorgKeys;
 import be.elevenways.hohenheim.server.backup.borg.BorgRepository;
@@ -18,28 +23,40 @@ import be.elevenways.hohenheim.server.cms.HohenheimSecrets;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostKeys;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.hohenheim.test.stack.StackServiceSecretsTest;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.ExecutionContext;
 import be.elevenways.protoblast.common.time.Backoff;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Retry;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.secret.RevealableSecret;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.security.SshKeyPair;
 import be.elevenways.zenit.server.storage.CommonStorageProblem;
 import be.elevenways.zenit.server.storage.StorageCheck;
@@ -62,6 +79,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -70,6 +88,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -468,6 +487,364 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             .exitCode()).as("step 3: the next writer").isZero();
         assertThat(borg(path, passphrase, "extract", "--dry-run", BorgHelper.ARCHIVE_PREFIX + "after").exitCode())
             .as("step 3: and its archive extracts").isZero();
+    }
+
+    /**
+     * An app's folders to the repository (design BG0 module 2): two kept folders and one not kept, held at one
+     * instant and read by a helper on the app's own server; a change of one file sends only that; the keep rule
+     * removes exactly what it names; a backup removed outside Hohenheim is GONE and one of Hohenheim's name without a
+     * row is found; one backup deleted by a person; a stop, a killed helper and a row a dead process left, each
+     * leaving no copy behind and the next backup passing; two apps at once, after which the repository checks clean
+     * and both archives extract.
+     */
+    @Test
+    void anAppsFoldersGoToTheRepositoryAndAreFoundKeptAndRemoved() throws Exception {
+        BorgServer repositories = server();
+        LiveLane.requireImage(new HostService().clientFor(SERVER), "alpine:latest");
+        String tag = McpCalls.letters();
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
+            "Test Admin");
+        AccessContext operator = TenantConduits.operator();
+        String path = BorgServer.ALLOWED + "/apps-" + tag;
+        String passphrase = "apps-" + tag;
+        String name = "bg2 apps " + tag;
+        Path root = Files.createTempDirectory("bg2-volumes");
+        FakeHostVolumes.install();
+        FakeHostVolumes.realPaths = true;
+        String savedRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, root.toString());
+        List<Integer> apps = new ArrayList<>();
+        InstanceService service = new InstanceService();
+        try (PrivateNetworkBootFixture ignored = new PrivateNetworkBootFixture()) {
+            PrivateNetworkBootFixture.declare(StorageKinds.PRIVATE_NETWORKS, true);
+            assertThat(borg(path, passphrase, "init", "--encryption", "repokey", BorgHelper.REPOSITORY).exitCode())
+                .as("setup: the repository").isZero();
+            repositories.authorize(BorgKeys.pendingPublicKey().fileLine());
+            McpHttpSession.Answer attached = admin.call("backup_target_set", Map.of("name", name, "kind", "borg",
+                "private_addresses_allowed", true, "settings", Map.of("address", repositories.address("root", path),
+                    "host_key", Objects.requireNonNull(hostKey), "passphrase", passphrase, "keep_daily", 7,
+                    "keep_weekly", 0, "keep_monthly", 0)));
+            assertThat(attached.error()).as("setup: attached, " + attached.text()).isFalse();
+            Row storage = Objects.requireNonNull(named(name));
+            int storageId = storage.get(BackupTargetModel.ID);
+            HostFixtures.setVolumeRootKind(HostModel.localHostId(), HostFixtures.btrfs());
+            int app = dockerApp("bg2-app-" + tag, storageId);
+            apps.add(app);
+            InstanceVolumes.declare(app, "data", "/data", null, false);
+            InstanceVolumes.declare(app, "logs", "/logs", null, false);
+            InstanceVolumes.markKept(InstanceVolumes.declare(app, "cache", "/cache", null, false), false);
+            service.deploy(app);
+            Path data = Path.of(InstanceVolumes.hostPathFor(app, "data"));
+            Files.writeString(data.resolve("notes.txt"), "one");
+            Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "logs")).resolve("app.log"), "started");
+            Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "cache")).resolve("scratch"), "not kept");
+            InstanceBackups backups = new InstanceBackups();
+
+            // 1. A backup: COMPLETE once the repository's list names its archive by the id Borg gave it; the two
+            //    kept folders are in it, the one not kept is not, and no copy of a folder is left beside it.
+            Recorded run = new Recorded(false);
+            Row first = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(
+                backups.backupNow(app, run)));
+            String firstName = first.get(InstanceBackupModel.REMOTE_KEY);
+            Map<String, Object> firstSummary = RawValues.map(first.get(InstanceBackupModel.SUMMARY));
+            System.out.println("BG2 STEP 1: " + firstName + " " + firstSummary + " " + run.lines);
+            assertThat((String) first.get(InstanceBackupModel.STATUS)).as("step 1").isEqualTo("complete");
+            assertThat(firstName).as("step 1: our name").matches("hohenheim-" + ControllerIdentity.token()
+                + "-AP[0-9]+-[0-9]{8}T[0-9]{6}Z-" + first.get(InstanceBackupModel.ID));
+            assertThat(firstSummary).as("step 1: what Borg gave").containsKeys(InstanceBackupModel.SUMMARY_ARCHIVE_ID,
+                InstanceBackupModel.SUMMARY_ADDED_BYTES, InstanceBackupModel.SUMMARY_FILES)
+                .doesNotContainKey(InstanceBackupModel.SUMMARY_RUN);
+            String listed = borg(path, passphrase, "list", "--short", BorgHelper.ARCHIVE_PREFIX + firstName).output();
+            assertThat(listed).as("step 1: the archive's files").contains("hohenheim/manifest.json",
+                "data/data/notes.txt", "data/logs/app.log").doesNotContain("data/cache");
+            assertThat(borg(path, passphrase, "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX + firstName,
+                "data/data/notes.txt").output()).as("step 1: its content").isEqualTo("one");
+            assertThat(run.lines).as("step 1: the run's four steps").hasSize(4);
+            assertThat(heldCopies(root)).as("step 1: no copy left").isEmpty();
+            assertThat(firstSummary.toString() + first.get(InstanceBackupModel.ERROR)).as("step 1: no secret")
+                .doesNotContain(passphrase);
+
+            // 2. One file changed: only that is added.
+            Files.writeString(data.resolve("notes.txt"), "two");
+            Row second = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(
+                backups.backupNow(app)));
+            long firstAdded = ((Number) firstSummary.get(InstanceBackupModel.SUMMARY_ADDED_BYTES)).longValue();
+            long secondAdded = ((Number) RawValues.map(second.get(InstanceBackupModel.SUMMARY))
+                .get(InstanceBackupModel.SUMMARY_ADDED_BYTES)).longValue();
+            System.out.println("BG2 STEP 2: added " + firstAdded + " then " + secondAdded);
+            assertThat(secondAdded).as("step 2: only the change is added").isLessThan(firstAdded);
+            assertThat(borg(path, passphrase, "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX
+                + second.get(InstanceBackupModel.REMOTE_KEY), "data/data/notes.txt").output()).isEqualTo("two");
+
+            // 3. One daily: the next backup removes exactly what the rule named before it, the two of today.
+            assertThat(admin.call("backup_target_set", Map.of("code", McpCalls.code(BackupTargetModel.MODEL_ID,
+                storageId, operator), "settings", Map.of("keep_daily", 1))).error()).as("step 3: set").isFalse();
+            List<Object> named = new ArrayList<>();
+            for (Row row : BorgBackups.removedByNext(Objects.requireNonNull(named(name)), app, Now.instant())) {
+                named.add(row.get(InstanceBackupModel.ID));
+            }
+            assertThat(named).as("step 3: what the next backup removes")
+                .containsExactly(first.get(InstanceBackupModel.ID), second.get(InstanceBackupModel.ID));
+            int third = backups.backupNow(app);
+            assertThat(archives(path, passphrase)).as("step 3: THE ASSERTION, only the named are gone")
+                .containsExactly(String.valueOf((Object) Objects.requireNonNull(Models.get(InstanceBackupModel.class)
+                    .findById(third)).get(InstanceBackupModel.REMOTE_KEY)));
+            assertThat(Models.get(InstanceBackupModel.class).findById(first.get(InstanceBackupModel.ID))).isNull();
+
+            // 4. An archive removed outside Hohenheim is GONE at the next whole read, and one of Hohenheim's name
+            //    without a row is found; the keep rule removes neither.
+            String thirdName = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(third))
+                .get(InstanceBackupModel.REMOTE_KEY);
+            String code = Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
+                String.valueOf(app)));
+            String foundName = "hohenheim-" + ControllerIdentity.token() + "-" + code + "-20261201T000000Z-999999";
+            assertThat(borg(path, passphrase, "delete", BorgHelper.ARCHIVE_PREFIX + thirdName).exitCode()).isZero();
+            assertThat(borg(path, passphrase, "create", BorgHelper.ARCHIVE_PREFIX + foundName, "/etc/hostname")
+                .exitCode()).isZero();
+            int fourth = backups.backupNow(app);
+            Row gone = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(third));
+            assertThat((String) gone.get(InstanceBackupModel.STATUS)).as("step 4: gone").isEqualTo("gone");
+            assertThat(operator.text(Objects.requireNonNull(StoredRefusalWords.read(gone.get(
+                InstanceBackupModel.ERROR))))).as("step 4: in the board's words")
+                .isEqualTo("Not in the repository any more. Hohenheim did not remove it.");
+            Row found = Objects.requireNonNull(Models.get(InstanceBackupModel.class).find()
+                .where(InstanceBackupModel.REMOTE_KEY.eq(foundName)).first(), "step 4: found");
+            assertThat(RawValues.map(found.get(InstanceBackupModel.SUMMARY))).as("step 4: found")
+                .containsEntry(InstanceBackupModel.SUMMARY_FOUND, true);
+            assertThat((Integer) found.get(InstanceBackupModel.INSTANCE_ID)).as("step 4: its app").isEqualTo(app);
+            assertThat(archives(path, passphrase)).as("step 4: the keep rule left the found one")
+                .contains(foundName);
+
+            // 5. A person deletes one backup: its archive goes, then its row; append-only refuses it.
+            assertThat(admin.call("backup_target_set", Map.of("code", McpCalls.code(BackupTargetModel.MODEL_ID,
+                storageId, operator), "settings", Map.of("append_only", true))).error()).isFalse();
+            assertThat(catchThrowable(() -> backups.delete(found.get(InstanceBackupModel.ID))))
+                .as("step 5: append-only removes nothing").isInstanceOf(Violations.class);
+            assertThat(archives(path, passphrase)).contains(foundName);
+            assertThat(admin.call("backup_target_set", Map.of("code", McpCalls.code(BackupTargetModel.MODEL_ID,
+                storageId, operator), "settings", Map.of("append_only", false))).error()).isFalse();
+            backups.delete(found.get(InstanceBackupModel.ID));
+            assertThat(archives(path, passphrase)).as("step 5: deleted").doesNotContain(foundName)
+                .contains(String.valueOf((Object) Objects.requireNonNull(Models.get(InstanceBackupModel.class)
+                    .findById(fourth)).get(InstanceBackupModel.REMOTE_KEY)));
+
+            // 6. A person's stop: Borg ends, the row FAILED in words, no copy left, no secret on the helper.
+            Path big = data.resolve("big.bin");
+            byte[] random = new byte[1024 * 1024];
+            java.util.Random seeded = new java.util.Random(7);
+            try (var out = Files.newOutputStream(big)) {
+                for (int i = 0; i < 160; i++) {
+                    seeded.nextBytes(random);
+                    out.write(random);
+                }
+            }
+            Recorded stopping = new Recorded(true);
+            Throwable stopped = catchThrowable(() -> backups.backupNow(app, stopping));
+            System.out.println("BG2 STEP 6: " + stopping.lines + " helper " + stopping.inspected);
+            assertThat(stopped).as("step 6: stopped").isInstanceOf(Violations.class);
+            assertThat(stopping.inspected).as("step 6: no secret in the helper's environment, arguments or labels")
+                .doesNotContain(passphrase).doesNotContain("PRIVATE KEY").isNotEmpty();
+            assertThat(latestStatus(app)).as("step 6: failed").isEqualTo("failed");
+            assertThat(heldCopies(root)).as("step 6: no copy left").isEmpty();
+
+            // 7. A helper killed from outside: failed, no copy left, and the next backup passes.
+            CompletableFuture<Integer> killed = inBackground(() -> backups.backupNow(app));
+            String helper = Retry.of(Backoff.fixed(Duration.ofMillis(100)), 300).run(() -> runningHelper(app));
+            new HostService().clientFor(SERVER).stopContainer(helper, 0);
+            assertThat(catchThrowable(killed::join)).as("step 7: killed").isNotNull();
+            assertThat(heldCopies(root)).as("step 7: no copy left").isEmpty();
+            Files.delete(big);
+            assertThat((String) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(
+                backups.backupNow(app))).get(InstanceBackupModel.STATUS)).as("step 7: the next passes")
+                .isEqualTo("complete");
+
+            // 8. A row a dead process left sending, its copy still there and its helper gone: the next backup's
+            //    settle fails it (not in the repository), removes the copy, then passes itself.
+            String leftCopy = InstanceVolumes.hostPathFor(app, "data") + "@borg-dead";
+            Files.createDirectories(Path.of(leftCopy));
+            Row dead = Models.get(InstanceBackupModel.class).createEmptyRow();
+            dead.set(InstanceBackupModel.INSTANCE_ID, app);
+            dead.set(InstanceBackupModel.TARGET_ID, storageId);
+            dead.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_UPLOADING);
+            dead.set(InstanceBackupModel.REMOTE_KEY, "hohenheim-" + ControllerIdentity.token() + "-" + code
+                + "-20261217T000000Z-888888");
+            dead.set(InstanceBackupModel.SUMMARY, Map.of(InstanceBackupModel.SUMMARY_RUN, Map.of("server", SERVER,
+                "helper", "bg2-gone-" + tag, "held", List.of(leftCopy))));
+            Models.get(InstanceBackupModel.class).save(dead);
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(dead.get(
+                InstanceBackupModel.ID))).assign(InstanceBackupModel.UPDATED_AT, Instant.parse("2026-01-01T00:00:00Z"))
+                .updateAll();
+            int afterDead = backups.backupNow(app);
+            assertThat((String) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(dead.get(
+                InstanceBackupModel.ID))).get(InstanceBackupModel.STATUS)).as("step 8: settled").isEqualTo("failed");
+            assertThat(Files.exists(Path.of(leftCopy))).as("step 8: THE ASSERTION, no copy left").isFalse();
+            assertThat((String) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(afterDead))
+                .get(InstanceBackupModel.STATUS)).as("step 8: the next passes").isEqualTo("complete");
+
+            // 9. Two apps at once: one after the other in the repository's turn; it checks clean and both extract.
+            int other = dockerApp("bg2-other-" + tag, storageId);
+            apps.add(other);
+            InstanceVolumes.declare(other, "data", "/data", null, false);
+            service.deploy(other);
+            Files.writeString(Path.of(InstanceVolumes.hostPathFor(other, "data")).resolve("other.txt"), "other");
+            CompletableFuture<Integer> one = inBackground(() -> backups.backupNow(app));
+            CompletableFuture<Integer> two = inBackground(() -> backups.backupNow(other));
+            for (int each : List.of(one.join(), two.join())) {
+                String archive = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(each))
+                    .get(InstanceBackupModel.REMOTE_KEY);
+                assertThat(borg(path, passphrase, "extract", "--dry-run", BorgHelper.ARCHIVE_PREFIX + archive)
+                    .exitCode()).as("step 9: " + archive + " extracts").isZero();
+            }
+            BorgHelper.Outcome checked = borg(path, passphrase, "check", BorgHelper.REPOSITORY);
+            assertThat(checked.exitCode()).as("step 9: THE ASSERTION, borg check is clean: " + checked.errors())
+                .isZero();
+        } finally {
+            for (int app : apps) {
+                try {
+                    service.destroy(app, UnfinishedDestroys.Policy.REQUESTED);
+                } catch (RuntimeException left) {
+                    System.out.println("BG2 CLEANUP: " + left.getMessage());
+                }
+            }
+            Row made = named(name);
+            if (made != null) {
+                Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(
+                    made.get(BackupTargetModel.ID))).delete();
+            }
+            Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(name)).delete();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedRoot);
+            FakeHostVolumes.uninstall();
+            FakeHostVolumes.realPaths = false;
+        }
+    }
+
+    /** A backup's run as a test reads it: each step's line, and a stop asked once Borg said how far it read. */
+    private static final class Recorded implements BackupRun {
+
+        final List<String> lines = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final boolean stops;
+        private volatile boolean asked;
+        private volatile int backup;
+        volatile String inspected = "";
+
+        Recorded(boolean stops) {
+            this.stops = stops;
+        }
+
+        @Override
+        public void stepDone(@NonNull Microcopy detail) {
+            this.lines.add("done: " + TenantConduits.operator().text(detail));
+        }
+
+        @Override
+        public void stepSkipped() {
+            this.lines.add("skipped");
+        }
+
+        @Override
+        public void stepUndone(@NonNull Microcopy why) {
+            this.lines.add("undone: " + TenantConduits.operator().text(why));
+        }
+
+        @Override
+        public void progress(@NonNull Microcopy line) {
+            this.lines.add("progress: " + TenantConduits.operator().text(line));
+        }
+
+        @Override
+        public void outcome(@NonNull Microcopy outcome) {
+            this.lines.add("outcome: " + TenantConduits.operator().text(outcome));
+        }
+
+        @Override
+        public void onStop(@NonNull Runnable listener) {
+        }
+
+        @Override
+        public boolean stopAsked() {
+            // Asked as soon as the helper runs: what it was given is read first, then it is stopped.
+            if (this.stops && !this.asked && this.backup != 0) {
+                try {
+                    Map<String, Object> helper = new HostService().clientFor(SERVER).inspectContainer(
+                        Objects.requireNonNull(runningHelper(this.backupApp())));
+                    this.inspected = String.valueOf(helper.get("Config"));
+                } catch (IOException unread) {
+                    this.inspected = "unread: " + unread.getMessage();
+                }
+                this.asked = true;
+            }
+            return this.asked;
+        }
+
+        @Override
+        public void following(int backupId) {
+            this.backup = backupId;
+        }
+
+        private int backupApp() {
+            return Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(this.backup))
+                .get(InstanceBackupModel.INSTANCE_ID);
+        }
+    }
+
+    /** @return a docker app on this server sleeping in alpine, backing up to the storage */
+    private static int dockerApp(@NonNull String name, int storageId) {
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, name);
+        row.set(InstanceModel.KIND, "hohenheim:docker_container");
+        row.set(InstanceModel.SETTINGS, new java.util.LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest",
+            "command", "sleep 3600")));
+        row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
+        row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        row.set(InstanceModel.BACKUP_TARGET_ID, storageId);
+        Models.get(InstanceModel.class).save(row);
+        return row.get(InstanceModel.ID);
+    }
+
+    /** @return the helper sending the app's backup now, once it runs */
+    private static @NonNull String runningHelper(int app) throws IOException {
+        Row sending = Models.get(InstanceBackupModel.class).find().noCache()
+            .where(InstanceBackupModel.INSTANCE_ID.eq(app))
+            .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_UPLOADING)).first();
+        Object helper = sending == null ? null : RawValues.map(RawValues.map(sending.get(
+            InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_RUN)).get("helper");
+        if (!(helper instanceof String handle) || !Boolean.TRUE.equals(BorgHelper.exists(SERVER, handle))
+                || !(new HostService().clientFor(SERVER).inspectContainer(handle).get("State") instanceof Map<?, ?> state)
+                || !Boolean.TRUE.equals(state.get("Running"))) {
+            throw new IOException("no helper sends a backup of app " + app + " yet");
+        }
+        return handle;
+    }
+
+    /** @return the names of the archives the repository holds */
+    private static @NonNull List<String> archives(@NonNull String path, @NonNull String passphrase)
+            throws IOException {
+        String listed = borg(path, passphrase, "list", "--short", BorgHelper.REPOSITORY).output();
+        return listed.isBlank() ? List.of() : List.of(listed.strip().split("\n"));
+    }
+
+    /** @return the status of the app's newest backup row */
+    private static @Nullable String latestStatus(int app) {
+        Row row = Models.get(InstanceBackupModel.class).find().noCache().where(InstanceBackupModel.INSTANCE_ID.eq(app))
+            .orderBy(InstanceBackupModel.ID, SortOrder.DESC).first();
+        return row == null ? null : row.get(InstanceBackupModel.STATUS);
+    }
+
+    /** @return a backup run on a thread of its own, as the test's operator, against the test's database */
+    private static @NonNull CompletableFuture<Integer> inBackground(@NonNull Supplier<Integer> backup) {
+        AtomicReference<Integer> made = new AtomicReference<>();
+        SqlDatasource datasource = APP.database();
+        return CompletableFuture.runAsync(ExecutionContext.wrap(() -> Db.run(datasource,
+            () -> made.set(backup.get())))).thenApply(ignored -> made.get());
+    }
+
+    /** @return every held copy of a folder under the volume root: {@code <folder>@<label>} */
+    private static @NonNull List<Path> heldCopies(@NonNull Path root) throws IOException {
+        try (var walk = Files.walk(root, 2)) {
+            return walk.filter(entry -> entry.getFileName().toString().contains("@")).toList();
+        }
     }
 
     private static @Nullable Row named(@NonNull String name) {

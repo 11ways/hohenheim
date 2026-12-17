@@ -14,6 +14,8 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.storage.StorageKindInfo;
+import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -77,7 +79,9 @@ public record UploadLedger(@NonNull Class<? extends Model> model, @NonNull Integ
         }
         List<Row> stuck = new ArrayList<>();
         for (Row row : query.all()) {
-            if (!BootSettle.writtenByThisProcess(this.writtenAt(row))) {
+            // A row an earlier process left; one sent to a storage that keeps no files under keys (a Borg
+            // repository) is followed by its own lane (BorgBackups.settleInterrupted), never failed here.
+            if (!BootSettle.writtenByThisProcess(this.writtenAt(row)) && keepsFiles(row.get(this.targetId))) {
                 stuck.add(row);   // a row written by THIS process is a live upload, not a corpse
             }
         }
@@ -88,6 +92,20 @@ public record UploadLedger(@NonNull Class<? extends Model> model, @NonNull Integ
     private @Nullable Instant writtenAt(@NonNull Row row) {
         Instant written = row.get(this.updatedAt);
         return written != null ? written : row.get(this.createdAt);
+    }
+
+    /** @return whether the row's storage keeps files under keys, by its kind's fact; true for a storage unknown */
+    private static boolean keepsFiles(@Nullable Integer storageId) {
+        Row storage = storageId == null ? null : Models.get(BackupTargetModel.class).findById(storageId);
+        if (storage == null) {
+            return true;
+        }
+        try {
+            StorageKindInfo kind = StorageKindRegistry.REGISTRY.get(HohenheimStorages.kindOf(storage));
+            return kind == null || kind.keepsFiles();
+        } catch (IllegalArgumentException unknown) {
+            return true;
+        }
     }
 
     /**

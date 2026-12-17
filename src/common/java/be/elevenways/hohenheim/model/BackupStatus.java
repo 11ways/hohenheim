@@ -28,7 +28,13 @@ public enum BackupStatus {
      * Capture or upload failed; artifact removed, row kept as evidence. The one exception: a boot settle that could
      * not reach the target stamps FAILED with the possibly-surviving key named in the row's error.
      */
-    FAILED("failed", "Failed", "circle-exclamation", ColorHue.RED);
+    FAILED("failed", "Failed", "circle-exclamation", ColorHue.RED),
+
+    /**
+     * Made and found once, no longer in its repository, and not removed by Hohenheim: said by a whole read of the
+     * repository (BorgBackups.reconcile), never restorable again.
+     */
+    GONE("gone", "Not in the repository", "circle-question", ColorHue.GRAY);
 
     private final @NonNull String key;
     private final @NonNull String displayName;
@@ -51,14 +57,14 @@ public enum BackupStatus {
     public boolean restorable() {
         return switch (this) {
             case COMPLETE -> true;
-            case UPLOADING, FAILED -> false;
+            case UPLOADING, FAILED, GONE -> false;
         };
     }
 
     /** Whether a row in this status is settled: no upload of it runs any more, so its artifact may be removed. */
     public boolean settled() {
         return switch (this) {
-            case COMPLETE, FAILED -> true;
+            case COMPLETE, FAILED, GONE -> true;
             case UPLOADING -> false;
         };
     }

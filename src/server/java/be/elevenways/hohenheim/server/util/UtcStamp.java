@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.util;
 import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 
@@ -23,5 +24,14 @@ public final class UtcStamp {
     /** @return the current instant ({@link Now}) as a stamp */
     public static @NonNull String now() {
         return FORMAT.format(Now.instant());
+    }
+
+    /** The stamp a Borg archive's name carries, {@code yyyyMMdd'T'HHmmss'Z'} in UTC (design BG0 2c). */
+    private static final DateTimeFormatter ARCHIVE = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
+        .withZone(ZoneOffset.UTC);
+
+    /** @return the instant as a Borg archive's name carries it */
+    public static @NonNull String archive(@NonNull Instant at) {
+        return ARCHIVE.format(at);
     }
 }

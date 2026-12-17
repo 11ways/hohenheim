@@ -5,9 +5,13 @@ import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.security.WorkloadNetwork;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -153,7 +157,10 @@ public final class WorkloadNetworks {
             }
             teardown(docker, policy, handle);
         }
-        NetworkSubnets.create(docker, policy.host(), name, ownerLabels, false);
+        Map<String, String> labels = new LinkedHashMap<>(ownerLabels);
+        // The one destination is on the network itself: the isolation sweep reads it to judge and mend its rules.
+        labels.put(REACHES, destination.getAddress().getHostAddress() + ":" + destination.getPort());
+        NetworkSubnets.create(docker, policy.host(), name, labels, false);
         try {
             policy.applyReaching(WorkloadNetwork.fromInspect(docker.inspectNetwork(name)), destination);
         } catch (IOException | RuntimeException unenforced) {
@@ -165,6 +172,25 @@ public final class WorkloadNetworks {
             throw unenforced;
         }
         return name;
+    }
+
+    /** The label holding a network's one destination, {@code <IPv4 address>:<port>} ({@link #ensureReaching}). */
+    public static final String REACHES = "hohenheim.reaches";
+
+    /** @return the one destination a network's labels name, null when they name none or none readable */
+    public static @Nullable InetSocketAddress reachesOf(@Nullable Object labels) {
+        if (!(labels instanceof Map<?, ?> map) || !(map.get(REACHES) instanceof String text)) {
+            return null;
+        }
+        int colon = text.lastIndexOf(':');
+        try {
+            InetAddress address = colon <= 0 ? null : InetAddress.ofLiteral(text.substring(0, colon));
+            int port = Integer.parseInt(text.substring(colon + 1));
+            return address instanceof Inet4Address && port > 0 && port < 65536
+                ? new InetSocketAddress(address, port) : null;
+        } catch (IllegalArgumentException unreadable) {
+            return null;
+        }
     }
 
     /**

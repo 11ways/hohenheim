@@ -158,6 +158,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         UNMOUNTED.clear();
         DESTROY_FAILS.clear();
         accounting = Accounting.ON;
+        realPaths = false;
         DURING_SNAPSHOT.set(null);
         ALTER_NEXT_RESTORE.set(false);
         RESTORE_FAILS.clear();
@@ -173,8 +174,17 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         VolumeOperations.HOSTS.uninstall();
     }
 
+    /**
+     * Whether every host keeps its folders at their own paths on this machine, so a container of this machine's
+     * Docker binds them as a server's would (a Borg helper reading held copies); off, each host has a tree of its own.
+     */
+    public static volatile boolean realPaths;
+
     /** Where one host keeps one volume path; a snapshot's copy in a tree of their own, never beside its volume. */
     public @NonNull Path directoryOf(@NonNull String serverName, @NonNull String hostPath) {
+        if (realPaths) {
+            return Path.of(hostPath);
+        }
         Path host = this.root.resolve(serverName);
         return hostPath.contains("@") ? host.resolve(".snapshots").resolve(hostPath.replace('/', '_'))
             : host.resolve(hostPath.replaceFirst("^/+", ""));

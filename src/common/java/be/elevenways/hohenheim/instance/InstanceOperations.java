@@ -61,6 +61,16 @@ public final class InstanceOperations {
     private static final OperationCommand COMMAND_FACET = OperationCommand.perSubject(KEYS)
         .execution(CommandExecution.OUTSIDE_TRANSACTION);
     /**
+     * A backup's command: one per verb and app, never the app's own claim.
+     *
+     * AIDEV-NOTE: the app's claim (InstanceOperationLock, the family of {@link #COMMAND_FACET}) is taken by the backup
+     * itself for its capture alone and let go before its copies are sent (design BG0 2c): a first backup to a Borg
+     * repository sends for hours and must not hold a deploy back. Under the app's own facet the command's lease WAS
+     * that claim, held until the handler returned.
+     */
+    private static final OperationCommand BACKUP_COMMAND = OperationCommand.perVerbAndSubject()
+        .execution(CommandExecution.OUTSIDE_TRANSACTION);
+    /**
      * Start and stop replay a completed answer; an interrupted one may run again, since powering an instance to the
      * state it is already in changes nothing at the provider.
      *
@@ -152,7 +162,7 @@ public final class InstanceOperations {
         .verb(HohenheimVerbs.BACK_UP)
         .gate(gate(HohenheimCapabilities.BACKUPS))
         .result(Integer.class)
-        .command(COMMAND_FACET)
+        .command(BACKUP_COMMAND)
         .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
         .notForAssistants("back_up runs its background twin back_up_instance_now, which answers its run at once;"
             + " this one stays the schedule step, whose outcome is its handler's answer")
@@ -176,10 +186,13 @@ public final class InstanceOperations {
             .one(INSTANCE)
             .gate(gate(HohenheimCapabilities.BACKUPS))
             .result(Integer.class)
-            .command(COMMAND_FACET)
+            .command(BACKUP_COMMAND)
             .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .background(OperationSteps.of(
-                OperationSteps.step("back_up", HohenheimMicrocopy.INSTANCE.of("back_up_app_now_step"))))
+                OperationSteps.step("snapshot", HohenheimMicrocopy.INSTANCE.of("back_up_step_snapshot")),
+                OperationSteps.step("send", HohenheimMicrocopy.INSTANCE.of("back_up_step_send")),
+                OperationSteps.step("find", HohenheimMicrocopy.INSTANCE.of("back_up_step_find")),
+                OperationSteps.step("keep", HohenheimMicrocopy.INSTANCE.of("back_up_step_keep"))))
             .register();
 
     /**

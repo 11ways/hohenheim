@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.WebhookDeliveryModel;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
@@ -221,6 +222,12 @@ public final class InstancePurges {
 
     private static void purgeRow(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
         int id = app.get(InstanceModel.ID);
+        // A backup of it being sent to a Borg repository reads copies of its folders: nothing of it goes before that
+        // backup ended. Its archives stay in the repository after, as every backup of it stays (design BG0 2c).
+        if (BorgBackups.sending(id)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_backup_sending_now")
+                .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))));
+        }
         // Its computers, stopped since its trash, go for good now, their disks too; one its server keeps still names
         // it. Its trash withdrew its sandboxes; one its server kept then still names it (RESTRICT) and goes first.
         if (!Computers.removeAllOf(id)) {

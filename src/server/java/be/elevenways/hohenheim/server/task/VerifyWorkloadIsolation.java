@@ -6,8 +6,11 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -35,6 +38,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -232,6 +236,13 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
         Map<Integer, List<String>> inventoryErrors = new LinkedHashMap<>();
         collectInstances(inventory, inventoryErrors);
         collectLinks(inventory);
+        // A server where a backup's Borg helper may run for hours is swept for it even when none of its apps runs.
+        for (String server : BorgBackups.sendingServers()) {
+            Row row = Models.get(HostModel.class).findByName(server);
+            if (row != null) {
+                inventory.putIfAbsent(row.get(HostModel.ID), new ArrayList<>());
+            }
+        }
 
         List<HostOutcome> outcomes = new ArrayList<>();
         Set<Integer> planned = new HashSet<>();
@@ -362,6 +373,7 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
                     + " otherwise than written, unchanged since said: " + keeping.difference());
             }
         }
+        sweepHelpers(name, docker, policy, enforced, repaired, contained, errors, held, cut);
         if (!cut.happened()) {
             try {
                 AppDestinations.reconcile(policy, planner.build());
@@ -372,6 +384,82 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
         }
         return new HostOutcome(name, true, List.copyOf(enforced), List.copyOf(repaired),
             List.copyOf(contained), List.copyOf(errors), null, List.copyOf(held));
+    }
+
+    /**
+     * Judges every Borg helper's network on the server as a workload's: the one destination its labels name, its rules
+     * kept or mended, the helper stopped when they cannot be kept; and what a dead helper left is removed.
+     *
+     * AIDEV-NOTE: a helper has no record, so the inventory cannot name it: its network carries its destination
+     * (WorkloadNetworks.REACHES), the one fact the rules are derived from. A network naming none is never trusted.
+     */
+    private static void sweepHelpers(@NonNull String server, @NonNull DockerClient docker,
+                                     @NonNull WorkloadNetworkPolicy policy, @NonNull List<String> enforced,
+                                     @NonNull List<String> repaired, @NonNull List<String> contained,
+                                     @NonNull List<String> errors, @NonNull List<String> held,
+                                     IsolationFindings.@NonNull StopCut cut) {
+        if (cut.happened()) {
+            return;
+        }
+        BorgHelper.removeLeftovers(docker, policy);
+        String prefix = ControllerScope.kindPrefix(ControllerScope.KIND_BORG);
+        List<Object> networks;
+        try {
+            networks = docker.listNetworks();
+        } catch (IOException unread) {
+            errors.add("Borg helpers: daemon state unreadable, isolation UNCONFIRMED: " + unread.getMessage());
+            return;
+        }
+        for (Object entry : networks) {
+            if (!(entry instanceof Map<?, ?> listed) || !(listed.get("Name") instanceof String network)
+                    || !network.startsWith(prefix) || !network.endsWith(WorkloadNetworks.SUFFIX)) {
+                continue;
+            }
+            String helper = network.substring(0, network.length() - WorkloadNetworks.SUFFIX.length());
+            String workload = "Borg helper " + helper;
+            Map<String, Object> inspect;
+            try {
+                inspect = docker.inspectNetwork(network);
+            } catch (IOException | RuntimeException gone) {
+                continue;   // removed since it was listed: nothing is attached to it any more
+            }
+            InetSocketAddress destination = WorkloadNetworks.reachesOf(inspect.get("Labels"));
+            if (destination == null) {
+                errors.add(workload + ": its network names no destination, so its rules cannot be judged");
+                contained.add(stopHelper(server, helper));
+                continue;
+            }
+            WorkloadNetworkPolicy.Keeping keeping;
+            try {
+                keeping = policy.keep(policy.readReaching(WorkloadNetwork.fromInspect(inspect), destination));
+            } catch (IOException unkept) {
+                if (cut.cuts()) {
+                    return;
+                }
+                errors.add(workload + ": " + unkept.getMessage());
+                contained.add(stopHelper(server, helper));
+                continue;
+            }
+            switch (keeping.kept()) {
+                case ENFORCED -> enforced.add(workload);
+                case REPAIRED -> {
+                    repaired.add(workload);
+                    Blast.log(SWEEP, "repaired", workload, "-", keeping.difference());
+                }
+                case NOT_AS_WRITTEN -> errors.add(workload + ": isolation not known, the kernel lists its chains"
+                    + " otherwise than written and every rule is there: " + keeping.difference());
+                case RETURNED -> errors.add(workload + ": isolation not known, another writer puts back in its"
+                    + " chains what the last repair took away, every rule there: " + keeping.difference());
+                case HELD -> held.add(workload + ": isolation not known, the kernel lists its chains otherwise"
+                    + " than written, unchanged since said: " + keeping.difference());
+            }
+        }
+    }
+
+    /** @return the containment's line: a helper whose rules cannot be kept is stopped, its backup told why */
+    private static @NonNull String stopHelper(@NonNull String server, @NonNull String helper) {
+        BorgHelper.stop(server, helper);
+        return "stopped Borg helper " + helper + " on " + server;
     }
 
     // -- inventory ----------------------------------------------------------------

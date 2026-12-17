@@ -465,6 +465,12 @@ public final class ContainerHardening {
     private static final String JOIN_CONTAINER = "container:";
 
     /**
+     * The label naming the hold a container reads ({@code InstanceVolumes.Planned#label}): its owner instance's own
+     * held copies under that label are the bind sources it is admitted besides its folders, read only.
+     */
+    public static final String READS_HOLD = "hohenheim.reads-hold";
+
+    /**
      * The resource limits every managed container is stamped with: no core file, soft and hard alike.
      *
      * AIDEV-NOTE: Docker hands a container the daemon's own unlimited core limit, and on a host whose
@@ -568,9 +574,11 @@ public final class ContainerHardening {
             map.forEach((key, value) -> hostConfig.put(String.valueOf(key), value));
         }
 
-        OwnerLabels.Owner owner = OwnerLabels.parse(
-            takeFoldedView(containerSpec, "Labels") instanceof Map<?, ?> labels ? labels : null);
-        refuseEscapes(hostConfig, owner);
+        Object labels = takeFoldedView(containerSpec, "Labels");
+        OwnerLabels.Owner owner = OwnerLabels.parse(labels instanceof Map<?, ?> map ? map : null);
+        String readsHold = labels instanceof Map<?, ?> map && map.get(READS_HOLD) instanceof String held
+            && !held.isBlank() ? held : null;
+        refuseEscapes(hostConfig, owner, readsHold);
         NetworkCard connection = requireMembership(hostConfig, profile, owner);
         requireOwnNetworkEndpoint(containerSpec, hostConfig, connection);
         Confinement confinement = profile.confinement();
@@ -750,7 +758,7 @@ public final class ContainerHardening {
      * structs the same way. Never compare a caller-supplied HostConfig key with equals().
      */
     private static void refuseEscapes(Map<String, Object> hostConfig,
-                                      OwnerLabels.@Nullable Owner owner) {
+                                      OwnerLabels.@Nullable Owner owner, @Nullable String readsHold) {
         Map<String, Object> folded = caseFolded(hostConfig);
         for (Object rawKey : hostConfig.keySet()) {
             String key = String.valueOf(rawKey);
@@ -795,6 +803,16 @@ public final class ContainerHardening {
                 if (type instanceof String text && text.equalsIgnoreCase("bind")) {
                     Object source = foldedMount.get(fold("Source"));
                     requireVolumeRootSource(source);
+                    Integer holder = OwnerLabels.instanceIdOf(owner);
+                    if (readsHold != null && holder != null
+                            && InstanceVolumes.isHeldCopyOf(trimmed(source), holder, readsHold)) {
+                        // Its own held copy, recomputed from the label: read, never written.
+                        if (!Boolean.TRUE.equals(foldedMount.get(fold("ReadOnly")))) {
+                            throw new Refused("REFUSED to create container: it binds its own held copy '"
+                                + trimmed(source) + "' writable; a held copy is read only.");
+                        }
+                        continue;
+                    }
                     if (requireOwnVolumeSource(source, owner)
                             && !Boolean.TRUE.equals(foldedMount.get(fold("ReadOnly")))) {
                         throw new Refused("REFUSED to create container: it binds the shared folder '"

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.backup.borg;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
@@ -14,6 +15,8 @@ import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.time.Pace;
+import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -22,11 +25,15 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,9 +60,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * address under a fixed alias, and the confirmed host key is checked under that alias, so a name resolving elsewhere
  * later cannot take the connection past the network's one destination.
  *
- * AIDEV-TODO: VerifyWorkloadIsolation does not watch a helper's network yet: its inventory comes from records, and a
- * helper has none. A Test or Save helper lives minutes and its rules are verified before it starts; module 2's
- * hours-long runs need the destination on the network's labels and the sweep reading reachingRules for each.
+ * AIDEV-NOTE: a helper's network carries its one destination as a label (WorkloadNetworks.REACHES), so
+ * VerifyWorkloadIsolation judges and mends a running helper's rules as it does a workload's, removes what a dead helper
+ * left ({@link #removeLeftovers}) and stops a helper whose rules it cannot keep. A backup's helper runs for hours: it is
+ * named by its backup's row ({@link #backupHandle}) and followed by its container, never by a process of Hohenheim,
+ * so a restart of Hohenheim leaves it running and the next process follows it again ({@link #follow}).
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -91,6 +100,18 @@ public final class BorgHelper {
 
     /** The most an exported key may hold; Borg's is 553 bytes. */
     private static final long EXPORT_LIMIT = 64 * 1024;
+
+    /** The label naming the backup row a helper sends, read by the boot settle and the leftover sweep. */
+    public static final String BACKUP_LABEL = "hohenheim.borg-backup";
+
+    /** Where a helper's Borg keeps its cache and security files: a Docker volume per server and repository. */
+    private static final String BASE_DIR = "/var/lib/hohenheim-borg";
+
+    /** How often a followed helper is asked whether it still runs, and what it last said. */
+    private static final Duration FOLLOW_PACE = Duration.ofSeconds(2);
+
+    /** How long a stopped helper is given after TERM before the daemon kills it; Borg ends in about a second. */
+    private static final int STOP_SECONDS = 20;
 
     /** Tells apart the helpers this controller starts on one server. */
     private static final AtomicLong SEQUENCE = new AtomicLong();
@@ -135,14 +156,56 @@ public final class BorgHelper {
      *                        lines; never a secret, which no command prints
      * @param killedForMemory whether the kernel ended it for memory
      * @param exported        what the command exported to {@link #EXPORT_FILE}, null when it exported nothing
+     * @param stopped         whether it was ended before its own end: a person's stop or its deadline
      */
     public record Outcome(int exitCode, @NonNull String output, @NonNull String errors, boolean killedForMemory,
-                          @Nullable String exported) {
+                          @Nullable String exported, boolean stopped) {
 
         @Override
         public @NonNull String toString() {
             return "Outcome[exit " + this.exitCode + (this.killedForMemory ? ", killed for memory" : "") + "]";
         }
+    }
+
+    /**
+     * What a helper runs with beyond its command: the held copies it reads, the files put into it before it starts and
+     * the labels naming whom it reads for.
+     *
+     * @param instanceId the app whose held copies it binds, null for a helper reading nothing of an app
+     * @param holdLabel  the hold whose copies it binds ({@code InstanceVolumes.Planned#label}), null for none
+     * @param binds      host path to the path inside, each read only
+     * @param files      path inside to the local file put there before it starts (a manifest, a program file)
+     * @param backupId   the backup row it sends, null for any other command
+     * @param workingDir where its command runs, null for the image's own
+     */
+    public record Launch(@Nullable Integer instanceId, @Nullable String holdLabel, @NonNull Map<String, String> binds,
+                         @NonNull Map<String, Path> files, @Nullable Integer backupId,
+                         @Nullable String workingDir) {
+
+        /** A helper of one command that reads nothing of an app. */
+        public static final Launch PLAIN = new Launch(null, null, Map.of(), Map.of(), null, null);
+    }
+
+    /** What a followed helper is told and asked while it runs. */
+    public interface Watch {
+
+        /** Hears the last line Borg wrote to its standard error, at most once per pace. */
+        void said(@NonNull String line);
+
+        /** @return whether the helper is to be ended now: a person's stop */
+        boolean stopAsked();
+
+        /** A watch that hears nothing and never stops. */
+        Watch NONE = new Watch() {
+            @Override
+            public void said(@NonNull String line) {
+            }
+
+            @Override
+            public boolean stopAsked() {
+                return false;
+            }
+        };
     }
 
     /**
@@ -159,14 +222,38 @@ public final class BorgHelper {
                                        @NonNull InetAddress pinned, @NonNull Secrets secrets,
                                        @NonNull List<String> arguments, @NonNull Duration waitAtMost)
             throws IOException {
-        DockerClient docker;
+        String handle = start(serverName, address, pinned, secrets, arguments, Launch.PLAIN, null);
         try {
-            // Asked first: for the local server it also makes the row that names it, as a fresh install has none.
-            docker = new HostService().clientFor(serverName);
-        } catch (RuntimeException noDocker) {
-            throw new IOException("The server " + serverName + " runs no Docker that Hohenheim reaches: "
-                + noDocker.getMessage(), noDocker);
+            return follow(serverName, handle, waitAtMost, Watch.NONE);
+        } catch (InterruptedException stopping) {
+            Thread.currentThread().interrupt();
+            stop(serverName, handle);
+            throw new IOException("Borg was ended: this server is stopping", stopping);
+        } catch (IOException unfollowed) {
+            // Never left running unwatched: a short command lost sight of is ended and removed.
+            stop(serverName, handle);
+            removeHelper(serverName, handle);
+            throw unfollowed;
         }
+    }
+
+    /** @return the name of the helper that sends one backup row, fixed by the row so a restart finds it again */
+    public static @NonNull String backupHandle(int serverId, int backupId) {
+        return ControllerScope.handle(ControllerScope.KIND_BORG, serverId + "-bk" + backupId);
+    }
+
+    /**
+     * Starts one Borg command in a helper of its own and answers at once; {@link #follow} waits for its end.
+     *
+     * @param handle the helper's name, null for a new one ({@link #backupHandle} for a backup's)
+     * @return the helper's name
+     * @throws IOException when Borg could not be started; nothing of it is left then
+     */
+    public static @NonNull String start(@NonNull String serverName, @NonNull BorgAddress address,
+                                        @NonNull InetAddress pinned, @NonNull Secrets secrets,
+                                        @NonNull List<String> arguments, @NonNull Launch launch,
+                                        @Nullable String handle) throws IOException {
+        DockerClient docker = dockerOf(serverName);
         Row server = Models.get(HostModel.class).findByName(serverName);
         if (server == null) {
             throw new IOException("No server named '" + serverName + "' to run Borg on");
@@ -174,18 +261,28 @@ public final class BorgHelper {
         int serverId = server.get(HostModel.ID);
         String image = BorgImage.ensure(docker, serverName);
         WorkloadNetworkPolicy policy = WorkloadNetworkPolicy.forHost(serverName);
-        Map<String, String> labels = OwnerLabels.of(HostModel.MODEL_ID, serverId);
+        Map<String, String> labels = new LinkedHashMap<>(launch.instanceId() != null
+            ? OwnerLabels.of(InstanceModel.MODEL_ID, launch.instanceId()) : OwnerLabels.of(HostModel.MODEL_ID, serverId));
         removeLeftovers(docker, policy);
-        String handle = ControllerScope.handle(ControllerScope.KIND_BORG,
-            serverId + "-" + SEQUENCE.incrementAndGet());
+        String name = handle != null ? handle : ControllerScope.handle(ControllerScope.KIND_BORG,
+            serverId + "-" + SEQUENCE.incrementAndGet() + "-" + UUID.randomUUID().toString().substring(0, 8));
         // Live from here: a sweep of another run leaves this one's container and network alone.
-        LIVE.add(handle);
+        LIVE.add(name);
+        boolean started = false;
         try {
-            String network = WorkloadNetworks.ensureReaching(docker, policy, handle, labels,
+            String network = WorkloadNetworks.ensureReaching(docker, policy, name, labels,
                 new InetSocketAddress(pinned, address.port()));
-            docker.createContainer(handle, spec(image, network, labels, address, secrets, arguments),
-                ContainerHardening.SERVICE);
-            docker.putArchiveEntries(handle, "/", null, writer -> {
+            Map<String, String> containerLabels = new LinkedHashMap<>(labels);
+            if (launch.holdLabel() != null) {
+                containerLabels.put(ContainerHardening.READS_HOLD, launch.holdLabel());
+            }
+            if (launch.backupId() != null) {
+                containerLabels.put(BACKUP_LABEL, String.valueOf(launch.backupId()));
+            }
+            String cache = cacheVolume(docker, serverId, address);
+            docker.createContainer(name, spec(image, network, containerLabels, address, secrets, arguments, launch,
+                cache), ContainerHardening.SERVICE);
+            docker.putArchiveEntries(name, "/", null, writer -> {
                 writer.addDirectory(SECRETS + "out", 0700, Now.instant().getEpochSecond());
                 file(writer, "ssh_key", withNewline(secrets.privateKey()));
                 file(writer, "known_hosts", ALIAS + " " + HostKeys.keyLineOf(secrets.hostKeyLine()) + "\n");
@@ -196,38 +293,155 @@ public final class BorgHelper {
                 if (secrets.keyFile() != null) {
                     file(writer, "repository_key", withNewline(secrets.keyFile()));
                 }
+                Set<String> made = new HashSet<>();
+                for (Map.Entry<String, Path> put : launch.files().entrySet()) {
+                    String inside = put.getKey().replaceFirst("^/+", "");
+                    int slash = inside.lastIndexOf('/');
+                    if (slash > 0 && made.add(inside.substring(0, slash))) {
+                        writer.addDirectory(inside.substring(0, slash), 0700, Now.instant().getEpochSecond());
+                    }
+                    try (InputStream content = Files.newInputStream(put.getValue())) {
+                        writer.addFile(inside, Files.size(put.getValue()),
+                            0400, Now.instant().getEpochSecond(), content);
+                    }
+                }
             });
-            docker.startContainer(handle);
-            int exit;
-            try {
-                exit = docker.waitContainer(handle, waitAtMost.toMillis());
-            } catch (IOException tooLong) {
-                // Past the deadline (or the daemon stopped answering): Borg is ended, never left running unwatched.
-                docker.stopContainer(handle, 10);
-                throw new IOException("Borg did not end within " + waitAtMost.toSeconds() + " s on " + serverName,
-                    tooLong);
-            }
-            boolean killedForMemory = docker.inspectContainer(handle).get("State") instanceof Map<?, ?> state
-                && Boolean.TRUE.equals(state.get("OOMKilled"));
-            // The whole standard output (a list's JSON), the last lines of the errors.
-            String output = docker.containerLogs(handle, true, false, 0);
-            String errors = sshSaid(docker, handle) + docker.containerLogs(handle, false, true, OUTPUT_LINES);
-            String exported = null;
-            if (exit == 0 && arguments.contains(EXPORT_FILE)) {
-                exported = new String(docker.getArchiveFile(handle, EXPORT_FILE, EXPORT_LIMIT), StandardCharsets.UTF_8);
-            }
-            return new Outcome(exit, output, errors, killedForMemory, exported);
+            docker.startContainer(name);
+            started = true;
+            return name;
         } finally {
-            remove(docker, policy, handle);
+            if (!started) {
+                remove(docker, policy, name);
+                LIVE.remove(name);
+            }
+        }
+    }
+
+    /**
+     * Waits for a started helper's end, telling {@code watch} what Borg says meanwhile and ending it when the watch
+     * asks or the deadline passes, then reads its answer and removes it with its network.
+     *
+     * AIDEV-NOTE: an interrupt (this server stopping) leaves the helper running and in place: its Borg goes on, and
+     * the next process follows it again by its name. Only a person's stop or the deadline ends Borg.
+     *
+     * @throws IOException          when the daemon cannot be asked; the helper is left as it is
+     * @throws InterruptedException when this thread is told to end, the helper left running
+     */
+    public static @NonNull Outcome follow(@NonNull String serverName, @NonNull String handle,
+                                          @NonNull Duration waitAtMost, @NonNull Watch watch)
+            throws IOException, InterruptedException {
+        DockerClient docker = dockerOf(serverName);
+        WorkloadNetworkPolicy policy = WorkloadNetworkPolicy.forHost(serverName);
+        LIVE.add(handle);
+        Now.Deadline deadline = Now.deadline(waitAtMost);
+        boolean ended = false;
+        boolean stopped = false;
+        String lastSaid = null;
+        try {
+            while (true) {
+                Map<String, Object> inspected = docker.inspectContainer(handle);
+                Map<?, ?> state = inspected.get("State") instanceof Map<?, ?> found ? found : Map.of();
+                if (EXITED.contains(String.valueOf(state.get("Status")))) {
+                    int exit = state.get("ExitCode") instanceof Number code ? code.intValue() : -1;
+                    boolean killedForMemory = Boolean.TRUE.equals(state.get("OOMKilled"));
+                    String output = docker.containerLogs(handle, true, false, 0);
+                    String errors = sshSaid(docker, handle) + docker.containerLogs(handle, false, true, OUTPUT_LINES);
+                    String exported = null;
+                    if (exit == 0 && output != null && inspected.get("Config") instanceof Map<?, ?> config
+                            && config.get("Cmd") instanceof List<?> command && command.contains(EXPORT_FILE)) {
+                        exported = new String(docker.getArchiveFile(handle, EXPORT_FILE, EXPORT_LIMIT),
+                            StandardCharsets.UTF_8);
+                    }
+                    ended = true;
+                    return new Outcome(exit, output, errors, killedForMemory, exported, stopped);
+                }
+                if (!stopped && (watch.stopAsked() || deadline.passed())) {
+                    stopped = true;
+                    docker.stopContainer(handle, STOP_SECONDS);
+                    continue;
+                }
+                String said = lastLine(docker.containerLogs(handle, false, true, 3));
+                if (!said.isEmpty() && !said.equals(lastSaid)) {
+                    lastSaid = said;
+                    watch.said(said);
+                }
+                Pace.sleep(FOLLOW_PACE, watch::stopAsked);
+            }
+        } finally {
+            if (ended) {
+                remove(docker, policy, handle);
+            }
             LIVE.remove(handle);
         }
+    }
+
+    /** @return whether a helper of that name is there on the server, running or ended; null when not known */
+    public static @Nullable Boolean exists(@NonNull String serverName, @NonNull String handle) {
+        try {
+            dockerOf(serverName).inspectContainer(handle);
+            return true;
+        } catch (DockerClient.ApiException absent) {
+            return absent.isNotFound() ? false : null;
+        } catch (IOException unread) {
+            return null;
+        }
+    }
+
+    /** Ends a helper's Borg (TERM, then the daemon's kill), leaving it for its follower to read and remove. */
+    public static void stop(@NonNull String serverName, @NonNull String handle) {
+        try {
+            dockerOf(serverName).stopContainer(handle, STOP_SECONDS);
+        } catch (IOException | RuntimeException unstopped) {
+            Blast.log("BORG: could not stop helper", handle, "-", unstopped.getMessage());
+        }
+    }
+
+    /** Removes a helper and its network that nobody follows any more (one whose end was read elsewhere). */
+    public static void removeHelper(@NonNull String serverName, @NonNull String handle) {
+        try {
+            remove(dockerOf(serverName), WorkloadNetworkPolicy.forHost(serverName), handle);
+        } catch (IOException unreached) {
+            Blast.log("BORG: could not reach the server of helper", handle, "-", unreached.getMessage());
+        }
+    }
+
+    private static @NonNull DockerClient dockerOf(@NonNull String serverName) throws IOException {
+        try {
+            // Asked first: for the local server it also makes the row that names it, as a fresh install has none.
+            return new HostService().clientFor(serverName);
+        } catch (RuntimeException noDocker) {
+            throw new IOException("The server " + serverName + " runs no Docker that Hohenheim reaches: "
+                + noDocker.getMessage(), noDocker);
+        }
+    }
+
+    /**
+     * @return the volume holding Borg's cache and security files for one repository on one server, made labelled as
+     *         the server's when it is not there
+     */
+    private static @NonNull String cacheVolume(@NonNull DockerClient docker, int serverId,
+                                               @NonNull BorgAddress address) throws IOException {
+        String name = ControllerScope.scoped("borg-cache-" + serverId + "-"
+            + DigestAlgorithm.SHA_256.hex(address.spelled().getBytes(StandardCharsets.UTF_8)).substring(0, 16));
+        docker.createVolume(name, OwnerLabels.of(HostModel.MODEL_ID, serverId));
+        return name;
+    }
+
+    /** @return the last line that is not blank, Borg's JSON log line read for its message */
+    static @NonNull String lastLine(@Nullable String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String[] lines = text.strip().split("\n");
+        return lines[lines.length - 1].strip();
     }
 
     /** @return the container: the image, Borg's arguments, no secret in its environment, on its own network */
     private static @NonNull Map<String, Object> spec(@NonNull String image, @NonNull String network,
                                                      @NonNull Map<String, String> labels,
                                                      @NonNull BorgAddress address, @NonNull Secrets secrets,
-                                                     @NonNull List<String> arguments) {
+                                                     @NonNull List<String> arguments, @NonNull Launch launch,
+                                                     @NonNull String cache) {
         String repository = address.throughAlias(ALIAS);
         List<String> command = new ArrayList<>(arguments.size());
         for (String argument : arguments) {
@@ -245,21 +459,31 @@ public final class BorgHelper {
             // Lets Borg say a repository is not encrypted (its mode), which Hohenheim then refuses itself.
             "BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes",
             "BORG_CHECK_I_KNOW_WHAT_I_AM_DOING=NO",
-            "BORG_DELETE_I_KNOW_WHAT_I_AM_DOING=NO"));
+            "BORG_DELETE_I_KNOW_WHAT_I_AM_DOING=NO",
+            // Its cache is rebuilt from the repository's own index when lost, never from every archive (design 2b).
+            "BORG_USE_CHUNKS_ARCHIVE=no"));
         if (secrets.keyFile() != null) {
             env.add("BORG_KEY_FILE=/" + SECRETS + "repository_key");
         }
         long memory = 1024L * 1024L * Math.max(64,
             HohenheimSettings.positiveOrDefault(HohenheimSettings.Backup.BORG_MEMORY_MB));
+        List<Map<String, Object>> mounts = new ArrayList<>();
+        mounts.add(Map.of("Type", "volume", "Source", cache, "Target", BASE_DIR, "ReadOnly", false));
+        launch.binds().forEach((source, target) -> mounts.add(Map.of("Type", "bind", "Source", source,
+            "Target", target, "ReadOnly", true)));
         Map<String, Object> hostConfig = new LinkedHashMap<>();
         hostConfig.put("NetworkMode", network);
         hostConfig.put("Memory", memory);
         hostConfig.put("MemorySwap", memory);
+        hostConfig.put("Mounts", mounts);
         Map<String, Object> spec = new LinkedHashMap<>();
         spec.put("Image", image);
         spec.put("Cmd", command);
         spec.put("Env", env);
         spec.put("Labels", labels);
+        if (launch.workingDir() != null) {
+            spec.put("WorkingDir", launch.workingDir());
+        }
         spec.put("HostConfig", hostConfig);
         return spec;
     }
@@ -315,7 +539,7 @@ public final class BorgHelper {
      * Removes this controller's helpers that ended without being removed (a controller that died mid-command) and
      * their networks; a running one is a command in progress and stays.
      */
-    static void removeLeftovers(@NonNull DockerClient docker, @NonNull WorkloadNetworkPolicy policy) {
+    public static void removeLeftovers(@NonNull DockerClient docker, @NonNull WorkloadNetworkPolicy policy) {
         String prefix = ControllerScope.kindPrefix(ControllerScope.KIND_BORG);
         try {
             for (Object entry : docker.listContainers(true)) {

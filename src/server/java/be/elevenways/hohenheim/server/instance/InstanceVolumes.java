@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.DiskSpace;
@@ -1618,6 +1619,26 @@ public final class InstanceVolumes {
             this.snapshots.add(new Copy(row, operations.snapshot(hostPath, label), operations));
         }
 
+        /**
+         * Holds each planned directory at the place its label alone fixes ({@link VolumeOperations#hold}), in order;
+         * one that fails leaves those taken before it held, for the caller's close.
+         */
+        public void takePlanned(@NonNull List<Planned> planned) {
+            for (Planned one : planned) {
+                one.operations().hold(one.hostPath(), one.label());
+                this.snapshots.add(new Copy(one.row(), one.copyPath(), one.operations()));
+            }
+        }
+
+        /** @return each held directory's row and its read-only copy's host path, in the order they were held */
+        public @NonNull List<Map.Entry<Row, String>> copies() {
+            List<Map.Entry<Row, String>> copies = new ArrayList<>();
+            for (Copy held : this.snapshots) {
+                copies.add(Map.entry(held.volume(), held.path()));
+            }
+            return copies;
+        }
+
         /** @return whether no directory was snapshotted: the owner declares none */
         public boolean isEmpty() {
             return this.snapshots.isEmpty();
@@ -1701,6 +1722,102 @@ public final class InstanceVolumes {
             }
             this.snapshots.clear();
         }
+    }
+
+    /**
+     * One directory to be held at the place its label fixes, known before it is taken, so an operation journals the
+     * copy's path first and a process killed in between leaves no copy its next boot cannot name.
+     *
+     * @param row      the volume's or the folder's row
+     * @param hostPath the directory itself
+     * @param copyPath where its copy lies once taken ({@link VolumeOperations#holdPath})
+     */
+    public record Planned(@NonNull Row row, @NonNull String hostPath, @NonNull String copyPath, @NonNull String label,
+                          @NonNull VolumeOperations operations) {
+    }
+
+    /** @return every kept volume of an owner on its server as {@link #hold} would hold it, under {@code label} */
+    public static @NonNull List<Planned> plannedHolds(int ownerInstanceId, @NonNull String serverName,
+                                                      @NonNull String label) {
+        List<Planned> planned = new ArrayList<>();
+        List<Row> kept = new ArrayList<>();
+        for (Row volume : keptFor(ownerInstanceId)) {
+            String containerPath = volume.get(InstanceVolumeModel.CONTAINER_PATH);
+            if (volume.get(InstanceVolumeModel.NAME) != null && containerPath != null && !containerPath.isBlank()) {
+                kept.add(volume);
+            }
+        }
+        if (kept.isEmpty()) {
+            return planned;
+        }
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
+        for (Row volume : kept) {
+            Located located = locate(volume, server);
+            VolumeOperations onArea = operations.of(located);
+            planned.add(new Planned(volume, located.hostPath(), onArea.holdPath(located.hostPath(), label), label,
+                onArea));
+        }
+        return planned;
+    }
+
+    /**
+     * Removes held copies an operation journaled ({@link Planned#copyPath}); a copy that is not there is passed, and
+     * one the host could not remove is logged and answered, never thrown.
+     *
+     * @return the copies that could not be removed
+     */
+    public static @NonNull List<String> removeHeld(@NonNull String serverName, @NonNull Collection<String> copyPaths) {
+        List<String> left = new ArrayList<>();
+        if (copyPaths.isEmpty()) {
+            return left;
+        }
+        AreaOperations operations = new AreaOperations(requireHost(serverName));
+        for (String copy : copyPaths) {
+            VolumeOperations onArea = operations.ofPath(copy);
+            try {
+                if (!Boolean.FALSE.equals(onArea.present(copy))) {
+                    onArea.deleteSnapshot(copy);
+                }
+            } catch (RuntimeException unremoved) {
+                Blast.log("VOLUMES: could not remove the held copy", copy, "-", unremoved.getMessage());
+                left.add(copy);
+            }
+        }
+        return left;
+    }
+
+    /**
+     * Whether a bind source is one of an instance's own held copies under {@code label}: a kept volume's or a folder
+     * it owns, the place recomputed from the label ({@link VolumeOperations#holdPath}), never taken from the caller.
+     *
+     * AIDEV-NOTE: the one permit for a copy in the snapshot tree, asked by the bind guard
+     * (ContainerHardening.requireOwnVolumeSource) for a container labelled with the hold it reads (a Borg helper);
+     * such a bind is read only, which the guard requires.
+     */
+    public static boolean isHeldCopyOf(@NonNull String source, int instanceId, @NonNull String label) {
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        Integer serverId = instance == null ? null : instance.get(InstanceModel.HOST_ID);
+        if (serverId == null) {
+            return false;
+        }
+        String serverName = HostModel.nameOf(serverId);
+        try {
+            for (Planned planned : plannedHolds(instanceId, serverName, label)) {
+                if (planned.copyPath().equals(source)) {
+                    return true;
+                }
+            }
+            for (Planned planned : SharedFolders.plannedHolds(
+                    Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId)), label)) {
+                if (planned.copyPath().equals(source)) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException unjudged) {
+            return false;
+        }
+        return false;
     }
 
     /**

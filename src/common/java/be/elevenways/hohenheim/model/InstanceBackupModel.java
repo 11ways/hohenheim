@@ -194,6 +194,27 @@ public class InstanceBackupModel extends Model {
      */
     public static final String SUMMARY_DATABASES = "databases";
 
+    /** The summary key holding the id Borg gave a backup's archive, which its repository's list must name again. */
+    public static final String SUMMARY_ARCHIVE_ID = "archive_id";
+
+    /** The summary key holding the bytes a Borg backup added that its repository did not hold yet; absent unknown. */
+    public static final String SUMMARY_ADDED_BYTES = "added_bytes";
+
+    /** The summary key holding how many files a Borg backup read; absent when not known. */
+    public static final String SUMMARY_FILES = "files";
+
+    /** The summary key saying the archive was found in its repository with no record of Hohenheim making it. */
+    public static final String SUMMARY_FOUND = "found";
+
+    /** The summary key holding the lines Borg warned with while the backup was made (exit 1 or 100 to 127). */
+    public static final String SUMMARY_WARNINGS = "warnings";
+
+    /**
+     * The summary key journaling a Borg backup's run while it uploads: the server, its helper and the snapshots held
+     * for it, written BEFORE each exists, so the boot settle follows or removes what a killed controller left.
+     */
+    public static final String SUMMARY_RUN = "borg_run";
+
     /**
      * A managed database an app used when its backup was taken, as its summary names it: its record, its name, the
      * database's own name on its engine and the address the app reached it at.

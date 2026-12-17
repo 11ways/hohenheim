@@ -1,0 +1,1261 @@
+package be.elevenways.hohenheim.server.backup.borg;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.BackupStatus;
+import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.KeepRule;
+import be.elevenways.hohenheim.server.BootSettle;
+import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
+import be.elevenways.hohenheim.server.backup.BackupRun;
+import be.elevenways.hohenheim.server.backup.HohenheimStorages;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.util.UtcStamp;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.dry.Dry;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.thread.JobRunnerGroup;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.time.Pace;
+import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
+import be.elevenways.zenit.common.orm.datasource.Datasource;
+import be.elevenways.zenit.common.orm.datasource.Db;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.time.OfficeZone;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.net.OutboundUrlGuard;
+import be.elevenways.zenit.server.operation.OperationTold;
+import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.storage.StorageCheck;
+import be.elevenways.zenit.server.storage.StorageKinds;
+import be.elevenways.zenit.server.storage.StorageProblem;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * An app's backups in a Borg repository (design BG0 module 2): the run after the capture (send, find, keep), the
+ * delete of one backup, the whole read that settles rows against the repository, and the settle of a run a stopped
+ * Hohenheim left.
+ *
+ * AIDEV-NOTE: what must not go wrong, each a rule here. A row goes COMPLETE only once a list read whole from the
+ * repository with the stored id names its archive, with the id Borg gave it when it gave one ({@link #find}); a
+ * Borg that ended well is not enough. Only {@link #keep} and a person's {@link #delete} remove archives, and each
+ * names them: the keep rule's (KeepRule) of this app's own complete rows of this controller, never a found one, and
+ * never the last; checkpoints of this app's own name once a newer complete one stands. {@code borg prune},
+ * {@code break-lock} and {@code --repair} are never run. An append-only storage removes and compacts nothing. A list
+ * changes rows only when it was read whole with the lock, from the repository whose id the storage holds
+ * ({@link #reconcile}).
+ *
+ * AIDEV-NOTE: a run is followed by its helper, never by a process of Hohenheim: the row is UPLOADING with its journal
+ * (BORG_RUN: the server, the helper's name, each held copy's path) written before each exists, so a stopped or
+ * killed Hohenheim leaves a helper that goes on, and the next process follows it to its end or, when it is gone, looks
+ * for the archive in the repository ({@link #settleInterrupted}, {@link #settleStuck}). Held copies are removed on
+ * every way out but two that leave them for a helper that may still read them: this server stopping, and a helper
+ * whose daemon stopped answering, which a follower of its own takes up again.
+ *
+ * @author Jelle De Loecker
+ * @since 0.10.0
+ */
+public final class BorgBackups {
+
+    /** How long one backup's Borg may send before it is ended: a first backup of terabytes takes days. */
+    static final Duration SEND_WAIT = Duration.ofDays(7);
+
+    /** How long a list, a delete or a manifest's read may take. */
+    static final Duration COMMAND_WAIT = Duration.ofMinutes(30);
+
+    /** How long a compact may take. */
+    static final Duration COMPACT_WAIT = Duration.ofHours(6);
+
+    /** How long Borg waits for a lock another program holds before it refuses (exit 73). */
+    static final String LOCK_WAIT = "600";
+
+    /** How many archives without a row one read takes in: each costs a helper reading its manifest. */
+    static final int FOUND_PER_READ = 10;
+
+    /** Hohenheim's archive names: the controller's token, the app's code, the start in UTC, the row's id. */
+    static final Pattern OUR_NAME = Pattern.compile(
+        "hohenheim-([a-z0-9]+)-([A-Z]+[0-9]+)-([0-9]{8}T[0-9]{6}Z)-([0-9]+)");
+
+    /** A checkpoint Borg leaves of an archive it did not finish. */
+    private static final Pattern CHECKPOINT = Pattern.compile("(.+)\\.checkpoint(\\.[0-9]+)?");
+
+    /** The journal's members (InstanceBackupModel.SUMMARY_RUN). */
+    private static final String SERVER = "server";
+    private static final String HELPER = "helper";
+    private static final String HELD = "held";
+    private static final String STAGING = "staging";
+    private static final String DATA_BYTES = "data_bytes";
+
+    /** Who follows the helpers of runs a stopped Hohenheim left; this server's stop leaves them running. */
+    private static final JobRunnerGroup.Member FOLLOWERS =
+        RuntimeJobs.GROUP.member("hh-borg-follow", JobRunnerGroup.StopMode.CANCEL);
+
+    /** The rows this process sends or follows, each with its end: never settled beside it. */
+    private static final Map<Integer, CompletableFuture<Void>> FOLLOWING = new ConcurrentHashMap<>();
+
+    /** Where a followed row's run reports, replaced when a resumed run takes it up. */
+    private static final Map<Integer, AtomicReference<BackupRun>> REPORTING = new ConcurrentHashMap<>();
+
+    private BorgBackups() {
+    }
+
+    // -- the repository a backup goes to -----------------------------------------------------------------------------
+
+    /**
+     * One saved Borg storage as a backup reaches it.
+     *
+     * @param serverName the server whose Docker runs its helpers: the app's
+     * @param id         the repository id the storage holds; a list naming another changes nothing
+     */
+    public record Repository(int storageId, @NonNull String storage, @NonNull String serverName,
+                             @NonNull BorgAddress address, @NonNull InetAddress pinned,
+                             @NonNull OutboundUrlGuard guard, BorgHelper.@NonNull Secrets secrets, @NonNull String id,
+                             boolean appendOnly, KeepRule.@NonNull Numbers keep) {
+
+        @Override
+        public @NonNull String toString() {
+            return "Repository[" + this.storage + ", " + this.address.spelled() + "]";
+        }
+    }
+
+    /** @return whether the storage is a Borg repository */
+    public static boolean isBorg(@Nullable Row storage) {
+        return storage != null && BorgStorageKind.ID.equals(HohenheimStorages.kindOf(storage));
+    }
+
+    /**
+     * @return the saved Borg storage as its helpers on {@code serverName} reach it
+     * @throws Violations naming what it lacks: not saved yet, or its address resolving to nothing it may reach
+     */
+    public static @NonNull Repository repositoryOf(@NonNull Row storage, @NonNull String serverName) {
+        String name = String.valueOf((Object) storage.get(BackupTargetModel.NAME));
+        Map<String, Object> settings = HohenheimStorages.readableSettings(storage);
+        BorgAddress address = BorgStorageKind.addressOf(settings);
+        String id = BorgStorageKind.textOf(RawValues.map(storage.get(BackupTargetModel.REPOSITORY))
+            .get(BorgRepository.ID));
+        String privateKey = BorgStorageKind.textOf(settings.get(BorgStorageKind.PRIVATE_KEY.getName()));
+        String hostKey = BorgStorageKind.textOf(settings.get(BorgStorageKind.HOST_KEY.getName()));
+        String passphrase = BorgStorageKind.textOf(settings.get(BorgStorageKind.PASSPHRASE.getName()));
+        if (id == null || privateKey == null || hostKey == null || passphrase == null) {
+            throw Violations.ofForm(words("borg_backup_not_saved").withArg("storage", name));
+        }
+        OutboundUrlGuard guard = StorageKinds.guardFor(HohenheimStorages.declarationOf(storage));
+        InetAddress pinned = BorgRepository.pinned(address, guard);
+        if (pinned == null) {
+            throw Violations.ofForm(words("borg_backup_unresolved").withArg("storage", name)
+                .withArg("reason", Microcopy.literal(address.host())));
+        }
+        return new Repository(storage.get(BackupTargetModel.ID), name, serverName, address, pinned, guard,
+            new BorgHelper.Secrets(privateKey, hostKey, passphrase,
+                BorgStorageKind.textOf(settings.get(BorgStorageKind.REPOSITORY_KEY.getName()))), id,
+            Boolean.TRUE.equals(settings.get(BorgStorageKind.APPEND_ONLY.getName())),
+            new KeepRule.Numbers(number(settings, BorgStorageKind.KEEP_DAILY.getName(), 7),
+                number(settings, BorgStorageKind.KEEP_WEEKLY.getName(), 4),
+                number(settings, BorgStorageKind.KEEP_MONTHLY.getName(), 3)));
+    }
+
+    /**
+     * Why an app cannot be backed up to a Borg repository at all, said before anything stops (FO144 screen 6).
+     *
+     * @return the refusal, null when its folders are what it keeps
+     */
+    public static @Nullable Microcopy captureRefusal(@NonNull Row app, boolean wholeMachine, boolean dockerVolumes) {
+        String name = String.valueOf((Object) app.get(InstanceModel.NAME));
+        if (wholeMachine) {
+            return words("borg_backup_refused_machine").withArg("name", name);
+        }
+        if (dockerVolumes) {
+            return words("borg_backup_refused_volumes").withArg("name", name);
+        }
+        return null;
+    }
+
+    /**
+     * Asks the repository once before anything of the app is held: one that does not answer costs the app nothing
+     * and leaves no row (FO144 4c).
+     *
+     * @throws Violations in the Test's words when it is not usable now
+     */
+    public static void requireAnswers(@NonNull Repository repository, @NonNull Row app) {
+        BorgRepository.Checked checked = BorgRepository.check(new BorgRepository.Settings(repository.storage(),
+            repository.serverName(), repository.address(), repository.secrets().hostKeyLine(),
+            repository.secrets().privateKey(), repository.secrets().passphrase(), repository.secrets().keyFile(),
+            repository.id()), repository.guard());
+        if (!checked.check().isUsable()) {
+            StorageCheck.Step failed = checked.check().failedStep();
+            StorageProblem problem = checked.check().problem();
+            throw Violations.ofForm(words("borg_backup_unanswered").withArg("storage", repository.storage())
+                .withArg("reason", failed != null ? failed.words() : problem != null ? problem.copy()
+                    : Microcopy.literal(checked.check().diagnostic())).withArg("name",
+                    String.valueOf((Object) app.get(InstanceModel.NAME))));
+        }
+    }
+
+    // -- one backup -------------------------------------------------------------------------------------------------
+
+    /**
+     * A backup's row and what it holds, journaled before anything is held.
+     *
+     * @param archive the archive's name in the repository
+     * @param label   the hold label of its copies ({@code borg-<row id>})
+     * @param helper  its helper's name
+     * @param volumes the app's kept folders as they are to be held
+     * @param folders the folders the app owns as they are to be held
+     */
+    public record Begun(int backupId, @NonNull String archive, @NonNull String label, @NonNull String helper,
+                        @NonNull List<InstanceVolumes.Planned> volumes, @NonNull List<InstanceVolumes.Planned> folders) {
+    }
+
+    /**
+     * Writes the backup's UPLOADING row, its archive's name and its journal before the app is held: a process killed
+     * from here on leaves nothing its next boot cannot name.
+     *
+     * @throws Violations naming a folder that cannot be held; no row is left then
+     */
+    public static @NonNull Begun begin(@NonNull Repository repository, int instanceId,
+                                       @NonNull List<Row> ownedFolders, @NonNull Instant started) {
+        Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
+        backup.set(InstanceBackupModel.INSTANCE_ID, instanceId);
+        backup.set(InstanceBackupModel.TARGET_ID, repository.storageId());
+        backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_UPLOADING);
+        backup.set(InstanceBackupModel.STARTED_AT, started);
+        Models.get(InstanceBackupModel.class).save(backup);
+        int id = backup.get(InstanceBackupModel.ID);
+        try {
+            String code = Objects.requireNonNullElse(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
+                String.valueOf(instanceId)), "AP" + instanceId);
+            String archive = "hohenheim-" + ControllerIdentity.token() + "-" + code + "-" + UtcStamp.archive(started)
+                + "-" + id;
+            String label = "borg-" + id;
+            List<InstanceVolumes.Planned> volumes = InstanceVolumes.plannedHolds(instanceId, repository.serverName(),
+                label);
+            List<InstanceVolumes.Planned> folders = SharedFolders.plannedHolds(ownedFolders, label);
+            Row server = Models.get(HostModel.class).findByName(repository.serverName());
+            String helper = BorgHelper.backupHandle(server == null ? 0 : server.get(HostModel.ID), id);
+            List<String> held = new ArrayList<>();
+            volumes.forEach(planned -> held.add(planned.copyPath()));
+            folders.forEach(planned -> held.add(planned.copyPath()));
+            Map<String, Object> journal = new LinkedHashMap<>();
+            journal.put(SERVER, repository.serverName());
+            journal.put(HELPER, helper);
+            journal.put(HELD, held);
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put(InstanceBackupModel.SUMMARY_RUN, journal);
+            backup.set(InstanceBackupModel.REMOTE_KEY, archive);
+            backup.set(InstanceBackupModel.SUMMARY, summary);
+            Models.get(InstanceBackupModel.class).saveWritten(backup);
+            FOLLOWING.put(id, new CompletableFuture<>());
+            return new Begun(id, archive, label, helper, volumes, folders);
+        } catch (RuntimeException unplanned) {
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(id)).delete();
+            throw unplanned;
+        }
+    }
+
+    /**
+     * What the capture hands to the sending, once the app's claim is let go.
+     *
+     * @param held      the app's copies, removed when the sending ends
+     * @param files     what is put into the helper before it starts: the manifest and the program file
+     * @param staging   the controller's folder those files lie in, removed once they were put
+     * @param summary   the row's summary as the manifest gives it, with how the app was held still
+     * @param dataBytes what the app's folders held, as their storage counts them
+     * @param took      how the app was held still, said by the run; null when nothing was held still
+     */
+    public record Capture(@NonNull Repository repository, @NonNull Begun begun, int instanceId,
+                          @NonNull String appName, InstanceVolumes.@NonNull Held held,
+                          @NonNull Map<String, String> binds, @NonNull Map<String, Path> files, @Nullable Path staging,
+                          @NonNull Map<String, Object> summary, long dataBytes, @NonNull Instant heldAt,
+                          @Nullable Microcopy took) {
+    }
+
+    /**
+     * Ends a capture that failed before its sending: its copies removed by the journal, its row FAILED in the words
+     * the caller is refused in, or gone when nobody waits on it.
+     */
+    public static void captureFailed(int backupId, boolean keepsFailed, @NonNull Microcopy why) {
+        try {
+            Row row = Models.get(InstanceBackupModel.class).findById(backupId);
+            if (row != null) {
+                removeHeld(row);
+                if (keepsFailed) {
+                    failRow(row, why);
+                } else {
+                    Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(backupId)).delete();
+                }
+            }
+        } finally {
+            ended(backupId);
+        }
+    }
+
+    /**
+     * Sends the held copies as one archive, finds it in the repository, then keeps what the storage keeps: the run
+     * the caller's repository turn ({@link BorgRuns#writing}) holds, the app's claim let go.
+     *
+     * @return the backup's row id, COMPLETE
+     * @throws Violations naming why it is not complete; its row FAILED, or still UPLOADING when the repository could
+     *                    not be read to find it (the next backup to the storage looks again)
+     */
+    public static int send(@NonNull Capture capture, @NonNull BackupRun run, boolean keepsFailed) {
+        Repository repository = capture.repository();
+        int id = capture.begun().backupId();
+        run.following(id);
+        REPORTING.put(id, new AtomicReference<>(run));
+        boolean letGo = false;
+        boolean refollow = false;
+        try {
+            run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_snapshot_taken").withArg("count",
+                capture.binds().size()).withArg("at", capture.heldAt()));
+            journalCaptured(id, capture.summary(), capture.dataBytes());
+            List<String> arguments = new ArrayList<>(List.of("create", "--json", "--log-json", "--progress",
+                "--compression", "zstd,3", "--numeric-ids", "--lock-wait", LOCK_WAIT,
+                BorgHelper.ARCHIVE_PREFIX + capture.begun().archive(), "hohenheim"));
+            boolean data = false;
+            boolean shared = false;
+            for (String target : capture.binds().values()) {
+                data |= target.startsWith("/data/");
+                shared |= target.startsWith("/shared/");
+            }
+            if (data) {
+                arguments.add("data");
+            }
+            if (shared) {
+                arguments.add("shared");
+            }
+            BorgHelper.Outcome outcome;
+            try {
+                BorgHelper.start(repository.serverName(), repository.address(), repository.pinned(),
+                    repository.secrets(), arguments, new BorgHelper.Launch(capture.instanceId(),
+                        capture.begun().label(), capture.binds(), capture.files(), id, "/"),
+                    capture.begun().helper());
+            } catch (IOException notStarted) {
+                capture.held().close();
+                throw ended(id, keepsFailed, run, words("borg_backup_not_started").withArg("server",
+                    repository.serverName()).withArg("reason", Microcopy.literal(String.valueOf(
+                        notStarted.getMessage()))));
+            } finally {
+                // What was put into the helper is no longer needed here, whatever came of it.
+                deleteStaging(capture.staging());
+            }
+            AtomicReference<BackupRun> reporting = REPORTING.get(id);
+            run.onStop(() -> BorgHelper.stop(repository.serverName(), capture.begun().helper()));
+            try {
+                outcome = BorgHelper.follow(repository.serverName(), capture.begun().helper(), SEND_WAIT,
+                    watch(reporting, capture.dataBytes()));
+            } catch (InterruptedException stopping) {
+                // This server stops: its helper goes on with the copies it reads; the next process follows it.
+                Thread.currentThread().interrupt();
+                letGo = true;
+                throw Violations.ofForm(words("borg_backup_let_go"));
+            } catch (IOException unread) {
+                // Its helper may still read the copies: they stay, and a follower of its own takes it up again.
+                letGo = true;
+                refollow = true;
+                throw Violations.ofForm(words("borg_backup_unfollowed").withArg("reason",
+                    Microcopy.literal(String.valueOf(unread.getMessage()))));
+            }
+            capture.held().close();
+            removeHeld(Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(id)));
+            return finish(repository, id, capture.appName(), outcome, run, keepsFailed, true);
+        } finally {
+            if (!letGo) {
+                capture.held().close();
+                ended(id);
+            } else {
+                FOLLOWING.remove(id);
+                if (refollow) {
+                    follow(id, Db.currentOrDefault());
+                }
+            }
+            REPORTING.remove(id);
+        }
+    }
+
+    /** @return the watch that tells a run how far its Borg read and what it added, and asks it for a stop */
+    private static BorgHelper.@NonNull Watch watch(@NonNull AtomicReference<BackupRun> reporting, long dataBytes) {
+        return new BorgHelper.Watch() {
+            @Override
+            public void said(@NonNull String line) {
+                Map<String, Object> progress = jsonLine(line);
+                if (!"archive_progress".equals(progress.get("type"))
+                        || !(progress.get("original_size") instanceof Number read)) {
+                    return;
+                }
+                long added = progress.get("deduplicated_size") instanceof Number number ? number.longValue() : 0;
+                reporting.get().progress(dataBytes > 0
+                    ? HohenheimMicrocopy.INSTANCE.of("back_up_sending_of").withArg("read", read.longValue())
+                        .withArg("total", dataBytes).withArg("added", added)
+                    : HohenheimMicrocopy.INSTANCE.of("back_up_sending").withArg("read", read.longValue())
+                        .withArg("added", added));
+            }
+
+            @Override
+            public boolean stopAsked() {
+                return reporting.get().stopAsked();
+            }
+        };
+    }
+
+    /**
+     * Judges how a backup's Borg ended, finds its archive, then runs the keep rule.
+     *
+     * @param outcome how its helper ended, null when nobody saw it end (it was gone when followed again)
+     * @param keeps   whether the keep rule runs after it is complete (a live run; a settle leaves it to the next)
+     */
+    private static int finish(@NonNull Repository repository, int id, @NonNull String appName,
+                              BorgHelper.@Nullable Outcome outcome, @NonNull BackupRun run, boolean keepsFailed,
+                              boolean keeps) {
+        Map<String, Object> made = new LinkedHashMap<>();
+        if (outcome != null) {
+            if (outcome.stopped()) {
+                throw ended(id, keepsFailed, run, run.stopAsked() ? words("borg_backup_stopped")
+                    : words("borg_backup_too_long").withArg("days", SEND_WAIT.toDays()));
+            }
+            if (outcome.killedForMemory()) {
+                throw ended(id, keepsFailed, run, words("borg_backup_memory").withArg("setting",
+                    BorgHelper.memorySetting()));
+            }
+            int exit = outcome.exitCode();
+            if (exit != 0 && exit != 1 && (exit < 100 || exit > 127)) {
+                throw ended(id, keepsFailed, run, failureWords(outcome));
+            }
+            Map<String, Object> answer = RawValues.map(parse(outcome.output()));
+            Map<String, Object> archive = RawValues.map(answer.get("archive"));
+            Map<String, Object> stats = RawValues.map(archive.get("stats"));
+            if (archive.get("id") instanceof String archiveId) {
+                made.put(InstanceBackupModel.SUMMARY_ARCHIVE_ID, archiveId);
+            }
+            if (stats.get("deduplicated_size") instanceof Number added) {
+                made.put(InstanceBackupModel.SUMMARY_ADDED_BYTES, added.longValue());
+            }
+            if (stats.get("nfiles") instanceof Number files) {
+                made.put(InstanceBackupModel.SUMMARY_FILES, files.longValue());
+            }
+            if (exit != 0) {
+                made.put(InstanceBackupModel.SUMMARY_WARNINGS, messagesOf(outcome.errors()));
+            }
+            run.stepDone(stats.get("original_size") instanceof Number read && stats.get("nfiles") instanceof Number n
+                ? HohenheimMicrocopy.INSTANCE.of("back_up_sent").withArg("read", read.longValue())
+                    .withArg("files", n.longValue()).withArg("added", ((Number) made.getOrDefault(
+                        InstanceBackupModel.SUMMARY_ADDED_BYTES, 0L)).longValue())
+                : HohenheimMicrocopy.INSTANCE.of("back_up_sent_unmeasured"));
+        } else {
+            run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_sent_unmeasured"));
+        }
+        Listing listing;
+        try {
+            listing = listWhole(repository);
+        } catch (IOException unread) {
+            // Neither made nor failed: told as unknown, looked for again at the next backup to this storage.
+            Microcopy unknown = words("borg_backup_unfound_yet").withArg("reason",
+                Microcopy.literal(String.valueOf(unread.getMessage())));
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(id))
+                .assign(InstanceBackupModel.ERROR, StoredRefusalWords.line(unknown)).updateAll();
+            run.stepUndone(unknown);
+            throw Violations.ofForm(unknown);
+        }
+        Row row = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(id), "its row is ours");
+        String name = row.get(InstanceBackupModel.REMOTE_KEY);
+        Listing.Archive found = listing.archives().get(name);
+        Object wanted = made.get(InstanceBackupModel.SUMMARY_ARCHIVE_ID);
+        if (found == null || wanted != null && !wanted.equals(found.id())) {
+            throw ended(id, keepsFailed, run, words(outcome == null ? "borg_backup_interrupted_gone"
+                : "borg_backup_not_found"));
+        }
+        made.putIfAbsent(InstanceBackupModel.SUMMARY_ARCHIVE_ID, found.id());
+        complete(row, made);
+        run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_found"));
+        reconcile(repository, listing);
+        if (keeps) {
+            keep(repository, row.get(InstanceBackupModel.INSTANCE_ID), appName, listing, run);
+        } else {
+            run.stepSkipped();
+        }
+        run.outcome(HohenheimMicrocopy.INSTANCE.of("back_up_done").withArg("app", appName)
+            .withArg("storage", repository.storage()).withArg("backup", Objects.requireNonNullElse(
+                RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf(id)), String.valueOf(id))));
+        return id;
+    }
+
+    /** Writes a found archive's row COMPLETE with what its run measured, its journal taken out. */
+    private static void complete(@NonNull Row row, @NonNull Map<String, Object> made) {
+        Map<String, Object> summary = new LinkedHashMap<>(RawValues.map(row.get(InstanceBackupModel.SUMMARY)));
+        Map<String, Object> journal = RawValues.map(summary.remove(InstanceBackupModel.SUMMARY_RUN));
+        summary.putAll(made);
+        row.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+        row.set(InstanceBackupModel.SUMMARY, summary);
+        row.set(InstanceBackupModel.ERROR, null);
+        if (journal.get(DATA_BYTES) instanceof Number bytes) {
+            row.set(InstanceBackupModel.SIZE_BYTES, bytes.longValue());
+        }
+        row.set(InstanceBackupModel.FINISHED_AT, Now.instant());
+        Models.get(InstanceBackupModel.class).saveWrittenUnlessGone(row);
+    }
+
+    /** Fails a backup's row in words, tells its run, and answers the refusal its caller throws. */
+    private static @NonNull Violations ended(int id, boolean keepsFailed, @NonNull BackupRun run,
+                                             @NonNull Microcopy why) {
+        Row row = Models.get(InstanceBackupModel.class).findById(id);
+        if (row != null) {
+            removeHeld(row);
+            if (keepsFailed) {
+                failRow(row, why);
+            } else {
+                Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(id)).delete();
+            }
+        }
+        run.stepUndone(why);
+        return Violations.ofForm(why);
+    }
+
+    private static void failRow(@NonNull Row row, @NonNull Microcopy why) {
+        Map<String, Object> summary = new LinkedHashMap<>(RawValues.map(row.get(InstanceBackupModel.SUMMARY)));
+        summary.remove(InstanceBackupModel.SUMMARY_RUN);
+        row.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
+        row.set(InstanceBackupModel.ERROR, StoredRefusalWords.line(why));
+        row.set(InstanceBackupModel.SUMMARY, summary);
+        row.set(InstanceBackupModel.FINISHED_AT, Now.instant());
+        Models.get(InstanceBackupModel.class).saveWrittenUnlessGone(row);
+    }
+
+    /** Keeps the summary the capture gave and what the folders held in the row's journal, for a settle to complete. */
+    private static void journalCaptured(int id, @NonNull Map<String, Object> captured, long dataBytes) {
+        Row row = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(id), "its row is ours");
+        Map<String, Object> summary = new LinkedHashMap<>(captured);
+        Map<String, Object> journal = new LinkedHashMap<>(RawValues.map(RawValues.map(
+            row.get(InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_RUN)));
+        journal.put(DATA_BYTES, dataBytes);
+        summary.put(InstanceBackupModel.SUMMARY_RUN, journal);
+        row.set(InstanceBackupModel.SUMMARY, summary);
+        Models.get(InstanceBackupModel.class).saveWritten(row);
+    }
+
+    /** Removes the copies a row's journal names; one the host could not remove stays named there. */
+    private static void removeHeld(@NonNull Row row) {
+        Map<String, Object> summary = RawValues.map(row.get(InstanceBackupModel.SUMMARY));
+        Map<String, Object> journal = RawValues.map(summary.get(InstanceBackupModel.SUMMARY_RUN));
+        List<String> held = new ArrayList<>();
+        for (Object path : RawValues.list(journal.get(HELD))) {
+            held.add(String.valueOf(path));
+        }
+        if (held.isEmpty() || !(journal.get(SERVER) instanceof String server)) {
+            return;
+        }
+        List<String> left = InstanceVolumes.removeHeld(server, held);
+        Map<String, Object> next = new LinkedHashMap<>(journal);
+        next.put(HELD, left);
+        Map<String, Object> written = new LinkedHashMap<>(summary);
+        written.put(InstanceBackupModel.SUMMARY_RUN, next);
+        row.set(InstanceBackupModel.SUMMARY, written);
+        Models.get(InstanceBackupModel.class).saveWrittenUnlessGone(row);
+    }
+
+    private static void deleteStaging(@Nullable Path staging) {
+        if (staging != null) {
+            FileTrees.deleteQuietly(staging);
+        }
+    }
+
+    /** A row this process sent or followed ended. */
+    private static void ended(int id) {
+        CompletableFuture<Void> following = FOLLOWING.remove(id);
+        if (following != null) {
+            following.complete(null);
+        }
+    }
+
+    // -- the keep rule ---------------------------------------------------------------------------------------------
+
+    /**
+     * Removes what the storage no longer keeps of one app: the archives the keep rule names of this app's own
+     * complete rows of this controller, and this app's checkpoints older than its newest complete backup; then gives
+     * the room back. A failure is said on the run and left for the next backup, never thrown over the one just made.
+     */
+    private static void keep(@NonNull Repository repository, @Nullable Integer instanceId, @NonNull String appName,
+                             @NonNull Listing listing, @NonNull BackupRun run) {
+        if (repository.appendOnly() || instanceId == null) {
+            run.stepSkipped();
+            return;
+        }
+        List<Row> complete = ownComplete(repository.storageId(), instanceId);
+        List<KeepRule.Made<Integer>> made = new ArrayList<>();
+        Map<Integer, Row> byId = new LinkedHashMap<>();
+        for (Row row : complete) {
+            Instant at = madeAt(row);
+            if (at != null) {
+                made.add(new KeepRule.Made<>(row.get(InstanceBackupModel.ID), at));
+                byId.put(row.get(InstanceBackupModel.ID), row);
+            }
+        }
+        List<Integer> removedIds = KeepRule.removed(made, repository.keep(), OfficeZone.office());
+        List<String> names = new ArrayList<>();
+        List<Instant> dates = new ArrayList<>();
+        for (Integer removed : removedIds) {
+            Row row = byId.get(removed);
+            names.add(row.get(InstanceBackupModel.REMOTE_KEY));
+            dates.add(madeAt(row));
+        }
+        String ownPrefix = ownPrefix(instanceId);
+        Instant newest = made.stream().map(KeepRule.Made::at).max(Instant::compareTo).orElse(null);
+        for (Listing.Archive archive : listing.archives().values()) {
+            Matcher checkpoint = CHECKPOINT.matcher(archive.name());
+            if (checkpoint.matches() && archive.name().startsWith(ownPrefix) && newest != null
+                    && archive.start() != null && archive.start().isBefore(newest)) {
+                names.add(archive.name());
+            }
+        }
+        if (names.isEmpty()) {
+            run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_kept_all").withArg("app", appName));
+            return;
+        }
+        Microcopy failed = removeArchives(repository, names);
+        if (failed != null) {
+            run.stepUndone(failed);
+            return;
+        }
+        if (!removedIds.isEmpty()) {
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.in(removedIds)).delete();
+        }
+        Microcopy notCompacted = compact(repository);
+        if (notCompacted != null) {
+            run.stepUndone(notCompacted);
+            return;
+        }
+        run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_removed").withArg("count", removedIds.size())
+            .withArg("app", appName).withArg("dates", datesOf(dates))
+            .withArg("checkpoints", names.size() - removedIds.size()));
+    }
+
+    /**
+     * @return what the next backup of an app removes from its storage by the keep rule, its rows oldest first; none
+     *         for an append-only storage or one that keeps everything
+     */
+    public static @NonNull List<Row> removedByNext(@NonNull Row storage, int instanceId, @NonNull Instant next) {
+        Map<String, Object> settings = HohenheimStorages.readableSettings(storage);
+        if (Boolean.TRUE.equals(settings.get(BorgStorageKind.APPEND_ONLY.getName()))) {
+            return List.of();
+        }
+        KeepRule.Numbers numbers = new KeepRule.Numbers(number(settings, BorgStorageKind.KEEP_DAILY.getName(), 7),
+            number(settings, BorgStorageKind.KEEP_WEEKLY.getName(), 4),
+            number(settings, BorgStorageKind.KEEP_MONTHLY.getName(), 3));
+        Map<Integer, Row> byId = new LinkedHashMap<>();
+        List<KeepRule.Made<Integer>> made = new ArrayList<>();
+        for (Row row : ownComplete(storage.get(BackupTargetModel.ID), instanceId)) {
+            Instant at = madeAt(row);
+            if (at != null) {
+                made.add(new KeepRule.Made<>(row.get(InstanceBackupModel.ID), at));
+                byId.put(row.get(InstanceBackupModel.ID), row);
+            }
+        }
+        List<Row> removed = new ArrayList<>();
+        for (Integer id : KeepRule.removedAfterNext(made, next, numbers, OfficeZone.office())) {
+            removed.add(byId.get(id));
+        }
+        return removed;
+    }
+
+    /**
+     * THE rows the keep rule sees: COMPLETE, of this app, on this storage, named by this controller, and recorded as
+     * made here (a found archive is a person's to remove).
+     */
+    private static @NonNull List<Row> ownComplete(int storageId, int instanceId) {
+        String prefix = "hohenheim-" + ControllerIdentity.token() + "-";
+        List<Row> own = new ArrayList<>();
+        for (Row row : Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId))
+                .where(InstanceBackupModel.TARGET_ID.eq(storageId))
+                .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE)).all()) {
+            String name = row.get(InstanceBackupModel.REMOTE_KEY);
+            if (name != null && name.startsWith(prefix) && OUR_NAME.matcher(name).matches()
+                    && !Boolean.TRUE.equals(RawValues.map(row.get(InstanceBackupModel.SUMMARY))
+                        .get(InstanceBackupModel.SUMMARY_FOUND))) {
+                own.add(row);
+            }
+        }
+        return own;
+    }
+
+    /** @return when a backup was made: its start, as its archive's name carries it */
+    private static @Nullable Instant madeAt(@NonNull Row row) {
+        Instant started = row.get(InstanceBackupModel.STARTED_AT);
+        return started != null ? started : row.get(InstanceBackupModel.CREATED_AT);
+    }
+
+    /** @return the start of every archive name of this app made by this controller */
+    private static @NonNull String ownPrefix(int instanceId) {
+        return "hohenheim-" + ControllerIdentity.token() + "-" + Objects.requireNonNullElse(
+            RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(instanceId)), "AP" + instanceId) + "-";
+    }
+
+    /**
+     * Deletes exactly the named archives: the caller holds the repository's turn, and gives their room back after
+     * ({@link #compact}).
+     *
+     * @return why it did not, null when they are gone
+     */
+    private static @Nullable Microcopy removeArchives(@NonNull Repository repository, @NonNull List<String> names) {
+        List<String> arguments = new ArrayList<>(List.of("delete", "--lock-wait", LOCK_WAIT, BorgHelper.REPOSITORY));
+        arguments.addAll(names);
+        try {
+            BorgHelper.Outcome deleted = BorgHelper.run(repository.serverName(), repository.address(),
+                repository.pinned(), repository.secrets(), arguments, COMMAND_WAIT);
+            if (deleted.exitCode() != 0 && deleted.exitCode() != 1) {
+                return words("borg_keep_failed").withArg("names", String.join(", ", names))
+                    .withArg("reason", failureWords(deleted));
+            }
+            return null;
+        } catch (IOException notRun) {
+            return words("borg_keep_failed").withArg("names", String.join(", ", names))
+                .withArg("reason", Microcopy.literal(String.valueOf(notRun.getMessage())));
+        }
+    }
+
+    /** @return why the repository did not give the room of removed archives back, null when it did */
+    private static @Nullable Microcopy compact(@NonNull Repository repository) {
+        try {
+            BorgHelper.Outcome compacted = BorgHelper.run(repository.serverName(), repository.address(),
+                repository.pinned(), repository.secrets(), List.of("compact", "--lock-wait", LOCK_WAIT,
+                    BorgHelper.REPOSITORY), COMPACT_WAIT);
+            return compacted.exitCode() == 0 || compacted.exitCode() == 1 ? null
+                : words("borg_compact_failed").withArg("reason", failureWords(compacted));
+        } catch (IOException notRun) {
+            return words("borg_compact_failed").withArg("reason",
+                Microcopy.literal(String.valueOf(notRun.getMessage())));
+        }
+    }
+
+    /** @return the dates of removed backups as one list, each in its reader's own form */
+    private static @NonNull Microcopy datesOf(@NonNull List<Instant> dates) {
+        List<Microcopy> written = new ArrayList<>();
+        for (Instant at : dates) {
+            if (at != null) {
+                written.add(HohenheimMicrocopy.INSTANCE.of("back_up_removed_at").withArg("at", at));
+            }
+        }
+        return Microcopy.list(written);
+    }
+
+    // -- one backup removed by a person ------------------------------------------------------------------------------
+
+    /**
+     * Removes one backup from its repository, then its row: an archive Borg removes and its room given back; a row
+     * whose archive is not there (failed, gone) goes alone.
+     *
+     * @throws Violations when it is being sent, the storage takes new backups only, or the repository refused
+     */
+    public static void delete(@NonNull Row backup, @NonNull Row storage) {
+        int id = backup.get(InstanceBackupModel.ID);
+        BackupStatus status = BackupStatus.parse(backup.get(InstanceBackupModel.STATUS));
+        String name = backup.get(InstanceBackupModel.REMOTE_KEY);
+        if (status == BackupStatus.UPLOADING || FOLLOWING.containsKey(id)) {
+            throw Violations.ofForm(words("borg_backup_delete_sending"));
+        }
+        if (status != BackupStatus.COMPLETE || name == null || name.isBlank()) {
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(id)).delete();
+            return;
+        }
+        Integer instanceId = backup.get(InstanceBackupModel.INSTANCE_ID);
+        Row app = instanceId == null ? null : Models.get(InstanceModel.class).find().withTrashed()
+            .where(InstanceModel.ID.eq(instanceId)).first();
+        Repository repository = repositoryOf(storage, serverOf(app));
+        if (repository.appendOnly()) {
+            throw Violations.ofForm(words("borg_backup_append_only_delete").withArg("storage", repository.storage()));
+        }
+        Microcopy refused = BorgRuns.writing(repository.address(), () -> removeArchives(repository, List.of(name)));
+        if (refused != null) {
+            throw Violations.ofForm(refused);
+        }
+        Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(id)).delete();
+        Microcopy notCompacted = BorgRuns.writing(repository.address(), () -> compact(repository));
+        if (notCompacted != null) {
+            OperationTold.tell(notCompacted);
+        }
+    }
+
+    /** @return the server whose Docker runs an app's helpers: its own, else this one's for an app that is gone */
+    public static @NonNull String serverOf(@Nullable Row app) {
+        Integer serverId = app == null ? null : app.get(InstanceModel.HOST_ID);
+        return serverId == null ? HostModel.LOCAL_HOST_NAME : HostModel.nameOf(serverId);
+    }
+
+    /** @return whether a backup of the app is being sent: an UPLOADING row on a Borg storage */
+    public static boolean sending(int instanceId) {
+        for (Row row : Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId))
+                .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_UPLOADING)).all()) {
+            Integer storage = row.get(InstanceBackupModel.TARGET_ID);
+            if (storage != null && isBorg(Models.get(BackupTargetModel.class).findById(storage))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // -- reading the repository ------------------------------------------------------------------------------------
+
+    /**
+     * A repository's list as Borg gave it whole.
+     *
+     * @param id       the repository's id as it answered
+     * @param archives every archive by its name
+     */
+    record Listing(@NonNull String id, @NonNull Map<String, Archive> archives) {
+
+        /** One archive: its name, its id and when it began. */
+        record Archive(@NonNull String name, @NonNull String id, @Nullable Instant start) {
+        }
+    }
+
+    /**
+     * Lists the repository with its lock, read whole: the only read that may change rows.
+     *
+     * @throws IOException when Borg did not run, did not answer whole, or another repository answered
+     */
+    static @NonNull Listing listWhole(@NonNull Repository repository) throws IOException {
+        BorgHelper.Outcome listed = BorgRuns.reading(repository.address(), () -> BorgHelper.run(
+            repository.serverName(), repository.address(), repository.pinned(), repository.secrets(),
+            List.of("list", "--json", "--lock-wait", LOCK_WAIT, BorgHelper.REPOSITORY), COMMAND_WAIT));
+        if (listed.exitCode() != 0) {
+            throw new IOException("borg list exited " + listed.exitCode() + ": "
+                + BorgHelper.lastLine(messagesOf(listed.errors())));
+        }
+        Map<String, Object> answer = RawValues.map(parse(listed.output()));
+        Object id = RawValues.map(answer.get("repository")).get("id");
+        if (!(answer.get("archives") instanceof List<?> archives) || id == null) {
+            throw new IOException("borg list answered no whole list");
+        }
+        if (!repository.id().equals(String.valueOf(id))) {
+            throw new IOException("another repository answers at " + repository.address().spelled());
+        }
+        Map<String, Listing.Archive> byName = new LinkedHashMap<>();
+        for (Object each : archives) {
+            Map<String, Object> archive = RawValues.map(each);
+            Object name = archive.get("name") != null ? archive.get("name") : archive.get("archive");
+            if (name == null || archive.get("id") == null) {
+                throw new IOException("borg list named an archive without its name or id");
+            }
+            byName.put(String.valueOf(name), new Listing.Archive(String.valueOf(name),
+                String.valueOf(archive.get("id")), instantOf(archive.get("start"))));
+        }
+        return new Listing(String.valueOf(id), byName);
+    }
+
+    /**
+     * Reads the repository whole and settles this storage's rows against it: the place a screen's read and a fresh
+     * Hohenheim's first read go through.
+     *
+     * @throws IOException when it could not be read whole; no row changed
+     */
+    public static void read(@NonNull Row storage) throws IOException {
+        Repository repository = repositoryOf(storage, HostModel.LOCAL_HOST_NAME);
+        reconcile(repository, listWhole(repository));
+    }
+
+    /**
+     * Settles a storage's rows against a whole list of its repository: a complete row whose archive is not there is
+     * GONE (not removed by Hohenheim), and an archive of Hohenheim's name form without a row becomes one, found, its
+     * summary read from its own manifest; a few per read.
+     */
+    static void reconcile(@NonNull Repository repository, @NonNull Listing listing) {
+        if (!repository.id().equals(listing.id())) {
+            return;
+        }
+        Set<String> named = new LinkedHashSet<>();
+        for (Row row : Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.TARGET_ID.eq(repository.storageId())).all()) {
+            String name = row.get(InstanceBackupModel.REMOTE_KEY);
+            if (name == null) {
+                continue;
+            }
+            named.add(name);
+            if (InstanceBackupModel.STATUS_COMPLETE.equals(row.get(InstanceBackupModel.STATUS))
+                    && !listing.archives().containsKey(name)) {
+                Models.get(InstanceBackupModel.class).find()
+                    .where(InstanceBackupModel.ID.eq(row.get(InstanceBackupModel.ID)))
+                    .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE))
+                    .assign(InstanceBackupModel.STATUS, BackupStatus.GONE.key())
+                    .assign(InstanceBackupModel.ERROR, StoredRefusalWords.line(words("borg_backup_gone")))
+                    .updateAll();
+            }
+        }
+        int taken = 0;
+        for (Listing.Archive archive : listing.archives().values()) {
+            Matcher ours = OUR_NAME.matcher(archive.name());
+            if (!ours.matches() || named.contains(archive.name()) || taken >= FOUND_PER_READ) {
+                continue;
+            }
+            taken++;
+            found(repository, archive, ours);
+        }
+    }
+
+    /** Makes the row of an archive found without one, its summary from the manifest it carries. */
+    private static void found(@NonNull Repository repository, Listing.@NonNull Archive archive,
+                              @NonNull Matcher name) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        try {
+            BorgHelper.Outcome read = BorgRuns.reading(repository.address(), () -> BorgHelper.run(
+                repository.serverName(), repository.address(), repository.pinned(), repository.secrets(),
+                List.of("extract", "--stdout", "--lock-wait", LOCK_WAIT,
+                    BorgHelper.ARCHIVE_PREFIX + archive.name(), BackupManifest.BORG_MANIFEST_PATH), COMMAND_WAIT));
+            if (read.exitCode() == 0) {
+                summary.putAll(BackupManifest.fromMap(new Dry().parse(read.output())).toSummary());
+            }
+        } catch (IOException | RuntimeException unread) {
+            Blast.log("BORG: could not read the manifest of found archive", archive.name(), "-",
+                unread.getMessage());
+        }
+        summary.put(InstanceBackupModel.SUMMARY_FOUND, true);
+        summary.put(InstanceBackupModel.SUMMARY_ARCHIVE_ID, archive.id());
+        Row row = Models.get(InstanceBackupModel.class).createEmptyRow();
+        // Its app is this installation's only when this controller made it and the code still names an app here.
+        if (ControllerIdentity.token().equals(name.group(1))) {
+            String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, name.group(2));
+            if (key != null && Models.get(InstanceModel.class).findById(Integer.valueOf(key)) != null) {
+                row.set(InstanceBackupModel.INSTANCE_ID, Integer.valueOf(key));
+            }
+        }
+        row.set(InstanceBackupModel.TARGET_ID, repository.storageId());
+        row.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+        row.set(InstanceBackupModel.REMOTE_KEY, archive.name());
+        row.set(InstanceBackupModel.STARTED_AT, archive.start());
+        row.set(InstanceBackupModel.FINISHED_AT, archive.start());
+        row.set(InstanceBackupModel.SUMMARY, summary);
+        Models.get(InstanceBackupModel.class).save(row);
+    }
+
+    // -- runs a stopped Hohenheim left -------------------------------------------------------------------------------
+
+    /**
+     * The boot settle: every backup an earlier process left sending is followed to its end, each on its own, so the
+     * boot waits for none: a helper still running is followed, one that ended or is gone is looked for in its
+     * repository.
+     */
+    public static void settleInterrupted() {
+        Datasource datasource = Db.currentOrDefault();
+        for (Row row : stuckRows(null)) {
+            int id = row.get(InstanceBackupModel.ID);
+            follow(id, datasource);
+        }
+    }
+
+    /**
+     * Settles, on this thread, the rows an earlier process left sending to this storage: what a backup to it does
+     * first, inside its turn, so a helper killed or gone is settled before the next one runs.
+     */
+    public static void settleStuck(@NonNull Repository repository) {
+        for (Row row : stuckRows(repository.storageId())) {
+            int id = row.get(InstanceBackupModel.ID);
+            CompletableFuture<Void> following = FOLLOWING.get(id);
+            if (following != null) {
+                continue;
+            }
+            CompletableFuture<Void> mine = new CompletableFuture<>();
+            if (FOLLOWING.putIfAbsent(id, mine) == null) {
+                try {
+                    settle(id, BackupRun.SILENT);
+                } finally {
+                    ended(id);
+                }
+            }
+        }
+    }
+
+    /**
+     * Follows a backup's row again for its resumed run, reporting into {@code run} until it is settled; joins the
+     * follower the boot settle started for it, or starts one.
+     */
+    public static void followAgain(int backupId, @NonNull BackupRun run) throws InterruptedException {
+        REPORTING.computeIfAbsent(backupId, ignored -> new AtomicReference<>(run)).set(run);
+        CompletableFuture<Void> following = follow(backupId, Db.currentOrDefault());
+        try {
+            following.get();
+        } catch (ExecutionException failed) {
+            Blast.log("BORG: following backup", backupId, "again failed -", failed.getCause());
+        }
+    }
+
+    /** @return the end of the follower of one row, started now when none runs */
+    private static @NonNull CompletableFuture<Void> follow(int backupId, @Nullable Datasource datasource) {
+        CompletableFuture<Void> mine = new CompletableFuture<>();
+        CompletableFuture<Void> running = FOLLOWING.putIfAbsent(backupId, mine);
+        if (running != null) {
+            return running;
+        }
+        FOLLOWERS.get().fireAndForget(() -> ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.BOOT,
+            () -> HandlerSupport.inScope(datasource, () -> {
+                try {
+                    Row row = Models.get(InstanceBackupModel.class).findById(backupId);
+                    Row storage = row == null ? null : Models.get(BackupTargetModel.class)
+                        .findById(row.get(InstanceBackupModel.TARGET_ID));
+                    if (row == null || storage == null) {
+                        return;
+                    }
+                    Repository repository = repositoryOf(storage, serverOf(null));
+                    BorgRuns.writing(repository.address(), () -> {
+                        AtomicReference<BackupRun> reporting = REPORTING.computeIfAbsent(backupId,
+                            ignored -> new AtomicReference<>(BackupRun.SILENT));
+                        settle(backupId, new Forwarding(reporting));
+                        return null;
+                    });
+                } catch (RuntimeException unsettled) {
+                    Blast.log("BORG: could not settle backup", backupId, "-", unsettled.getMessage());
+                } finally {
+                    REPORTING.remove(backupId);
+                    ended(backupId);
+                }
+            })));
+        return mine;
+    }
+
+    /**
+     * Settles one row an earlier process left sending: its helper followed to its end when it is still there, its
+     * copies removed, then its archive looked for; a repository that cannot be read leaves it UPLOADING, unknown.
+     */
+    private static void settle(int backupId, @NonNull BackupRun run) {
+        Row row = Models.get(InstanceBackupModel.class).findById(backupId);
+        if (row == null || !InstanceBackupModel.STATUS_UPLOADING.equals(row.get(InstanceBackupModel.STATUS))) {
+            return;
+        }
+        Row storage = Models.get(BackupTargetModel.class).findById(row.get(InstanceBackupModel.TARGET_ID));
+        if (storage == null) {
+            return;
+        }
+        Map<String, Object> journal = RawValues.map(RawValues.map(row.get(InstanceBackupModel.SUMMARY))
+            .get(InstanceBackupModel.SUMMARY_RUN));
+        String server = journal.get(SERVER) instanceof String text ? text : HostModel.LOCAL_HOST_NAME;
+        String helper = journal.get(HELPER) instanceof String text ? text : null;
+        Integer instanceId = row.get(InstanceBackupModel.INSTANCE_ID);
+        Row app = instanceId == null ? null : Models.get(InstanceModel.class).find().withTrashed()
+            .where(InstanceModel.ID.eq(instanceId)).first();
+        String appName = app == null ? String.valueOf(backupId) : String.valueOf((Object) app.get(InstanceModel.NAME));
+        Repository repository = repositoryOf(storage, server);
+        BorgHelper.Outcome outcome = null;
+        Boolean there = helper == null ? Boolean.FALSE : BorgHelper.exists(server, helper);
+        if (there == null) {
+            // Not known whether its helper still runs: neither failed nor followed, settled at a later look.
+            Blast.log("BORG: could not tell whether helper", helper, "of backup", backupId, "runs; left as it is");
+            return;
+        }
+        if (there) {
+            run.onStop(() -> BorgHelper.stop(server, helper));
+            try {
+                outcome = BorgHelper.follow(server, helper, SEND_WAIT, watch(REPORTING.computeIfAbsent(backupId,
+                    ignored -> new AtomicReference<>(run)), 0));
+            } catch (InterruptedException stopping) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (IOException unread) {
+                Blast.log("BORG: could not follow helper", helper, "-", unread.getMessage());
+                return;
+            }
+        }
+        removeHeld(row);
+        try {
+            finish(repository, backupId, appName, outcome, run, true, false);
+        } catch (Violations told) {
+            Blast.log("BORG: settled backup", backupId, "-", StoredRefusalWords.store(told));
+        }
+    }
+
+    /** @return rows an earlier process left sending to a Borg storage, to one storage or any for null */
+    private static @NonNull List<Row> stuckRows(@Nullable Integer storageId) {
+        var query = Models.get(InstanceBackupModel.class).find().noCache()
+            .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_UPLOADING));
+        if (storageId != null) {
+            query = query.where(InstanceBackupModel.TARGET_ID.eq(storageId));
+        }
+        List<Row> stuck = new ArrayList<>();
+        for (Row row : query.all()) {
+            Integer target = row.get(InstanceBackupModel.TARGET_ID);
+            Instant written = row.get(InstanceBackupModel.UPDATED_AT) != null
+                ? row.get(InstanceBackupModel.UPDATED_AT) : row.get(InstanceBackupModel.CREATED_AT);
+            if (target != null && !FOLLOWING.containsKey((Integer) row.get(InstanceBackupModel.ID))
+                    && !BootSettle.writtenByThisProcess(written)
+                    && isBorg(Models.get(BackupTargetModel.class).findById(target))) {
+                stuck.add(row);
+            }
+        }
+        return stuck;
+    }
+
+    /** A run that reports into whichever run follows the row now. */
+    private record Forwarding(@NonNull AtomicReference<BackupRun> to) implements BackupRun {
+
+        @Override
+        public void stepDone(@NonNull Microcopy detail) {
+            this.to.get().stepDone(detail);
+        }
+
+        @Override
+        public void stepSkipped() {
+            this.to.get().stepSkipped();
+        }
+
+        @Override
+        public void stepUndone(@NonNull Microcopy why) {
+            this.to.get().stepUndone(why);
+        }
+
+        @Override
+        public void progress(@NonNull Microcopy line) {
+            this.to.get().progress(line);
+        }
+
+        @Override
+        public void outcome(@NonNull Microcopy outcome) {
+            this.to.get().outcome(outcome);
+        }
+
+        @Override
+        public void onStop(@NonNull Runnable listener) {
+            this.to.get().onStop(listener);
+        }
+
+        @Override
+        public boolean stopAsked() {
+            return this.to.get().stopAsked();
+        }
+
+        @Override
+        public void following(int backupId) {
+            this.to.get().following(backupId);
+        }
+    }
+
+    // -- Borg's words ------------------------------------------------------------------------------------------------
+
+    /** @return why a command failed, in words by its exit code and what Borg said */
+    static @NonNull Microcopy failureWords(BorgHelper.@NonNull Outcome outcome) {
+        String said = messagesOf(outcome.errors());
+        String last = BorgHelper.lastLine(said);
+        int exit = outcome.exitCode();
+        if (exit == 73 || said.contains("Failed to create/acquire the lock")) {
+            return words("borg_backup_busy");
+        }
+        if (exit == 80 || exit == 81 || said.contains("Connection closed by remote host")
+                || said.contains("Broken pipe") || said.contains("Timeout, server")) {
+            return words("borg_backup_connection").withArg("said", Microcopy.literal(last));
+        }
+        if (said.contains("storage quota") || said.contains("Quota exceeded")) {
+            return words("borg_backup_full");
+        }
+        if (said.contains("No space left on device")) {
+            return words("borg_backup_disk_full");
+        }
+        return words("borg_backup_failed_exit").withArg("code", String.valueOf(exit))
+            .withArg("said", Microcopy.literal(last));
+    }
+
+    /** @return what Borg and ssh said, a JSON log line read for its message, every other line as it is */
+    static @NonNull String messagesOf(@Nullable String errors) {
+        if (errors == null || errors.isBlank()) {
+            return "";
+        }
+        StringBuilder said = new StringBuilder();
+        for (String line : errors.split("\n")) {
+            String text = line.strip();
+            if (text.isEmpty()) {
+                continue;
+            }
+            if (text.startsWith("{")) {
+                Map<String, Object> json = jsonLine(text);
+                if ("archive_progress".equals(json.get("type")) || "progress_percent".equals(json.get("type"))
+                        || "progress_message".equals(json.get("type"))) {
+                    continue;
+                }
+                if (json.get("message") instanceof String message) {
+                    text = message.strip();
+                }
+            }
+            said.append(text).append('\n');
+        }
+        return said.toString();
+    }
+
+    private static @NonNull Map<String, Object> jsonLine(@NonNull String line) {
+        try {
+            return RawValues.map(new Dry().parse(line));
+        } catch (RuntimeException unreadable) {
+            return Map.of();
+        }
+    }
+
+    private static @Nullable Object parse(@Nullable String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return new Dry().parse(json);
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
+    }
+
+    private static @Nullable Instant instantOf(@Nullable Object text) {
+        if (!(text instanceof String written) || written.isBlank()) {
+            return null;
+        }
+        try {
+            // Borg writes its times in UTC without a zone (2026-12-17T03:12:05.000000).
+            return LocalDateTime.parse(written).toInstant(ZoneOffset.UTC);
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
+    }
+
+    private static int number(@NonNull Map<String, Object> settings, @NonNull String name, int fallback) {
+        return settings.get(name) instanceof Number number ? number.intValue() : fallback;
+    }
+
+    private static @NonNull Microcopy words(@NonNull String key) {
+        return HohenheimMicrocopy.VIOLATIONS.of(key);
+    }
+
+    /** @return the servers whose Docker runs a backup's helper now, as the sending rows' journals name them */
+    public static @NonNull Set<String> sendingServers() {
+        Set<String> servers = new LinkedHashSet<>();
+        for (Row row : Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_UPLOADING)).all()) {
+            if (RawValues.map(RawValues.map(row.get(InstanceBackupModel.SUMMARY))
+                    .get(InstanceBackupModel.SUMMARY_RUN)).get(SERVER) instanceof String server) {
+                servers.add(server);
+            }
+        }
+        return servers;
+    }
+}

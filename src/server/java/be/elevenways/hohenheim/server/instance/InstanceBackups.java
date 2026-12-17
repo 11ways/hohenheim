@@ -49,9 +49,12 @@ import be.elevenways.hohenheim.server.backup.BackupManifest.FileEntry;
 import be.elevenways.hohenheim.server.backup.BackupManifest.InstanceProfile;
 import be.elevenways.hohenheim.server.backup.BackupManifest.TemplateRef;
 import be.elevenways.hohenheim.server.backup.BackupManifest.VariableEntry;
+import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgRuns;
 import be.elevenways.hohenheim.server.files.FileFailure;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostPreflight;
@@ -73,6 +76,7 @@ import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.AsyncFailures;
+import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
@@ -83,6 +87,7 @@ import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -121,6 +126,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Portable, encrypted instance exports to a configured backup target, and their
@@ -166,7 +172,17 @@ public final class InstanceBackups {
      * @throws Violations naming the refusal or failure
      */
     public int backupNow(int instanceId) {
-        return backupNow(instanceId, true);
+        return backupNow(instanceId, true, BackupRun.SILENT);
+    }
+
+    /** {@link #backupNow(int)}, reporting its steps into a background run. */
+    public int backupNow(int instanceId, @NonNull BackupRun run) {
+        return backupNow(instanceId, true, run);
+    }
+
+    /** {@link #backupNow(int, boolean, BackupRun)} with no run to report into. */
+    private int backupNow(int instanceId, boolean keepsFailed) {
+        return backupNow(instanceId, keepsFailed, BackupRun.SILENT);
     }
 
     /**
@@ -175,7 +191,7 @@ public final class InstanceBackups {
      * @param keepsFailed whether a failed capture leaves its failed row, the evidence a backup nobody waits on is read
      *                    by; a restore's fresh backup leaves none, its caller told why in its answer (R10 Q1)
      */
-    private int backupNow(int instanceId, boolean keepsFailed) {
+    private int backupNow(int instanceId, boolean keepsFailed, @NonNull BackupRun run) {
         // The capability gate BEFORE the target resolves: its violations name
         // the instance's backup-target configuration (and an SSH-era target adds the host's
         // admission state), which is operator information. Resolving first handed that
@@ -195,7 +211,11 @@ public final class InstanceBackups {
             throw prerequisite(named == null ? noTarget(row)
                 : HohenheimMicrocopy.DATABASE.of("back_up_target_missing").withArg("target", named));
         }
-        return backupNow(instanceId, target.id(), BackupStorages.forTarget(target.id()), keepsFailed);
+        Row storage = Models.get(BackupTargetModel.class).findById(target.id());
+        if (BorgBackups.isBorg(storage)) {
+            return backupToRepository(instanceId, Objects.requireNonNull(storage), keepsFailed, run);
+        }
+        return backupNow(instanceId, target.id(), BackupStorages.forTarget(target.id()), keepsFailed, run);
     }
 
     /**
@@ -342,28 +362,77 @@ public final class InstanceBackups {
      * nothing, and its caller is told (found 2026-11-30: a refused back_up left "You backed up" in the history).
      */
     public int backupNow(int instanceId, @Nullable Integer targetId, @NonNull StorageAdapter target) {
-        return backupNow(instanceId, targetId, target, true);
+        return backupNow(instanceId, targetId, target, true, BackupRun.SILENT);
     }
 
     private int backupNow(int instanceId, @Nullable Integer targetId, @NonNull StorageAdapter target,
-                          boolean keepsFailed) {
+                          boolean keepsFailed, @NonNull BackupRun run) {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.BACKUPS);
         Row owner = requireRow(instanceId);
         Attempt attempt = new Attempt(keepsFailed);
-        int backupId;
-        try {
+        attempt.run = run;
+        int backupId = recorded(instanceId, attempt, () -> InstanceKinds.isReleaseManaged(
+            owner.get(InstanceModel.KIND))
+            // QUEUED behind a running deploy, as the converge lock it replaces did: the
+            // serving release a backup captures must be the one a finished converge left.
+            ? this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.QUEUE,
+                () -> backupApplication(instanceId, targetId, target, attempt))
+            : this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
+                () -> backupResolved(instanceId, targetId, target, requireRow(instanceId),
+                    this.instances.resolve(instanceId), false, attempt)));
+        // The count the storage keeps ran once the claim was let go (pruneForRetention).
+        run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_kept"));
+        run.outcome(HohenheimMicrocopy.INSTANCE.of("back_up_app_now_done").withArg("backup", Objects.requireNonNullElse(
+            RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf(backupId)),
+            String.valueOf(backupId))));
+        // Its storage took this backup: an upload an earlier process left there while it was closed is settled now.
+        if (targetId != null) {
+            LEDGER.settleOpened(targetId, target);
+        }
+        return backupId;
+    }
+
+    /**
+     * A backup of the app to a Borg repository (design BG0 module 2): its turn of the repository first, the
+     * repository asked, the app's folders held at one instant under its claim, then sent once the claim is let go.
+     *
+     * AIDEV-NOTE: the order is the design's: the repository's turn is waited for without a deadline and BEFORE the
+     * app is touched, so a snapshot is taken only once it can be sent; a repository that does not answer refuses
+     * before anything is held or stopped and leaves no row (FO144 4c).
+     */
+    private int backupToRepository(int instanceId, @NonNull Row storage, boolean keepsFailed,
+                                   @NonNull BackupRun run) {
+        HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.BACKUPS);
+        Row owner = requireRow(instanceId);
+        BorgBackups.Repository repository = BorgBackups.repositoryOf(storage, BorgBackups.serverOf(owner));
+        Attempt attempt = new Attempt(keepsFailed);
+        attempt.repository = repository;
+        attempt.run = run;
+        return recorded(instanceId, attempt, () -> BorgRuns.writing(repository.address(), () -> {
+            BorgBackups.settleStuck(repository);
+            BorgBackups.requireAnswers(repository, owner);
             if (InstanceKinds.isReleaseManaged(owner.get(InstanceModel.KIND))) {
-                // QUEUED behind a running deploy, as the converge lock it replaces did: the
-                // serving release a backup captures must be the one a finished converge left.
-                backupId = this.instances.operations().exclusive(instanceId,
-                    InstanceOperationLock.Contention.QUEUE,
-                    () -> backupApplication(instanceId, targetId, target, attempt));
+                this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.QUEUE,
+                    () -> backupApplication(instanceId, repository.storageId(), null, attempt));
             } else {
-                backupId = this.instances.operations().exclusive(instanceId,
-                    InstanceOperationLock.Contention.REFUSE,
-                    () -> backupResolved(instanceId, targetId, target, requireRow(instanceId),
+                this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
+                    () -> backupResolved(instanceId, repository.storageId(), null, requireRow(instanceId),
                         this.instances.resolve(instanceId), false, attempt));
             }
+            // The claim is let go: a deploy may run while the copies are sent.
+            return BorgBackups.send(Objects.requireNonNull(attempt.borg, "the capture handed its copies"), run,
+                keepsFailed);
+        }));
+    }
+
+    /**
+     * Runs one backup and records it on the app: a backup's activity line, or its failure's with the failure's own
+     * reason; a refusal before the capture began writes none.
+     */
+    private int recorded(int instanceId, @NonNull Attempt attempt, @NonNull Supplier<Integer> backup) {
+        int backupId;
+        try {
+            backupId = backup.get();
         } catch (RuntimeException failed) {
             if (attempt.began || !(failed instanceof Violations || failed instanceof DomainRefusal)) {
                 // Kept as words, each reader reading them in their own language; raw text only redacted, as a literal.
@@ -378,10 +447,6 @@ public final class InstanceBackups {
         }
         History.event(Models.get(InstanceModel.class), instanceId,
             Change.fact(HohenheimActivityAction.BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
-        // Its storage took this backup: an upload an earlier process left there while it was closed is settled now.
-        if (targetId != null) {
-            LEDGER.settleOpened(targetId, target);
-        }
         return backupId;
     }
 
@@ -414,6 +479,18 @@ public final class InstanceBackups {
         private boolean began;
         /** Where a move's capture goes instead of a backup target, null for a backup. */
         private @Nullable MovedArchive move;
+        /** The Borg backup's held copies, handed to its sending; null until held. */
+        private InstanceVolumes.@Nullable Held held;
+        /** When its kept folders were held, for the run's first line; null until then. */
+        private @Nullable Instant heldAt;
+        /** The Borg repository the backup goes to, null for a storage that keeps it as one file. */
+        private BorgBackups.@Nullable Repository repository;
+        /** The Borg backup's row and journal, written before anything was held. */
+        private BorgBackups.@Nullable Begun begun;
+        /** What the capture hands to the Borg sending once the claim is let go. */
+        private BorgBackups.@Nullable Capture borg;
+        /** Where its steps are reported. */
+        private @NonNull BackupRun run = BackupRun.SILENT;
 
         private Attempt(boolean keepsFailed) {
             this.keepsFailed = keepsFailed;
@@ -466,8 +543,14 @@ public final class InstanceBackups {
         // (below): the daemon reads none of them, so its stop lasts the instant, not the copy.
         Map<String, String> volumes = application || nativeSupport != null ? Map.of()
             : InstanceSnapshots.logicalVolumes(resolved);
-        // Usable BEFORE the capture: a dead storage must not cost the workload downtime. A move stores nothing there.
-        if (attempt.move == null) {
+        // Usable BEFORE the capture: a dead storage must not cost the workload downtime. A move stores nothing there;
+        // a Borg repository was asked in its turn, and refuses here what is no folder it can hold.
+        if (attempt.repository != null) {
+            Microcopy refused = BorgBackups.captureRefusal(owner, nativeSupport != null, !volumes.isEmpty());
+            if (refused != null) {
+                throw Violations.ofForm(refused);
+            }
+        } else if (attempt.move == null) {
             try {
                 BackupStorages.requireUsable(Objects.requireNonNull(target, "a backup's target"));
             } catch (IOException unhealthy) {
@@ -494,11 +577,14 @@ public final class InstanceBackups {
         Path staging = stagingRoot().resolve("backup-" + instanceId + "-" + stamp);
         // Judged BEFORE anything stops: a staging disk without room for the whole backup (its data counted while the
         // workload still runs) must not cost the workload downtime, nor leave a row for a backup that wrote nothing.
-        Long dataBytes = measuredData(instanceId, resolved, support, nativeSupport, volumes, ownedFolders);
-        long cap = captureCap(owner, dataBytes);
+        // A Borg repository reads the held copies where they lie: nothing is staged but the manifest and the program
+        // file, so neither the staging disk's room nor a cap is asked (design BG0 2c).
+        Long dataBytes = attempt.repository != null ? null
+            : measuredData(instanceId, resolved, support, nativeSupport, volumes, ownedFolders);
+        long cap = attempt.repository != null ? Long.MAX_VALUE : captureCap(owner, dataBytes);
         // The storage's own room, judged as well before anything stops: a storage on a drive too small for the backup
         // (a storage area's, say) costs the workload no downtime and leaves no row. A move stores nothing there.
-        if (attempt.move == null) {
+        if (attempt.move == null && attempt.repository == null) {
             requireTargetRoom(owner, targetId, Objects.requireNonNull(target, "a backup's target"), dataBytes);
         }
         if (nativeSupport != null) {
@@ -516,6 +602,10 @@ public final class InstanceBackups {
         // The backup's duration starts here, its capture next; every row it writes keeps it, failed ones too.
         Instant started = Now.instant();
         attempt.began = true;
+        if (attempt.repository != null) {
+            // Its row, its archive's name and the place of every copy are written before anything is held.
+            attempt.begun = BorgBackups.begin(attempt.repository, instanceId, ownedFolders, started);
+        }
         BackupManifest.ApplicationEntry applicationEntry = null;
         ImageIdentity applicationImage = null;
         Map<String, Path> applicationFiles = new LinkedHashMap<>();
@@ -628,8 +718,8 @@ public final class InstanceBackups {
                                 cap);
                         capturedHolder.add(volumeTars);
                         if (holds) {
-                            held[0] = SnapshotInstant.take(owner, pause,
-                                () -> InstanceVolumes.hold(instanceId, serverName));
+                            held[0] = SnapshotInstant.take(owner, pause, () -> holdFolders(attempt, instanceId,
+                                serverName));
                         }
                     });
             } catch (IOException | RuntimeException error) {
@@ -685,7 +775,10 @@ public final class InstanceBackups {
                 stoppedAt == null ? null : Duration.between(stoppedAt, Now.instant()));
             // The host volumes are read from their snapshots now that the app runs again: in a folder of their own,
             // since a container volume's tar is named by its settings key.
-            if (held[0] != null) {
+            if (held[0] != null && attempt.begun != null) {
+                // A Borg repository reads the copies themselves, once the claim is let go: none is archived here.
+                attempt.held = held[0];
+            } else if (held[0] != null) {
                 try (InstanceVolumes.Held snapshots = held[0]) {
                     hostVolumes.addAll(snapshots.archive(Files.createDirectories(staging.resolve("host-volumes")),
                         cap));
@@ -693,11 +786,20 @@ public final class InstanceBackups {
                     throw captureFailed(attempt, instanceId, targetId, started, owner, staging, error);
                 }
             }
-            if (application && !applicationVolumes(instanceId).keySet().equals(hostVolumes.stream()
-                    .map(InstanceVolumes.Archived::name).collect(java.util.stream.Collectors.toSet()))) {
+            Set<String> capturedNames = new HashSet<>();
+            hostVolumes.forEach(volume -> capturedNames.add(volume.name()));
+            if (attempt.held != null) {
+                attempt.held.copies().forEach(copy -> capturedNames.add(copy.getKey().get(InstanceVolumeModel.NAME)));
+            }
+            if (application && !applicationVolumes(instanceId).keySet().equals(capturedNames)) {
+                release(attempt.held);
                 throw captureFailed(attempt, instanceId, targetId, started, owner, staging,
                     new IOException("Application folder capture is incomplete"));
             }
+        }
+        if (attempt.begun != null) {
+            return handOverToRepository(attempt, instanceId, owner, imageHolder.get(0), applicationEntry,
+                applicationFiles, staging, started, taken);
         }
         // The app's own folders, each read from a snapshot of its own now: no computer and not the app stops for them.
         List<SharedFolders.ArchivedFolder> folders;
@@ -733,6 +835,8 @@ public final class InstanceBackups {
         // shared infrastructure too: two controllers whose instance #1 backed up in the same
         // second would otherwise write the same object. Existing rows keep their stored key
         // (remote_key is data, not a derivation), so nothing already uploaded is orphaned.
+        attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_snapshot_taken")
+            .withArg("count", hostVolumes.size() + folders.size()).withArg("at", started));
         Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
         backup.set(InstanceBackupModel.INSTANCE_ID, instanceId);
         backup.set(InstanceBackupModel.TARGET_ID, targetId);
@@ -757,12 +861,14 @@ public final class InstanceBackups {
             long size = BackupArchive.create(manifest, files, archive, keyring());
             String localSha = BackupArchive.sha256Of(archive);
             BackupStorages.store(Objects.requireNonNull(target, "a backup's target"), key, archive);
+            attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_sent").withArg("size", size));
             // Verification observes TARGET state: the committed artifact, re-hashed
             // by/at the target -- never the bytes still in local staging.
             String storedSha = BackupStorages.storedSha256(target, key);
             if (!storedSha.equals(localSha)) {
                 throw new IOException("Stored artifact does not match what was uploaded");
             }
+            attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_found"));
             // AIDEV-NOTE: a NARROW write, never Models.save of the row held here. The row
             // was created before the archive/encrypt/upload/verify phase, which is a
             // network transfer measured in minutes; a whole-row save rewrites every
@@ -1130,8 +1236,24 @@ public final class InstanceBackups {
         // into control-plane state.
         tenantRestore(backup);
         refuseComputerCopy(backup);
+        refuseInRepository(backup);
         StorageAdapter target = BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID));
         return restoreToNew(backup, target, newName, serverSpelling);
+    }
+
+    /**
+     * Refuses a restore of a backup in a Borg repository in words: until Hohenheim restores one (design BG0 module
+     * 3), the way back is Borg itself with the storage's sheet.
+     */
+    private void refuseInRepository(@NonNull Row backup) {
+        Integer storageId = backup.get(InstanceBackupModel.TARGET_ID);
+        Row storage = storageId == null ? null : Models.get(BackupTargetModel.class).findById(storageId);
+        if (BorgBackups.isBorg(storage)) {
+            throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_plain")
+                .withArg("storage", String.valueOf((Object) Objects.requireNonNull(storage)
+                    .get(BackupTargetModel.NAME))).withArg("archive",
+                    String.valueOf((Object) backup.get(InstanceBackupModel.REMOTE_KEY))));
+        }
     }
 
     /**
@@ -1883,6 +2005,7 @@ public final class InstanceBackups {
             throw new DomainRefusal(HohenheimRefusalReason.BACKUP_SOURCE_GONE,
                 "backup " + backupId + " names no instance").asFinalReport();
         }
+        refuseInRepository(backup);
         // Replacing the instance's data ends what it holds now, and the fresh backup taken first is a backup: the
         // destroy authority and BACKUPS, asked before anything of the instance or the target is read. A trashed
         // instance answers this refusal too.
@@ -2374,6 +2497,12 @@ public final class InstanceBackups {
         } else {
             HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.BACKUPS);
         }
+        Integer storageId = backup.get(InstanceBackupModel.TARGET_ID);
+        Row storage = storageId == null ? null : Models.get(BackupTargetModel.class).findById(storageId);
+        if (BorgBackups.isBorg(storage)) {
+            BorgBackups.delete(backup, Objects.requireNonNull(storage));
+            return;
+        }
         LEDGER.delete(backup);
     }
 
@@ -2396,7 +2525,16 @@ public final class InstanceBackups {
      */
     private void pruneForRetention(int instanceId, @Nullable Integer currentTargetId,
                                    @Nullable StorageAdapter currentTarget) {
-        RETENTION.sweep(instanceId, old -> LEDGER.delete(old, currentTargetId, currentTarget));
+        // A Borg repository's backups are kept by its own keep rule (BorgBackups.keep), never counted here.
+        List<Integer> repositories = new ArrayList<>();
+        for (Row storage : Models.get(BackupTargetModel.class).find().all()) {
+            if (BorgBackups.isBorg(storage)) {
+                repositories.add(storage.get(BackupTargetModel.ID));
+            }
+        }
+        RETENTION.sweep(instanceId, null, repositories.isEmpty() ? null : Criteria.or(
+                InstanceBackupModel.TARGET_ID.isNull(), InstanceBackupModel.TARGET_ID.notIn(repositories)),
+            old -> LEDGER.delete(old, currentTargetId, currentTarget));
     }
 
     /** The instance backup ledger's columns, for the boot settle and the delete. */
@@ -2411,6 +2549,8 @@ public final class InstanceBackups {
      */
     public static void recoverInterrupted() {
         LEDGER.settleInterrupted();
+        // A Borg backup a stopped Hohenheim left goes on in its helper: followed again, never failed at boot.
+        BorgBackups.settleInterrupted();
     }
 
     // -- internals ------------------------------------------------------------
@@ -2594,12 +2734,6 @@ public final class InstanceBackups {
             @NonNull List<InstanceVolumes.Archived> archivedHostVolumes,
             BackupManifest.@Nullable ApplicationEntry application,
             @NonNull List<SharedFolders.ArchivedFolder> archivedFolders) throws IOException {
-        int instanceId = owner.get(InstanceModel.ID);
-        Set<String> subjects = HohenheimAccess.manageSubjectsOf(InstanceModel.MODEL_ID, instanceId);
-        String ownership = subjects != null ? HohenheimAccess.packSubjects(subjects) : "";
-        Map<String, Object> settings = RawValues.map(owner.get(InstanceModel.SETTINGS));
-        Integer containerPort = settings.get("container_port") instanceof Number port
-            ? port.intValue() : null;
         List<BackupManifest.VolumeEntry> volumes = new ArrayList<>();
         for (VolumeSnapshotSupport.CapturedVolume volume : captured) {
             volumes.add(new BackupManifest.VolumeEntry(volume.name(), volume.containerPath(),
@@ -2619,7 +2753,25 @@ public final class InstanceBackups {
                 new BackupManifest.PayloadEntry(volume.file().getFileName().toString(),
                     BackupArchive.sha256Of(volume.file()), volume.size())));
         }
-        return new BackupManifest(BackupManifest.writtenAs(!archivedFolders.isEmpty()), Now.instant().toString(),
+        return manifestOf(owner, image, payload, volumes, disks, hostVolumes, application,
+            folderEntries(archivedFolders));
+    }
+
+    /** @return the manifest of a capture whose payload entries are known, written by its storage's lane */
+    private static @NonNull BackupManifest manifestOf(@NonNull Row owner, @NonNull ImageIdentity image,
+                                                      @NonNull String payload,
+                                                      @NonNull List<BackupManifest.VolumeEntry> volumes,
+                                                      @NonNull List<BackupManifest.DiskEntry> disks,
+                                                      @NonNull List<BackupManifest.HostVolumeEntry> hostVolumes,
+                                                      BackupManifest.@Nullable ApplicationEntry application,
+                                                      @NonNull List<BackupManifest.FolderEntry> folders) {
+        int instanceId = owner.get(InstanceModel.ID);
+        Set<String> subjects = HohenheimAccess.manageSubjectsOf(InstanceModel.MODEL_ID, instanceId);
+        String ownership = subjects != null ? HohenheimAccess.packSubjects(subjects) : "";
+        Map<String, Object> settings = RawValues.map(owner.get(InstanceModel.SETTINGS));
+        Integer containerPort = settings.get("container_port") instanceof Number port
+            ? port.intValue() : null;
+        return new BackupManifest(BackupManifest.writtenAs(!folders.isEmpty()), Now.instant().toString(),
             HostPreflight.controllerVersion(),
             String.valueOf((Object) owner.get(InstanceModel.NAME)),
             String.valueOf((Object) owner.get(InstanceModel.KIND)),
@@ -2627,7 +2779,97 @@ public final class InstanceBackups {
             InstanceDevices.extraNicsOf(instanceId), ownership,
             containerPort,
             "tcp", volumes, disks, hostVolumes, profileOf(owner, instanceId), application)
-            .withFolders(folderEntries(archivedFolders)).withNotKept(notKeptOf(instanceId));
+            .withFolders(folders).withNotKept(notKeptOf(instanceId));
+    }
+
+    /**
+     * Holds the app's kept folders for its backup: at the places a Borg backup journaled, else as a snapshot holds
+     * them.
+     */
+    private static InstanceVolumes.@NonNull Held holdFolders(@NonNull Attempt attempt, int instanceId,
+                                                             @NonNull String serverName) {
+        if (attempt.begun == null) {
+            return InstanceVolumes.hold(instanceId, serverName);
+        }
+        attempt.heldAt = Now.instant();
+        InstanceVolumes.Held held = new InstanceVolumes.Held();
+        try {
+            held.takePlanned(attempt.begun.volumes());
+        } catch (RuntimeException unheld) {
+            held.close();
+            throw unheld;
+        }
+        return held;
+    }
+
+    /**
+     * Ends a Borg backup's capture inside the claim: the folders the app owns held too, its manifest written with
+     * each folder as the archive will carry it, and everything the sending needs handed over; nothing is archived.
+     *
+     * @return the backup's row id, still UPLOADING
+     * @throws Violations naming the failure, its row FAILED and its copies removed
+     */
+    private int handOverToRepository(@NonNull Attempt attempt, int instanceId, @NonNull Row owner,
+                                     @NonNull ImageIdentity image,
+                                     BackupManifest.@Nullable ApplicationEntry applicationEntry,
+                                     @NonNull Map<String, Path> applicationFiles, @NonNull Path staging,
+                                     @NonNull Instant started, SnapshotInstant.@Nullable Taken taken) {
+        BorgBackups.Begun begun = Objects.requireNonNull(attempt.begun, "a Borg backup's row was begun");
+        InstanceVolumes.Held held = attempt.held != null ? attempt.held : new InstanceVolumes.Held();
+        attempt.held = held;
+        Instant heldAt = attempt.heldAt != null ? attempt.heldAt : Now.instant();
+        try {
+            // The app's own folders, each held now from a copy of its own: no computer and not the app stops for them.
+            held.takePlanned(begun.folders());
+            Map<String, String> binds = new LinkedHashMap<>();
+            long dataBytes = 0;
+            List<BackupManifest.HostVolumeEntry> hostVolumes = new ArrayList<>();
+            for (InstanceVolumes.Planned volume : begun.volumes()) {
+                String name = volume.row().get(InstanceVolumeModel.NAME);
+                long used = Math.max(0, volume.operations().usage(volume.copyPath()));
+                dataBytes += used;
+                binds.put(volume.copyPath(), "/data/" + name);
+                hostVolumes.add(new BackupManifest.HostVolumeEntry(declarationOf(volume.row()),
+                    new BackupManifest.PayloadEntry(name, "", used)));
+            }
+            List<Row> folderRows = new ArrayList<>();
+            begun.folders().forEach(folder -> folderRows.add(folder.row()));
+            Map<Integer, List<BackupManifest.FolderUse>> uses = SharedFolders.usesOf(folderRows);
+            List<BackupManifest.FolderEntry> folders = new ArrayList<>();
+            for (InstanceVolumes.Planned folder : begun.folders()) {
+                Row row = folder.row();
+                String name = SharedFolders.backupNameOf(row);
+                Long used = SharedFolders.usedBytesOf(row);
+                dataBytes += used == null ? 0 : Math.max(0, used);
+                binds.put(folder.copyPath(), "/shared/" + name);
+                folders.add(new BackupManifest.FolderEntry(name, SharedFolders.limitOfFolder(row),
+                    row.get(SharedFolderModel.GROUP_ID), uses.getOrDefault((Integer) row.get(SharedFolderModel.ID),
+                    List.of()), new BackupManifest.PayloadEntry(name, "", used == null ? 0 : Math.max(0, used)),
+                    used));
+            }
+            BackupManifest manifest = manifestOf(owner, image, BackupManifest.PAYLOAD_BORG_ARCHIVE, List.of(),
+                List.of(), hostVolumes, applicationEntry, folders);
+            Files.createDirectories(staging);
+            Path written = staging.resolve("manifest.json");
+            Files.writeString(written, new Dry().toJson(manifest.toMap()));
+            Map<String, Path> files = new LinkedHashMap<>();
+            files.put(BackupManifest.BORG_MANIFEST_PATH, written);
+            applicationFiles.forEach((name, file) -> files.put("hohenheim/" + name, file));
+            Map<String, Object> summary = new LinkedHashMap<>(manifest.toSummary());
+            if (taken != null) {
+                taken.into(summary);
+                // The answer of every surface says how the app was held still for it, as the backup's read does.
+                OperationTold.tell(taken.words());
+            }
+            // The databases it uses now: a Borg backup holds none of them (module 5), and its read names them.
+            summary.put(InstanceBackupModel.SUMMARY_DATABASES, RestoreWaits.summaryOf(instanceId));
+            attempt.borg = new BorgBackups.Capture(Objects.requireNonNull(attempt.repository), begun, instanceId,
+                String.valueOf((Object) owner.get(InstanceModel.NAME)), held, binds, files, staging, summary,
+                dataBytes, heldAt, taken == null ? null : taken.words());
+            return begun.backupId();
+        } catch (IOException | RuntimeException error) {
+            throw captureFailed(attempt, instanceId, null, started, owner, staging, error);
+        }
     }
 
     /** @return a declared folder as a manifest carries it */
@@ -3002,6 +3244,13 @@ public final class InstanceBackups {
      */
     private void failedRow(@NonNull Attempt attempt, int instanceId, @Nullable Integer targetId,
                            @NonNull Instant started, @Nullable String key, @NonNull String error) {
+        if (attempt.begun != null) {
+            // Its row exists since before the capture: failed there, its copies removed by its journal.
+            release(attempt.held);
+            BorgBackups.captureFailed(attempt.begun.backupId(), attempt.keepsFailed,
+                Objects.requireNonNullElse(StoredRefusalWords.read(error), Microcopy.literal(error)));
+            return;
+        }
         if (!attempt.keepsFailed) {
             return;
         }
@@ -3093,7 +3342,7 @@ public final class InstanceBackups {
     }
 
     /** @return words as a backup row's error keeps them ({@link StoredRefusalWords}), told in each reader's words */
-    static @NonNull String stored(@NonNull Microcopy words) {
+    public static @NonNull String stored(@NonNull Microcopy words) {
         return Objects.requireNonNull(StoredRefusalWords.line(words), "a backup's words store as words");
     }
 

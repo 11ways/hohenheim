@@ -233,6 +233,17 @@ public record BackupManifest(int version,
      */
     public static final String PAYLOAD_INSTANCE_EXPORT = "instance_export";
 
+    /**
+     * {@link #payload()}: one Borg archive holding the app's folders as files ({@code data/<folder>/..},
+     * {@code shared/<folder>/..}) beside this manifest and its program file ({@code hohenheim/..}); each folder's
+     * payload entry names its folder, its checksum empty (Borg checks every chunk itself) and its size the bytes it
+     * held, 0 where its storage could not say.
+     */
+    public static final String PAYLOAD_BORG_ARCHIVE = "borg_archive";
+
+    /** Where a Borg archive holds this manifest. */
+    public static final String BORG_MANIFEST_PATH = "hohenheim/manifest.json";
+
     /** One captured volume payload: archive entry {@code volumes/<name>.tar}. */
     public record VolumeEntry(@NonNull String name, @NonNull String containerPath,
                               @NonNull String file, @NonNull String sha256, long size) {}
@@ -658,7 +669,8 @@ public record BackupManifest(int version,
         String name = requireText(instance.get("name"), "instance.name");
         String kind = requireText(instance.get("kind"), "instance.kind");
         String payload = requireText(instance.get("payload"), "instance.payload");
-        if (!PAYLOAD_VOLUME_TARS.equals(payload) && !PAYLOAD_INSTANCE_EXPORT.equals(payload)) {
+        if (!PAYLOAD_VOLUME_TARS.equals(payload) && !PAYLOAD_INSTANCE_EXPORT.equals(payload)
+                && !PAYLOAD_BORG_ARCHIVE.equals(payload)) {
             throw new IOException("Backup manifest payload kind '" + payload
                 + "' is not one this build can unpack; the backup is refused whole");
         }
@@ -720,7 +732,8 @@ public record BackupManifest(int version,
             throw new IOException("Backup manifest carries data disks for a '" + payload
                 + "' payload; only an instance export names devices to point them at");
         }
-        List<HostVolumeEntry> hostVolumes = hostVolumesFrom(root.get("host_volumes"));
+        boolean folders = PAYLOAD_BORG_ARCHIVE.equals(payload);
+        List<HostVolumeEntry> hostVolumes = hostVolumesFrom(root.get("host_volumes"), folders);
 
         InstanceProfile profile = version.intValue() > VERSION_WITHOUT_PROFILE
             ? profileFrom(root, instance) : null;
@@ -745,7 +758,7 @@ public record BackupManifest(int version,
             payload, typedSettings, imageReference, imageId, List.copyOf(installMedia),
             extraNics == null ? null : List.copyOf(extraNics), ownership, containerPort,
             protocol, List.copyOf(volumes), disks, hostVolumes, profile, application)
-            .withFolders(foldersFrom(root.get("folders"), version.intValue()));
+            .withFolders(foldersFrom(root.get("folders"), version.intValue(), folders));
         @SuppressWarnings("unchecked")
         Map<String, Object> moved = root.get("moved") instanceof Map<?, ?> carried
             ? (Map<String, Object>) carried : null;
@@ -782,7 +795,8 @@ public record BackupManifest(int version,
      * The owned folder inventory: absent (= none) in every manifest of an app that owns none, and refused in one
      * older than {@link #VERSION_FOLDERS}, which never wrote it. Each name and payload file appears once.
      */
-    private static @NonNull List<FolderEntry> foldersFrom(@Nullable Object value, int version) throws IOException {
+    private static @NonNull List<FolderEntry> foldersFrom(@Nullable Object value, int version, boolean folders)
+            throws IOException {
         if (value == null) {
             return List.of();
         }
@@ -790,13 +804,13 @@ public record BackupManifest(int version,
             throw new IOException("Backup manifest 'folders' is not a list of a version " + VERSION_FOLDERS
                 + " manifest");
         }
-        List<FolderEntry> folders = new ArrayList<>();
+        List<FolderEntry> owned = new ArrayList<>();
         for (Object element : list) {
             if (!(element instanceof Map<?, ?> entry) || !(entry.get("uses") instanceof List<?> listedUses)) {
                 throw new IOException("Backup manifest folder entry is not a map with its uses");
             }
             String name = requireText(entry.get("name"), "folder name");
-            PayloadEntry payload = payloadFrom(entry);
+            PayloadEntry payload = folders ? folderPayloadFrom(entry) : payloadFrom(entry);
             Long quota = entry.get("quota_bytes") instanceof Number number ? number.longValue() : null;
             if (quota != null && quota <= 0) {
                 throw new IOException("Backup manifest folder '" + name + "' has a size limit that is not positive");
@@ -814,17 +828,18 @@ public record BackupManifest(int version,
                 uses.add(new FolderUse(requireText(use.get("computer"), "folder use computer"),
                     requireText(use.get("path"), "folder use path"), writes));
             }
-            if (folders.stream().anyMatch(folder -> folder.name().equals(name)
+            if (owned.stream().anyMatch(folder -> folder.name().equals(name)
                     || folder.payload().file().equals(payload.file()))) {
                 throw new IOException("Invalid or duplicate backup folder inventory");
             }
-            folders.add(new FolderEntry(name, quota, group, List.copyOf(uses), payload, used));
+            owned.add(new FolderEntry(name, quota, group, List.copyOf(uses), payload, used));
         }
-        return List.copyOf(folders);
+        return List.copyOf(owned);
     }
 
     /** The host volume inventory, absent in a manifest written before host volumes were captured (= none). */
-    private static @NonNull List<HostVolumeEntry> hostVolumesFrom(@Nullable Object value) throws IOException {
+    private static @NonNull List<HostVolumeEntry> hostVolumesFrom(@Nullable Object value, boolean folders)
+            throws IOException {
         if (value == null) {
             return List.of();
         }
@@ -837,7 +852,7 @@ public record BackupManifest(int version,
                 throw new IOException("Backup manifest host volume entry is not a map");
             }
             VolumeDeclaration declaration = declarationFrom(entry, "host volume");
-            PayloadEntry payload = payloadFrom(entry);
+            PayloadEntry payload = folders ? folderPayloadFrom(entry) : payloadFrom(entry);
             if (hostVolumes.stream().anyMatch(volume -> volume.declaration().name().equals(declaration.name())
                     || volume.payload().file().equals(payload.file()))) {
                 throw new IOException("Invalid or duplicate backup host volume inventory");
@@ -934,6 +949,16 @@ public record BackupManifest(int version,
             throw new IOException("Invalid application backup payload inventory");
         }
         return new PayloadEntry(file, sha, size.longValue());
+    }
+
+    /** A Borg archive's folder payload: its folder's plain name, no checksum, the bytes it held. */
+    private static PayloadEntry folderPayloadFrom(Object value) throws IOException {
+        if (!(value instanceof Map<?, ?> map) || !(map.get("size") instanceof Number size) || size.longValue() < 0) {
+            throw new IOException("Backup folder payload inventory is missing");
+        }
+        String file = requireText(map.get("file"), "folder payload file");
+        requireSegment(file, "folder payload file");
+        return new PayloadEntry(file, "", size.longValue());
     }
 
     private static @Nullable ApplicationEntry applicationFrom(Map<?, ?> root, int version)

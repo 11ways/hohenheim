@@ -412,6 +412,19 @@ public final class WorkloadNetworkPolicy {
     }
 
     /**
+     * Reads a network that may reach one destination from the kernel, for {@link #keep}: what the isolation sweep
+     * judges and mends a running helper's rules by, its destination read from the network's own labels.
+     *
+     * @throws IOException when enforcement is off, or the kernel cannot be READ at all
+     */
+    public @NonNull Reading readReaching(@NonNull WorkloadNetwork network, @NonNull InetSocketAddress destination)
+            throws IOException {
+        requireEnabled(network.name());
+        List<String> rules = reachingRules(network, destination);
+        return read(this.chains, refusalFor(network.name()), workloadChains(network.name(), rules, rules));
+    }
+
+    /**
      * THE rules of a network whose only destination is one IPv4 address and TCP port, the same for the forward hook
      * (through the server) and the input hook (the server itself): replies, that one destination, then nothing.
      *
