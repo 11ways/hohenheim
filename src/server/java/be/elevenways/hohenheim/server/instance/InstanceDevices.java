@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
@@ -50,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 
 /**
@@ -520,7 +522,7 @@ public final class InstanceDevices {
      * @return host paths, in the order the rows were given
      */
     public static @NonNull List<String> deviceFilesOf(int instanceId) {
-        return seenBy(instanceId).files();
+        return seeingBy(instanceId).seen().files();
     }
 
     /**
@@ -528,7 +530,25 @@ public final class InstanceDevices {
      *         extra groups it runs in, so a program running as its own user opens them
      */
     public static @NonNull Set<Integer> deviceGroupsOf(int instanceId) {
-        return seenBy(instanceId).groups().keySet();
+        return seeingBy(instanceId).seen().groups().keySet();
+    }
+
+    /**
+     * What a container of {@code instanceId} made now is given of its server's devices: each device file
+     * ({@link #deviceFilesOf}) with the server's group owning it, by number, "" where the server's last read names
+     * none. A release records it (ApplicationReleases.DEVICE_FILES), so the records alone tell a card given, taken
+     * back or made to compute since it was made.
+     *
+     * @return sorted by path, empty when it is given none
+     */
+    public static @NonNull Map<String, String> madeWithOf(int instanceId) {
+        Seeing seeing = seeingBy(instanceId);
+        Map<String, String> made = new TreeMap<>();
+        for (String file : seeing.seen().files()) {
+            HostDevices.Node node = seeing.reading() == null ? null : seeing.reading().nodes().get(file);
+            made.put(file, node == null ? "" : String.valueOf(node.group()));
+        }
+        return made;
     }
 
     /**
@@ -552,54 +572,124 @@ public final class InstanceDevices {
         return groups;
     }
 
+    /** What the container of an instance is given of its server's devices, and the server's read that named them. */
+    private record Seeing(HostDevices.@NonNull Seen seen, HostDevices.@Nullable Reading reading) {
+    }
+
     /** @return what the container of {@code instanceId} is given of its server's devices: a release its application's */
-    private static HostDevices.@NonNull Seen seenBy(int instanceId) {
+    private static @NonNull Seeing seeingBy(int instanceId) {
         Row instance = Models.get(InstanceModel.class).findById(instanceId);
         if (instance == null) {
-            return new HostDevices.Seen(List.of(), Map.of());
+            return new Seeing(new HostDevices.Seen(List.of(), Map.of()), null);
         }
-        // A release runs its application's devices; any other container generated for an app (its database) none.
-        int owner = ReleaseKind.ID.toString().equals(instance.get(InstanceModel.KIND))
-            ? ApplicationReleases.linkOwnerOf(instance) : instanceId;
+        int owner = deviceOwnerOf(instance);
         Row app = owner == instanceId ? instance : Models.get(InstanceModel.class).findById(owner);
         List<Row> rows = devicesOf(owner);
         if (app == null || rows.isEmpty()) {
-            return new HostDevices.Seen(List.of(), Map.of());
+            return new Seeing(new HostDevices.Seen(List.of(), Map.of()), null);
         }
         Integer serverId = app.get(InstanceModel.HOST_ID);
         Row server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
-        return HostDevices.seen(rows, server == null ? null : HostDevices.storedOf(server));
+        HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
+        return new Seeing(HostDevices.seen(rows, reading), reading);
+    }
+
+    /**
+     * @return the app whose device rows the container of {@code instance} is made with: a release runs its
+     *         application's, any other container generated for an app (its database) its own, which are none
+     */
+    private static int deviceOwnerOf(@NonNull Row instance) {
+        int instanceId = instance.get(InstanceModel.ID);
+        return ReleaseKind.ID.toString().equals(instance.get(InstanceModel.KIND))
+            ? ApplicationReleases.linkOwnerOf(instance) : instanceId;
     }
 
     /**
      * Refuses the start of an app a device of whose server is gone from it, naming the device and since when; a gone
-     * USB device is optional and starts nothing refused. Asked before any start ({@code requireDeployAdmitted}).
+     * USB device is optional and starts nothing refused. Asked before any start ({@code requireDeployAdmitted}), a
+     * release's of its application's devices, which its container is made with.
      *
      * @throws DomainRefusal {@code device_refused}, naming the device
      */
     public static void requirePresent(int instanceId) {
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        int owner = instance == null ? instanceId : deviceOwnerOf(instance);
         Row server = null;
         HostDevices.Reading reading = null;
-        for (Row row : devicesOf(instanceId)) {
+        for (Row row : devicesOf(owner)) {
             DeviceType type = DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
             String identity = row.get(InstanceDeviceModel.HOST_DEVICE);
             if (type == null || !type.fromServer() || type.optional() || identity == null) {
                 continue;
             }
             if (server == null) {
-                Row app = Models.get(InstanceModel.class).findById(instanceId);
+                Row app = Models.get(InstanceModel.class).findById(owner);
                 Integer serverId = app == null ? null : app.get(InstanceModel.HOST_ID);
                 server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
                 reading = server == null ? null : HostDevices.storedOf(server);
             }
             Instant since = reading == null ? null : reading.gone().get(identity);
             if (since != null) {
-                Row app = Models.get(InstanceModel.class).findById(instanceId);
+                Row app = Models.get(InstanceModel.class).findById(owner);
                 throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_gone_start").withArg("app",
                         app == null ? "-" : String.valueOf((Object) app.get(InstanceModel.NAME)))
                     .withArg("device", HostDevices.rowWords(row, server, reading)));
             }
         }
+    }
+
+    /**
+     * The devices of its server each of these apps holds that its running workload has not got yet: one given, or made
+     * to compute, after that workload started, to a kind of app that takes it only at a start or restart
+     * ({@link DeviceType#arrives}), read in three queries for a page of apps. An application's are no part of it: its
+     * releases record theirs (ReleaseInputs.changedInRecords), and a deploy, never a restart, releases them.
+     *
+     * AIDEV-NOTE: a device taken back leaves no row, so these records cannot tell that the running workload still holds
+     * one taken back since it started; its restart makes it as declared all the same (InstanceService.madeOtherwise).
+     * A card that waits for its server's restart is said on the Devices tab, never as a restart of the app.
+     *
+     * @param runtimes per app id, the row whose status speaks for its workload
+     * @return per app id with any, the waiting devices' names in the order they were given
+     */
+    public static @NonNull Map<Integer, List<String>> waitingAmong(@NonNull Map<Integer, Row> runtimes) {
+        Map<Integer, List<String>> waiting = new LinkedHashMap<>();
+        if (runtimes.isEmpty()) {
+            return waiting;
+        }
+        List<Row> rows = Models.get(InstanceDeviceModel.class).find()
+            .where(InstanceDeviceModel.INSTANCE_ID.in(List.copyOf(runtimes.keySet())))
+            .orderBy(InstanceDeviceModel.ID, SortOrder.ASC).all();
+        if (rows.isEmpty()) {
+            return waiting;
+        }
+        Set<Integer> serverIds = new LinkedHashSet<>();
+        runtimes.values().forEach(runtime -> serverIds.add(runtime.get(InstanceModel.HOST_ID)));
+        serverIds.remove(null);
+        Map<Integer, HostDevices.Reading> readings = new LinkedHashMap<>();
+        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(List.copyOf(serverIds))).all()) {
+            readings.put(server.get(HostModel.ID), HostDevices.storedOf(server));
+        }
+        for (Row row : rows) {
+            Integer appId = row.get(InstanceDeviceModel.INSTANCE_ID);
+            Row runtime = runtimes.get(appId);
+            DeviceType type = DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
+            InstanceKindHandler kind = runtime == null ? null : InstanceKinds.handlerOf(runtime);
+            DeviceHolder holder = kind == null ? null : kind.deviceHolder();
+            InstanceStatus status = runtime == null ? null : InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
+            if (type == null || !type.fromServer() || holder == null || holder == DeviceHolder.RELEASES
+                    || type.arrives(holder) == DeviceType.Arrival.AT_ONCE || status == null || !status.stoppable()
+                    || HostDevices.waitsForRestart(readings.get((Integer) runtime.get(InstanceModel.HOST_ID)),
+                        Objects.toString(row.get(InstanceDeviceModel.HOST_DEVICE), ""))) {
+                continue;
+            }
+            Instant started = runtime.get(InstanceModel.STARTED_AT);
+            Instant changed = Objects.requireNonNullElse(row.get(InstanceDeviceModel.UPDATED_AT),
+                row.get(InstanceDeviceModel.CREATED_AT));
+            if (started != null && changed != null && changed.isAfter(started)) {
+                waiting.computeIfAbsent(appId, id -> new ArrayList<>()).add(row.get(InstanceDeviceModel.NAME));
+            }
+        }
+        return waiting;
     }
 
     /**

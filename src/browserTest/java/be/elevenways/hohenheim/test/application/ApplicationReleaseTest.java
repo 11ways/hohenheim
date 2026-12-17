@@ -71,6 +71,7 @@ import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The application tier end to end, over {@link FakeDockerDaemon}: an operator authors ONE
@@ -750,6 +751,12 @@ class ApplicationReleaseTest {
                     .as("step 1: and no key the release schema does not declare").doesNotContain("crash_policy");
                 assertThat(SpecSnapshots.fingerprint("attribution-secret-value"))
                     .as("step 1: the stored form is recognisable").matches("hmac:[0-9a-f]{12}");
+                //    (LE6) A key a release would store that its schema does not declare refuses the release, naming it,
+                //    so no key a snapshot and a diff leave out is ever written (CR1's three until 2026-12-17).
+                assertThat(catchThrowable(() -> SpecSnapshots.requireDeclared(Map.of("image", "fake/app",
+                        "undeclared_input", "x", "commit_sha", "abc"))))
+                    .as("step 1: THE ASSERTION, an undeclared key refused by name, a key kept elsewhere passes")
+                    .isInstanceOf(IllegalStateException.class).hasMessageEndingWith("[undeclared_input]");
 
                 // 2. A person pressing Deploy (SiteControlHandlers runs InstanceService.deploy MANUAL as its caller).
                 FakeApps.setSettings(applicationId, "v2");

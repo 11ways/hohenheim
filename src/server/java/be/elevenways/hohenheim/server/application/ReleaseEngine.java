@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
@@ -621,6 +622,14 @@ public final class ReleaseEngine {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("release_no_serving_release"));
             }
             Map<String, Object> desired = ApplicationReleases.storedSettings(target);
+            // Its container is made with the devices the application holds now (ReleaseKind.specFor), never those the
+            // release before recorded: its record says so, so the records compare what it runs (ReleaseInputs).
+            Map<String, String> devices = InstanceDevices.madeWithOf(applicationId);
+            if (devices.isEmpty()) {
+                desired.remove(ApplicationReleases.DEVICE_FILES);
+            } else {
+                desired.put(ApplicationReleases.DEVICE_FILES, devices);
+            }
             int serverId = HostModel.canonicalHostId(target.get(InstanceModel.HOST_ID));
             // Before anything stops: the swap snapshots the kept folders as a forward release does.
             InstanceVolumes.requireInstantSnapshots(applicationId, HostModel.nameOf(serverId));

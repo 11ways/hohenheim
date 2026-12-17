@@ -74,7 +74,7 @@
             {% each devices as index, device %}
             <pl-table-row data-device={% index %}>
                 <pl-table-cell nowrap={% true %}>{{ device.kind }}</pl-table-cell>
-                <pl-table-cell nowrap={% true %}>{% if device.model != null %}{{ t("of_server", scope: "instance_device", model: device.model) }} {% if device.serverTarget != null %}<a use:Zenit.route={% device.serverTarget %}>{{ device.server }}</a>{% else %}{{ device.server }}{% /if %}{% elseif device.nameTarget != null %}<a use:Zenit.route={% device.nameTarget %}>{{ device.name }}</a>{{ device.rest }}{% else %}{{ device.name }}{{ device.rest }}{% /if %}</pl-table-cell>
+                <pl-table-cell nowrap={% true %}>{% if device.model != null %}{{ t("of_server", scope: "instance_device", model: device.model) }} {% if device.serverTarget != null %}<a use:Zenit.route={% device.serverTarget %}>{{ device.server }}</a>{% else %}{{ device.server }}{% /if %}{{ device.rest }}{% elseif device.nameTarget != null %}<a use:Zenit.route={% device.nameTarget %}>{{ device.name }}</a>{{ device.rest }}{% else %}{{ device.name }}{{ device.rest }}{% /if %}</pl-table-cell>
                 <pl-table-cell nowrap={% true %} data-device-state="1">{% if device.badge != null %}<pl-badge variant="warning">{{ device.badge }}</pl-badge>{% elseif device.state != null %}<span class="text-muted">{{ device.state }}</span>{% /if %}</pl-table-cell>
                 <pl-table-cell nowrap={% true %}>{% if device.takeBack != null %}{% render "zenitcms:action/invoke-button" var:action=device.takeBack var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-device-actions-form" %}{% /if %}</pl-table-cell>
             </pl-table-row>

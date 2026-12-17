@@ -11,7 +11,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * @param kind         what it is: a disk, a network card, a graphics card with its sound output
  * @param name         a made device's name, its link's words; null for a given one
  * @param nameTarget   a made device's own page, null where the reader may not open it
- * @param rest         what follows a made device's name (its size), empty for none
+ * @param rest         what follows a made device's name (its size) or a given device's server (that a card also
+ *                     computes), empty for none
  * @param model        a given device's model, null for a made one
  * @param server       the server a given device is of
  * @param serverTarget that server's page, null where the reader may not open it

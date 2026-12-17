@@ -78,6 +78,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -192,7 +193,10 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(reader.call("read", Map.of("codes", List.of(McpCalls.code(DatabaseModel.MODEL_ID,
                     shop.get(DatabaseModel.ID), TenantConduits.operator())))).text())
                 .as("step 3b: THE ASSERTION, and the database's read").contains(DatabaseParts.NIGHTLY_DUMP_LINE)
-                .contains("Next: ").contains(". Last: ");
+                .contains("Next: " + next.atZone(ZoneId.of("Europe/Brussels"))
+                    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) + ". Last: ")
+                .as("step 3b: THE ASSERTION (LE6), in the house form, never a weekday's").doesNotContainPattern(
+                    "Next: [A-Z][a-z]{2} \\d");
             assertThat(say(DatabaseParts.nightlyDumpWords(null, null)))
                 .as("step 3b: THE ASSERTION, a moment not known is said as not known")
                 .isEqualTo("Next: not known, no nightly backup is scheduled on this server. Last: none yet.");

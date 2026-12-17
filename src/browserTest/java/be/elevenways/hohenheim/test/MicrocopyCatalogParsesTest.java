@@ -4,6 +4,7 @@ import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.format.MessageParseException;
 import be.elevenways.protoblast.common.i18n.format.ZenitMessageFormat;
 import be.elevenways.zenit.microcopy.Translation;
+import be.elevenways.zenit.server.microcopy.CatalogVariant;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import org.junit.jupiter.api.Test;
 
@@ -13,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -209,6 +211,63 @@ class MicrocopyCatalogParsesTest {
         assertThat(unclosed)
             .as("an embedded {$cause} is a clause the text around it closes: one that ends a text is a {$reason}")
             .isEmpty();
+    }
+
+    /**
+     * Each key of this repo's catalogs whose date is said in the framework's sentence form ("Thu 17 Dec 03:00"), by
+     * scope, held to the panel pages that draw it: every date a read or a tool answer says is in the house form
+     * ({@code style=numeric}, "2026-12-17 03:00"), as the database read's nightly dump was not (LE6).
+     */
+    private static final Set<String> PANEL_SENTENCE_DATES = Set.of("access_log.access_log_date_time",
+        "access_log.access_log_stopped", "alert.cert_expiring_body", "app_health.title_stopped_since",
+        "app_health.title_stopped_since_by", "app_list.held_band", "app_list.held_band_addresses",
+        "app_list.held_band_attached_databases", "app_list.held_band_backups", "app_list.held_band_certificates",
+        "app_list.held_band_database_engines", "app_list.held_band_databases", "app_list.held_band_redirects",
+        "app_list.held_band_servers", "app_list.held_band_sites", "app_list.held_band_snapshots",
+        "app_list.held_band_stacks", "app_list.held_band_templates", "app_list.held_band_variables",
+        "app_list.held_band_volumes", "app_list.held_last_seen", "app_network.app_network_range",
+        "attention_detail.error_stopped_on", "attention_detail.server_ssh_penalties_other",
+        "attention_detail.server_ssh_penalties_refused", "backup_target.added_by_on", "backup_target.added_on",
+        "backup_target.failing_since", "backup_target.room_read_lead", "backup_target.try_ok",
+        "certificate.last_renewal_failed_at", "certificate.moment_ago", "database_dump.dump_title_taken",
+        "held_app.held_app_silent_since", "held_app.held_app_state_at", "held_app.server_silent_since_line",
+        "instance_backup.title_taken", "instance_device.gone_body", "instance_device.row_unplugged",
+        "instance_migrate.move_server_certificate_carried", "instance_schedule.step_execution",
+        "linked_server.linked_server_code_issued", "linked_server.linked_server_code_waiting",
+        "linked_server.linked_server_managed_from", "linked_server.linked_server_since_date",
+        "linked_server.linked_server_state_not_answering", "linked_server.linked_server_state_refusing",
+        "local_network.ln_because_added_on", "outside_check.figure_since", "outside_check.uptime_asked",
+        "own_network.net_vpn_unanswered_title", "server_overview.screen_unreachable_lead",
+        "site_domains.lead_https_until", "spamservice.answered_last", "spamservice.answered_last_ago",
+        "spamservice.key_set", "spamservice.last_accepted", "spamservice.last_answered",
+        "spamservice.not_answering_statement", "spamservice.own_settings_read", "spamservice.use_last",
+        "speed.speed_add_ahead", "speed.speed_chart_x", "speed.speed_chart_x_time", "speed.speed_known_told_at");
+
+    /**
+     * A date a read or a tool answer says reads in the house form, year first in digits: a placeholder naming no
+     * style says a moment as a sentence on a page does, which only the panel keys mapped above may.
+     *
+     * AIDEV-NOTE: a new key with a date that names no style fails here until it names {@code style=numeric} or is
+     * mapped as drawn only by a panel page; a mapped key that names a style since fails as stale. The map was made by
+     * following each key to where it is drawn (2026-12-17); a key a read or tool answer also says is no panel key.
+     */
+    @Test
+    void everyDateAReadOrAToolAnswerSaysIsInTheHouseForm() throws Exception {
+        Pattern unstyled = Pattern.compile(":(datetime|date)((?!style=)[^}])*}");
+        Set<String> sentenceDates = new TreeSet<>();
+        for (String tag : List.of("en", "nl")) {
+            String json = Files.readString(Path.of("src/server/resources/META-INF/microcopy/" + tag + ".json"));
+            for (CatalogVariant variant : ShippedCatalogs.parse(json, tag, tag + ".json")) {
+                if (unstyled.matcher(variant.getSource()).find()) {
+                    String scope = variant.getFilters().stream().filter(filter -> "scope".equals(filter.getName()))
+                        .map(filter -> String.valueOf(filter.getValue())).findFirst().orElse("");
+                    sentenceDates.add(scope + "." + variant.getKey());
+                }
+            }
+        }
+        assertThat(sentenceDates).as("THE ASSERTION: a date said in the sentence form is a panel key's alone; a read's"
+                + " or a tool answer's names style=numeric")
+            .containsExactlyInAnyOrderElementsOf(PANEL_SENTENCE_DATES);
     }
 
     /** Every {@code key|filters} pair one locale's catalog declares. */

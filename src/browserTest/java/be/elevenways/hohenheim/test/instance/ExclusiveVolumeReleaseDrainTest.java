@@ -517,6 +517,9 @@ class ExclusiveVolumeReleaseDrainTest {
                 int tenth = servingId(applicationId);
                 localServerReads(CARD_SHELL);
                 new InstanceDevices().give(applicationId, DeviceType.GPU, "gpu", "pci:0000:03:00.0", true);
+                //     (LE6) Before that deploy, the panel reads it as a change not live yet, from the records alone.
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 10: THE ASSERTION, a card given reads as not live").isTrue();
                 assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
                     .as("step 10: a card given is a change").isNull();
                 int eleventh = servingId(applicationId);
@@ -530,6 +533,17 @@ class ExclusiveVolumeReleaseDrainTest {
                         Set.of("105", "44"), String.valueOf(uid), true);
                 assertThat(daemon.devicesOf(FakeDockerDaemon.handleOf(tenth)))
                     .as("step 10: the release before, draining beside it, was made without it").isEmpty();
+                //     (LE6) The release records what its container was made with, each file in its group, and its
+                //     operation's snapshot names it; nothing reads as not live any more.
+                assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(eleventh))
+                        .get(ApplicationReleases.DEVICE_FILES))
+                    .as("step 10: THE ASSERTION, recorded as made").isEqualTo(Map.of("/dev/dri/card0", "44",
+                        "/dev/dri/renderD128", "105", "/dev/kfd", "105"));
+                assertThat(String.valueOf((Object) latestOp(applicationId).get(ReleaseOperationModel.SPEC_SNAPSHOT)))
+                    .as("step 10: the snapshot names the device files").contains(ApplicationReleases.DEVICE_FILES)
+                    .contains("/dev/kfd");
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 10: released, nothing reads as not live").isFalse();
                 drained(applicationId, "step 10, released");
                 assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
                     .as("step 10: deployed again, nothing changed").isNotNull();
@@ -544,9 +558,14 @@ class ExclusiveVolumeReleaseDrainTest {
                     .containsExactly(true, List.of("/dev/dri/renderD128", "/dev/dri/card0", "/dev/kfd"),
                         List.of("/dev/dri/renderD128", "/dev/dri/card0", "/dev/kfd"));
                 drained(applicationId, "step 11");
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 11: THE ASSERTION (LE6), its record says the card it was made with: nothing reads as not"
+                        + " live").isFalse();
 
                 // 12. Taken back: the next deploy releases without it.
                 new InstanceDevices().detach(applicationId, "gpu");
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 12: THE ASSERTION, a card taken back reads as not live").isTrue();
                 assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
                     .as("step 12: a card taken back is a change").isNull();
                 assertThat(List.of(daemon.devicesOf(FakeDockerDaemon.handleOf(servingId(applicationId))),

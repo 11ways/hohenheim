@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
+import be.elevenways.hohenheim.server.instance.RuntimeImageBuilds;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
@@ -101,6 +102,36 @@ public final class ReleaseKind implements InstanceKindHandler {
     public static final StringMapField FILE_SECRET_DIGESTS = SETTINGS_SCHEMA.addField(
         StringMapField.builder(ApplicationReleases.FILE_SECRET_DIGESTS).secret().build());
 
+    /**
+     * The application's config files this release was staged with, by path, each a keyed digest of its mode and
+     * content (ReleaseInputs.configFileDigests), never the content: a diff names a file changed, given or taken away.
+     */
+    public static final StringMapField CONFIG_FILE_DIGESTS = SETTINGS_SCHEMA.addField(
+        StringMapField.builder(ApplicationReleases.CONFIG_FILE_DIGESTS).build());
+
+    /** The expiry of each certificate handed to its application, by folder (CertificateHandOvers.expiriesFor). */
+    public static final StringMapField CERTIFICATE_EXPIRIES = SETTINGS_SCHEMA.addField(
+        StringMapField.builder(ApplicationReleases.CERTIFICATE_EXPIRIES).build());
+
+    /** The keyed digest of what its image was built from, for a release built from a repository. */
+    public static final StringField BUILD_IDENTITY = SETTINGS_SCHEMA.addField(
+        StringField.builder().name(ApplicationReleases.BUILD_IDENTITY).filterable(false).build());
+
+    /**
+     * The device files of its server its container was made with, each with the server's group owning it, by number
+     * ("" where the server's read named none): what the records compare with what the application holds now.
+     */
+    public static final StringMapField DEVICE_FILES = SETTINGS_SCHEMA.addField(
+        StringMapField.builder(ApplicationReleases.DEVICE_FILES).build());
+
+    /** The uploaded file a release of an application deployed from a file is laid over its runtime image from. */
+    public static final StringField ARTIFACT_PATH = SETTINGS_SCHEMA.addField(
+        StringField.builder().name(ApplicationReleases.ARTIFACT_PATH).filterable(false).build());
+
+    /** The runtime image a release of an uploaded file stands on (RuntimeImageBuilds.release). */
+    public static final StringField RUNTIME_IMAGE_BASE = SETTINGS_SCHEMA.addField(
+        StringField.builder().name(RuntimeImageBuilds.RELEASE_BASE).filterable(false).build());
+
     /** Path the release health gate probes on the published port (default "/"). */
     public static final StringField HEALTH_PATH = SETTINGS_SCHEMA.addField(
         StringField.builder().name("health_path").filterable(false).build());
@@ -166,7 +197,9 @@ public final class ReleaseKind implements InstanceKindHandler {
             List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.MANAGED,
             List.of(BUILT_IMAGE_ID.getName(), IMAGE_REF.getName(), SOURCE_FINGERPRINT.getName(),
-                FILE_SECRET_DIGESTS.getName(), RUN_USER.getName())));
+                FILE_SECRET_DIGESTS.getName(), RUN_USER.getName(), CONFIG_FILE_DIGESTS.getName(),
+                CERTIFICATE_EXPIRIES.getName(), BUILD_IDENTITY.getName(), DEVICE_FILES.getName(),
+                ARTIFACT_PATH.getName(), RUNTIME_IMAGE_BASE.getName())));
     }
 
     @Override

@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.outside.CheckTarget;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
@@ -654,7 +655,9 @@ final class AppHealth {
      * credential generation (InstanceDatabaseLinks.staleCredentials) is the fact for every workload no release
      * fingerprint covers, and is never asked of an application. A shared folder given, changed or taken away after the
      * workload started (SharedFolders.waits) is no part of any fingerprint: every kind asks Restart for it, which makes
-     * the workload anew with the folders as they are, and it speaks only where nothing else did.
+     * the workload anew with the folders as they are, and it speaks only where nothing else did. So does a device of
+     * its server given or made to compute after a workload that takes it only at a start or restart started
+     * (InstanceDevices.waitingAmong); an application's devices are part of what its release recorded (configPending).
      */
     private static @NonNull RecordHealth changesNotLiveOr(@NonNull Row instance, @NonNull InstanceFacts facts,
                                                           @NonNull RecordHealth running) {
@@ -692,10 +695,24 @@ final class AppHealth {
                     .withArg("count", unmounted.size()).withArg("folders", String.join(", ", unmounted)));
         }
         List<String> folders = facts.foldersWaitingOf(instance);
-        return folders.isEmpty() ? oldVolumesOr(instance, running)
+        return folders.isEmpty() ? devicesWaitingOr(instance, facts, running)
             : RecordHealth.attention(Headline.SHARED_FOLDERS_WAIT.copy())
                 .detail(HohenheimMicrocopy.APP_HEALTH.of("shared_folders_wait_detail")
                     .withArg("count", folders.size()).withArg("folders", String.join(", ", folders)))
+                .fixedBy(InstanceOperations.RESTART.id());
+    }
+
+    /**
+     * @return the running verdict, or the notice that a device of its server waits for the workload's restart, else
+     *         that a removal kept an old volume
+     */
+    private static @NonNull RecordHealth devicesWaitingOr(@NonNull Row instance, @NonNull InstanceFacts facts,
+                                                          @NonNull RecordHealth running) {
+        List<String> devices = facts.devicesWaitingOf(instance);
+        return devices.isEmpty() ? oldVolumesOr(instance, running)
+            : RecordHealth.attention(Headline.DEVICES_WAIT.copy())
+                .detail(HohenheimMicrocopy.APP_HEALTH.of("devices_wait_detail")
+                    .withArg("count", devices.size()).withArg("devices", String.join(", ", devices)))
                 .fixedBy(InstanceOperations.RESTART.id());
     }
 
@@ -1156,6 +1173,7 @@ final class AppHealth {
         CHANGES_NOT_LIVE("changes_not_live"),
         CREDENTIALS_NOT_LIVE("credentials_not_live"),
         SHARED_FOLDERS_WAIT("shared_folders_wait"),
+        DEVICES_WAIT("devices_wait"),
         SHARED_FOLDER_UNMOUNTED("shared_folder_unmounted"),
         UNREACHABLE_OUTSIDE("unreachable_outside"),
         OLD_VOLUME_KEPT("old_volume_kept");
@@ -1256,6 +1274,7 @@ final class AppHealth {
                                  @NonNull Function<Row, @Nullable String> staleNamed,
                                  @NonNull Supplier<Map<Integer, List<String>>> foldersWaiting,
                                  @NonNull Supplier<Map<Integer, List<String>>> foldersUnmounted,
+                                 @NonNull Supplier<Map<Integer, List<String>>> devicesWaiting,
                                  OwnedInstances.@NonNull Placements placements) {
 
         /** @return the host this instance's placement asks, read once for the page */
@@ -1282,12 +1301,15 @@ final class AppHealth {
             Map<Integer, Row> runtimes = ApplicationReleases.runtimeRows(instances);
             AtomicReference<Map<Integer, List<String>>> waiting = new AtomicReference<>();
             AtomicReference<Map<Integer, List<String>>> unmounted = new AtomicReference<>();
+            AtomicReference<Map<Integer, List<String>>> devices = new AtomicReference<>();
             return new InstanceFacts(sitesByInstance, SiteFacts.of(serving, access), runtimes,
                 () -> deploys.updateAndGet(read -> read != null ? read : lastDeploys(instances)), staleRead,
                 database -> staleNames.updateAndGet(read -> read != null ? read
                     : TenantDatabases.shownNamesOf(List.copyOf(staleRead.get().values()))).apply(database),
                 () -> waiting.updateAndGet(read -> read != null ? read : foldersWaitingAmong(instances, runtimes)),
                 () -> unmounted.updateAndGet(read -> read != null ? read : SharedFolders.unmountedAmong(instances)),
+                () -> devices.updateAndGet(read -> read != null ? read
+                    : InstanceDevices.waitingAmong(asked(instances, runtimes))),
                 OwnedInstances.Placements.of(instances));
         }
 
@@ -1316,9 +1338,20 @@ final class AppHealth {
             return this.foldersUnmounted.get().getOrDefault((Integer) instance.get(InstanceModel.ID), List.of());
         }
 
+        /** @return the devices of its server whose change this running instance waits to restart for, none for none */
+        @NonNull List<String> devicesWaitingOf(@NonNull Row instance) {
+            return this.devicesWaiting.get().getOrDefault((Integer) instance.get(InstanceModel.ID), List.of());
+        }
+
         /** @return per stored instance, the shared folders its running workload has not got yet */
         private static @NonNull Map<Integer, List<String>> foldersWaitingAmong(@NonNull List<Row> instances,
                                                                                @NonNull Map<Integer, Row> runtimes) {
+            return SharedFolders.waitingAmong(asked(instances, runtimes));
+        }
+
+        /** @return per stored instance, the row whose status speaks for its workload, itself when none other */
+        private static @NonNull Map<Integer, Row> asked(@NonNull List<Row> instances,
+                                                        @NonNull Map<Integer, Row> runtimes) {
             Map<Integer, Row> asked = new HashMap<>();
             for (Row instance : instances) {
                 Integer id = instance.get(InstanceModel.ID);
@@ -1326,7 +1359,7 @@ final class AppHealth {
                     asked.put(id, runtimes.getOrDefault(id, instance));
                 }
             }
-            return SharedFolders.waitingAmong(asked);
+            return asked;
         }
 
         /** @return the ids of the stored instances among these rows */

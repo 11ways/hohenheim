@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -21,8 +22,9 @@ import java.util.TreeSet;
  * rows were reclaimed.
  *
  * AIDEV-NOTE: an ALLOWLIST read off the release kind's own settings schema ({@link ReleaseKind#SETTINGS_SCHEMA}), the
- * one home of the keys a release spec declares: a key the schema does not declare is never stored (commit_sha has its
- * own column), a non-secret field is stored verbatim, and a secret field (the environment, which carries injected
+ * one home of the keys a release spec declares: a key the schema does not declare is never stored (commit_sha and
+ * crash_policy have their own columns, {@link #KEPT_ELSEWHERE}; a release writes no other, {@link #requireDeclared}),
+ * a non-secret field is stored verbatim, and a secret field (the environment, which carries injected
  * database credentials) keeps only a keyed fingerprint of each value. The fingerprint is an HMAC under the install's
  * field-encryption keyring ({@link CommandPayloads#keyedDigests}), so a weak value cannot be confirmed from a database
  * or backup alone; it still answers changed or unchanged, until the keyring's active key rotates.
@@ -37,6 +39,32 @@ public final class SpecSnapshots {
 
     /** The keyring purpose secret spec values are fingerprinted under. */
     static final String FINGERPRINT_PURPOSE = "hohenheim-release-spec";
+
+    /**
+     * The keys a release's spec carries that its own record keeps elsewhere, so its schema declares them not: the
+     * commit (its operation's own column, ReleaseOperationModel.COMMIT_SHA) and the crash policy (the release row's
+     * own column, ReleaseEngine.newInstanceRow).
+     */
+    static final Set<String> KEPT_ELSEWHERE = Set.of("commit_sha", "crash_policy");
+
+    /**
+     * Refuses a spec carrying a key the release schema does not declare and its record does not keep elsewhere: such
+     * a key would be stored on the release unnamed by every snapshot and diff (CR1's config_file_digests,
+     * certificate_expiries and build_identity until 2026-12-17).
+     *
+     * @throws IllegalStateException naming each undeclared key
+     */
+    public static void requireDeclared(@NonNull Map<String, Object> desired) {
+        Set<String> undeclared = new TreeSet<>();
+        desired.keySet().forEach(key -> {
+            if (ReleaseKind.SETTINGS_SCHEMA.getField(key) == null && !KEPT_ELSEWHERE.contains(key)) {
+                undeclared.add(key);
+            }
+        });
+        if (!undeclared.isEmpty()) {
+            throw new IllegalStateException("A release spec carries keys ReleaseKind does not declare: " + undeclared);
+        }
+    }
 
     private SpecSnapshots() {
     }

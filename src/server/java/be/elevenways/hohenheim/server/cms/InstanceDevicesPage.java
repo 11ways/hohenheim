@@ -220,7 +220,10 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
                     takeBack = CmsSupport.relabelled(offer.invoke(), HohenheimMicrocopy.INSTANCE_DEVICE.of("take_back"));
                 }
             }
-            devices.add(new DeviceRowView(kind, null, null, "", (listed == null ? Microcopy.literal(identity)
+            // A shared graphics card that also computes says so, in the words the server's page says it in.
+            String computing = HostDevices.computes(device) ? " " + HohenheimMicrocopy.SERVER_OVERVIEW
+                .of("device_holder_computing_note").asString(conduit) : "";
+            devices.add(new DeviceRowView(kind, null, null, computing, (listed == null ? Microcopy.literal(identity)
                 : listed.modelWords()).asString(conduit), serverName, serverTarget, state, badge, takeBack));
         }
         Map<String, Object> vars = new HashMap<>();

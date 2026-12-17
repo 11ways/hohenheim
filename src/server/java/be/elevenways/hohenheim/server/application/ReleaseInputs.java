@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.instance.GeneratedInstanceFiles;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.util.EnvVars;
@@ -126,6 +127,15 @@ public final class ReleaseInputs {
      * read from the records alone: what a screen asking whether a change is live yet reads (ApplicationReleases
      * .configPending), where asking the daemon how each container was made is no read to make per listed app.
      *
+     * AIDEV-NOTE: which input is said where (LE6, 2026-12-17). Settings, variables and databases: the source
+     * fingerprint, here (configPending) and in a deploy alike. Config files, folders and devices: what the release
+     * recorded against the records now, here and in a deploy alike; a release made before it recorded them records
+     * none, so an app holding some reads as changed until its next release. Shared folders: the daemon's to tell a
+     * deploy, and their own notice from the records (SharedFolders.waits, AppHealth). Host ports and the network role:
+     * the daemon's alone; neither changes by an operator's act on an application (its release publishes one loopback
+     * port the daemon picks, and only a Docker container app is a network's way out, GatewayRole), so no record
+     * tells them and only an older build's container differs, which a deploy repairs.
+     *
      * @return empty when none differs
      */
     public static @NonNull List<Input> changedInRecords(int applicationId, @NonNull Row serving) {
@@ -140,7 +150,29 @@ public final class ReleaseInputs {
                 .equals(InstanceVolumes.declaredMounts(applicationId))) {
             changed.add(FOLDERS);
         }
+        if (!sameDevices(EnvVars.toMap(made.get(ApplicationReleases.DEVICE_FILES)),
+                InstanceDevices.madeWithOf(applicationId))) {
+            changed.add(DEVICES);
+        }
         return changed;
+    }
+
+    /**
+     * @return whether a release made with {@code made} is made as one made now with {@code now}: the same device
+     *         files, each in the same group where both reads named one; a group a read did not name ("") is not
+     *         known, so it tells no change
+     */
+    private static boolean sameDevices(@NonNull Map<String, String> made, @NonNull Map<String, String> now) {
+        if (!made.keySet().equals(now.keySet())) {
+            return false;
+        }
+        for (Map.Entry<String, String> file : now.entrySet()) {
+            String before = made.get(file.getKey());
+            if (!before.isEmpty() && !file.getValue().isEmpty() && !before.equals(file.getValue())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -193,11 +225,11 @@ public final class ReleaseInputs {
         } catch (IOException | RuntimeException unknown) {
             Blast.log("RELEASE: how the container of release", serving.get(InstanceModel.ID),
                 "was made could not be read; judged changed -", unknown.getMessage());
-            changed.addAll(MADE_AGAIN.keySet());
+            MADE_AGAIN.keySet().stream().filter(input -> !changed.contains(input)).forEach(changed::add);
             return changed;
         }
         MADE_AGAIN.forEach((input, told) -> {
-            if (otherwise.stream().anyMatch(words -> told.key().equals(words.key()))) {
+            if (!changed.contains(input) && otherwise.stream().anyMatch(words -> told.key().equals(words.key()))) {
                 changed.add(input);
             }
         });

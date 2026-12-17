@@ -374,8 +374,20 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             ownUser.put("runs_as_own_user", true);
             int ampId = app("amp", "hohenheim:application", dockerHostId, ownUser, null, null, apps);
             String amp = McpCalls.code(InstanceModel.MODEL_ID, ampId, operator);
+            //     (LE6) The Docker app runs, started before the card is given, as its record says.
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(jellyId))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING)
+                .assign(InstanceModel.STARTED_AT, Now.instant().minusMillis(500)).updateAll();
             assertThat(devices.give(jellyId, DeviceType.GPU, "gpu", "pci:0000:01:00.0"))
                 .as("step 4a: the Docker app at its next restart").isEqualTo(DeviceType.Arrival.NEXT_RESTART);
+            //     (LE6) Its records say the card waits for its restart, as a shared folder's change does.
+            assertThat(adminGet("/admin/instances/" + jellyId + "/page/overview").body())
+                .as("step 4a: THE ASSERTION, the Docker app's health asks for the restart that gives it the card")
+                .contains("A device waits for a restart")
+                .contains("Device gpu of its server was given or made to compute after this app started.");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(jellyId))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_CREATED)
+                .assign(InstanceModel.STARTED_AT, null).updateAll();
             McpHttpSession.Answer computing = admin.call("app_device_set", Map.of("app", amp, "kind", "gpu",
                 "name", "gpu", "device", "pci:0000:01:00.0", "computes", true));
             assertThat(computing.error()).as("step 4a: given beside it, computing: " + computing.text()).isFalse();
@@ -398,6 +410,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(adminGet("/admin/hosts/" + dockerHostId + "/page/overview").body())
                 .as("step 4a: its page links both holders, the one computing said so")
                 .contains(PREFIX + "amp").contains("(computing)");
+            assertThat(adminGet("/admin/instances/" + ampId + "/page/devices").body())
+                .as("step 4a: THE ASSERTION, its Devices tab says the card computes").contains("(computing)");
 
             // 4b. Each refusal in its words, nothing written: a device file is not for an application (two of its
             //     releases would hold it at once), computing on a card whose maker's door is not proven here (Intel:

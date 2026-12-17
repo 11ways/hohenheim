@@ -36,6 +36,7 @@ import be.elevenways.hohenheim.server.instance.SourceBuildDetail;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.instance.CertificateHandOvers;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.preview.PreviewDeployments;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
@@ -107,6 +108,16 @@ public final class ApplicationReleases {
      * ({@link #buildIdentity}): the same again reuses its image, so a changed setting builds nothing.
      */
     public static final String BUILD_IDENTITY = "build_identity";
+
+    /**
+     * Where a release stores the device files of its server its container was made with, each with the server's group
+     * owning it (InstanceDevices.madeWithOf): what the records compare a card given, taken back or made to compute
+     * with.
+     */
+    public static final String DEVICE_FILES = "device_files";
+
+    /** Where a release of an application deployed from a file stores that file's path. */
+    public static final String ARTIFACT_PATH = "artifact_path";
 
     /** Where a release stores the user number it runs as, set only for an application that runs as its own user. */
     public static final String RUN_USER = "run_user";
@@ -250,7 +261,7 @@ public final class ApplicationReleases {
         String fingerprint = ReleaseEngine.sourceFingerprint(applicationId, source);
         Map<String, Object> imported = new LinkedHashMap<>(source);
         imported.remove("build_context");
-        imported.remove("artifact_path");
+        imported.remove(ARTIFACT_PATH);
         imported.remove("tag");
         imported.put(InstanceKindFields.IMAGE, verifiedImageId);
         int serverId = HostModel.canonicalHostId(application.get(InstanceModel.HOST_ID));
@@ -258,7 +269,7 @@ public final class ApplicationReleases {
             return inScope(applicationId, () -> {
                 DesiredSpec desired = desiredSettings(new HostService().clientFor(serverId),
                         application, imported);
-                for (String key : List.of("artifact_path", "commit_sha")) {
+                for (String key : List.of(ARTIFACT_PATH, "commit_sha")) {
                     if (source.containsKey(key)) {
                         desired.settings().put(key, source.get(key));
                     }
@@ -519,9 +530,10 @@ public final class ApplicationReleases {
      * saved change is not live until the next deploy; false while nothing serves or the release names no fingerprint.
      *
      * AIDEV-NOTE: the same comparison a deploy makes (ReleaseInputs), read from the records alone: a folder declared,
-     * moved or taken away since the release reads as a change not live, as the deploy releases it. How the container
-     * was made (shared folders, host ports, network role) is the daemon's to tell and is no part of this read; a
-     * shared folder's change has its own notice (AppHealth.foldersWaitingOr).
+     * moved or taken away, a config file or a device of its server given, changed or taken back since the release
+     * reads as a change not live, as the deploy releases it. How the container was made (shared folders, host ports,
+     * network role) is the daemon's to tell and is no part of this read; a shared folder's change has its own notice
+     * (AppHealth.foldersWaitingOr). Which input is said where: ReleaseInputs.changedInRecords.
      */
     public static boolean configPending(@NonNull Row application) {
         Row serving = ownedServing(application.get(InstanceModel.ID));
@@ -736,7 +748,7 @@ public final class ApplicationReleases {
             @NonNull Row application, @NonNull Map<String, Object> overrides) {
         int applicationId = application.get(InstanceModel.ID);
         Map<String, Object> settings = withKindFacts(application);
-        if (!overrides.containsKey("build_context") && !overrides.containsKey("artifact_path")
+        if (!overrides.containsKey("build_context") && !overrides.containsKey(ARTIFACT_PATH)
                 && !settings.containsKey("build_context") && !SiteSources.hasRepository(settings)) {
             settings.putAll(ArtifactDeploys.sourceOverrides(applicationId));
         }
@@ -789,7 +801,7 @@ public final class ApplicationReleases {
         Integer reusedFrom = null;
 
         String buildContext = trimmed(settings.get("build_context"));
-        String artifactPath = trimmed(settings.get("artifact_path"));
+        String artifactPath = trimmed(settings.get(ARTIFACT_PATH));
         String serverName = HostModel.canonicalNameOf(application.get(InstanceModel.HOST_ID));
         if (!artifactPath.isEmpty()) {
             RuntimeImageBuilds.Composed composed = RuntimeImageBuilds.release(application,
@@ -800,7 +812,7 @@ public final class ApplicationReleases {
             desired.put("built_image_id", composed.imageId());
             desired.put(RuntimeImageBuilds.RELEASE_BASE, composed.base().imageId());
             desired.put("commit_sha", trimmed(settings.get("commit_sha")));
-            desired.put("artifact_path", artifactPath);
+            desired.put(ARTIFACT_PATH, artifactPath);
         } else if (!buildContext.isEmpty()) {
             String tag = ControllerScope.handle(ControllerScope.KIND_INSTANCE, applicationId)
                 + ":latest";
@@ -913,6 +925,12 @@ public final class ApplicationReleases {
         if (!certificates.isEmpty()) {
             desired.put(CERTIFICATE_EXPIRIES, certificates);
         }
+        // The device files of its server it is made with, each with its group: what the records say a card given,
+        // taken back or made to compute since differs from (ReleaseInputs.changedInRecords).
+        Map<String, String> devices = InstanceDevices.madeWithOf(applicationId);
+        if (!devices.isEmpty()) {
+            desired.put(DEVICE_FILES, devices);
+        }
 
         // The APPLICATION's volume directories, mounted into every release it generates.
         // Resolved here (host directories created, quotas applied, given to its own user when it runs as one) and
@@ -929,6 +947,8 @@ public final class ApplicationReleases {
 
         ResourceLimits.carry(settings, desired);
         desired.put("crash_policy", settings.getOrDefault("crash_policy", InstanceModel.CRASH_DEFAULT));
+        // Every key a release stores is one its schema declares, so every snapshot and diff names it (SpecSnapshots).
+        SpecSnapshots.requireDeclared(desired);
         return new DesiredSpec(desired, buildOperationId, reusedFrom);
     }
 

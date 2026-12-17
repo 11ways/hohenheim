@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ConvergenceLocks;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.application.SpecSnapshots;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
@@ -618,6 +619,8 @@ public final class PreviewDeployments {
             desired.put(InstanceKindFields.ENVIRONMENT_VARIABLES, env);
         }
         ResourceLimits.carry(siteSettings, desired);
+        // Every key a release stores is one its schema declares, so every snapshot and diff names it (SpecSnapshots).
+        SpecSnapshots.requireDeclared(desired);
         return desired;
     }
 
