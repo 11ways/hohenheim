@@ -277,8 +277,9 @@ public final class BackupTargetParts {
             SUBJECT, BackupTargetModel.ID, HohenheimSlugs.BACKUP_TARGETS)
         .settings(List.of(BackupTargetModel.NAME, BackupTargetModel.SHARED,
             BackupTargetModel.PRIVATE_ADDRESSES_ALLOWED))
-        // A caller names the kind by its plain word (storage_s3, storage_sftp); the stored key carries the namespace.
-        .byWord(BackupTargetModel.KIND)
+        // A caller names the kind by its plain word (storage_s3, storage_sftp); the stored key carries the namespace. Its
+        // help is the argument's alone: the form shows the kinds as cards and says nothing beside them (FO128).
+        .setting("kind", BackupTargetModel.KIND, HohenheimMicrocopy.HELP.of("backup_target_kind"))
         // One object in the kind's own shape, judged by that kind when the record is written: an open object here,
         // since its shape follows the kind the same call names.
         .setting(JsonValue.of(SETTINGS).schema(Map.of("type", "object"))
