@@ -4,9 +4,12 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgDumps;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -14,6 +17,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.orm.DatabaseEngine;
 import be.elevenways.zenit.server.orm.DatasourceFactory;
@@ -87,8 +91,63 @@ public final class ControlPlaneBackups {
     public static @NonNull Archive backupNow() throws IOException {
         String name = destinationName();
         int retention = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_RETENTION);
+        Row storage = requireDestinationRow(name);
+        if (BorgBackups.isBorg(storage)) {
+            return backupToRepository(HohenheimDatabase.datasource(), FieldEncryption.requireKeyring(), storage,
+                stagingDirectory(), configuredPassphrase());
+        }
         return backupNow(HohenheimDatabase.datasource(), FieldEncryption.requireKeyring(),
-            requireDestination(), stagingDirectory(), retention, name, configuredPassphrase());
+            BackupStorages.of(storage), stagingDirectory(), retention, name, configuredPassphrase());
+    }
+
+    /**
+     * Backs the database and keyring up into a Borg repository as one archive of their own (BorgDumps), sealed with
+     * the passphrase as for any storage; the repository's keep rule keeps them.
+     *
+     * AIDEV-NOTE: refused, before anything is snapshotted, while the repository's passphrase was never shown to a
+     * person (FO144 6): that passphrase lives in the database this archive carries, so a lost server would take the
+     * only way to open it with it.
+     *
+     * @throws Violations             the refusal in the board's words, naming where the passphrase is shown
+     * @throws BackupStorages.Failure in words when it is not in the repository whole
+     */
+    public static @NonNull Archive backupToRepository(@NonNull Datasource datasource,
+                                                      @NonNull EncryptionKeyring keyring, @NonNull Row storage,
+                                                      @NonNull Path stagingDirectory,
+                                                      char @Nullable [] passphrase) throws IOException {
+        Microcopy refused = BorgDumps.recoveryRefusal(storage);
+        if (refused != null) {
+            throw Violations.ofForm(refused);
+        }
+        Files.createDirectories(stagingDirectory);
+        String fileName = "control-plane-" + UtcStamp.now() + ".zrec";
+        Path staged = stagingDirectory.resolve(fileName);
+        Path sealed = stagingDirectory.resolve(fileName + ".sealed");
+        try {
+            RecoveryArchive.Manifest manifest = RecoveryArchive.create(datasource, keyring, staged);
+            Path upload = sealedIfAsked(staged, sealed, passphrase);
+            String sha256 = SecureTokens.sha256Hex(upload);
+            BorgDumps.Stored stored = BorgDumps.sendRecovery(storage, upload);
+            Blast.log("TASK: control-plane backup sent to Borg repository", String.valueOf((Object) storage.get(
+                BackupTargetModel.NAME)), "and found there whole as", stored.archive());
+            return new Archive(stored.archive(), sha256, manifest);
+        } finally {
+            Files.deleteIfExists(staged);
+            Files.deleteIfExists(sealed);
+        }
+    }
+
+    /** @return the archive to send: sealed with the passphrase into {@code sealed}, or {@code staged} without one */
+    private static @NonNull Path sealedIfAsked(@NonNull Path staged, @NonNull Path sealed,
+                                               char @Nullable [] passphrase) throws IOException {
+        if (passphrase == null) {
+            return staged;
+        }
+        try (InputStream in = Files.newInputStream(staged);
+             OutputStream out = Files.newOutputStream(sealed)) {
+            PassphraseSeal.seal(passphrase, in, out);
+        }
+        return sealed;
     }
 
     /**
@@ -151,14 +210,7 @@ public final class ControlPlaneBackups {
         Path sealed = stagingDirectory.resolve(fileName + ".sealed");
         try {
             manifest = RecoveryArchive.create(datasource, keyring, staged);
-            Path upload = staged;
-            if (passphrase != null) {
-                try (InputStream in = Files.newInputStream(staged);
-                     OutputStream out = Files.newOutputStream(sealed)) {
-                    PassphraseSeal.seal(passphrase, in, out);
-                }
-                upload = sealed;
-            }
+            Path upload = sealedIfAsked(staged, sealed, passphrase);
             localSha = SecureTokens.sha256Hex(upload);
             BackupStorages.store(target, key, upload);
         } finally {
@@ -208,7 +260,11 @@ public final class ControlPlaneBackups {
 
     /** @return the archives the configured target currently holds, newest first */
     public static @NonNull List<String> listBackups() throws IOException {
-        List<String> keys = new ArrayList<>(BackupStorages.list(requireDestination(), KEY_PREFIX));
+        Row storage = requireDestinationRow(destinationName());
+        if (BorgBackups.isBorg(storage)) {
+            return BorgDumps.recoveryArchives(storage);
+        }
+        List<String> keys = new ArrayList<>(BackupStorages.list(BackupStorages.of(storage), KEY_PREFIX));
         keys.sort(Comparator.reverseOrder());
         return keys;
     }
@@ -230,7 +286,11 @@ public final class ControlPlaneBackups {
     // back on the dashboard, and the unique index makes it a real identity. If that index
     // ever goes, this must become an id.
     public static @NonNull StorageAdapter requireDestination() {
-        String name = destinationName();
+        return BackupStorages.of(requireDestinationRow(destinationName()));
+    }
+
+    /** @return the configured destination's record, as {@link #requireDestination} names its refusals */
+    private static @NonNull Row requireDestinationRow(@NonNull String name) {
         Row row = Models.get(BackupTargetModel.class).find()
             .where(BackupTargetModel.NAME.eq(name)).first();
         if (row == null) {
@@ -239,7 +299,7 @@ public final class ControlPlaneBackups {
                 + " names backup target '" + name + "', which does not exist. Configured targets: "
                 + knownTargetNames());
         }
-        return BackupStorages.of(row);
+        return row;
     }
 
     /**
@@ -297,11 +357,16 @@ public final class ControlPlaneBackups {
      * @return the fetched archive; the caller removes it with {@link #deleteFetched}
      */
     public static @NonNull Path fetchFromTarget(@NonNull String key) throws IOException {
-        StorageAdapter target = requireDestination();
+        Row storage = requireDestinationRow(destinationName());
         Path staging = Files.createTempDirectory("hohenheim-control-plane-restore");
         Path fetched = staging.resolve("archive.zrec");
         try {
-            BackupStorages.retrieve(target, key, fetched);
+            if (BorgBackups.isBorg(storage)) {
+                // Read back out of the repository, its size and checksum compared with its own record.
+                BorgDumps.fetchRecovery(storage, key, fetched);
+            } else {
+                BackupStorages.retrieve(BackupStorages.of(storage), key, fetched);
+            }
             return fetched;
         } catch (IOException | RuntimeException failed) {
             deleteFetched(fetched);
@@ -482,5 +547,16 @@ public final class ControlPlaneBackups {
     public static @Nullable String configuredDestinationName() {
         return Texts.trimmedOrNull(Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET));
+    }
+
+    /**
+     * @return why the configured destination takes no recovery archive now in words (FO144 6: a Borg repository
+     *         whose passphrase was never shown), null when it may or when no destination is configured
+     */
+    public static @Nullable Microcopy destinationRefusal() {
+        String name = configuredDestinationName();
+        Row storage = name == null ? null : Models.get(BackupTargetModel.class).find()
+            .where(BackupTargetModel.NAME.eq(name)).first();
+        return storage == null ? null : BorgDumps.recoveryRefusal(storage);
     }
 }

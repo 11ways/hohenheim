@@ -9,6 +9,23 @@
 # Hohenheim never runs break-lock, another program may be writing.
 set -eu
 
+# Hohenheim's helper that waits for one command put into it (BorgDumps): it ends once that command ended, or after
+# ten minutes when none began, so a helper whose Hohenheim stopped never stays.
+marks=/run/hohenheim-borg/out
+case "${1:-}" in
+hohenheim-wait)
+    waited=0
+    while [ ! -e "$marks/ended" ]; do
+        if [ ! -e "$marks/started" ] && [ "$waited" -ge 600 ]; then
+            exit 0
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+    exit 0
+    ;;
+esac
+
 cache="${BORG_CACHE_DIR:-${BORG_BASE_DIR:-/var/lib/hohenheim-borg}/.cache/borg}"
 if [ -d "$cache" ]; then
     for dir in "$cache"/*/; do
@@ -16,6 +33,17 @@ if [ -d "$cache" ]; then
         rm -rf "${dir}lock.exclusive"
         rm -f "${dir}lock.roster"
     done
+fi
+
+# hohenheim-once BORG-ARGS...: the one command a waiting helper is given; the helper ends with it.
+if [ "${1:-}" = "hohenheim-once" ]; then
+    shift
+    touch "$marks/started"
+    set +e
+    /usr/local/bin/borg "$@"
+    code=$?
+    touch "$marks/ended"
+    exit "$code"
 fi
 
 exec /usr/local/bin/borg "$@"

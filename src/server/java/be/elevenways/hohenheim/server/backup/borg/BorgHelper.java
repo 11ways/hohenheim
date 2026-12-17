@@ -27,6 +27,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -122,6 +123,14 @@ public final class BorgHelper {
 
     /** The daemon states of a helper of a run that ended or died before it started: a leftover unless live. */
     private static final Set<String> LEFT_STATES = Set.of("exited", "dead", "created");
+
+    /** The helper's own script in the image, and its two words for a helper that waits for one command put into it. */
+    private static final String SCRIPT = "/usr/local/sbin/hohenheim-borg";
+    private static final String WAIT = "hohenheim-wait";
+    private static final String ONCE = "hohenheim-once";
+
+    /** The command that hands on exactly the bytes it is given, or fails ({@code images/borg/hohenheim-exact}). */
+    public static final String EXACT = "/usr/local/sbin/hohenheim-exact";
 
     private BorgHelper() {
     }
@@ -274,6 +283,100 @@ public final class BorgHelper {
             stop(serverName, handle);
             removeHelper(serverName, handle);
             throw unfollowed;
+        }
+    }
+
+    /** @return the name of the helper that sends one database dump, fixed by its row so a later process finds it */
+    public static @NonNull String dumpHandle(int serverId, int dumpId) {
+        return ControllerScope.handle(ControllerScope.KIND_BORG, serverId + "-dd" + dumpId);
+    }
+
+    /**
+     * Runs one Borg command whose standard input is {@code in}, in a helper of its own that waits for it, and removes
+     * the helper once it ended.
+     *
+     * AIDEV-NOTE: Docker's exec has no half-close: the command must read exactly the bytes {@code in} holds and end by
+     * itself (BorgDumps gives Borg {@code hohenheim-exact SIZE}). A helper whose Hohenheim stopped while it was fed
+     * sees its input end early and ends with it ({@code hohenheim-wait}).
+     *
+     * @param handle the helper's name, null for a new one ({@link #dumpHandle} for a dump's)
+     * @return how Borg ended, every secret masked in what it said
+     * @throws IOException when Borg did not run, or did not take its whole input (the input failed, or Borg stopped
+     *                     reading); the message masked
+     */
+    public static @NonNull Outcome feed(@NonNull String serverName, @NonNull BorgAddress address,
+                                        @NonNull InetAddress pinned, @NonNull Secrets secrets,
+                                        @NonNull List<String> arguments, @NonNull InputStream in,
+                                        @Nullable String handle) throws IOException {
+        String name = start(serverName, address, pinned, secrets, List.of(WAIT), Launch.PLAIN, handle);
+        try {
+            DockerClient docker = dockerOf(serverName);
+            DockerClient.ExecResult ended;
+            try {
+                ended = docker.execWithStdin(name, once(address, arguments), List.of(), in);
+            } catch (IOException notFed) {
+                throw new IOException(secrets.redact(String.valueOf(notFed.getMessage())));
+            }
+            return new Outcome(ended.exitCode(), ended.stdout(), sshSaid(docker, name) + ended.stderr(), false, null,
+                false).redactedBy(secrets);
+        } finally {
+            end(serverName, name);
+        }
+    }
+
+    /**
+     * Runs one Borg command in a helper of its own that waits for it, its standard output streamed into {@code out},
+     * and removes the helper once it ended.
+     *
+     * @param limit the most bytes {@code out} is given; past it the command is refused and {@code out} holds a part
+     * @return how Borg ended, its output being what {@code out} was given, every secret masked in what it said
+     * @throws IOException when Borg did not run or its output passed {@code limit}; the message masked
+     */
+    public static @NonNull Outcome drain(@NonNull String serverName, @NonNull BorgAddress address,
+                                         @NonNull InetAddress pinned, @NonNull Secrets secrets,
+                                         @NonNull List<String> arguments, @NonNull OutputStream out, long limit)
+            throws IOException {
+        String name = start(serverName, address, pinned, secrets, List.of(WAIT), Launch.PLAIN, null);
+        try {
+            DockerClient docker = dockerOf(serverName);
+            DockerClient.ExecStreamResult ended;
+            try {
+                ended = docker.execStreamed(name, once(address, arguments), List.of(), out, limit);
+            } catch (IOException unread) {
+                throw new IOException(secrets.redact(String.valueOf(unread.getMessage())));
+            }
+            return new Outcome(ended.exitCode(), "", sshSaid(docker, name) + ended.stderr(), false, null, false)
+                .redactedBy(secrets);
+        } finally {
+            end(serverName, name);
+        }
+    }
+
+    /** @return the command a waiting helper is given: Borg's arguments, the repository spelled as the helper names it */
+    private static @NonNull List<String> once(@NonNull BorgAddress address, @NonNull List<String> arguments) {
+        List<String> command = new ArrayList<>(List.of(SCRIPT, ONCE));
+        command.addAll(spelled(address, arguments));
+        return command;
+    }
+
+    /** @return Borg's arguments with {@link #REPOSITORY} spelled as the helper's ssh configuration names it */
+    private static @NonNull List<String> spelled(@NonNull BorgAddress address, @NonNull List<String> arguments) {
+        String repository = address.throughAlias(ALIAS);
+        List<String> command = new ArrayList<>(arguments.size());
+        for (String argument : arguments) {
+            command.add(argument.startsWith(REPOSITORY)
+                ? repository + argument.substring(REPOSITORY.length()) : argument);
+        }
+        return command;
+    }
+
+    /** Ends a waiting helper that is no longer needed and removes it with its network. */
+    private static void end(@NonNull String serverName, @NonNull String handle) {
+        try {
+            stop(serverName, handle);
+            removeHelper(serverName, handle);
+        } finally {
+            LIVE.remove(handle);
         }
     }
 
@@ -442,6 +545,19 @@ public final class BorgHelper {
         }
     }
 
+    /** @return whether a helper of that name has not ended (there and running, or made); null when not known */
+    public static @Nullable Boolean running(@NonNull String serverName, @NonNull String handle) {
+        try {
+            Map<String, Object> inspected = dockerOf(serverName).inspectContainer(handle);
+            return !(inspected.get("State") instanceof Map<?, ?> state)
+                || !EXITED.contains(String.valueOf(state.get("Status")));
+        } catch (DockerClient.ApiException absent) {
+            return absent.isNotFound() ? false : null;
+        } catch (IOException unread) {
+            return null;
+        }
+    }
+
     /** Ends a helper's Borg (TERM, then the daemon's kill), leaving it for its follower to read and remove. */
     public static void stop(@NonNull String serverName, @NonNull String handle) {
         try {
@@ -497,12 +613,7 @@ public final class BorgHelper {
                                                      @NonNull BorgAddress address, @NonNull Secrets secrets,
                                                      @NonNull List<String> arguments, @NonNull Launch launch,
                                                      @NonNull String cache) {
-        String repository = address.throughAlias(ALIAS);
-        List<String> command = new ArrayList<>(arguments.size());
-        for (String argument : arguments) {
-            command.add(argument.startsWith(REPOSITORY)
-                ? repository + argument.substring(REPOSITORY.length()) : argument);
-        }
+        List<String> command = spelled(address, arguments);
         List<String> env = new ArrayList<>(List.of(
             // New for EVERY container: never a fixed one (the class note).
             "BORG_HOST_ID=" + UUID.randomUUID(),

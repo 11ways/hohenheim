@@ -37,7 +37,8 @@ RUN case "$(uname -m)" in \
  && borg --version | grep -q " ${BORG_VERSION}\$"
 
 COPY hohenheim-borg /usr/local/sbin/hohenheim-borg
-RUN chmod 0755 /usr/local/sbin/hohenheim-borg \
+COPY hohenheim-exact /usr/local/sbin/hohenheim-exact
+RUN chmod 0755 /usr/local/sbin/hohenheim-borg /usr/local/sbin/hohenheim-exact \
  && mkdir -p /run/hohenheim-borg /var/lib/hohenheim-borg \
  && chmod 0700 /run/hohenheim-borg /var/lib/hohenheim-borg
 

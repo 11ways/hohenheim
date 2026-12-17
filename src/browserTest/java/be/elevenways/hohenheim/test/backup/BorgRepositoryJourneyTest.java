@@ -145,7 +145,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** The repository's server, started at the first test: its image built by Hohenheim's builder when absent. */
-    private static synchronized @NonNull BorgServer server() throws IOException {
+    static synchronized @NonNull BorgServer server() throws IOException {
         LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(Path.of(DockerClient.DEFAULT_SOCKET)),
             "Docker socket not present");
         if (netns == null) {
@@ -169,7 +169,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** A helper's command against a repository of the test server, signed in with the test's own key. */
-    private static BorgHelper.@NonNull Outcome borg(@NonNull String path, @Nullable String passphrase,
+    static BorgHelper.@NonNull Outcome borg(@NonNull String path, @Nullable String passphrase,
                                                      @NonNull String... arguments) throws IOException {
         BorgServer repositories = server();
         return BorgHelper.run(SERVER, BorgAddress.parse(
@@ -874,7 +874,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
      * @param apps       the apps a journey made, destroyed by {@link #detach}
      * @param savedRoot  the volume root setting before
      */
-    private record Attached(@NonNull String tag, @NonNull String path, @NonNull String passphrase,
+    record Attached(@NonNull String tag, @NonNull String path, @NonNull String passphrase,
                             @NonNull String name, int storageId, int app, @NonNull Path root,
                             @NonNull McpHttpSession admin, @NonNull List<Integer> apps, @Nullable String savedRoot,
                             @NonNull PrivateNetworkBootFixture networks) {
@@ -882,10 +882,15 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
 
     /** @return a storage on a fresh repository and an app backing up to it, deployed */
     private @NonNull Attached attach(@NonNull String kind) throws Exception {
+        return attach(baseUrl(), kind);
+    }
+
+    /** {@link #attach(String)} for another journey of the same repository server (BorgRestoreJourneyTest). */
+    static @NonNull Attached attach(@NonNull String baseUrl, @NonNull String kind) throws Exception {
         BorgServer repositories = server();
         LiveLane.requireImage(new HostService().clientFor(SERVER), "alpine:latest");
         String tag = McpCalls.letters();
-        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        URI endpoint = URI.create(baseUrl + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
             "Test Admin");
@@ -923,7 +928,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** Removes what {@link #attach} and its journey made; never throws over the journey's own failure. */
-    private static void detach(@NonNull Attached world) {
+    static void detach(@NonNull Attached world) {
         for (int app : world.apps()) {
             try {
                 new InstanceService().destroy(app, UnfinishedDestroys.Policy.REQUESTED);
@@ -1029,7 +1034,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** @return a docker app on this server sleeping in alpine, backing up to the storage */
-    private static int dockerApp(@NonNull String name, int storageId) {
+    static int dockerApp(@NonNull String name, int storageId) {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
@@ -1059,7 +1064,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** @return the names of the archives the repository holds, Borg's checkpoints included */
-    private static @NonNull List<String> archives(@NonNull String path, @NonNull String passphrase)
+    static @NonNull List<String> archives(@NonNull String path, @NonNull String passphrase)
             throws IOException {
         String listed = borg(path, passphrase, "list", "--short", "--consider-checkpoints", BorgHelper.REPOSITORY)
             .output();
@@ -1124,7 +1129,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** @return a backup run on a thread of its own, as the test's operator, against the test's database */
-    private static @NonNull CompletableFuture<Integer> inBackground(@NonNull Supplier<Integer> backup) {
+    static @NonNull CompletableFuture<Integer> inBackground(@NonNull Supplier<Integer> backup) {
         AtomicReference<Integer> made = new AtomicReference<>();
         SqlDatasource datasource = APP.database();
         return CompletableFuture.runAsync(ExecutionContext.wrap(() -> Db.run(datasource,
@@ -1132,24 +1137,24 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** @return every held copy of a folder under the volume root: {@code <folder>@<label>} */
-    private static @NonNull List<Path> heldCopies(@NonNull Path root) throws IOException {
+    static @NonNull List<Path> heldCopies(@NonNull Path root) throws IOException {
         try (var walk = Files.walk(root, 2)) {
             return walk.filter(entry -> entry.getFileName().toString().contains("@")).toList();
         }
     }
 
-    private static @Nullable Row named(@NonNull String name) {
+    static @Nullable Row named(@NonNull String name) {
         return Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(name)).first();
     }
 
-    private static @NonNull String reveal(@NonNull AccessContext operator, @NonNull RevealableSecret secret,
+    static @NonNull String reveal(@NonNull AccessContext operator, @NonNull RevealableSecret secret,
                                           @NonNull Object id, @NonNull String setting) {
         return Objects.requireNonNull(RevealableSecret.reveal(operator, secret.id().toString(), String.valueOf(id),
             "settings." + setting), "revealed to the operator");
     }
 
     /** @return whether the dashboard says the storage's passphrase was never shown */
-    private static boolean attention(@NonNull AccessContext operator, @NonNull String name) {
+    static boolean attention(@NonNull AccessContext operator, @NonNull String name) {
         for (AttentionItem item : AttentionCollector.collect()) {
             if (item.title() != null && operator.text(item.title()).contains(name)) {
                 return true;

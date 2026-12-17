@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.backup.borg;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
-import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
@@ -35,7 +34,6 @@ import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
-import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.storage.StorageCheck;
 import be.elevenways.zenit.server.storage.StorageKinds;
@@ -115,8 +113,8 @@ public final class BorgBackups {
     private static final Pattern CHECKPOINT = Pattern.compile("(.+)\\.checkpoint(\\.[0-9]+)?");
 
     /** The journal's members (InstanceBackupModel.SUMMARY_RUN). */
-    private static final String SERVER = "server";
-    private static final String HELPER = "helper";
+    static final String SERVER = "server";
+    static final String HELPER = "helper";
     private static final String HELD = "held";
     private static final String STAGING = "staging";
     private static final String DATA_BYTES = "data_bytes";
@@ -212,6 +210,15 @@ public final class BorgBackups {
      * @throws Violations in the Test's words when it is not usable now
      */
     public static void requireAnswers(@NonNull Repository repository, @NonNull Row app) {
+        requireAnswers(repository, String.valueOf((Object) app.get(InstanceModel.NAME)));
+    }
+
+    /**
+     * {@link #requireAnswers(Repository, Row)} for what is named {@code name} (an app, a database).
+     *
+     * @throws Violations in the Test's words when it is not usable now
+     */
+    public static void requireAnswers(@NonNull Repository repository, @NonNull String name) {
         BorgRepository.Checked checked = BorgRepository.check(new BorgRepository.Settings(repository.storage(),
             repository.serverName(), repository.address(), repository.secrets().hostKeyLine(),
             repository.secrets().privateKey(), repository.secrets().passphrase(), repository.secrets().keyFile(),
@@ -222,7 +229,7 @@ public final class BorgBackups {
             throw Violations.ofForm(words("borg_backup_unanswered").withArg("storage", repository.storage())
                 .withArg("reason", failed != null ? failed.words() : problem != null ? problem.copy()
                     : literal(repository, checked.check().diagnostic())).withArg("name",
-                    String.valueOf((Object) app.get(InstanceModel.NAME))));
+                    String.valueOf(name)));
         }
     }
 
@@ -689,25 +696,9 @@ public final class BorgBackups {
         return removed;
     }
 
-    /**
-     * THE rows the keep rule sees: COMPLETE, of this app, on this storage, named by this controller, and recorded as
-     * made here (a found archive is a person's to remove).
-     */
+    /** THE rows the keep rule sees ({@link BorgLedger#ownComplete}). */
     private static @NonNull List<Row> ownComplete(int storageId, int instanceId) {
-        String prefix = "hohenheim-" + ControllerIdentity.token() + "-";
-        List<Row> own = new ArrayList<>();
-        for (Row row : Models.get(InstanceBackupModel.class).find().noCache()
-                .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId))
-                .where(InstanceBackupModel.TARGET_ID.eq(storageId))
-                .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE)).all()) {
-            String name = row.get(InstanceBackupModel.REMOTE_KEY);
-            if (name != null && name.startsWith(prefix) && OUR_NAME.matcher(name).matches()
-                    && !Boolean.TRUE.equals(RawValues.map(row.get(InstanceBackupModel.SUMMARY))
-                        .get(InstanceBackupModel.SUMMARY_FOUND))) {
-                own.add(row);
-            }
-        }
-        return own;
+        return BorgLedger.APPS.ownComplete(storageId, instanceId);
     }
 
     /** @return when a backup was made: its start, as its archive's name carries it */
@@ -726,7 +717,7 @@ public final class BorgBackups {
      * @return whether a name is Borg's checkpoint of an archive of Hohenheim's whole name form for this app, an
      *         archive the list does not hold (never finished) and no row is sending now
      */
-    private static boolean ownUnfinishedCheckpoint(@NonNull String name, @NonNull String ownPrefix,
+    static boolean ownUnfinishedCheckpoint(@NonNull String name, @NonNull String ownPrefix,
                                                    @NonNull Listing listing, @NonNull Set<String> sending) {
         Matcher checkpoint = CHECKPOINT.matcher(name);
         if (!checkpoint.matches()) {
@@ -757,7 +748,7 @@ public final class BorgBackups {
      *
      * @return why it did not, null when they are gone
      */
-    private static @Nullable Microcopy removeArchives(@NonNull Repository repository, @NonNull List<String> names) {
+    static @Nullable Microcopy removeArchives(@NonNull Repository repository, @NonNull List<String> names) {
         List<String> arguments = new ArrayList<>(List.of("delete", "--lock-wait", LOCK_WAIT, BorgHelper.REPOSITORY));
         arguments.addAll(names);
         try {
@@ -775,7 +766,7 @@ public final class BorgBackups {
     }
 
     /** @return why the repository did not give the room of removed archives back, null when it did */
-    private static @Nullable Microcopy compact(@NonNull Repository repository) {
+    static @Nullable Microcopy compact(@NonNull Repository repository) {
         try {
             BorgHelper.Outcome compacted = BorgHelper.run(repository.serverName(), repository.address(),
                 repository.pinned(), repository.secrets(), List.of("compact", "--lock-wait", LOCK_WAIT,
@@ -788,7 +779,7 @@ public final class BorgBackups {
     }
 
     /** @return the dates of removed backups as one list, each in its reader's own form */
-    private static @NonNull Microcopy datesOf(@NonNull List<Instant> dates) {
+    static @NonNull Microcopy datesOf(@NonNull List<Instant> dates) {
         List<Microcopy> written = new ArrayList<>();
         for (Instant at : dates) {
             if (at != null) {
@@ -801,38 +792,15 @@ public final class BorgBackups {
     // -- one backup removed by a person ------------------------------------------------------------------------------
 
     /**
-     * Removes one backup from its repository, then its row: an archive Borg removes and its room given back; a row
-     * whose archive is not there (failed, gone) goes alone.
+     * Removes one backup from its repository, then its row ({@link BorgLedger#delete}).
      *
      * @throws Violations when it is being sent, the storage takes new backups only, or the repository refused
      */
     public static void delete(@NonNull Row backup, @NonNull Row storage) {
-        int id = backup.get(InstanceBackupModel.ID);
-        BackupStatus status = BackupStatus.parse(backup.get(InstanceBackupModel.STATUS));
-        String name = backup.get(InstanceBackupModel.REMOTE_KEY);
-        if (status == BackupStatus.UPLOADING || FOLLOWING.containsKey(id)) {
-            throw Violations.ofForm(words("borg_backup_delete_sending"));
-        }
-        if (status != BackupStatus.COMPLETE || name == null || name.isBlank()) {
-            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(id)).delete();
-            return;
-        }
         Integer instanceId = backup.get(InstanceBackupModel.INSTANCE_ID);
-        Row app = instanceId == null ? null : Models.get(InstanceModel.class).find().withTrashed()
-            .where(InstanceModel.ID.eq(instanceId)).first();
-        Repository repository = repositoryOf(storage, serverOf(app));
-        if (repository.appendOnly()) {
-            throw Violations.ofForm(words("borg_backup_append_only_delete").withArg("storage", repository.storage()));
-        }
-        Microcopy refused = BorgRuns.writing(repository.address(), () -> removeArchives(repository, List.of(name)));
-        if (refused != null) {
-            throw Violations.ofForm(refused);
-        }
-        Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(id)).delete();
-        Microcopy notCompacted = BorgRuns.writing(repository.address(), () -> compact(repository));
-        if (notCompacted != null) {
-            OperationTold.tell(notCompacted);
-        }
+        BorgLedger.APPS.delete(backup, () -> repositoryOf(storage, serverOf(instanceId == null ? null
+                : Models.get(InstanceModel.class).find().withTrashed().where(InstanceModel.ID.eq(instanceId)).first())),
+            FOLLOWING.containsKey((Integer) backup.get(InstanceBackupModel.ID)));
     }
 
     /** @return the server whose Docker runs an app's helpers: its own, else this one's for an app that is gone */
@@ -916,45 +884,31 @@ public final class BorgBackups {
      */
     public static void read(@NonNull Row storage) throws IOException {
         Repository repository = repositoryOf(storage, HostModel.LOCAL_HOST_NAME);
-        reconcile(repository, listWhole(repository));
+        // In one reading turn, list and settle together: no writer completes a row between them, which the list
+        // would then not name and the settle would call gone.
+        BorgRuns.reading(repository.address(), () -> {
+            reconcile(repository, listWhole(repository));
+            return null;
+        });
     }
 
     /**
      * Settles a storage's rows against a whole list of its repository: a complete row whose archive is not there is
-     * GONE (not removed by Hohenheim), and an archive of Hohenheim's name form without a row becomes one, found, its
-     * summary read from its own manifest; a few per read.
+     * GONE (not removed by Hohenheim), and an archive of an app in Hohenheim's name form without a row becomes one,
+     * found, its summary read from its own manifest; a few per read. A database's dumps settle beside (BorgDumps).
      */
     static void reconcile(@NonNull Repository repository, @NonNull Listing listing) {
         if (!repository.id().equals(listing.id())) {
             return;
         }
-        Set<String> named = new LinkedHashSet<>();
-        for (Row row : Models.get(InstanceBackupModel.class).find().noCache()
-                .where(InstanceBackupModel.TARGET_ID.eq(repository.storageId())).all()) {
-            String name = row.get(InstanceBackupModel.REMOTE_KEY);
-            if (name == null) {
-                continue;
-            }
-            named.add(name);
-            if (InstanceBackupModel.STATUS_COMPLETE.equals(row.get(InstanceBackupModel.STATUS))
-                    && !listing.archives().containsKey(name)) {
-                Models.get(InstanceBackupModel.class).find()
-                    .where(InstanceBackupModel.ID.eq(row.get(InstanceBackupModel.ID)))
-                    .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE))
-                    .assign(InstanceBackupModel.STATUS, BackupStatus.GONE.key())
-                    .assign(InstanceBackupModel.ERROR, StoredRefusalWords.line(words("borg_backup_gone")))
-                    .updateAll();
-            }
-        }
-        int taken = 0;
-        for (Listing.Archive archive : listing.archives().values()) {
-            Matcher ours = OUR_NAME.matcher(archive.name());
-            if (!ours.matches() || named.contains(archive.name()) || taken >= FOUND_PER_READ) {
-                continue;
-            }
-            taken++;
-            found(repository, archive, ours);
-        }
+        BorgLedger.APPS.reconcile(repository, listing, BorgBackups::found);
+        // A database's dump, its comment read for what it holds, only when it is one whole dump.
+        BorgLedger.DUMPS.reconcile(repository, listing, BorgDumps::found);
+    }
+
+    /** @return the letters a record code starts with: whose kind its archive is ({@code AP} of {@code AP31}) */
+    static @NonNull String codeLetters(@NonNull String code) {
+        return code.replaceFirst("[0-9]+$", "");
     }
 
     /** Makes the row of an archive found without one, its summary from the manifest it carries. */
@@ -1192,7 +1146,7 @@ public final class BorgBackups {
     }
 
     /** @return raw text Borg, ssh or the server's daemon gave, every secret of the repository masked, as words */
-    private static @NonNull Microcopy literal(@NonNull Repository repository, @Nullable String text) {
+    static @NonNull Microcopy literal(@NonNull Repository repository, @Nullable String text) {
         return Microcopy.literal(Objects.requireNonNullElse(repository.secrets().redact(String.valueOf(text)), ""));
     }
 
@@ -1254,7 +1208,7 @@ public final class BorgBackups {
         }
     }
 
-    private static @Nullable Object parse(@Nullable String json) {
+    static @Nullable Object parse(@Nullable String json) {
         if (json == null || json.isBlank()) {
             return null;
         }
@@ -1265,7 +1219,7 @@ public final class BorgBackups {
         }
     }
 
-    private static @Nullable Instant instantOf(@Nullable Object text) {
+    static @Nullable Instant instantOf(@Nullable Object text) {
         if (!(text instanceof String written) || written.isBlank()) {
             return null;
         }
@@ -1277,11 +1231,11 @@ public final class BorgBackups {
         }
     }
 
-    private static int number(@NonNull Map<String, Object> settings, @NonNull String name, int fallback) {
+    static int number(@NonNull Map<String, Object> settings, @NonNull String name, int fallback) {
         return settings.get(name) instanceof Number number ? number.intValue() : fallback;
     }
 
-    private static @NonNull Microcopy words(@NonNull String key) {
+    static @NonNull Microcopy words(@NonNull String key) {
         return HohenheimMicrocopy.VIOLATIONS.of(key);
     }
 

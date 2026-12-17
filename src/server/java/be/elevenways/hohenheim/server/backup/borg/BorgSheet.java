@@ -88,14 +88,17 @@ public final class BorgSheet {
     }
 
     /**
-     * The value a reveal of one of the storage's secrets answers, marking the passphrase shown: the reveal declaration
-     * asks it only once its gate admitted the reader (HohenheimSecrets).
+     * The value a reveal of one of the storage's secrets answers: the reveal declaration asks it only once its gate
+     * admitted the reader (HohenheimSecrets).
+     *
+     * AIDEV-NOTE: only the passphrase's own reveal marks it shown: the repository key alone does not open the
+     * repository, so its reveal leaves the attention item and the recovery archive's refusal standing.
      *
      * @param setting the kind's setting revealed
      */
     public static @Nullable Object revealed(@NonNull Row storage, @NonNull String setting) {
         Object value = BorgStorageKind.textOf(HohenheimStorages.readableSettings(storage).get(setting));
-        if (value != null) {
+        if (value != null && BorgStorageKind.PASSPHRASE.getName().equals(setting)) {
             shown(storage);
         }
         return value;

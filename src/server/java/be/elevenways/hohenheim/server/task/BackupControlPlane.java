@@ -73,6 +73,12 @@ public class BackupControlPlane extends ScheduledTask {
         if (target == null) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("control_plane_backup_not_set_up"));
         }
+        // Refused in its own words before anything is made (a Borg repository whose passphrase nobody was shown yet):
+        // the run says them, and the storage's attention item says where to show it. Not set up yet, so no alert.
+        Microcopy refused = ControlPlaneBackups.destinationRefusal();
+        if (refused != null) {
+            throw Violations.ofForm(refused);
+        }
         try {
             ControlPlaneBackups.backupNow();
         } catch (Exception error) {

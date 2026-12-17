@@ -1,0 +1,15 @@
+#!/bin/sh
+# hohenheim-exact SIZE: hands on exactly SIZE bytes of its standard input, else ends with 3 (BorgDumps).
+#
+# AIDEV-NOTE: Borg runs this as the command of `create --content-from-command` and commits no archive when it ends
+# with anything but 0. The input comes through a Docker exec, which has no half-close: an input cut off (a Hohenheim
+# stopped, a dump that failed while it was read) reaches here as an early end, never as an error. So a short input
+# must end this command with an error, or Borg would keep the half as a whole archive.
+set -eu
+size="$1"
+exec 3>&1
+fed="$(head -c "$size" | tee /dev/fd/3 | wc -c)"
+if [ "$fed" -ne "$size" ]; then
+    echo "hohenheim-exact: $fed of $size bytes came" >&2
+    exit 3
+fi

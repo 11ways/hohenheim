@@ -148,10 +148,6 @@ class DatabaseDumpRestoreLiveTest {
 
     /** @return the trimmed tuples-only output of one statement run as the database's own user */
     private static String psql(DockerClient docker, String database, String password, String sql) throws IOException {
-        DockerClient.ExecResult result = docker.exec(EngineHandles.of(database),
-            List.of("psql", "-U", "appuser", "-d", "appdb", "-v", "ON_ERROR_STOP=1", "-tAc", sql),
-            List.of("PGPASSWORD=" + password));
-        assertThat(result.exitCode()).withFailMessage("psql failed: %s", result.stderr()).isZero();
-        return result.stdout().trim();
+        return EngineHandles.psql(docker, database, password, sql);
     }
 }

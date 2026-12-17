@@ -15,6 +15,7 @@ import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.LongField;
+import be.elevenways.zenit.common.orm.field.SchemaField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
@@ -108,6 +109,13 @@ public class DatabaseDumpModel extends Model {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("size_bytes")).byteSize(ByteUnit.BYTE).build());
 
     public static final TextField ERROR = SCHEMA.addField(TextField.builder().name("error").build());
+
+    /**
+     * What a dump in a Borg repository carries beside its row (BorgDumps): the archive's id, the bytes it added, whether
+     * it was found without a record of making it, and while it is sent the server and helper sending it; the keys are
+     * {@link InstanceBackupModel}'s SUMMARY_ ones. Null for a dump on any other storage.
+     */
+    public static final SchemaField SUMMARY = SCHEMA.addField(SchemaField.builder("summary").build());
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("created_at")).build());

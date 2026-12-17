@@ -17,6 +17,8 @@ import be.elevenways.hohenheim.server.backup.BackupCipher;
 import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgDumps;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -34,6 +36,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.validation.Violations;
@@ -51,6 +54,8 @@ import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -134,8 +139,8 @@ public final class DatabaseBackups {
         }
     }
 
-    /** The resolved destination of the dumps: its record and its storage. */
-    private record Destination(int targetId, @NonNull String name, @NonNull StorageAdapter target) {}
+    /** The resolved destination of the dumps: its record and its name; a storage keeping files opens through it. */
+    private record Destination(int targetId, @NonNull String name, @NonNull Row row) {}
 
     private DatabaseBackups() {
     }
@@ -197,7 +202,6 @@ public final class DatabaseBackups {
     public static @Nullable Row targetRow(@NonNull String name) {
         return Models.get(BackupTargetModel.class).find().noCache().where(BackupTargetModel.NAME.eq(name)).first();
     }
-
     /**
      * @return where the database's dumps go: the storage it chose for itself, else the one the server's setting names
      * @throws IOException naming the setting when no target is set or the named one does not exist, or naming the
@@ -210,8 +214,7 @@ public final class DatabaseBackups {
             if (row == null) {
                 throw new BackupStorages.Failure(HohenheimMicrocopy.DATABASE.of("back_up_own_target_missing"));
             }
-            return new Destination(own, String.valueOf((Object) row.get(BackupTargetModel.NAME)),
-                BackupStorages.of(row));
+            return new Destination(own, String.valueOf((Object) row.get(BackupTargetModel.NAME)), row);
         }
         String name = configuredTargetName();
         if (name == null) {
@@ -223,7 +226,7 @@ public final class DatabaseBackups {
             throw new BackupStorages.Failure(HohenheimMicrocopy.DATABASE.of("back_up_target_missing")
                 .withArg("target", name));
         }
-        return new Destination(row.get(BackupTargetModel.ID), name, BackupStorages.of(row));
+        return new Destination(row.get(BackupTargetModel.ID), name, row);
     }
 
     /**
@@ -279,25 +282,18 @@ public final class DatabaseBackups {
                                    InstanceOperationLock.@NonNull Contention contention) throws IOException {
         String name = database.get(DatabaseModel.NAME);
         Destination destination = requireDestination(database);
-        StorageAdapter target = destination.target();
+        if (BorgBackups.isBorg(destination.row())) {
+            return backUpToRepository(service, database, destination, contention);
+        }
+        StorageAdapter target = BackupStorages.of(destination.row());
         // Usable BEFORE the dump: a dead storage must not cost the engine a dump nobody can keep.
         BackupStorages.requireUsable(target);
         // It is open: a dump an earlier process left there while it was closed is settled now (UploadLedger).
         LEDGER.settleOpened(destination.targetId(), target);
 
         DatabaseDumpModel dumps = Models.get(DatabaseDumpModel.class);
-        Row dump = dumps.createEmptyRow();
+        Row dump = newDump(database, destination);
         Integer databaseId = database.get(DatabaseModel.ID);
-        dump.set(DatabaseDumpModel.DATABASE_ID, databaseId);
-        dump.set(DatabaseDumpModel.DATABASE_NAME, name);
-        dump.set(DatabaseDumpModel.ENGINE, database.get(DatabaseModel.ENGINE));
-        dump.set(DatabaseDumpModel.DATABASE_SERVER_ID, DatabaseModel.isShared(database)
-            ? database.get(DatabaseModel.ENGINE_ID) : null);
-        dump.set(DatabaseDumpModel.IMAGE, servingImage(database));
-        dump.set(DatabaseDumpModel.DB_NAME, database.get(DatabaseModel.DB_NAME));
-        dump.set(DatabaseDumpModel.TARGET_ID, destination.targetId());
-        dump.set(DatabaseDumpModel.STATUS, BackupStatus.UPLOADING.key());
-        dumps.save(dump);
 
         // AIDEV-NOTE: everything after the UPLOADING row is inside the try, the staging directory too, so every
         // failure settles the row FAILED instead of leaving it uploading until a restart.
@@ -367,11 +363,114 @@ public final class DatabaseBackups {
             FileTrees.deleteQuietly(staging);
         }
         if (databaseId != null) {
-            // Its own number kept when it chose one, else the server's.
-            RETENTION.sweep(databaseId, database.get(DatabaseModel.DUMPS_KEPT), DatabaseBackups::delete);
+            // Its own number kept when it chose one, else the server's; a Borg repository's dumps keep by its rule.
+            RETENTION.sweep(databaseId, database.get(DatabaseModel.DUMPS_KEPT), keepingFiles(),
+                DatabaseBackups::delete);
         }
         Blast.log("DUMP: database", name, "stored on target", destination.name(), "as", key);
         return dump;
+    }
+
+    /** @return a dump's UPLOADING row on its destination, the database's facts copied onto it */
+    private static @NonNull Row newDump(@NonNull Row database, @NonNull Destination destination) {
+        DatabaseDumpModel dumps = Models.get(DatabaseDumpModel.class);
+        Row dump = dumps.createEmptyRow();
+        dump.set(DatabaseDumpModel.DATABASE_ID, database.get(DatabaseModel.ID));
+        dump.set(DatabaseDumpModel.DATABASE_NAME, database.get(DatabaseModel.NAME));
+        dump.set(DatabaseDumpModel.ENGINE, database.get(DatabaseModel.ENGINE));
+        dump.set(DatabaseDumpModel.DATABASE_SERVER_ID, DatabaseModel.isShared(database)
+            ? database.get(DatabaseModel.ENGINE_ID) : null);
+        dump.set(DatabaseDumpModel.IMAGE, servingImage(database));
+        dump.set(DatabaseDumpModel.DB_NAME, database.get(DatabaseModel.DB_NAME));
+        dump.set(DatabaseDumpModel.TARGET_ID, destination.targetId());
+        dump.set(DatabaseDumpModel.STATUS, BackupStatus.UPLOADING.key());
+        dumps.save(dump);
+        return dump;
+    }
+
+    /**
+     * @return the dumps a count keeps: those on storages that keep files, null when no storage is a Borg repository,
+     *         whose dumps its own keep rule keeps (BorgDumps)
+     */
+    private static @Nullable Criteria keepingFiles() {
+        List<Integer> repositories = new ArrayList<>();
+        for (Row storage : Models.get(BackupTargetModel.class).find().all()) {
+            if (BorgBackups.isBorg(storage)) {
+                repositories.add(storage.get(BackupTargetModel.ID));
+            }
+        }
+        return repositories.isEmpty() ? null : Criteria.or(DatabaseDumpModel.TARGET_ID.isNull(),
+            DatabaseDumpModel.TARGET_ID.notIn(repositories));
+    }
+
+    /**
+     * {@link #backUpHeld} to a Borg repository (design BG0 module 5): the dump staged sealed as every dump is, then
+     * verified whole (its plain bytes counted and hashed), then sent PLAIN as its own archive through BorgDumps, which
+     * finds it again with its size before the row is COMPLETE and keeps what the storage keeps of this database.
+     *
+     * AIDEV-NOTE: plain, because Borg deduplicates what it reads: a compressed or encrypted dump shares nothing with the
+     * one before it (measured, design BG0 1: 138 of 138 MB new gzipped, 33 of 79 MB plain). Borg encrypts and
+     * compresses it itself. The plaintext is never on a disk: it streams from the sealed file into Borg.
+     *
+     * @throws BorgDumps.Unknown when the repository could not be read after Borg ended; the row stays sending, settled
+     *                           by the next dump to the storage
+     */
+    private static @NonNull Row backUpToRepository(@NonNull DatabaseService service, @NonNull Row database,
+                                                   @NonNull Destination destination,
+                                                   InstanceOperationLock.@NonNull Contention contention)
+            throws IOException {
+        String name = database.get(DatabaseModel.NAME);
+        Integer databaseId = database.get(DatabaseModel.ID);
+        BorgBackups.Repository repository = BorgBackups.repositoryOf(destination.row(), HostModel.LOCAL_HOST_NAME);
+        // Asked BEFORE the dump: a repository that does not answer costs the engine nothing and leaves no row.
+        BorgBackups.requireAnswers(repository, name);
+        Row dump = newDump(database, destination);
+        int dumpId = dump.get(DatabaseDumpModel.ID);
+        BorgDumps.making(dumpId);
+        Path staging = null;
+        try {
+            staging = stagingDirectory("dump-");
+            Stored previous = newest(databaseId);
+            requireRoom(staging, name, previous == null ? 0 : previous.bytes());
+            String stamp = UtcStamp.now();
+            BackupKeys keys = BackupKeys.of(FieldEncryption.requireKeyring());
+            Path sealed;
+            try {
+                sealed = service.backupToFile(database, staging, stamp, contention, DumpForm.sealed(keys));
+            } catch (ManagedDatabase.DumpEnded ended) {
+                throw dumpEnded(database, ended);
+            }
+            DurableFiles.restrictToOwner(sealed);
+            // The engine's extension ("dump.sql"): the name the dump has in its archive.
+            String extension = sealed.getFileName().toString().substring(stamp.length());
+            String file = name + extension.substring(0, extension.length() - ENCRYPTED_SUFFIX.length());
+            // Verified whole BEFORE a byte leaves: the plain bytes Borg is handed, counted and hashed.
+            MessageDigest digest = SecureTokens.sha256();
+            DumpSource.Sealed plain = DumpSource.Sealed.verified(sealed, keys, null,
+                new DigestOutputStream(OutputStream.nullOutputStream(), digest));
+            Row stored = BorgDumps.send(repository, dump, file, plain.size(), SecureTokens.hex(digest.digest()),
+                plain::open);
+            Blast.log("DUMP: database", name, "stored in Borg repository", destination.name(), "as",
+                stored.get(DatabaseDumpModel.REMOTE_KEY));
+            return stored;
+        } catch (BorgDumps.Unknown unknown) {
+            // Neither made nor failed: it stays sending with why, and the next dump to the storage settles it.
+            dump.set(DatabaseDumpModel.ERROR, causeText(databaseId, unknown));
+            Models.get(DatabaseDumpModel.class).saveWrittenUnlessGone(dump);
+            throw unknown;
+        } catch (IOException | RuntimeException failed) {
+            try {
+                BorgDumps.fail(dump, causeText(databaseId, failed));
+            } catch (RuntimeException unrecorded) {
+                failed.addSuppressed(unrecorded);
+                Blast.log("DUMP: could not record the failure of dump", dumpId, ":",
+                    HohenheimViolations.reasonOf(unrecorded));
+            }
+            throw failed;
+        } finally {
+            FileTrees.deleteQuietly(staging);
+            BorgDumps.made(dumpId);
+        }
     }
 
     /** The image the database's engine runs, which a restore into a new database runs again. */
@@ -670,30 +769,45 @@ public final class DatabaseBackups {
     public static DumpSource.@NonNull Sealed openVerified(@NonNull Row dump, @NonNull Path workDir)
             throws IOException {
         String key = dump.get(DatabaseDumpModel.REMOTE_KEY);
-        if (!DatabaseDumpModel.isRestorable(dump) || key == null || !key.endsWith(ENCRYPTED_SUFFIX)) {
+        Row storage = BorgDumps.storageOf(dump);
+        boolean repository = BorgBackups.isBorg(storage);
+        if (!DatabaseDumpModel.isRestorable(dump) || key == null || !repository && !key.endsWith(ENCRYPTED_SUFFIX)) {
             throw new IOException("Dump " + dump.get(DatabaseDumpModel.ID) + " is not complete");
         }
-        StorageAdapter target;
-        try {
-            target = BackupStorages.forTarget(dump.get(DatabaseDumpModel.TARGET_ID));
-        } catch (Violations unavailable) {
-            throw new BackupStorages.Failure(BackupStorages.unavailable());
+        StorageAdapter target = null;
+        if (!repository) {
+            try {
+                target = BackupStorages.forTarget(dump.get(DatabaseDumpModel.TARGET_ID));
+            } catch (Violations unavailable) {
+                throw new BackupStorages.Failure(BackupStorages.unavailable());
+            }
         }
         Files.createDirectories(workDir);
         restrictToOwner(workDir);
         Path encrypted = workDir.resolve("dump" + ENCRYPTED_SUFFIX);
-        if (!BackupStorages.exists(target, key)) {
-            throw new BackupStorages.Failure(HohenheimMicrocopy.VIOLATIONS.of("database_dump_missing"));
-        }
+        BackupKeys keys = BackupKeys.of(FieldEncryption.requireKeyring());
+        String name = String.valueOf((Object) dump.get(DatabaseDumpModel.DATABASE_NAME));
         Long recordedBytes = dump.get(DatabaseDumpModel.SIZE_BYTES);
-        requireRoom(workDir, String.valueOf((Object) dump.get(DatabaseDumpModel.DATABASE_NAME)),
-            recordedBytes == null ? 0 : recordedBytes);
-        BackupStorages.retrieve(target, key, encrypted);
+        String sha256;
+        if (target == null) {
+            // A Borg repository keeps the dump plain: it is read back out of it and sealed again as it streams, its
+            // size and checksum compared with the row's before this pass reads a byte of it (BorgDumps.fetch).
+            requireRoom(workDir, name, recordedBytes == null ? 0 : recordedBytes);
+            DumpForm.sealed(keys).writeFile(encrypted, name, ManagedDatabase.DumpBound.ROOM,
+                plain -> BorgDumps.fetch(dump, Objects.requireNonNull(storage), plain));
+            sha256 = null;
+        } else {
+            if (!BackupStorages.exists(target, key)) {
+                throw new BackupStorages.Failure(HohenheimMicrocopy.VIOLATIONS.of("database_dump_missing"));
+            }
+            requireRoom(workDir, name, recordedBytes == null ? 0 : recordedBytes);
+            BackupStorages.retrieve(target, key, encrypted);
+            sha256 = dump.get(DatabaseDumpModel.SHA256);
+        }
         DurableFiles.restrictToOwner(encrypted);
         ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(dump.get(DatabaseDumpModel.ENGINE));
         PsqlInputScan scan = engine == null ? null : engine.loadScan();
-        DumpSource.Sealed verified = DumpSource.Sealed.verified(encrypted,
-            BackupKeys.of(FieldEncryption.requireKeyring()), dump.get(DatabaseDumpModel.SHA256),
+        DumpSource.Sealed verified = DumpSource.Sealed.verified(encrypted, keys, sha256,
             scan == null ? OutputStream.nullOutputStream() : scan);
         RestoreFailure refused = scan == null ? null : scan.refusal();
         if (refused != null) {
@@ -703,11 +817,17 @@ public final class DatabaseBackups {
     }
 
     /**
-     * Removes a dump's artifact from its target, then its row ({@link UploadLedger#delete(Row)}).
+     * Removes a dump's artifact from its target, then its row ({@link UploadLedger#delete(Row)}); a dump in a Borg
+     * repository through BorgDumps.
      *
      * @throws Violations {@code backup_delete_failed} when the target cannot be reached; the row stays
      */
     public static void delete(@NonNull Row dump) {
+        Row storage = BorgDumps.storageOf(dump);
+        if (BorgBackups.isBorg(storage)) {
+            BorgDumps.delete(dump, Objects.requireNonNull(storage));
+            return;
+        }
         LEDGER.delete(dump);
     }
 

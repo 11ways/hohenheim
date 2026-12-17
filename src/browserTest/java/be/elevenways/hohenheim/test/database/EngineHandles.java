@@ -11,13 +11,16 @@ import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 
+import java.io.IOException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -162,5 +165,20 @@ public final class EngineHandles {
                 + engineRow.get(DatabaseEngineModel.NAME) + "' owns no engine instance");
         }
         return handle;
+    }
+
+    /**
+     * @return the trimmed tuples-only output of one statement run in a PostgreSQL database's engine as its own user
+     *         ({@code appuser} on {@code appdb}, as the live journeys make it)
+     * @throws AssertionError naming psql's words when the statement failed
+     */
+    public static String psql(DockerClient docker, String database, String password, String sql) throws IOException {
+        DockerClient.ExecResult result = docker.exec(of(database),
+            List.of("psql", "-U", "appuser", "-d", "appdb", "-v", "ON_ERROR_STOP=1", "-tAc", sql),
+            List.of("PGPASSWORD=" + password));
+        if (result.exitCode() != 0) {
+            throw new AssertionError("psql failed: " + result.stderr());
+        }
+        return result.stdout().trim();
     }
 }
