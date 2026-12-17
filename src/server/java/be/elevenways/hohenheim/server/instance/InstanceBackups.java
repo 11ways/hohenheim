@@ -2366,7 +2366,7 @@ public final class InstanceBackups {
                 BorgRestores.filler(repository, instanceId, serverName, null));
         } catch (RuntimeException notFetched) {
             // It removed what it made; nothing of the app changed.
-            InstanceSnapshots.endRestore(instanceId);
+            endFailedFetch(instanceId, serverName);
             throw notFetched;
         }
         InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, Map.of(), Map.of(), copies,
@@ -2376,6 +2376,23 @@ public final class InstanceBackups {
         Blast.log("BACKUP: restored the folders", copies.keySet(), "of Borg backup", backupId, "in place onto",
             instanceId, "after backup", before);
         return new InPlace(before, live.running(), null, List.of(), null);
+    }
+
+    /**
+     * Ends the record of an in-place restore whose fetch failed, once no helper of it is left writing.
+     *
+     * AIDEV-NOTE: a fetch a stopping Hohenheim interrupts cannot end its helper (every call of the interrupted thread
+     * is refused), and the helper goes on writing; the record is what makes the next start end it and remove what it
+     * wrote (InstanceSnapshots' settle, InstanceVolumes.removeUnpacked), so it stays until no helper is left (found
+     * on Daystrom 2026-12-17: the record ended, the helper ran on, nothing ever ended it).
+     */
+    private static void endFailedFetch(int instanceId, @NonNull String serverName) {
+        if (BorgHelper.endRestores(serverName, instanceId)) {
+            InstanceSnapshots.endRestore(instanceId);
+        } else {
+            Blast.log("BACKUP: the restore of app", instanceId, "stays recorded: a helper of its fetch may still run"
+                + " on", serverName, "- the next start ends it");
+        }
     }
 
     /**
@@ -2535,7 +2552,7 @@ public final class InstanceBackups {
                 } catch (RuntimeException notFetched) {
                     // It removed what it made; nothing of the app changed.
                     InstanceVolumes.deleteSnapshots(serverName, copies.values());
-                    InstanceSnapshots.endRestore(instanceId);
+                    endFailedFetch(instanceId, serverName);
                     throw notFetched;
                 }
                 if (!copies.isEmpty()) {
