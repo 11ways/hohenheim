@@ -543,9 +543,54 @@ public final class InstanceDevices {
      */
     public static @NonNull Map<String, String> madeWithOf(int instanceId) {
         Seeing seeing = seeingBy(instanceId);
+        return madeWith(seeing.seen(), seeing.reading());
+    }
+
+    /**
+     * {@link #madeWithOf} of a page of applications, each the owner of its device rows (never a release): their device
+     * rows in one read and the servers of those holding any in one more, whatever the number of apps and devices.
+     *
+     * @return per application id, what a container of it made now is given; an application given none is absent
+     */
+    public static @NonNull Map<Integer, Map<String, String>> madeWithAmong(@NonNull Collection<Row> applications) {
+        Map<Integer, Row> byId = new LinkedHashMap<>();
+        for (Row application : applications) {
+            Integer id = application.get(InstanceModel.ID);
+            if (id != null) byId.put(id, application);
+        }
+        Map<Integer, List<Row>> given = new LinkedHashMap<>();
+        if (!byId.isEmpty()) {
+            for (Row row : Models.get(InstanceDeviceModel.class).find()
+                    .where(InstanceDeviceModel.INSTANCE_ID.in(List.copyOf(byId.keySet())))
+                    .orderBy(InstanceDeviceModel.ID, SortOrder.ASC).all()) {
+                given.computeIfAbsent(row.get(InstanceDeviceModel.INSTANCE_ID), id -> new ArrayList<>()).add(row);
+            }
+        }
+        Set<Integer> serverIds = new LinkedHashSet<>();
+        given.keySet().forEach(id -> serverIds.add(byId.get(id).get(InstanceModel.HOST_ID)));
+        serverIds.remove(null);
+        Map<Integer, HostDevices.Reading> readings = new LinkedHashMap<>();
+        if (!serverIds.isEmpty()) {
+            for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(List.copyOf(serverIds))).all()) {
+                readings.put(server.get(HostModel.ID), HostDevices.storedOf(server));
+            }
+        }
+        Map<Integer, Map<String, String>> made = new LinkedHashMap<>();
+        given.forEach((id, rows) -> {
+            Integer serverId = byId.get(id).get(InstanceModel.HOST_ID);
+            HostDevices.Reading reading = serverId == null ? null : readings.get(serverId);
+            Map<String, String> files = madeWith(HostDevices.seen(rows, reading), reading);
+            if (!files.isEmpty()) made.put(id, files);
+        });
+        return made;
+    }
+
+    /** @return each device file the container is given, sorted by path, with the server's group owning it or "" */
+    private static @NonNull Map<String, String> madeWith(HostDevices.@NonNull Seen seen,
+                                                         HostDevices.@Nullable Reading reading) {
         Map<String, String> made = new TreeMap<>();
-        for (String file : seeing.seen().files()) {
-            HostDevices.Node node = seeing.reading() == null ? null : seeing.reading().nodes().get(file);
+        for (String file : seen.files()) {
+            HostDevices.Node node = reading == null ? null : reading.nodes().get(file);
             made.put(file, node == null ? "" : String.valueOf(node.group()));
         }
         return made;

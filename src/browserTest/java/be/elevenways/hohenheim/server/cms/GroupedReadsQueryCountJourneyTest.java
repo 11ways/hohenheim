@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
@@ -85,7 +86,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * groups: the delete availabilities of DeleteImpact, Back up now and Move to shared, Get a certificate, Revoke the
  * dyndns token, Roll back a stack, Detach install media and Stop forcing HTTPS; the presentation conditions of a
  * list's row actions (the domains list's certificate coverage, Open site); and the page-batched cells (the database
- * and engine state, the HTTPS of the Domains and Apps lists, the auth providers' "used by"). Each step also asserts
+ * and engine state, the HTTPS of the Domains and Apps lists, the devices behind the Apps list's "changes not live yet",
+ * the auth providers' "used by"). Each step also asserts
  * what SHOWS, with at least one row of each answer: the offers, the refusal's key and arguments, the cells, the items.
  *
  * AIDEV-NOTE: each step offers one operation over the very batch a list render builds
@@ -787,6 +789,54 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
     }
 
     @Test
+    void theChangesNotLiveVerdictReadsTheDevicesOncePerPage() {
+        List<Runnable> cleanup = new ArrayList<>();
+        try {
+            HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+            cleanup.add(local::restore);
+            HostFixtures.makeLocalPlaceable(16L * 1024);
+            // 1. Two running applications holding no device, one's release made from another configuration: the Apps
+            //    list says that one's changes are not live yet, which asked what each container is given of its
+            //    server's devices (ApplicationReleases.configPending).
+            List<Row> released = new ArrayList<>(List.of(released(cleanup, "live0", 0, true),
+                released(cleanup, "live-none", 0, false)));
+            Listed two = listed("instance_devices");
+            assertThat(two.headlineOf(released.get(0))).as("step 1: its saved change waits for a deploy")
+                .isEqualTo("changes_not_live");
+            assertThat(two.statements()).as("step 1: their devices in one read, the waiting ones in one more")
+                .isEqualTo(Map.of("instance_devices", 2));
+
+            // 2. Beside them one holding one card and one holding three, each made from its saved configuration: the
+            //    list reads the devices as many times as for the two, never once per app (LE6's check was one more
+            //    read per listed app), and only the stale one says a change waits.
+            released.add(released(cleanup, "live1", 1, false));
+            released.add(released(cleanup, "live3", 3, false));
+            Listed four = listed("instance_devices");
+            assertThat(four.statements()).as("step 2: THE ASSERTION, the devices read once for the list")
+                .isEqualTo(two.statements());
+            assertThat(released.stream().map(app -> "changes_not_live".equals(four.headlineOf(app))).toList())
+                .as("step 2: only the stale one waits").containsExactly(true, false, false, false);
+
+            // 3. One app at a time (its overview, a deploy's check), the same verdict reads them once for each app:
+            //    what the list paid per row before it read them for the page.
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
+            List<String> each;
+            try (DatasourceProbe.Armed ignored = probe.recordStatements()) {
+                probe.reset();
+                for (Row app : released) {
+                    ApplicationReleases.configPending(Objects.requireNonNull(Models.get(InstanceModel.class)
+                        .findById(app.get(InstanceModel.ID))));
+                }
+                each = probe.preparedStatements();
+            }
+            assertThat(tableCounts(each, "instance_devices")).as("step 3: one read per app on its own")
+                .isEqualTo(Map.of("instance_devices", 4));
+        } finally {
+            runAll(cleanup);
+        }
+    }
+
+    @Test
     void theStoragesListAndItsDeleteReadOncePerPage() {
         List<Runnable> cleanup = new ArrayList<>();
         try {
@@ -1164,8 +1214,23 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
     private record Apps(List<StateLineCell> https, Map<String, Integer> statements, int candidateReads) {
     }
 
+    /** The operator's Apps list as read, and the statements of its read naming each table and in all. */
+    private record Listed(List<AppDirectory.App> apps, Map<String, Integer> statements, List<String> all) {
+
+        /** @return the workload's row of the list */
+        AppDirectory.App of(Row workload) {
+            return this.apps.stream().filter(listed -> listed.cells().source() == AppDirectory.Source.WORKLOAD
+                && listed.cells().id() == (int) workload.get(InstanceModel.ID)).findFirst().orElseThrow();
+        }
+
+        /** @return the key of the headline the workload's row says its health in */
+        String headlineOf(Row workload) {
+            return this.of(workload).cells().health().headline().key();
+        }
+    }
+
     /** Reads the operator's Apps list as its page does, counting each table's reads. */
-    private static Apps apps(List<Row> workloads, String... tables) {
+    private static Listed listed(String... tables) {
         AccessContext operator = TenantConduits.operator();
         Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the admin panel");
         DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
@@ -1174,17 +1239,19 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             probe.reset();
             apps = AppDirectory.read(admin, operator);
         }
+        return new Listed(apps, tableCounts(probe.preparedStatements(), tables), probe.preparedStatements());
+    }
+
+    /** Reads the operator's Apps list as its page does, counting each table's reads and the certificate rows'. */
+    private static Apps apps(List<Row> workloads, String... tables) {
+        Listed listed = listed(tables);
         List<StateLineCell> https = new ArrayList<>();
         for (Row workload : workloads) {
-            AppDirectory.App app = apps.stream().filter(listed -> listed.cells().source()
-                    == AppDirectory.Source.WORKLOAD
-                && listed.cells().id() == (int) workload.get(InstanceModel.ID)).findFirst().orElseThrow();
-            https.add(Objects.requireNonNull(app.cells().https(), "a served app has an HTTPS cell"));
+            https.add(Objects.requireNonNull(listed.of(workload).cells().https(), "a served app has an HTTPS cell"));
         }
         Pattern candidates = Pattern.compile("\\bcertificates\\b[\\s\\S]*\\bprovider\"? IS NULL");
-        int candidateReads = (int) probe.preparedStatements().stream()
-            .filter(sql -> candidates.matcher(sql).find()).count();
-        return new Apps(https, tableCounts(probe.preparedStatements(), tables), candidateReads);
+        int candidateReads = (int) listed.all().stream().filter(sql -> candidates.matcher(sql).find()).count();
+        return new Apps(https, listed.statements(), candidateReads);
     }
 
     /** @return these arguments of a worded copy, as text */
@@ -1311,6 +1378,44 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             SiteModel.INSTANCE_ID.getName(), workload.get(InstanceModel.ID)));
         address(cleanup, row(cleanup, Models.get(SiteModel.class), site), name + ".example.test");
         return workload;
+    }
+
+    /**
+     * @return a running application on this server, served by a release made from its saved configuration (from
+     *         another when {@code stale}), holding {@code cards} graphics cards its server's read names nothing of
+     */
+    private static Row released(List<Runnable> cleanup, String name, int cards, boolean stale) {
+        Model instances = Models.get(InstanceModel.class);
+        Row app = row(cleanup, instances, Map.of(InstanceModel.NAME.getName(), PREFIX + name,
+            InstanceModel.KIND.getName(), "hohenheim:application",
+            InstanceModel.SETTINGS.getName(), new LinkedHashMap<>(Map.of("repository_url",
+                "https://git.example.test/acme/" + name + ".git")),
+            InstanceModel.HOST_ID.getName(), HostModel.localHostId()));
+        int id = app.get(InstanceModel.ID);
+        Row release = instances.createEmptyRow();
+        Map.<String, Object>of(InstanceModel.NAME.getName(), PREFIX + name + "-release",
+            InstanceModel.KIND.getName(), "hohenheim:release",
+            InstanceModel.SETTINGS.getName(), new LinkedHashMap<>(Map.of("image", "alpine")),
+            InstanceModel.HOST_ID.getName(), HostModel.localHostId(),
+            InstanceModel.RUNTIME_ROLE.getName(), InstanceModel.ROLE_SERVING).forEach(release::set);
+        ApplicationReleases.inScopeUnchecked(id, () -> instances.save(release));
+        // A release is its application's generated row: removed in its scope, as written.
+        cleanup.add(() -> ApplicationReleases.inScopeUnchecked(id, () -> HardDeletes.row(instances, release)));
+        instances.find().where(InstanceModel.ID.eq(release.get(InstanceModel.ID)))
+            .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+        Row serving = Objects.requireNonNull(instances.findById(release.get(InstanceModel.ID)));
+        Map<String, Object> built = new LinkedHashMap<>(InstanceModel.settingsOf(serving));
+        built.put("source_fingerprint", stale ? "made-from-another"
+            : ApplicationReleases.configuredFingerprint(Objects.requireNonNull(instances.findById(id)), serving));
+        serving.set(InstanceModel.SETTINGS, built);
+        ApplicationReleases.inScopeUnchecked(id, () -> instances.save(serving));
+        for (int card = 0; card < cards; card++) {
+            row(cleanup, Models.get(InstanceDeviceModel.class), Map.of(InstanceDeviceModel.INSTANCE_ID.getName(), id,
+                InstanceDeviceModel.TYPE.getName(), InstanceDeviceModel.TYPE_GPU,
+                InstanceDeviceModel.NAME.getName(), "gpu" + card,
+                InstanceDeviceModel.HOST_DEVICE.getName(), "pci:0000:0" + card + ":00.0"));
+        }
+        return app;
     }
 
     private static Row instance(List<Runnable> cleanup, String name) {

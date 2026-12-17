@@ -674,7 +674,7 @@ final class AppHealth {
                     .fixedBy(InstanceOperations.RESTART.id());
         }
         if (ApplicationReleases.deploying(instance.get(InstanceModel.ID))
-                || !ApplicationReleases.configPending(instance)) {
+                || !ApplicationReleases.configPending(instance, () -> facts.devicesMadeWithOf(instance))) {
             return foldersWaitingOr(instance, facts, running);
         }
         return RecordHealth.attention(Headline.CHANGES_NOT_LIVE.copy())
@@ -1265,7 +1265,8 @@ final class AppHealth {
      * status speaks for each one's runtime, when each was last deployed and which attached database's password each
      * runs behind (both read once, and only when a healthy verdict asks) and the names those databases are shown by
      * (read once, on the first named), which shared folders' changes each running one has not got yet (read once, only
-     * when asked), and each host's placement answer, asked once per host however many of its instances the page holds.
+     * when asked), what each application's container made now is given of its server's devices (read once, only when
+     * asked), and each host's placement answer, asked once per host however many of its instances the page holds.
      */
     private record InstanceFacts(@NonNull Map<Integer, List<Row>> sitesByInstance, @NonNull SiteFacts sites,
                                  @NonNull Map<Integer, Row> runtimes,
@@ -1275,6 +1276,7 @@ final class AppHealth {
                                  @NonNull Supplier<Map<Integer, List<String>>> foldersWaiting,
                                  @NonNull Supplier<Map<Integer, List<String>>> foldersUnmounted,
                                  @NonNull Supplier<Map<Integer, List<String>>> devicesWaiting,
+                                 @NonNull Supplier<Map<Integer, Map<String, String>>> devicesMadeWith,
                                  OwnedInstances.@NonNull Placements placements) {
 
         /** @return the host this instance's placement asks, read once for the page */
@@ -1302,6 +1304,7 @@ final class AppHealth {
             AtomicReference<Map<Integer, List<String>>> waiting = new AtomicReference<>();
             AtomicReference<Map<Integer, List<String>>> unmounted = new AtomicReference<>();
             AtomicReference<Map<Integer, List<String>>> devices = new AtomicReference<>();
+            AtomicReference<Map<Integer, Map<String, String>>> madeWith = new AtomicReference<>();
             return new InstanceFacts(sitesByInstance, SiteFacts.of(serving, access), runtimes,
                 () -> deploys.updateAndGet(read -> read != null ? read : lastDeploys(instances)), staleRead,
                 database -> staleNames.updateAndGet(read -> read != null ? read
@@ -1310,6 +1313,8 @@ final class AppHealth {
                 () -> unmounted.updateAndGet(read -> read != null ? read : SharedFolders.unmountedAmong(instances)),
                 () -> devices.updateAndGet(read -> read != null ? read
                     : InstanceDevices.waitingAmong(asked(instances, runtimes))),
+                () -> madeWith.updateAndGet(read -> read != null ? read
+                    : InstanceDevices.madeWithAmong(applicationsAmong(instances))),
                 OwnedInstances.Placements.of(instances));
         }
 
@@ -1341,6 +1346,22 @@ final class AppHealth {
         /** @return the devices of its server whose change this running instance waits to restart for, none for none */
         @NonNull List<String> devicesWaitingOf(@NonNull Row instance) {
             return this.devicesWaiting.get().getOrDefault((Integer) instance.get(InstanceModel.ID), List.of());
+        }
+
+        /** @return what a container of this application made now is given of its server's devices, read for the page */
+        @NonNull Map<String, String> devicesMadeWithOf(@NonNull Row instance) {
+            return this.devicesMadeWith.get().getOrDefault((Integer) instance.get(InstanceModel.ID), Map.of());
+        }
+
+        /** @return the release-managed instances among these rows: the applications, which own their device rows */
+        private static @NonNull List<Row> applicationsAmong(@NonNull List<Row> instances) {
+            List<Row> applications = new ArrayList<>();
+            for (Row instance : instances) {
+                if (InstanceKinds.isReleaseManaged(instance.get(InstanceModel.KIND))) {
+                    applications.add(instance);
+                }
+            }
+            return applications;
         }
 
         /** @return per stored instance, the shared folders its running workload has not got yet */

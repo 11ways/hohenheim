@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -139,6 +140,16 @@ public final class ReleaseInputs {
      * @return empty when none differs
      */
     public static @NonNull List<Input> changedInRecords(int applicationId, @NonNull Row serving) {
+        return changedInRecords(applicationId, serving, () -> InstanceDevices.madeWithOf(applicationId));
+    }
+
+    /**
+     * {@link #changedInRecords(int, Row)} with what a container of the application made now is given of its server's
+     * devices asked of {@code devicesNow}, which a page of apps reads once for all of them
+     * (InstanceDevices.madeWithAmong).
+     */
+    public static @NonNull List<Input> changedInRecords(int applicationId, @NonNull Row serving,
+                                                        @NonNull Supplier<Map<String, String>> devicesNow) {
         Map<String, Object> made = InstanceModel.settingsOf(serving);
         List<Input> changed = new ArrayList<>();
         Map<String, String> configFiles = configFileDigests(applicationId);
@@ -150,8 +161,7 @@ public final class ReleaseInputs {
                 .equals(InstanceVolumes.declaredMounts(applicationId))) {
             changed.add(FOLDERS);
         }
-        if (!sameDevices(EnvVars.toMap(made.get(ApplicationReleases.DEVICE_FILES)),
-                InstanceDevices.madeWithOf(applicationId))) {
+        if (!sameDevices(EnvVars.toMap(made.get(ApplicationReleases.DEVICE_FILES)), devicesNow.get())) {
             changed.add(DEVICES);
         }
         return changed;

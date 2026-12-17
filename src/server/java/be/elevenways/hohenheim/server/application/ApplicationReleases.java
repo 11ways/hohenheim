@@ -65,6 +65,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -536,11 +537,21 @@ public final class ApplicationReleases {
      * (AppHealth.foldersWaitingOr). Which input is said where: ReleaseInputs.changedInRecords.
      */
     public static boolean configPending(@NonNull Row application) {
+        int applicationId = application.get(InstanceModel.ID);
+        return configPending(application, () -> InstanceDevices.madeWithOf(applicationId));
+    }
+
+    /**
+     * {@link #configPending(Row)} with what a container of the application made now is given of its server's devices
+     * asked of {@code devicesNow}: a page of apps reads them once for all of them (InstanceDevices.madeWithAmong).
+     */
+    public static boolean configPending(@NonNull Row application,
+                                        @NonNull Supplier<Map<String, String>> devicesNow) {
         Row serving = ownedServing(application.get(InstanceModel.ID));
         if (serving == null) {
             return false;
         }
-        if (!ReleaseInputs.changedInRecords(application.get(InstanceModel.ID), serving).isEmpty()) {
+        if (!ReleaseInputs.changedInRecords(application.get(InstanceModel.ID), serving, devicesNow).isEmpty()) {
             return true;
         }
         String built = trimmed(storedSettings(serving).get("source_fingerprint"));
