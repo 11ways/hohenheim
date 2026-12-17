@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
@@ -15,6 +16,7 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.cms.KindSettingsWrites.Kind;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
+import be.elevenways.hohenheim.server.project.ProjectMoves;
 import be.elevenways.hohenheim.server.upstream.kinds.AddressUpstreamKind;
 import be.elevenways.hohenheim.server.upstream.kinds.DevNamespaceUpstreamKind;
 import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
@@ -127,7 +129,13 @@ public final class SiteKindWrites {
             return entries;
         })
         .settings(SiteKindWrites::settings)
-        .changeEntries(kind -> LINKS.entries(kind, false))
+        .changeEntries(kind -> {
+            // The project an address is put into, or null taken out of (ProjectMoves): no column, so no link.
+            List<FormEntry> entries = new ArrayList<>(LINKS.entries(kind, false));
+            entries.add(OperationForms.recordId(ProjectMoves.PROJECT, HohenheimMicrocopy.HELP.of("site_project"),
+                ProjectModel.MODEL_ID, false));
+            return entries;
+        })
         .commands(CREATES, CmsCommands.TRANSACTIONAL)
         .writers(SiteKindWrites::created, SiteKindWrites::changed);
 
@@ -234,17 +242,37 @@ public final class SiteKindWrites {
     }
 
     /**
-     * Writes what the call sent over the site as it stands: an administrator's through the operator's save (a site
-     * turned into this kind keeping the settings this kind declares, its app link cleared when it serves no app),
-     * anyone else's through the delegated save, which takes the name, the switch, the description and the settings the
-     * kind gives the site's manager.
+     * Writes what the call sent over the site as it stands ({@link #formChanged}), and puts it into or out of a project
+     * when the call names one ({@link ProjectMoves}).
      *
-     * @return the names of the settings written
+     * @return the names of the settings written, and where the site stands when it was moved
      * @throws Violations for a setting only an administrator changes, on its argument
      */
     private static @NonNull String changed(@NonNull Kind kind, @NonNull Row site, OperationInput.@NonNull Values input,
-                                           @NonNull Set<String> sent, boolean turned,
+                                           @NonNull Set<String> given, boolean turned,
                                            @NonNull AccessContext caller) {
+        // Its project is its manage grant's, never its form's: judged first, moved once the form's write is done.
+        int siteId = Objects.requireNonNull(site.get(SiteModel.ID));
+        Runnable move = given.contains(ProjectMoves.PROJECT)
+            ? ProjectMoves.judged(caller, SiteModel.MODEL_ID, siteId, input.get(ProjectMoves.PROJECT)) : null;
+        Set<String> sent = new LinkedHashSet<>(given);
+        sent.remove(ProjectMoves.PROJECT);
+        String written = sent.isEmpty() && !turned ? "" : formChanged(kind, site, input, sent, turned, caller);
+        if (move == null) return written;
+        move.run();
+        return (written.isEmpty() ? "" : written + ", ") + ProjectMoves.PROJECT + "\n"
+            + caller.text(ProjectMoves.said(SiteModel.MODEL_ID, siteId));
+    }
+
+    /**
+     * Writes what the call sent of the site's own form: an administrator's through the operator's save (a site turned
+     * into this kind keeping the settings this kind declares, its app link cleared when it serves no app), anyone
+     * else's through the delegated save, which takes the name, the switch, the description and the settings the kind
+     * gives the site's manager.
+     */
+    private static @NonNull String formChanged(@NonNull Kind kind, @NonNull Row site,
+                                               OperationInput.@NonNull Values input, @NonNull Set<String> sent,
+                                               boolean turned, @NonNull AccessContext caller) {
         List<String> written = new ArrayList<>(sent);
         if (!HohenheimAccess.isAdmin(caller)) {
             if (turned) throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("tenant_field_frozen"));

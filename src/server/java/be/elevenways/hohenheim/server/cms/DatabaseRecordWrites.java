@@ -22,9 +22,11 @@ import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
+import be.elevenways.hohenheim.server.project.ProjectMoves;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.code.RecordModels;
@@ -140,9 +142,14 @@ public final class DatabaseRecordWrites {
             InstanceModel.MODEL_ID, true)
         .link(PROJECT.getName(), HohenheimMicrocopy.HELP.of("database_project_code"), PROJECT, ProjectModel.MODEL_ID,
             true)
+        // Beside them, the project it is put into or taken out of (ProjectMoves), by the create's own argument.
         .also(List.of(KindSettingsWrites.entryOf(DatabaseModel.DB_PASSWORD), Plain.of(GENERATE),
-            Plain.of(VolumeOperations.QUOTA_MB), KindSettingsWrites.entryOf(DatabaseModel.IMAGE)),
+            Plain.of(VolumeOperations.QUOTA_MB), KindSettingsWrites.entryOf(DatabaseModel.IMAGE),
+            OperationForms.recordId(PROJECT.getName(), HohenheimMicrocopy.HELP.of("database_project_code"),
+                ProjectModel.MODEL_ID, false)),
             DatabaseRecordWrites::databaseChange)
+        .sayingOnChange((database, changed) -> changed.contains(PROJECT.getName())
+            ? ProjectMoves.said(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID)) : null)
         // A new password is set inside the engine: a change runs outside the receipt's transaction, as that does.
         .changesAs(CmsCommands.EXTERNAL)
         .build();
@@ -189,16 +196,19 @@ public final class DatabaseRecordWrites {
     private DatabaseRecordWrites() {
     }
 
-    /** A database's change: its image, its password and its own data folder's size limit, each judged first. */
+    /** A database's change: its image, password, data folder's size limit and project, each judged first. */
     private static @NonNull Runnable databaseChange(@NonNull Row database, OperationInput.@NonNull Values input,
                                                     @NonNull Set<String> sent, @NonNull AccessContext caller) {
         Runnable image = databaseImageChange(database, input, sent);
         Runnable password = passwordChange(database, input, sent, caller);
         Runnable sizeLimit = sizeLimitChange(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID), input, sent);
+        Runnable project = sent.contains(PROJECT.getName()) ? ProjectMoves.judged(caller, DatabaseModel.MODEL_ID,
+            Objects.requireNonNull(database.get(DatabaseModel.ID)), input.get(PROJECT.getName())) : () -> { };
         return () -> {
             image.run();
             password.run();
             sizeLimit.run();
+            project.run();
         };
     }
 
@@ -216,6 +226,7 @@ public final class DatabaseRecordWrites {
     private static @NonNull Runnable databaseImageChange(@NonNull Row database, OperationInput.@NonNull Values input,
                                                          @NonNull Set<String> sent) {
         String asked = askedImage(input, sent);
+        if (asked.isEmpty()) return () -> { };
         EngineHost serving = EngineHost.serving(database);
         String running = serving.resolvedImage();
         if (asked.isEmpty() || asked.equals(running)) return () -> { };

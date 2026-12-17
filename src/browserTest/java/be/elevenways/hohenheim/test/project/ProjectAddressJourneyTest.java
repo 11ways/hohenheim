@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -2897,8 +2898,165 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .isNull();
     }
 
+    @Test
+    void anExistingAppItsDatabaseAndAddressJoinAProjectByToolAndLeaveIt() throws Exception {
+        new FakeDockerDaemon().install();
+        FakeHostVolumes.install();
+        try {
+            existingThingsJoinAProject();
+        } finally {
+            DatabaseService.awaitProvisioningIdle(Duration.ofSeconds(30));
+            FakeDockerDaemon.restore();
+            FakeHostVolumes.uninstall();
+        }
+    }
+
+    /**
+     * Gobelijn's AP26, DB1 and S16 (2026-12-17): made before any project, put into one by the record's own _set tools
+     * through the write its Access tab makes, then taken out again.
+     */
+    private void existingThingsJoinAProject() throws Exception {
+        Row joined = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Joined"));
+        String joinedCode = codeOf(ProjectModel.MODEL_ID, joined.get(ProjectModel.ID));
+        int app = ApiSupport.instance(PREFIX + "joined-app");
+        int held = ApiSupport.instance(PREFIX + "held-app");
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(List.of(app, held)))
+            .assign(InstanceModel.HOST_ID, HostModel.localHostId()).updateAll();
+        int database = database(PREFIX + "joined_db");
+        int site = ProxyTestSupport.setupInstanceSite(PREFIX + "joined-site", PREFIX + "joined-site", app)
+            .get(SiteModel.ID);
+        Row environment = Models.get(EnvironmentModel.class).createEmptyRow();
+        environment.set(EnvironmentModel.PROJECT_ID, joined.get(ProjectModel.ID));
+        environment.set(EnvironmentModel.NAME, PREFIX + "joined-production");
+        Models.get(EnvironmentModel.class).save(environment);
+        String appCode = codeOf(InstanceModel.MODEL_ID, app);
+        String heldCode = codeOf(InstanceModel.MODEL_ID, held);
+        String databaseCode = codeOf(DatabaseModel.MODEL_ID, database);
+        String siteCode = codeOf(SiteModel.MODEL_ID, site);
+        String environmentCode = codeOf(EnvironmentModel.MODEL_ID, environment.get(EnvironmentModel.ID));
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
+            "Test Admin");
+        List<String> scopes = List.of("*", "cap:*", McpScopes.server(HohenheimMcpModule.SERVER_NAME));
+        String serviceName = PREFIX + "Joined install";
+        UUID serviceId = Accounts.createService(serviceName);
+        McpHttpSession service = McpHttpSession.open(endpoint, McpCalls.bearer(ApiKeyService.issueToService(serviceId,
+            serviceName, scopes, null).plaintext()));
+        assertThat(admin.call("project_person_set", Map.of("project", joinedCode, "service", serviceName,
+            "role", ProjectRoles.CREATOR.key(), "request", uuid())).error()).as("step 0: Creator of Joined").isFalse();
+        UUID keeperId = ApiSupport.user(PREFIX + "joined-keeper@door.test", PREFIX + "Joined Keeper");
+        ProjectPeople.setRole(TenantConduits.operator(), joined, user(keeperId), ProjectRoles.CREATOR, List.of());
+        RecordGrants.grant(GrantSubjectType.USER, keeperId, InstanceModel.MODEL_ID, held,
+            HohenheimCapabilities.MANAGE, true);
+        McpHttpSession keeper = McpHttpSession.open(endpoint, McpCalls.bearer(ApiKeyService.create(keeperId,
+            PREFIX + "keeper-key", scopes, null).plaintext()));
+
+        // 1. Nothing is in a project: the service reads none of the three.
+        assertThat(service.call("read", Map.of("codes", List.of(appCode))).error())
+            .as("step 1: the app is no thing of Joined yet").isTrue();
+
+        // 2. Who may not is refused in words, nothing moved: the person who manages an app and creates in Joined is no
+        //    administrator, and the administrator moving that app beside its manager would share it, not move it, so
+        //    he is told whom to take away first.
+        McpHttpSession.Answer byKeeper = keeper.call("app_docker_container_set", Map.of("code", heldCode,
+            "project", joinedCode, "request", uuid()));
+        assertThat(byKeeper.text()).as("step 2: THE ASSERTION, its manager is no administrator")
+            .contains("Only an administrator can change this setting");
+        McpHttpSession.Answer beside = admin.call("app_docker_container_set", Map.of("code", heldCode,
+            "project", joinedCode, "request", uuid()));
+        assertThat(beside.text()).as("step 2: THE ASSERTION, a move beside its manager is refused naming him")
+            .contains(heldCode + " is managed by " + PREFIX + "Joined Keeper")
+            .contains("share_set remove=true");
+        assertThat(Projects.projectOf(InstanceModel.MODEL_ID, held)).as("step 2: nothing moved").isNull();
+
+        // 3. THE CALLS: the administrator puts the app into Joined and its production environment, its database and
+        //    its address beside it; each answer says what holds now and what only at the next deploy.
+        McpHttpSession.Answer movedApp = admin.call("app_docker_container_set", Map.of("code", appCode,
+            "project", joinedCode, "environment", environmentCode, "request", uuid()));
+        assertThat(movedApp.error()).as("step 3: the app: " + movedApp.text()).isFalse();
+        assertThat(movedApp.text()).as("step 3: THE ASSERTION, the app's answer")
+            .contains(appCode + " is in project " + PREFIX + "Joined, in environment " + PREFIX
+                + "joined-production: its people reach it now")
+            .contains("the environment's variables reach it at its next deploy. Nothing was restarted");
+        McpHttpSession.Answer movedDatabase = admin.call("database_set", Map.of("code", databaseCode,
+            "project", joinedCode, "request", uuid()));
+        assertThat(movedDatabase.text()).as("step 3: the database")
+            .contains(databaseCode + " is in project " + PREFIX + "Joined");
+        McpHttpSession.Answer movedSite = admin.call("address_app_set", Map.of("code", siteCode,
+            "project", joinedCode, "request", uuid()));
+        assertThat(movedSite.text()).as("step 3: the address")
+            .contains(siteCode + " is in project " + PREFIX + "Joined");
+        String joinedId = String.valueOf((Object) joined.get(ProjectModel.ID));
+        assertThat(List.of(projectIdOf(InstanceModel.MODEL_ID, app), projectIdOf(DatabaseModel.MODEL_ID, database),
+                projectIdOf(SiteModel.MODEL_ID, site), String.valueOf((Object) Models.get(InstanceModel.class)
+                    .findById(app).get(InstanceModel.ENVIRONMENT_ID))))
+            .as("step 3: THE ASSERTION, all three are Joined's, the app in its environment")
+            .containsExactly(joinedId, joinedId, joinedId,
+                String.valueOf((Object) environment.get(EnvironmentModel.ID)));
+
+        // 4. The service, Creator of Joined, reads the app and the database and may deploy the app; the address, whose
+        //    only rights are manage and view, is read by Joined's Managers alone; another app it reaches not.
+        for (String code : List.of(appCode, databaseCode)) {
+            McpHttpSession.Answer read = service.call("read", Map.of("codes", List.of(code)));
+            assertThat(read.error()).as("step 4: THE ASSERTION, it reads " + code + ": " + read.text()).isFalse();
+        }
+        UUID managerId = ApiSupport.user(PREFIX + "joined-manager@door.test", PREFIX + "Joined Manager");
+        ProjectPeople.setRole(TenantConduits.operator(), joined, user(managerId), ProjectRoles.MANAGER, List.of());
+        McpHttpSession manager = McpCalls.presetSession(mcp, endpoint, managerId, PREFIX + "Joined Manager");
+        assertThat(List.of(service.call("read", Map.of("codes", List.of(siteCode))).error(),
+                manager.call("read", Map.of("codes", List.of(siteCode))).error()))
+            .as("step 4: THE ASSERTION, the address is a Manager's to read, not a Creator's")
+            .containsExactly(true, false);
+        assertThat(service.call("describe", Map.of("code", appCode)).text()).as("step 4: it may deploy the app")
+            .contains("deploy");
+        assertThat(service.call("read", Map.of("codes", List.of(heldCode))).error())
+            .as("step 4: THE ASSERTION, nothing else").isTrue();
+
+        // 5. Taken out: an app in an environment of its project is refused until the call takes it out of that too;
+        //    then the three are in no project and the service reaches none of them.
+        Map<String, Object> out = new LinkedHashMap<>(Map.of("code", appCode, "request", uuid()));
+        out.put("project", null);
+        assertThat(admin.call("app_docker_container_set", out).text()).as("step 5: its environment first")
+            .contains(appCode + " sits in environment " + PREFIX + "joined-production of its project");
+        out.put("environment", null);
+        out.put("request", uuid());
+        McpHttpSession.Answer outApp = admin.call("app_docker_container_set", out);
+        assertThat(outApp.text()).as("step 5: THE ASSERTION, the app is in no project")
+            .contains(appCode + " is in no project");
+        for (Map.Entry<String, String> other : Map.of("database_set", databaseCode, "address_app_set", siteCode)
+                .entrySet()) {
+            Map<String, Object> call = new LinkedHashMap<>(Map.of("code", other.getValue(), "request", uuid()));
+            call.put("project", null);
+            assertThat(admin.call(other.getKey(), call).text()).as("step 5: " + other.getKey())
+                .contains(other.getValue() + " is in no project");
+        }
+        assertThat(Arrays.asList(projectIdOf(InstanceModel.MODEL_ID, app),
+                projectIdOf(DatabaseModel.MODEL_ID, database), projectIdOf(SiteModel.MODEL_ID, site)))
+            .as("step 5: none is Joined's").containsOnlyNulls();
+        for (String code : List.of(appCode, databaseCode)) {
+            assertThat(service.call("read", Map.of("codes", List.of(code))).error())
+                .as("step 5: THE ASSERTION, the service no longer reads " + code).isTrue();
+        }
+        assertThat(manager.call("read", Map.of("codes", List.of(siteCode))).error())
+            .as("step 5: THE ASSERTION, nor the Manager the address").isTrue();
+    }
+
+    /** @return the id of the project owning the record, as text; null for none */
+    private static @Nullable String projectIdOf(Identifier model, Object id) {
+        Row project = Projects.projectOf(model, id);
+        return project == null ? null : String.valueOf((Object) project.get(ProjectModel.ID));
+    }
+
     /** @return a database of the project's, its container never run */
     private static int projectDatabase(String name, Row project) {
+        int database = database(name);
+        Projects.adoptRecord(project, DatabaseModel.MODEL_ID, database);
+        return database;
+    }
+
+    /** @return a database of the operator's, its container never run */
+    private static int database(String name) {
         Row database = Models.get(DatabaseModel.class).createEmptyRow();
         Map.<String, Object>of(DatabaseModel.NAME.getName(), name, DatabaseModel.ENGINE.getName(), "mysql",
             DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_DEDICATED, DatabaseModel.HOST_ID.getName(),
@@ -2906,7 +3064,6 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             DatabaseModel.DB_PASSWORD.getName(), "a-database-password-long-enough", DatabaseModel.STATUS.getName(),
             DatabaseModel.STATUS_ACTIVE).forEach(database::set);
         Models.get(DatabaseModel.class).save(database);
-        Projects.adoptRecord(project, DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID));
         return database.get(DatabaseModel.ID);
     }
 

@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
@@ -28,12 +29,15 @@ import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.instance.WorkspaceKind;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
+import be.elevenways.hohenheim.server.project.ProjectMoves;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.server.page.ResourceWrites;
+import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.operation.OperationCommand;
+import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -76,8 +80,11 @@ public final class AppKindWrites {
     /** The argument naming the server of a new app. */
     public static final String HOST = ToolArgumentWord.SERVER.word();
 
-    /** The argument naming the project of a new app. */
-    public static final String PROJECT = "project";
+    /** The argument naming the project of an app: the one a new app is made into, or an existing one is put into. */
+    public static final String PROJECT = ProjectMoves.PROJECT;
+
+    /** The argument naming the environment of its project an app is grouped in. */
+    public static final String ENVIRONMENT = "environment";
 
     /** The argument naming the backup target an app's backups go to. */
     public static final String BACKUP_TARGET = "backup_target";
@@ -100,6 +107,8 @@ public final class AppKindWrites {
             InstanceParts.PROJECT).onCreateOnly(),
         KindSettingsWrites.link(BACKUP_TARGET, HohenheimMicrocopy.HELP.of("app_backup_target"),
             BackupTargetModel.MODEL_ID, InstanceModel.BACKUP_TARGET_ID),
+        KindSettingsWrites.link(ENVIRONMENT, HohenheimMicrocopy.HELP.of("app_environment"), EnvironmentModel.MODEL_ID,
+            InstanceModel.ENVIRONMENT_ID),
         KindSettingsWrites.link(IMAGE_APP, HohenheimMicrocopy.HELP.of("app_image_app"), InstanceModel.MODEL_ID,
             InstanceModel.IMAGE_APP_ID).onlyFor(DockerContainerKind.ID::equals),
         KindSettingsWrites.link(RUNTIME_IMAGE, HohenheimMicrocopy.HELP.of("app_runtime_image"),
@@ -125,7 +134,13 @@ public final class AppKindWrites {
         .common(List.of(InstanceModel.NAME, InstanceModel.DESCRIPTION, InstanceModel.CRASH_POLICY))
         .settings(AppKindWrites::settings)
         .createEntries(kind -> LINKS.entries(kind, true))
-        .changeEntries(kind -> LINKS.entries(kind, false))
+        .changeEntries(kind -> {
+            // The project an app is put into, or null taken out of (ProjectMoves): no column, so no link.
+            List<FormEntry> entries = new ArrayList<>(LINKS.entries(kind, false));
+            entries.add(OperationForms.recordId(PROJECT, HohenheimMicrocopy.HELP.of("app_create_project"),
+                ProjectModel.MODEL_ID, InstanceParts.PROJECT));
+            return entries;
+        })
         .changeGate(InstanceOperations.gate(HohenheimCapabilities.CONFIG))
         .commands(CREATES, CHANGES)
         .admission(AppKindWrites::admit)
@@ -239,7 +254,8 @@ public final class AppKindWrites {
     /**
      * Writes what the call sent over the app as it stands, through the caller's instance resource: an administrator's
      * the whole form, anyone else's only the name and crash policy. An app turned into this kind keeps the settings
-     * this kind declares, the panel's kind change judging whether its host and state allow it.
+     * this kind declares, the panel's kind change judging whether its host and state allow it. A project the call names
+     * puts the app into it, or null out of its project ({@link ProjectMoves}).
      *
      * AIDEV-NOTE: a kind setting reaches the workload only at its next deploy (a running container keeps the ports,
      * image and limits it was started with), so its answer says so in the words a variable write answers with
@@ -281,15 +297,34 @@ public final class AppKindWrites {
             raw.put(InstanceModel.SETTINGS.getName(), KindSettingsWrites.posted(kind.schema().getFields().values(),
                 settings));
         }
-        if (raw.isEmpty()) return "";
-        Panel panel = admin ? ApiConduits.adminPanel() : ApiConduits.managePanel();
-        KindSettingsWrites.speaking(LINKS.columns(), () -> ResourceWrites.update(panel, instances(panel),
-            Objects.requireNonNull(app.get(InstanceModel.ID)), app, raw, caller));
+        // Put into a project before the write, so an environment of it sent beside is judged against its new owner;
+        // taken out after it, once an environment it sat in was cleared by the same call (ProjectMoves).
+        boolean moving = sent.contains(PROJECT);
+        boolean entering = moving && input.get(PROJECT) != null;
+        int id = Objects.requireNonNull(app.get(InstanceModel.ID));
+        if (raw.isEmpty() && !moving) return "";
+        if (moving) ProjectMoves.requireMover(caller, input.get(PROJECT));
+        if (entering) ProjectMoves.judged(caller, InstanceModel.MODEL_ID, id, input.get(PROJECT)).run();
+        if (!raw.isEmpty()) {
+            Panel panel = admin ? ApiConduits.adminPanel() : ApiConduits.managePanel();
+            try {
+                KindSettingsWrites.speaking(LINKS.columns(), () -> ResourceWrites.update(panel, instances(panel), id,
+                    app, raw, caller));
+            } catch (RuntimeException refused) {
+                // A refused write leaves the app where it was: out of the project it was just put into.
+                if (entering) ProjectMoves.judged(caller, InstanceModel.MODEL_ID, id, null).run();
+                throw refused;
+            }
+        }
+        if (moving && !entering) ProjectMoves.judged(caller, InstanceModel.MODEL_ID, id, null).run();
+        if (moving) written.add(PROJECT);
         String names = String.join(", ", written);
-        String said = settingsSent
+        // An environment's variables, as a kind setting, reach the workload at its next deploy; nothing restarts.
+        String said = settingsSent || sent.contains(ENVIRONMENT)
             ? names + "\n" + caller.text(HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_at_deploy")) : names;
+        if (moving) said += "\n" + caller.text(ProjectMoves.said(InstanceModel.MODEL_ID, id));
         // What the app's kind warns of who may reach it as it now stands (a KDC open beyond the local network).
-        Row stored = Models.get(InstanceModel.class).findById(app.get(InstanceModel.ID));
+        Row stored = Models.get(InstanceModel.class).findById(id);
         Microcopy caution = stored == null ? null : AppReach.caution(stored);
         return caution == null ? said : said + "\n" + caller.text(caution);
     }

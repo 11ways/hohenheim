@@ -20974,7 +20974,7 @@
   "template_variables_none_given": {"text": "Give at least one of set, unset.", "scope": "violations"},
   "app_create_host": {"text": "The host's code (SR1); left out, any host that runs this kind and has room is picked.", "scope": "help"},
   "site_create_server": {"text": "The code of the host (SR1) of the server to make the address on: a host of a server this one manages makes it there; left out, it is made here. Of this server only the host Hohenheim itself runs on names it.", "scope": "help"},
-  "app_create_project": {"text": "The project (PR3) whose members manage the new app; left out, the app is yours. It counts against the limits of the project's membership role.", "scope": "help"},
+  "app_create_project": {"text": "The project (PR3) whose members manage the app. Creating: left out, the app is yours, and it counts against the limits of the project's membership role. Changing (administrators only): puts the app into that project, whose people reach it at once as their roles allow; null takes it out. A changed app stays counted where it was made.", "scope": "help"},
   "template_variables_answers": {"text": "Answers to the template's questions (template_variable_set), by key, each checked against its type. A required question is answered even when it has a default; a generated secret left out gets a random value.", "scope": "help"},
   "app_backup_target": {"text": "The backup target (BT1) the app's backups go to; without one they go to this installation's default (settings_backups_set backup_target), and with neither the app cannot be backed up.", "scope": "help"},
   "app_image_app": {"text": "The Application (AP12), on the same host and of the same owner, whose serving image this container runs instead of image and tag; null clears it. A running container restarts on each new release of that app (deploy or roll_back); a stopped one takes it at its next start.", "scope": "help"},
@@ -22662,7 +22662,7 @@
   "database_server_only_for_code": {"text": "The project it belongs to, by its code (PR3), when it is not for everyone; left out, only administrators use it.", "scope": "help"},
   "database_used_by_code": {"text": "The app it is attached to as it is made, by its code (AP3); it gets the address, user and password at its next restart.", "scope": "help"},
   "database_project": {"text": "The project it is made into.", "scope": "help"},
-  "database_project_code": {"text": "The project it is made into, by its code (PR3); at a project's address that project.", "scope": "help"},
+  "database_project_code": {"text": "The project it is made into, by its code (PR3); at a project's address that project. On a change (administrators only) it puts the database into that project, or null takes it out; it stays counted where it was made.", "scope": "help"},
   "database_server_unknown": {"text": "No database server {$server}", "scope": "violations"},
   "database_default_twice": {"text": "{$first} and {$second} are of one kind: new databases of a kind go to one of them", "scope": "violations"},
   "database_server_own_kept": {"text": "{$server} is only for {$project} and stays allowed to it: who may use it is changed on the server.", "scope": "violations"},
@@ -27313,5 +27313,14 @@
   "drive_use_about_unsized": {"text": "{$bay}, serial {$serial}", "scope": "server_overview"},
   "drive_use_never_read": {"text": "Hohenheim stops its motor and keeps it stopped. From then on it never reads the drive, because reading would start it again: no health, no temperature, no self-test.", "scope": "server_overview"},
   "drive_use_kept": {"text": "Its last readings stay, marked with when they were read. The fans stop following it, and pulling it from its bay raises no alert.", "scope": "server_overview"},
-  "drive_use_nothing_erased": {"text": "Nothing on the drive is erased, and its bay keeps its power: only the motor stops. It can be put back in use from its row.", "scope": "server_overview"}
+  "drive_use_nothing_erased": {"text": "Nothing on the drive is erased, and its bay keeps its power: only the motor stops. It can be put back in use from its row.", "scope": "server_overview"},
+  "app_environment": {"text": "The environment (EN2) of the app's project it is grouped in; it gets that environment's variables at its next deploy. null takes it out of its environment. Only an environment of the project the app is in.", "scope": "help"},
+  "site_project": {"text": "The project (PR3) this address is put into, whose people reach it at once as their roles allow; null takes it out of its project. Administrators only; it stays counted where it was made.", "scope": "help"},
+  "project_move_held": {"text": "{$record} is managed by {$holders}: given to a project beside them it would be shared, not moved. Take their access away first (share_set remove=true), or take it out of its project with project null", "scope": "violations"},
+  "project_move_in_environment": {"text": "{$record} sits in environment {$environment} of its project: send environment null with it to take it out", "scope": "violations"},
+  "project_move_owners_unread": {"text": "Who manages {$record} could not be read, so it is not moved", "scope": "violations"},
+  "moved_in": {"text": "{$record} is in project {$project}: its people reach it now, as their roles allow. It stays counted where it was made, never against the project's limits.", "scope": "project"},
+  "moved_in_app": {"text": "{$record} is in project {$project}: its people reach it now, as their roles allow. It sits in no environment yet (environment names one, whose variables it gets at its next deploy). Nothing was restarted, and it stays counted where it was made, never against the project's limits.", "scope": "project"},
+  "moved_in_app_environment": {"text": "{$record} is in project {$project}, in environment {$environment}: its people reach it now, as their roles allow, and the environment's variables reach it at its next deploy. Nothing was restarted, and it stays counted where it was made, never against the project's limits.", "scope": "project"},
+  "moved_out": {"text": "{$record} is in no project: the people of the project it was in no longer reach it, unless it is shared with them another way. Nothing was restarted.", "scope": "project"}
 }
