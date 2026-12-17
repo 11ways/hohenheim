@@ -375,11 +375,13 @@ public final class BackupTargetParts {
             .showInNav(false)
             .standsUnder(HohenheimSlugs.STORAGES)
             .writes(ResourceMutations.rows().create().update().delete(DELETE)
-                // The area chosen becomes the kind and the folder before the save's own check judges them.
+                // The area chosen becomes the kind and the folder before the save's own check judges them; what can
+                // be refused without the folder is judged first, so a refused save makes none on the area.
                 .beforeSave(Set.of(AreaStorages.AREA), save -> {
                     Object area = save.values().get(AreaStorages.AREA);
                     if (area != null && !String.valueOf(area).isBlank()
                             && !String.valueOf(area).equals(AreaStorages.putOnRoot(save.row()))) {
+                        judgeName(save.row());
                         AreaStorages.putOn(save.row(), String.valueOf(area));
                     }
                     judgeBeforeSave(save.row(), save.isCreate()
@@ -549,6 +551,8 @@ public final class BackupTargetParts {
             storage.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
             storage.set(BackupTargetModel.SETTINGS, RawValues.map(input.get(SETTINGS)));
         }
+        // Its name judged before the folder is made, so a create refused for it makes none on the area.
+        judgeName(storage);
         AreaStorages.putOn(storage, String.valueOf(area));
         Map<String, Object> filled = new LinkedHashMap<>();
         filled.put(BackupTargetModel.KIND.getName(), storage.get(BackupTargetModel.KIND));
@@ -565,17 +569,8 @@ public final class BackupTargetParts {
      */
     public static void judgeBeforeSave(@NonNull Row row, @NonNull StorageOwner owner) {
         HohenheimStorages.keepHostRecordLink(row);
+        judgeName(row);
         String name = String.valueOf((Object) row.get(BackupTargetModel.NAME));
-        if (Storages.has(name)) {
-            throw Violations.ofField(BackupTargetModel.NAME.getName(), name,
-                HohenheimMicrocopy.VIOLATIONS.of("backup_target_name_taken").withArg("name", name));
-        }
-        // The unique index (backup_targets_name_unique) refuses it too, but as a database error in no one's words.
-        Row named = Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(name)).first();
-        if (named != null && !Objects.equals(named.get(BackupTargetModel.ID), row.get(BackupTargetModel.ID))) {
-            throw Violations.ofField(BackupTargetModel.NAME.getName(), name,
-                HohenheimMicrocopy.VIOLATIONS.of("backup_target_name_exists").withArg("name", name));
-        }
         HohenheimStorages.keepSwitchesOperators(row, owner);
         // A folder kept on a storage area stays there (its backups would not move), and a typed folder on one is the
         // area's: there, or refused, before its trial makes it.
@@ -588,6 +583,25 @@ public final class BackupTargetParts {
             StorageReadings.recordCheck(name, trial.check());
         }
         refuseUnfit(declaration, trial);
+    }
+
+    /**
+     * Refuses a storage whose name a settings mount or another storage holds.
+     *
+     * @throws Violations {@code backup_target_name_taken} or {@code backup_target_name_exists}
+     */
+    private static void judgeName(@NonNull Row row) {
+        String name = String.valueOf((Object) row.get(BackupTargetModel.NAME));
+        if (Storages.has(name)) {
+            throw Violations.ofField(BackupTargetModel.NAME.getName(), name,
+                HohenheimMicrocopy.VIOLATIONS.of("backup_target_name_taken").withArg("name", name));
+        }
+        // The unique index (backup_targets_name_unique) refuses it too, but as a database error in no one's words.
+        Row named = Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(name)).first();
+        if (named != null && !Objects.equals(named.get(BackupTargetModel.ID), row.get(BackupTargetModel.ID))) {
+            throw Violations.ofField(BackupTargetModel.NAME.getName(), name,
+                HohenheimMicrocopy.VIOLATIONS.of("backup_target_name_exists").withArg("name", name));
+        }
     }
 
     /**

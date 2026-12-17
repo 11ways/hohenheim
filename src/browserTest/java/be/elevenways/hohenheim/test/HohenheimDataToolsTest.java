@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -20,6 +21,7 @@ import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -44,6 +46,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.storage.sftp.server.SftpStorageProblem;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.junit.jupiter.api.Test;
@@ -401,20 +404,52 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 areaStorage.get(BackupTargetModel.ID), operator))).text()).as("step 6c: it can be reached")
                 .contains("test: passed");
 
-            // 6d. The app's folder on that area and its backups going to that storage: its read says they share the
-            //     drives, so a lost drive loses both.
-            McpHttpSession.Answer onAreaFolder = admin.call("volume_set", Map.of("owner", appCode, "name", "b1data",
-                "container_path", "/b1data", "area", areaName, "kept", false));
-            assertThat(onAreaFolder.error()).as("step 6d: " + onAreaFolder.text()).isFalse();
+            // 6d. (B2) Whether its backups share drives with the data they hold, read off the drives behind each place:
+            //     a folder no backup holds (kept false) on that area counts for nothing, its kept folder on the first
+            //     area (the server's own system drive) is on other drives than the storage on the area; a folder
+            //     storage on no area lies on the system drive too, so beside that kept folder.
+            record(HostDriveModel.class, cleanUp, row -> {
+                row.set(HostDriveModel.SERVER_ID, HostModel.localHostId());
+                row.set(HostDriveModel.IDENTITY, "b2-system-" + tag);
+                row.set(HostDriveModel.SERIAL, "b2-system-" + tag);
+                row.set(HostDriveModel.HOLDS, "[{\"kind\":\"system\"}]");
+            });
+            record(HostDriveModel.class, cleanUp, row -> {
+                row.set(HostDriveModel.SERVER_ID, HostModel.localHostId());
+                row.set(HostDriveModel.IDENTITY, "b2-area-" + tag);
+                row.set(HostDriveModel.SERIAL, "b2-area-" + tag);
+                row.set(HostDriveModel.HOLDS, "[{\"kind\":\"filesystem\",\"type\":\"btrfs\",\"mount\":\""
+                    + areaRoot + "\"}]");
+            });
+            for (Map<String, Object> declared : List.of(
+                    Map.<String, Object>of("owner", appCode, "name", "b1data", "container_path", "/b1data", "area",
+                        areaName, "kept", false),
+                    Map.<String, Object>of("owner", appCode, "name", "b2keep", "container_path", "/b2keep", "area",
+                        StorageAreas.first(HostModel.localHostRow()).root()))) {
+                McpHttpSession.Answer made = admin.call("volume_set", declared);
+                assertThat(made.error()).as("step 6d: " + made.text()).isFalse();
+            }
             cleanUp.push(() -> Models.get(InstanceVolumeModel.class).find()
-                .where(InstanceVolumeModel.INSTANCE_ID.eq(appId)).where(InstanceVolumeModel.NAME.eq("b1data")).delete());
+                .where(InstanceVolumeModel.INSTANCE_ID.eq(appId))
+                .where(InstanceVolumeModel.NAME.in(List.of("b1data", "b2keep"))).delete());
+            Path systemFolder = Files.createTempDirectory("b2-system-backups");
+            int systemStorage = record(BackupTargetModel.class, cleanUp, row -> {
+                row.set(BackupTargetModel.NAME, PREFIX + "system-" + tag);
+                row.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
+                row.set(BackupTargetModel.SETTINGS, Map.of("folder", systemFolder.toString()));
+            });
             Integer chosenBefore = Models.get(InstanceModel.class).findById(appId).get(InstanceModel.BACKUP_TARGET_ID);
-            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
-                .assign(InstanceModel.BACKUP_TARGET_ID, areaStorage.get(BackupTargetModel.ID)).updateAll();
-            assertThat(admin.call("read", Map.of("codes", List.of(appCode))).text())
-                .as("step 6d: the read says where its backups go against its data")
-                .contains("backups beside data: Its backups go to " + PREFIX + "area-" + tag
-                    + ", on the same drives as its data: a lost drive loses both.");
+            for (Map.Entry<Integer, String> chosen : Map.of(
+                    (Integer) areaStorage.get(BackupTargetModel.ID), PREFIX + "area-" + tag
+                        + ", on other drives than its data.",
+                    systemStorage, PREFIX + "system-" + tag
+                        + ", on the same drives as its data: a lost drive loses both.").entrySet()) {
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                    .assign(InstanceModel.BACKUP_TARGET_ID, chosen.getKey()).updateAll();
+                assertThat(admin.call("read", Map.of("codes", List.of(appCode))).text())
+                    .as("step 6d: the read says where its backups go against the data they hold")
+                    .contains("backups beside data: Its backups go to " + chosen.getValue());
+            }
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
                 .assign(InstanceModel.BACKUP_TARGET_ID, chosenBefore).updateAll();
 

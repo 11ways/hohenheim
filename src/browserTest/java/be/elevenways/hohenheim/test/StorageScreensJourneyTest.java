@@ -301,23 +301,30 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             String cards = "pl-choice-group[name='" + AreaStorages.AREA + "'] pl-choice-card";
             Locator able = page.locator(cards + "[data-value='" + rustyRoot + "']");
             Locator unable = page.locator(cards + "[data-value='" + tardisRoot + "']");
-            assertThat(able.textContent()).as("step 8: an area by its name, what it is, its room, its protection")
-                .contains("b2rusty" + tag, "free", "What it protects against is not known");
-            assertThat(unable.textContent()).as("step 8: the area that cannot hold one, with its reason")
-                .contains("b2tardis" + tag, "which holds shared folders only");
+            assertThat(able.textContent()).as("step 8: an area by its name, then only its room and its protection")
+                .contains("b2rusty" + tag, "free", "Not known what it protects against.").doesNotContain("XFS")
+                .doesNotContain("b2rusty" + tag + ":");
+            assertThat(unable.textContent()).as("step 8: the area that cannot hold one, its reason alone")
+                .contains("b2tardis" + tag, "Holds shared folders only, so no backups.")
+                .doesNotContain("Drives as they are");
             assertThat(unable.locator("button").isDisabled()).as("step 8: and not to be chosen").isTrue();
             shoot("storage-add-area");
-            this.made.add(rusty);
-            fill("name", rusty);
+            Path areaFolder = rustyRoot.resolve(PrivilegedHelper.BACKUPS_FOLDER);
+            // A save refused for its name, the area chosen: refused in words before any folder is made there.
+            fill("name", "Backup disk " + tag);
             able.locator("button").click();
             waitForReactiveIdle();
             assertThat(page.locator("pl-toggle-group[name='kind']").isVisible())
                 .as("step 8: no kind asked while an area holds the choice").isFalse();
             page.locator(".cms-form-actions pl-button[type='submit']").first().click();
+            page.waitForSelector("text=exists already");
+            assertThat(Files.exists(areaFolder)).as("step 8: a refused save makes no folder on the area").isFalse();
+            this.made.add(rusty);
+            fill("name", rusty);
+            page.locator(".cms-form-actions pl-button[type='submit']").first().click();
             page.waitForURL("**/" + RecordOverview.SLUG + "**");
             Row onArea = Objects.requireNonNull(Models.get(BackupTargetModel.class).find()
                 .where(BackupTargetModel.NAME.eq(rusty)).first(), "step 8: saved");
-            Path areaFolder = rustyRoot.resolve(PrivilegedHelper.BACKUPS_FOLDER);
             assertThat(onArea.get(BackupTargetModel.KIND) + " " + RawValues.map(onArea.get(BackupTargetModel.SETTINGS))
                 .get(LocalFolderStorageKind.FOLDER.getName()) + " " + Files.isDirectory(areaFolder))
                 .as("step 8: a folder on this server, the one Hohenheim made on the area")

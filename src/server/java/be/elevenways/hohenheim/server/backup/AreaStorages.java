@@ -10,11 +10,13 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.FieldOption;
@@ -29,7 +31,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -292,9 +293,9 @@ public final class AreaStorages {
 
     /**
      * The storage areas of this machine as a form's choice of where a storage keeps its backups: each by its name, its
-     * mount point the value ({@link StorageAreas#named} takes it, unique on the machine), described as a server's read
-     * says it (kind, what it offers, its room measured now) and by what its pool protects against; an area that cannot
-     * hold the storage is offered disabled, saying why, never left out.
+     * mount point the value ({@link StorageAreas#named} takes it, unique on the machine), described by what matters to
+     * backups alone: its room measured now and what its pool protects against, in the words a pool's kind has. An area
+     * that cannot hold the storage is offered disabled, its reason the whole of its words, never left out.
      *
      * @param storageId the storage the form edits, null on a create
      */
@@ -302,16 +303,17 @@ public final class AreaStorages {
         Row server = HostModel.localHostRow();
         List<FieldOption<String>> options = new ArrayList<>();
         for (StorageAreas.Area area : StorageAreas.of(server)) {
-            Microcopy protects = DiskPools.placeProtects(server, area.root());
-            Microcopy described = HohenheimMicrocopy.BACKUP_TARGET.of("area_choice")
-                .withArg("area", StorageAreas.areaWords(server, area)).withArg("protects", protects != null ? protects
-                    : HohenheimMicrocopy.BACKUP_TARGET.of("area_protects_unknown"));
             FieldOption<String> option = FieldOption.of(area.root(), area.name());
             Unfit unfit = unfit(area, server, storageId);
-            // A disabled card draws its reason as its description: the reason first, then what the area is.
-            options.add(unfit == null ? option.withDescription(described) : option.disabledBecause(unfit.reason())
-                .withDescription(HohenheimMicrocopy.BACKUP_TARGET.of("area_choice_unable")
-                    .withArg("reason", unfit.reason()).withArg("area", described)));
+            if (unfit != null) {
+                options.add(option.disabledBecause(unfit.reason()));
+                continue;
+            }
+            Microcopy protects = DiskPools.placeProtects(server, area.root());
+            options.add(option.withDescription(HohenheimMicrocopy.BACKUP_TARGET.of("area_choice")
+                .withArg("room", StorageAreas.roomWords(StorageAreas.spaceOf(server, area)))
+                .withArg("protects", protects != null ? protects
+                    : HohenheimMicrocopy.BACKUP_TARGET.of("area_protects_unknown"))));
         }
         return options;
     }
@@ -394,21 +396,23 @@ public final class AreaStorages {
     }
 
     /**
-     * What an app's read and its form say of where its backups go against where its data is: on the same drives, on
-     * other drives, on another machine, or not known; derived from the areas and the drives of their pools, never a
+     * What an app's read and its form say of where its backups go against where the data they hold is: on the same
+     * drives, on other drives, on another machine, or not known; derived from the drives behind each place, never a
      * second vocabulary of protection.
      *
-     * @return the words, null for an app with no storage, no folder of its own, or a storage that is no folder of
-     *         this machine (where it lies is that storage's own to know)
+     * @return the words, null for an app with no storage, no kept folder (a backup holds no other, InstanceVolumes),
+     *         or a storage that is no folder of this machine (where it lies is that storage's own to know)
      */
     public static @Nullable Microcopy besideData(@NonNull Row app) {
         InstanceBackups.Target target = InstanceBackups.targetOf(app);
-        return beside(target == null ? null : Models.get(BackupTargetModel.class).findById(target.id()), app);
+        Integer appId = app.get(InstanceModel.ID);
+        return appId == null ? null : beside(target == null ? null
+            : Models.get(BackupTargetModel.class).findById(target.id()), app, InstanceVolumes.keptFor(appId));
     }
 
     /**
      * {@link #besideData} for a database: the storage its dumps go to (its own, else the installation's default)
-     * against the folders of the engine serving it (its own, or its database server's).
+     * against the folders of the engine serving it (its own, or its database server's), where its data lies.
      *
      * @return the words, null for a temporary database, one whose dumps no storage takes, or one nothing serves yet
      */
@@ -418,23 +422,21 @@ public final class AreaStorages {
             return null;
         }
         Row engine = DatabaseInstances.owned(databaseId);
-        return engine == null ? null
-            : beside(DatabaseBackups.targetRowFor(database.get(DatabaseModel.BACKUP_TARGET_ID)), engine);
+        Integer engineId = engine == null ? null : engine.get(InstanceModel.ID);
+        return engineId == null ? null : beside(DatabaseBackups.targetRowFor(
+            database.get(DatabaseModel.BACKUP_TARGET_ID)), engine, InstanceVolumes.declaredFor(engineId));
     }
 
     /**
      * THE derivation of {@link #besideData} and {@link #besideDumps}.
      *
-     * @param holder the app or engine whose folders hold the data
+     * @param holder  the app or engine whose folders hold the data
+     * @param volumes the folders whose data the storage keeps copies of
      */
-    private static @Nullable Microcopy beside(@Nullable Row storage, @NonNull Row holder) {
+    private static @Nullable Microcopy beside(@Nullable Row storage, @NonNull Row holder,
+                                              @NonNull List<Row> volumes) {
         Path folder = storage == null ? null : folderOf(storage);
-        Integer appId = holder.get(InstanceModel.ID);
-        if (folder == null || appId == null) {
-            return null;
-        }
-        List<Row> volumes = Models.get(InstanceVolumeModel.class).findByInstanceId(appId);
-        if (volumes.isEmpty()) {
+        if (folder == null || volumes.isEmpty()) {
             return null;
         }
         String named = String.valueOf((Object) storage.get(BackupTargetModel.NAME));
@@ -448,14 +450,14 @@ public final class AreaStorages {
         }
         Row local = HostModel.localHostRow();
         StorageAreas.Area storageArea = lyingOn(folder, StorageAreas.of(local));
-        Set<String> storageDrives = storageArea == null ? null : drivesOf(local, storageArea);
+        Set<String> storageDrives = drivesOf(local, folder.toString());
         boolean known = storageDrives != null;
         for (Row volume : volumes) {
             StorageAreas.Area dataArea = StorageAreas.ofVolume(volume, appServer);
             if (storageArea != null && dataArea.root().equals(storageArea.root())) {
                 return HohenheimMicrocopy.INSTANCE.of("backup_beside_same").withArg("storage", named);
             }
-            Set<String> dataDrives = drivesOf(appServer, dataArea);
+            Set<String> dataDrives = drivesOf(appServer, dataArea.root());
             if (dataDrives == null || storageDrives == null) {
                 known = false;
                 continue;
@@ -471,30 +473,78 @@ public final class AreaStorages {
     }
 
     /**
-     * @return the drives an area of a server lies on, by serial: its pool's drives where it is a pool's place; null
-     *         where they are not known (an area that is no pool's, a pool naming no drive)
+     * @return the drives behind a path of a server, by serial: the drives of the pool whose place holds it, else of the
+     *         filesystem mounted deepest above it, else the server's own system drives; null where they are not known
+     *         (no drive read, a drive whose holdings are unread, or a RAID set or volume group of another making
+     *         whose mount no read names, which may hold it)
+     *
+     * AIDEV-NOTE: the inventory names a system drive by its system alone (HostDrives.Holds.SYSTEM: root, boot or
+     * swap lies on it), never its mounts, so a path under no other mount is taken as the system drives' together; a
+     * drive holding only the boot or swap counts among them.
      */
-    static @Nullable Set<String> drivesOf(@NonNull Row server, StorageAreas.@NonNull Area area) {
+    static @Nullable Set<String> drivesOf(@NonNull Row server, @NonNull String path) {
         Integer serverId = server.get(HostModel.ID);
         if (serverId == null) {
             return null;
         }
-        Map<Integer, Row> pools = new LinkedHashMap<>();
-        for (Row pool : Models.get(DiskPoolModel.class).findByServerId(serverId)) {
-            if (area.root().equals(pool.get(DiskPoolModel.MOUNT_POINT))) {
-                pools.put(pool.get(DiskPoolModel.ID), pool);
+        Row pool = null;
+        for (Row each : Models.get(DiskPoolModel.class).findByServerId(serverId)) {
+            String place = each.get(DiskPoolModel.MOUNT_POINT);
+            if (place != null && under(path, place) && (pool == null
+                    || place.length() > String.valueOf((Object) pool.get(DiskPoolModel.MOUNT_POINT)).length())) {
+                pool = each;
             }
         }
-        if (pools.isEmpty()) {
+        List<Row> drives = Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(serverId)).all();
+        Set<String> behind = new HashSet<>();
+        if (pool != null) {
+            for (Row drive : drives) {
+                if (Objects.equals(drive.get(HostDriveModel.POOL_ID), pool.get(DiskPoolModel.ID))) {
+                    behind.add(serialOf(drive));
+                }
+            }
+            return behind.isEmpty() ? null : behind;
+        }
+        String deepest = null;
+        boolean opaque = false;
+        for (Row drive : drives) {
+            String stored = drive.get(HostDriveModel.HOLDS);
+            if (stored == null) {
+                return null;
+            }
+            for (HostDrives.Holding holding : HostDrives.holdsOf(stored)) {
+                String mount = holding.mount();
+                if (holding.kind() == HostDrives.Holds.FILESYSTEM && mount != null && under(path, mount)
+                        && (deepest == null || mount.length() > deepest.length())) {
+                    deepest = mount;
+                }
+                opaque |= holding.kind() == HostDrives.Holds.ARRAY || holding.kind() == HostDrives.Holds.GROUP;
+            }
+        }
+        if (deepest == null && opaque) {
             return null;
         }
-        Set<String> drives = new HashSet<>();
-        for (Row drive : Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(serverId))
-                .where(HostDriveModel.POOL_ID.in(List.copyOf(pools.keySet()))).all()) {
-            String serial = drive.get(HostDriveModel.SERIAL);
-            drives.add(serial == null || serial.isBlank() ? String.valueOf((Object) drive.get(HostDriveModel.IDENTITY))
-                : serial);
+        for (Row drive : drives) {
+            String stored = String.valueOf((Object) drive.get(HostDriveModel.HOLDS));
+            for (HostDrives.Holding holding : HostDrives.holdsOf(stored)) {
+                if (deepest != null ? holding.kind() == HostDrives.Holds.FILESYSTEM && deepest.equals(holding.mount())
+                        : holding.kind() == HostDrives.Holds.SYSTEM) {
+                    behind.add(serialOf(drive));
+                }
+            }
         }
-        return drives.isEmpty() ? null : drives;
+        return behind.isEmpty() ? null : behind;
+    }
+
+    /** @return whether a path is a mount point or lies below it */
+    private static boolean under(@NonNull String path, @NonNull String mount) {
+        return path.equals(mount) || path.startsWith(mount.endsWith("/") ? mount : mount + "/");
+    }
+
+    /** @return a drive by its serial, else by its identity */
+    private static @NonNull String serialOf(@NonNull Row drive) {
+        String serial = drive.get(HostDriveModel.SERIAL);
+        return serial == null || serial.isBlank() ? String.valueOf((Object) drive.get(HostDriveModel.IDENTITY))
+            : serial;
     }
 }

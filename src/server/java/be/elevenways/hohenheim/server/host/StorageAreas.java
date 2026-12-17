@@ -837,13 +837,23 @@ public final class StorageAreas {
      *     just-registered area never reads "free room not measured" (rehearsal R18B P6)
      */
     public static @NonNull Microcopy areaWords(@NonNull Row server, @NonNull Area area) {
-        DiskSpace space;
+        return areaWords(area, spaceOf(server, area));
+    }
+
+    /** @return an area's room measured now, null where it could not be measured */
+    public static @Nullable DiskSpace spaceOf(@NonNull Row server, @NonNull Area area) {
         try {
-            space = operations(server, area).space(area.root());
+            return operations(server, area).space(area.root());
         } catch (RuntimeException unmeasured) {
-            space = null;
+            return null;
         }
-        return areaWords(area, space);
+    }
+
+    /** @return an area's room as every read says it, or that it was not measured */
+    public static @NonNull Microcopy roomWords(@Nullable DiskSpace space) {
+        return space == null ? HohenheimMicrocopy.STORAGE_AREA.of("room_unknown")
+            : HohenheimMicrocopy.STORAGE_AREA.of("room").withArg("free", space.freeBytes())
+                .withArg("size", space.totalBytes());
     }
 
     /** @return one area as a read says it: its name, kind, whether it is the first, what it offers and its room */
@@ -863,9 +873,7 @@ public final class StorageAreas {
         }
         Microcopy offered = offers.isEmpty() ? HohenheimMicrocopy.STORAGE_AREA.of("offers_nothing")
             : Microcopy.list(offers);
-        Microcopy room = space == null ? HohenheimMicrocopy.STORAGE_AREA.of("room_unknown")
-            : HohenheimMicrocopy.STORAGE_AREA.of("room").withArg("free", space.freeBytes())
-                .withArg("size", space.totalBytes());
+        Microcopy room = roomWords(space);
         return HohenheimMicrocopy.STORAGE_AREA.of(area.first() ? "read_first" : "read_area")
             .withArg("name", area.name()).withArg("kind", area.kind().label()).withArg("offers", offered)
             .withArg("room", room);
