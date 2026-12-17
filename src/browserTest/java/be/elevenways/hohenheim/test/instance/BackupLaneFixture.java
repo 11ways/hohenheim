@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -13,6 +14,10 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.task.record.RecordScheduleModel;
+import be.elevenways.zenit.common.task.record.RecordScheduleStepModel;
+import be.elevenways.zenit.common.task.record.StepFailurePolicy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 
@@ -113,5 +118,33 @@ public final class BackupLaneFixture {
                 + " target was the first collision, and it must stay fixed)")
             .startsWith(ControllerIdentity.token() + "/");
         return key;
+    }
+
+    /**
+     * @param due whether the sweep fires it; one that is not runs only when a step asks for it by id
+     * @return an instance schedule of one backup_instance step under {@code policy}, system authority
+     */
+    public static int schedule(int instanceId, String name, StepFailurePolicy policy, boolean due) {
+        RecordScheduleModel schedules = Models.get(RecordScheduleModel.class);
+        Row schedule = schedules.createEmptyRow();
+        schedule.set(RecordScheduleModel.MODEL, InstanceModel.MODEL_ID.toString());
+        schedule.set(RecordScheduleModel.RECORD_ID, String.valueOf(instanceId));
+        schedule.set(RecordScheduleModel.NAME, name);
+        schedule.set(RecordScheduleModel.CRON, "0 3 * * *");
+        schedule.set(RecordScheduleModel.ENABLED, true);
+        schedule.set(RecordScheduleModel.NEXT_FIRE_AT,
+            due ? Now.instant().minusSeconds(60) : Now.instant().plusSeconds(86_400));
+        schedules.save(schedule);
+        int scheduleId = schedule.get(RecordScheduleModel.ID);
+
+        RecordScheduleStepModel steps = Models.get(RecordScheduleStepModel.class);
+        Row step = steps.createEmptyRow();
+        step.set(RecordScheduleStepModel.SCHEDULE_ID, scheduleId);
+        step.set(RecordScheduleStepModel.POSITION, 1);
+        step.set(RecordScheduleStepModel.ACTION, InstanceOperations.BACKUP.id().toString());
+        step.set(RecordScheduleStepModel.FAILURE_POLICY, policy.storageKey());
+        step.set(RecordScheduleStepModel.RETRY_LIMIT, 3);
+        steps.save(step);
+        return scheduleId;
     }
 }

@@ -371,6 +371,14 @@ public final class BorgRepository {
     public static final String READ_AT = "read_at";
     /** Since when the repository does not answer a read; absent while it answers. */
     public static final String SILENT_SINCE = "silent_since";
+    /** The newest check of the repository's structure that ran: when, its verdict and what it found (BorgChecks). */
+    public static final String CHECKED = "checked";
+    /** The newest read-back of every backup that ran, which checks the structure too (BorgChecks). */
+    public static final String READ_BACK = "read_back";
+    /** The newest check that gave no verdict, while it is newer than the last one that did (BorgChecks). */
+    public static final String UNFINISHED = "unfinished";
+    /** What Borg's cache of the repository held on each server at the last sweep, in bytes (BorgChecks). */
+    public static final String CACHE = "cache";
 
     /**
      * What a Save keeps.

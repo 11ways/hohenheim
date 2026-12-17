@@ -55,6 +55,12 @@ public final class BorgRuns {
         }
     }
 
+    /** @return how many of Hohenheim's commands wait for their turn at the repository now */
+    public static int waiting(@NonNull BorgAddress repository) {
+        ReadWriteLock queue = QUEUES.get(repository.spelled());
+        return queue instanceof ReentrantReadWriteLock fair ? fair.getQueueLength() : 0;
+    }
+
     private static @NonNull ReadWriteLock queueOf(@NonNull BorgAddress repository) {
         return QUEUES.computeIfAbsent(repository.spelled(), address -> new ReentrantReadWriteLock(true));
     }

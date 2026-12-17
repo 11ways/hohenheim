@@ -14,7 +14,9 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.backup.BackupSchedules;
 import be.elevenways.hohenheim.server.cluster.ClusterNudge;
 import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.cms.InstanceAttention;
@@ -24,6 +26,8 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.task.TaskStatus;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
+import be.elevenways.zenit.common.task.record.RecordScheduleModel;
+import be.elevenways.zenit.common.task.record.StepFailurePolicy;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -347,6 +351,67 @@ class InstanceAttentionTest {
             Zenit.SETTINGS_VALUES.setValue(
                 HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, "");
         });
+    }
+
+    /**
+     * Apps that keep files in folders of their own while no switched-on schedule backs them up stand as ONE quiet line
+     * leading to the apps, however many there are; an app whose schedule backs it up, an app without a folder and an
+     * app a person said needs no backup are not counted, and the line costs the same reads as apps grow.
+     */
+    @Test
+    void appsNoScheduleBacksUpAreOneQuietLineUntilScheduledOrSaidToNeedNone() {
+        Db.run(datasource, () -> {
+            // 1. An app keeping a folder and no schedule: counted, in one quiet line leading to the apps.
+            int kept = instance("unscheduled-kept", InstanceModel.STATUS_RUNNING);
+            folder(kept);
+            assertThat(BackupSchedules.unscheduled()).as("step 1: counted")
+                .extracting(app -> (Integer) app.get(InstanceModel.ID)).contains(kept);
+            assertThat(raised(InstanceAttention::unscheduledApps)).as("step 1: THE ASSERTION, one quiet line")
+                .containsExactly("info /admin/instances");
+
+            // 2. A second such app, and one without a folder: still one line; the folderless one is not counted.
+            int second = instance("unscheduled-second", InstanceModel.STATUS_STOPPED);
+            folder(second);
+            int bare = instance("unscheduled-bare", InstanceModel.STATUS_RUNNING);
+            assertThat(raised(InstanceAttention::unscheduledApps)).as("step 2: one line").hasSize(1);
+            assertThat(unscheduledIds()).as("step 2").contains(kept, second).doesNotContain(bare);
+
+            // 3. A schedule backing it up takes it out; switched off, it is back.
+            int nightly = BackupLaneFixture.schedule(kept, "unscheduled nightly", StepFailurePolicy.ABORT,
+                false);
+            assertThat(unscheduledIds()).as("step 3: scheduled").doesNotContain(kept).contains(second);
+            Models.get(RecordScheduleModel.class).find().where(RecordScheduleModel.ID.eq(nightly))
+                .assign(RecordScheduleModel.ENABLED, false).updateAll();
+            assertThat(unscheduledIds()).as("step 3: switched off, counted again").contains(kept);
+
+            // 4. A person says it needs no backup: not counted.
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(second))
+                .assign(InstanceModel.BACKUP_NOT_NEEDED, true).updateAll();
+            assertThat(unscheduledIds()).as("step 4: needs none").doesNotContain(second).contains(kept);
+
+            // 5. Flat reads as apps grow.
+            DatasourceProbe probe = DatasourceProbe.on(datasource);
+            try (DatasourceProbe.Armed only = probe.measuringOnlyThisThread()) {
+                DatasourceProbe.Statements few = probe.statementsOf(BackupSchedules::unscheduled);
+                for (int i = 0; i < 3; i++) {
+                    folder(instance("unscheduled-more-" + i, InstanceModel.STATUS_RUNNING));
+                }
+                few.requireFlat(probe.statementsOf(BackupSchedules::unscheduled), "step 5: flat as apps grow");
+            }
+        });
+    }
+
+    /** Gives the app a kept folder of its own. */
+    private static void folder(int app) {
+        Row volume = Models.get(InstanceVolumeModel.class).createEmptyRow();
+        volume.set(InstanceVolumeModel.INSTANCE_ID, app);
+        volume.set(InstanceVolumeModel.NAME, "data");
+        volume.set(InstanceVolumeModel.CONTAINER_PATH, "/data");
+        Models.get(InstanceVolumeModel.class).save(volume);
+    }
+
+    private static List<Integer> unscheduledIds() {
+        return BackupSchedules.unscheduled().stream().map(app -> (Integer) app.get(InstanceModel.ID)).toList();
     }
 
     private static void taskRun(String typePath, TaskStatus status, Instant startedAt) {

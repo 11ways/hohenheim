@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.ReleaseOperationModel;
+import be.elevenways.hohenheim.server.backup.BackupSchedules;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -374,6 +375,24 @@ public final class InstanceAttention {
                     HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_backups")));
             }
         }
+    }
+
+    /**
+     * One quiet line naming how many apps keep files in folders of their own while no schedule backs them up
+     * (BackupSchedules.unscheduled), leading to the apps; never an alert and never a line per app, and an app a person
+     * said needs no backup is not counted. Gobelijn was found on 2026-12-17 with 1 of 24 apps backed up nightly and
+     * nothing saying so.
+     */
+    public static void unscheduledApps(@NonNull List<AttentionItem> items) {
+        int count = BackupSchedules.unscheduled().size();
+        if (count == 0) {
+            return;
+        }
+        items.add(item(AttentionSeverity.INFO, "calendar",
+            HohenheimMicrocopy.ATTENTION_TITLE.of("apps_unscheduled").withArg("count", count),
+            HohenheimMicrocopy.ATTENTION_DETAIL.of("apps_unscheduled"),
+            CmsRoutes.list(ADMIN, HohenheimSlugs.INSTANCES),
+            HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_apps")));
     }
 
     /** @return the rows' ids, in their order */

@@ -142,7 +142,18 @@ public enum NotificationEvents {
     /** ScheduleAlerts raises this ONCE when a schedule's runs start failing, never at every failed run. */
     SCHEDULE_FAILING("schedule_failing"),
     /** ScheduleAlerts raises this when a schedule whose runs failed works again. */
-    SCHEDULE_WORKS_AGAIN("schedule_works_again");
+    SCHEDULE_WORKS_AGAIN("schedule_works_again"),
+    /**
+     * CheckBackupsDue raises this ONCE when an app or a database has no complete backup six hours after its schedule
+     * was due; a failing or switched-off schedule is told by ScheduleAlerts instead, never by both.
+     */
+    BACKUP_OVERDUE("backup_overdue"),
+    /** CheckBackupsDue raises this when an app or a database it told overdue has a complete backup again. */
+    BACKUP_ON_TIME("backup_on_time"),
+    /** BorgChecks raises this ONCE when a check of a Borg repository finds damage. */
+    REPOSITORY_DAMAGED("repository_damaged"),
+    /** BorgChecks raises this when a check of a repository it told damaged finds it sound again. */
+    REPOSITORY_SOUND("repository_sound");
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

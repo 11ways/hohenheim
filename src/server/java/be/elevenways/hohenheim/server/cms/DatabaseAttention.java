@@ -121,12 +121,7 @@ public final class DatabaseAttention {
      * the nightly backup skips it, so "stale" would be a second alarm with nothing to act on.
      */
     public static void databaseBackups(List<AttentionItem> items) {
-        List<Row> active = Models.get(DatabaseModel.class).find()
-            .where(DatabaseModel.STATUS.eq(DatabaseModel.STATUS_ACTIVE))
-            .all().stream().filter(row -> !Boolean.TRUE.equals(row.get(DatabaseModel.EPHEMERAL))).toList();
-        Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(active);
-        List<Row> covered = active.stream()
-            .filter(row -> verdicts.apply(row).state().attentionTitle("") == null).toList();
+        List<Row> covered = nightlyCovered();
         if (covered.isEmpty()) {
             return;
         }
@@ -172,6 +167,18 @@ public final class DatabaseAttention {
                     backups, HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_backups")));
             }
         }
+    }
+
+    /**
+     * @return the databases the nightly backup dumps: active, kept (not temporary) and served, as each one's verdict
+     *         says; one read of them and one of their verdicts' facts
+     */
+    public static @NonNull List<Row> nightlyCovered() {
+        List<Row> active = Models.get(DatabaseModel.class).find()
+            .where(DatabaseModel.STATUS.eq(DatabaseModel.STATUS_ACTIVE))
+            .all().stream().filter(row -> !Boolean.TRUE.equals(row.get(DatabaseModel.EPHEMERAL))).toList();
+        Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(active);
+        return active.stream().filter(row -> verdicts.apply(row).state().attentionTitle("") == null).toList();
     }
 
     /**

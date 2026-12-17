@@ -83,6 +83,10 @@ import java.util.List;
  * A backup's stop that owes its app the start (lane hh-gw, 2026-12-17, wave BG2d): instances.capture_restart,
  * whether a capture stopped the running app and has not tried its start yet, false for every existing row through the
  * column's default; an added column only, so down() drops it first.
+ * A backup that is overdue told once, and an app a person said needs no backup (lane hh-drive, 2026-12-17, Borg
+ * module 6): instances.backup_overdue_at and managed_databases.backup_overdue_at, when the overdue alert was told,
+ * null for every existing row; instances.backup_not_needed, false for every existing row through the column's
+ * default. Three added columns only, so down() drops them first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -279,10 +283,24 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         // A backup's stop that owes its app the start (lane hh-gw, 2026-12-17, wave BG2d).
         builder.alterTable("instances", table -> table.addColumn("capture_restart", ColumnType.BOOLEAN,
             column -> column.nullable(false).defaultValue(false)));
+        // A backup that is overdue told once, and an app that needs no backup (lane hh-drive, 2026-12-17, Borg 6).
+        builder.alterTable("instances", table -> {
+            table.addColumn("backup_overdue_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("backup_not_needed", ColumnType.BOOLEAN,
+                column -> column.nullable(false).defaultValue(false));
+        });
+        builder.alterTable("managed_databases", table -> table.addColumn("backup_overdue_at", ColumnType.DATETIME,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A backup that is overdue told once, and an app that needs no backup (lane hh-drive, 2026-12-17, Borg 6).
+        builder.alterTable("managed_databases", table -> table.dropColumn("backup_overdue_at"));
+        builder.alterTable("instances", table -> {
+            table.dropColumn("backup_not_needed");
+            table.dropColumn("backup_overdue_at");
+        });
         // A backup's stop that owes its app the start (lane hh-gw, 2026-12-17, wave BG2d).
         builder.alterTable("instances", table -> table.dropColumn("capture_restart"));
         // A database dump in a Borg repository (lane hh-screens, 2026-12-17, Borg module 5).

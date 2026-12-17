@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupRun;
+import be.elevenways.hohenheim.server.backup.BackupSchedules;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.cluster.MoveForwards;
@@ -407,6 +408,9 @@ public final class InstanceOperationHandlers {
             memoryLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             backupLines(apps, access).forEach((key, line) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
+            // Whether its backups come in time: told overdue, said to need none, or no schedule backing it up.
+            BackupSchedules.lines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             // Whether its backups share drives with its data, to an operator: the storage on this machine is theirs.
             if (admin) {

@@ -594,7 +594,7 @@ table migration:be.elevenways.hohenheim@2026_12_09_000001
   op add_index:network_names:network_names_network_name(network_id,name):unique
   op create_table:guest_name_servers[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:CASCADE:null,set_to|string|null=false|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,asked_before|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,resolver_before|string|null=false|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null,set_at|datetime|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
 table migration:be.elevenways.hohenheim@2026_12_15_000001
-  checksum fac97917f126daae0f8801833a5a0ec2cea76f574812e98ab5fd0890098c2e3a
+  checksum de3a1fbac248040a9ad98280e7691beae59a24196c2c271936c60fd0a25e7dcc
   class be.elevenways.hohenheim.migration.M027_SpeedMeasurements
   name speed_measurements
   op add_column:backup_targets:repository|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -617,8 +617,11 @@ table migration:be.elevenways.hohenheim@2026_12_15_000001
   op add_column:instance_volumes:kept|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:true|len=null|prec=null,null
   op add_column:instance_volumes:owner_gid|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instance_volumes:owner_uid|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instances:backup_not_needed|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
+  op add_column:instances:backup_overdue_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instances:capture_restart|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:instances:restore_waits|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:managed_databases:backup_overdue_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:networks:resolvers|string|null=true|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null
   op add_column:release_operations:failure_words|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:out_of_use_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null

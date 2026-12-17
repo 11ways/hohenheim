@@ -2169,6 +2169,16 @@ public class HohenheimSettings {
             .description("Memory one Borg helper may use, without swap: the kernel ends a run that needs more and the "
                 + "run says so. 1 GB holds about a million files")
             .build();
+
+        public static final SettingDefinition<Integer> BORG_CACHE_MB = GROUP
+            .buildSetting("borg_cache_mb", Integer.class)
+            .inputName("backup_borg_cache_mb")
+            .defaultValue(2048)
+            .byteSize(ByteUnit.MEGABYTE)
+            .description("The most Borg's cache of one repository may hold on one server; the daily check removes one "
+                + "that holds more, and Borg rebuilds it from the repository at its next run. 2 GB is about ten "
+                + "million files")
+            .build();
     }
 
     // --- Sandboxes ---

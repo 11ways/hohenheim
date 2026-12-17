@@ -359,6 +359,15 @@ public class DatabaseModel extends Model {
         .filterable(false)
         .build());
 
+    /**
+     * When the alert that no complete dump of the database came in time was told, null while none is told
+     * (CheckBackupsDue): what keeps it told once, until a dump made after it clears it.
+     */
+    public static final DateTimeField BACKUP_OVERDUE_AT = SCHEMA.addField(DateTimeField.builder()
+        .name("backup_overdue_at")
+        .filterable(false)
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
     public static final DateTimeField DELETED_AT = SCHEMA.addField(DateTimeField.builder().name("deleted_at").build());
@@ -573,5 +582,5 @@ public class DatabaseModel extends Model {
 
     /** Changes named, no values; the quota stamp is the charge hook's bookkeeping, never a change anyone made. */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
-        .except(QUOTA_BUCKET));
+        .except(QUOTA_BUCKET, BACKUP_OVERDUE_AT));
 }

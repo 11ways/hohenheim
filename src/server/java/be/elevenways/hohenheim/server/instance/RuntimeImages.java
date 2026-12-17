@@ -63,7 +63,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class RuntimeImages {
 
     /** Where {@code processServerResources} packs the in-repo {@code images/} tree. */
-    static final String RESOURCE_ROOT = "hohenheim-images/";
+    public static final String RESOURCE_ROOT = "hohenheim-images/";
 
     /** Long enough for an image build plus an export on a small host. */
     private static final long HOST_TIMEOUT_SECONDS = 15 * 60;

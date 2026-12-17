@@ -10,15 +10,19 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.borg.BorgAddress;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgChecks;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.backup.borg.BorgKeys;
 import be.elevenways.hohenheim.server.backup.borg.BorgRepository;
+import be.elevenways.hohenheim.server.backup.borg.BorgRuns;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageProblem;
+import be.elevenways.hohenheim.server.backup.borg.BorgUpstream;
 import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.cms.HohenheimSecrets;
 import be.elevenways.hohenheim.server.docker.DockerClient;
@@ -30,11 +34,13 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.task.CheckBackupsDue;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.ContainerFolderRemoval;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.BackupLaneFixture;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
@@ -61,6 +67,8 @@ import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.secret.RevealableSecret;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
+import be.elevenways.zenit.common.task.record.RecordScheduleModel;
+import be.elevenways.zenit.common.task.record.StepFailurePolicy;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
 import be.elevenways.zenit.server.operation.OperationRun;
@@ -71,7 +79,9 @@ import be.elevenways.zenit.server.storage.CommonStorageProblem;
 import be.elevenways.zenit.server.storage.StorageCheck;
 import be.elevenways.zenit.server.storage.StorageKinds;
 import be.elevenways.zenit.server.storage.StorageProblem;
+import be.elevenways.zenit.test.support.OutboundFixture;
 import be.elevenways.zenit.test.support.PrivateNetworkBootFixture;
+import com.sun.net.httpserver.HttpServer;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.AfterAll;
@@ -83,8 +93,10 @@ import org.junit.jupiter.params.provider.EnumSource;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -729,10 +741,206 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(archives(path, passphrase)).as("step 5: deleted").doesNotContain(foundName)
                 .contains(String.valueOf((Object) Objects.requireNonNull(Models.get(InstanceBackupModel.class)
                     .findById(fourth)).get(InstanceBackupModel.REMOTE_KEY)));
+
+            // 6. Its nightly schedule on this Borg storage, every complete backup two days old: told overdue once;
+            //    a backup to the repository is told once as having come, the mark cleared (CheckBackupsDue).
+            int nightly = BackupLaneFixture.schedule(app, "bg6 nightly", StepFailurePolicy.ABORT, false);
+            Models.get(RecordScheduleModel.class).find().where(RecordScheduleModel.ID.eq(nightly))
+                .assign(RecordScheduleModel.CREATED_AT, Now.instant().minus(Duration.ofDays(3))).updateAll();
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(app))
+                .assign(InstanceBackupModel.CREATED_AT, Now.instant().minus(Duration.ofDays(2)))
+                .assign(InstanceBackupModel.FINISHED_AT, Now.instant().minus(Duration.ofDays(2))).updateAll();
+            assertThat(CheckBackupsDue.sweep(Now.instant()).toldApps()).as("step 6: THE ASSERTION, told overdue")
+                .contains(app);
+            assertThat(CheckBackupsDue.sweep(Now.instant()).toldApps()).as("step 6: once").doesNotContain(app);
+            backups.backupNow(app);
+            assertThat(CheckBackupsDue.sweep(Now.instant()).onTimeApps()).as("step 6: told it came").contains(app);
+            assertThat((Object) Objects.requireNonNull(Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.ID.eq(app)).first()).get(InstanceModel.BACKUP_OVERDUE_AT))
+                .as("step 6: the mark cleared").isNull();
+            Models.get(RecordScheduleModel.class).find().where(RecordScheduleModel.ID.eq(nightly))
+                .assign(RecordScheduleModel.ENABLED, false).updateAll();
             System.out.println("BG2C COST anAppsFoldersGoToTheRepositoryAndAreFoundKeptAndRemoved: "
                 + millisSince(began) + " ms");
         } finally {
             detach(world);
+        }
+    }
+
+    /**
+     * The care of a repository (design BG0 module 6): read back whole while none ran this month, then its structure
+     * checked; a check that comes to stand before a waiting backup gives way at once and says so without a verdict,
+     * the backup holding its turn seconds after; a byte changed in the repository is damage, said on the dashboard;
+     * Borg's cache of it is measured per server, and a cache of a repository no storage names is removed.
+     */
+    @Test
+    void aRepositoryIsReadBackCheckedGivesWayToABackupAndIsFoundDamaged() throws Exception {
+        long began = System.nanoTime();
+        server();
+        Attached world = attach("checks");
+        try {
+            String name = world.name();
+            new InstanceBackups().backupNow(world.app());
+            BorgAddress address = BorgAddress.parse(server().address("root", world.path()));
+
+            // 1. None ran: the read-back is due first, and reads every backup back sound; it checked the structure too.
+            Row storage = Objects.requireNonNull(named(name));
+            assertThat(BorgChecks.dueAt(BorgChecks.factsOf(storage), Now.instant())).as("step 1: due")
+                .isEqualTo(BorgChecks.Kind.READ_BACK);
+            BorgChecks.Facts read = BorgChecks.checkDue(storage, Now.instant());
+            System.out.println("BG6 STEP 1 (" + millisSince(began) + " ms): " + read);
+            assertThat(List.of(verdictOf(read.readBack()), verdictOf(read.checked()),
+                String.valueOf(read.unfinished())))
+                .as("step 1: THE ASSERTION, read back sound").containsExactly("SOUND", "SOUND", "null");
+
+            // 2. This month's read-back ran: the structure is what is due now, and it is sound.
+            assertThat(BorgChecks.dueAt(read, Now.instant())).as("step 2: due").isEqualTo(BorgChecks.Kind.STRUCTURE);
+            BorgChecks.Facts checked = BorgChecks.check(Objects.requireNonNull(named(name)),
+                BorgChecks.Kind.STRUCTURE, Now.instant());
+            assertThat(verdictOf(checked.checked())).as("step 2: sound").isEqualTo("SOUND");
+
+            // 3. A check queued behind a reader, a backup's turn queued behind the check: the check gets its turn,
+            //    gives way at its first look, and the backup has the repository seconds after the reader let go.
+            CountDownLatch holding = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            CompletableFuture<Void> reader = CompletableFuture.runAsync(() -> BorgRuns.reading(address, () -> {
+                holding.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                }
+                return null;
+            }));
+            assertThat(holding.await(1, TimeUnit.MINUTES)).as("step 3: the reader holds").isTrue();
+            AtomicReference<BorgChecks.Facts> cut = new AtomicReference<>();
+            SqlDatasource datasource = APP.database();
+            CompletableFuture<Void> check = CompletableFuture.runAsync(ExecutionContext.wrap(() -> Db.run(datasource,
+                () -> cut.set(BorgChecks.check(Objects.requireNonNull(named(name)), BorgChecks.Kind.STRUCTURE,
+                    Now.instant())))));
+            Retry.of(Backoff.fixed(Duration.ofMillis(50)), 600).run(() -> {
+                if (BorgRuns.waiting(address) < 1) {
+                    throw new IOException("the check does not wait yet");
+                }
+                return null;
+            });
+            AtomicReference<Long> turn = new AtomicReference<>();
+            CompletableFuture<Void> backup = CompletableFuture.runAsync(() -> BorgRuns.writing(address, () -> {
+                turn.set(System.nanoTime());
+                return null;
+            }));
+            Retry.of(Backoff.fixed(Duration.ofMillis(50)), 600).run(() -> {
+                if (BorgRuns.waiting(address) < 2) {
+                    throw new IOException("the backup does not wait yet");
+                }
+                return null;
+            });
+            long released = System.nanoTime();
+            release.countDown();
+            reader.get(1, TimeUnit.MINUTES);
+            check.get(2, TimeUnit.MINUTES);
+            backup.get(2, TimeUnit.MINUTES);
+            long held = (Objects.requireNonNull(turn.get()) - released) / 1_000_000;
+            BorgChecks.Facts gaveWay = Objects.requireNonNull(cut.get());
+            System.out.println("BG6 STEP 3: the backup's turn came " + held + " ms after the reader let go; "
+                + gaveWay.unfinished());
+            assertThat(List.of(String.valueOf(Objects.requireNonNull(gaveWay.unfinished()).outcome()),
+                String.valueOf(gaveWay.unfinished().kind()), verdictOf(gaveWay.checked())))
+                .as("step 3: THE ASSERTION, cut off, no verdict, the last one standing")
+                .containsExactly("CUT_OFF", "STRUCTURE", "SOUND");
+            assertThat(held).as("step 3: the backup held seconds, not the check's length").isLessThan(30_000L);
+
+            // 4. A byte of the repository changed on its server: the structure check finds damage, the dashboard says
+            //    it, and nothing is repaired.
+            server().exec("sh", "-c", "f=$(ls -S " + world.path() + "/data/*/* | head -1); printf 'BG6BG6BG6' | dd"
+                + " of=\"$f\" bs=1 seek=64 count=9 conv=notrunc 2>/dev/null");
+            BorgChecks.Facts damaged = BorgChecks.check(Objects.requireNonNull(named(name)),
+                BorgChecks.Kind.STRUCTURE, Now.instant());
+            System.out.println("BG6 STEP 4: " + damaged);
+            assertThat(damaged.damaged()).as("step 4: THE ASSERTION, damaged").isTrue();
+            assertThat(Objects.requireNonNull(damaged.damage()).found()).as("step 4: Borg's words").isNotBlank();
+            AccessContext operator = TenantConduits.operator();
+            assertThat(AttentionCollector.collect()).as("step 4: on the dashboard")
+                .anyMatch(item -> "borg_repository_damaged".equals(item.title().key())
+                    && operator.text(item.title()).contains(name));
+
+            // 5. Borg's cache of the repository is measured on this server; a cache of a repository no storage names
+            //    is removed.
+            DockerClient docker = new HostService().clientFor(SERVER);
+            String orphan = ControllerScope.scoped("borg-cache-" + HostModel.localHostId() + "-bg6000000000000");
+            docker.createVolume(orphan, Map.of());
+            BorgChecks.sweepCaches(BorgChecks.saved());
+            assertThat(BorgChecks.factsOf(Objects.requireNonNull(named(name))).cache()).as("step 5: measured")
+                .containsKey(SERVER);
+            assertThat(docker.listVolumes().stream().map(volume -> String.valueOf(((Map<?, ?>) volume).get("Name"))))
+                .as("step 5: THE ASSERTION, the orphan cache removed").doesNotContain(orphan);
+            System.out.println("BG6 COST checks: " + millisSince(began) + " ms");
+        } finally {
+            detach(world);
+        }
+    }
+
+    /** @return a check's verdict by name, "null" for none */
+    private static @NonNull String verdictOf(BorgChecks.@Nullable Ran ran) {
+        return ran == null ? "null" : ran.verdict().name();
+    }
+
+    /**
+     * The pinned Borg as its source tells it (BorgUpstream): nothing while it is as pinned and young, old past a year,
+     * a newer 1.x said on the dashboard (a 2.0 beta never is), and a source that does not answer changing nothing.
+     */
+    @Test
+    void thePinnedBorgIsToldWhenOldOrFollowedAndNothingWhileItsSourceIsSilent() throws Exception {
+        assertThat(BorgUpstream.pinned()).as("step 1: the pin the image's Dockerfile declares")
+            .isEqualTo(new BorgUpstream.Pinned("1.4.5", "borgbackup/borg"));
+        String pinned = "[{\"tag_name\":\"2.0.0b25\",\"prerelease\":true,\"published_at\":\"2026-09-27T00:00:00Z\"},"
+            + "{\"tag_name\":\"1.4.5\",\"prerelease\":false,\"published_at\":\"2026-07-19T10:00:00Z\"},"
+            + "{\"tag_name\":\"1.4.4\",\"prerelease\":false,\"published_at\":\"2026-03-01T00:00:00Z\"}]";
+        AtomicReference<String> answer = new AtomicReference<>(pinned);
+        HttpServer source = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        source.createContext("/", exchange -> {
+            byte[] body = answer.get().getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(body.length == 0 ? 503 : 200, body.length == 0 ? -1 : body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        source.start();
+        OutboundFixture route = OutboundFixture.route("releases.example.test", source.getAddress().getPort());
+        try {
+            String url = "http://releases.example.test/repos/borgbackup/borg/releases";
+            Instant today = Instant.parse("2026-12-17T12:00:00Z");
+            Instant released = Instant.parse("2026-07-19T10:00:00Z");
+
+            // 2. As pinned, five months old: nothing is said.
+            assertThat(BorgUpstream.read(url)).as("step 2: heard").isNotNull();
+            assertThat(BorgUpstream.advice(today)).as("step 2: nothing").isNull();
+
+            // 3. Past a year after it came out: old.
+            assertThat(BorgUpstream.advice(Instant.parse("2027-08-01T00:00:00Z"))).as("step 3: THE ASSERTION, old")
+                .isEqualTo(new BorgUpstream.Advice("1.4.5", released, true, null));
+
+            // 4. A newer 1.x stands at the source: said, on the dashboard.
+            answer.set(pinned.replace("[{", "[{\"tag_name\":\"1.4.6\",\"prerelease\":false,"
+                + "\"published_at\":\"2026-12-01T00:00:00Z\"},{"));
+            BorgUpstream.read(url);
+            assertThat(BorgUpstream.advice(today)).as("step 4: THE ASSERTION, newer")
+                .isEqualTo(new BorgUpstream.Advice("1.4.5", released, false, "1.4.6"));
+            assertThat(AttentionCollector.collect()).as("step 4: on the dashboard")
+                .anyMatch(item -> "borg_newer".equals(item.title().key()));
+
+            // 5. The source does not answer: nothing changes.
+            answer.set("");
+            assertThat(BorgUpstream.read(url)).as("step 5: not heard").isNull();
+            assertThat(BorgUpstream.advice(today)).as("step 5: as before")
+                .isEqualTo(new BorgUpstream.Advice("1.4.5", released, false, "1.4.6"));
+
+            // 6. As pinned again: nothing is said.
+            answer.set(pinned);
+            BorgUpstream.read(url);
+            assertThat(BorgUpstream.advice(today)).as("step 6: nothing").isNull();
+        } finally {
+            route.close();
+            source.stop(0);
         }
     }
 

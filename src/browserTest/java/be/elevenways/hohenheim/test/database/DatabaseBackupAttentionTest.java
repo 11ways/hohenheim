@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.cms.DatabaseAttention;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DumpOverCap;
 import be.elevenways.hohenheim.server.database.ReservedDiskOutput;
+import be.elevenways.hohenheim.server.task.CheckBackupsDue;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -20,12 +21,14 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.ServedApp;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -114,6 +117,52 @@ class DatabaseBackupAttentionTest {
                     "step 5: flat as databases grow");
             }
         });
+    }
+
+    /**
+     * A database the nightly backup dumps that has no complete dump six hours after the night it was due: told once
+     * (CheckBackupsDue), not again, and once more when a complete dump came; a failed dump is told by its own alert, so
+     * this one leaves it as it stands.
+     */
+    @Test
+    void aDumpThatDoesNotComeInTimeIsToldOnceAndOnceWhenItCame() {
+        Db.run(datasource, () -> {
+            CheckBackupsDue.sweep(Now.instant());
+            int shop = database("overdue-dump-shop", false, InstanceModel.STATUS_RUNNING);
+            int stopped = database("overdue-dump-stopped", false, InstanceModel.STATUS_STOPPED);
+
+            // 1. Made a moment ago: its first night is still to come.
+            assertThat(CheckBackupsDue.sweep(Now.instant()).toldDatabases()).as("step 1: nothing due yet")
+                .doesNotContain(shop, stopped);
+
+            // 2. Two days old and never dumped: told once, the stopped one (never dumped nightly) not at all.
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.startsWith("overdue-dump-"))
+                .assign(DatabaseModel.CREATED_AT, Now.instant().minus(2, ChronoUnit.DAYS)).updateAll();
+            assertThat(CheckBackupsDue.sweep(Now.instant()).toldDatabases()).as("step 2: THE ASSERTION, told once")
+                .contains(shop).doesNotContain(stopped);
+            assertThat(overdueMark(shop)).as("step 2: stored").isNotNull();
+            assertThat(CheckBackupsDue.sweep(Now.instant()).toldDatabases()).as("step 2: not again")
+                .doesNotContain(shop);
+
+            // 3. A dump that failed is its own alert: the mark stands, nothing is told here.
+            dump(shop, BackupStatus.FAILED, "No space left on device");
+            CheckBackupsDue.Swept failed = CheckBackupsDue.sweep(Now.instant());
+            assertThat(List.of(failed.toldDatabases().contains(shop), failed.onTimeDatabases().contains(shop),
+                overdueMark(shop) != null)).as("step 3: left as it stands").containsExactly(false, false, true);
+
+            // 4. A complete dump: told once that it came, the mark cleared.
+            dump(shop, BackupStatus.COMPLETE, null);
+            assertThat(CheckBackupsDue.sweep(Now.instant()).onTimeDatabases()).as("step 4: THE ASSERTION, it came")
+                .contains(shop);
+            assertThat(overdueMark(shop)).as("step 4: cleared").isNull();
+            assertThat(CheckBackupsDue.sweep(Now.instant()).onTimeDatabases()).as("step 4: not again")
+                .doesNotContain(shop);
+        });
+    }
+
+    private static @Nullable Instant overdueMark(int databaseId) {
+        return Models.get(DatabaseModel.class).find().noCache().where(DatabaseModel.ID.eq(databaseId)).first()
+            .get(DatabaseModel.BACKUP_OVERDUE_AT);
     }
 
     @Test

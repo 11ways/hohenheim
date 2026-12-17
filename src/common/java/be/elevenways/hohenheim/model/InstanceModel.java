@@ -871,6 +871,23 @@ public class InstanceModel extends Model {
     public static final StringField FORWARD_TO = SCHEMA.addField(
         StringField.builder().name("forward_to").filterable(false).build());
 
+    /**
+     * When the alert that no complete backup of the app came in time was told, null while none is told
+     * (CheckBackupsDue): what keeps it told once, until a backup made after it clears it.
+     */
+    public static final DateTimeField BACKUP_OVERDUE_AT = SCHEMA.addField(
+        DateTimeField.builder().name("backup_overdue_at").filterable(false).build());
+
+    /**
+     * A person's statement that the app needs no backup: an app that keeps folders and has no schedule backing it up
+     * is then not counted among those that should have one (InstanceAttention.unscheduledApps).
+     */
+    public static final BooleanField BACKUP_NOT_NEEDED = SCHEMA.addField(BooleanField.builder("backup_not_needed")
+        .defaultValue(false)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("backup_not_needed"))
+        .help(HohenheimMicrocopy.HELP.of("backup_not_needed"))
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("created_at")).build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
@@ -1069,6 +1086,10 @@ public class InstanceModel extends Model {
         if (row.get(ID) != null) {
             for (Field<?, ?> owned : OPERATION_OWNED) {
                 row.remove(owned.getName());
+            }
+            // A told alert's mark is the sweep's alone: a form loaded before it was set must not clear it.
+            for (Field<?, ?> stamp : ALERT_STAMPS) {
+                row.remove(stamp.getName());
             }
         }
         return row;
@@ -1283,6 +1304,9 @@ public class InstanceModel extends Model {
     private static final List<Field<?, ?>> RESERVATION_STAMPS = List.of(QUOTA_BUCKET, CAPACITY_MB, QUOTA_MEMORY_MB,
         ROOT_DISK_BUCKET);
 
+    /** The marks of alerts the system told about the app: its own bookkeeping, never a change anyone made. */
+    private static final List<Field<?, ?>> ALERT_STAMPS = List.of(BACKUP_OVERDUE_AT);
+
     /**
      * Values are captured, an app's configuration changes included, and {@link #RECORDED_OPERATION_STATE} with them;
      * a cause or correction is recorded as its own fact.
@@ -1297,7 +1321,8 @@ public class InstanceModel extends Model {
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().values()
         // The other operation-owned stamps were never recorded: the old code wrote them only through
         // InstanceOperationGuard's hook-free fenced updateAll.
-        .except(Stream.concat(Stream.concat(DISK_OBSERVATIONS.stream(), RESERVATION_STAMPS.stream()),
+        .except(Stream.concat(Stream.concat(Stream.concat(DISK_OBSERVATIONS.stream(), RESERVATION_STAMPS.stream()),
+                ALERT_STAMPS.stream()),
                 OPERATION_OWNED.stream().filter(field -> !RECORDED_OPERATION_STATE.contains(field)))
             .toArray(Field<?, ?>[]::new))
         .foldingSessionsWithin(SESSION_QUIET));

@@ -317,11 +317,22 @@ public final class BorgHelper {
                                        @NonNull InetAddress pinned, @NonNull Secrets secrets,
                                        @NonNull List<String> arguments, @NonNull Launch launch,
                                        @NonNull Duration waitAtMost) throws IOException {
+        return run(serverName, address, pinned, secrets, arguments, launch, waitAtMost, Watch.NONE);
+    }
+
+    /**
+     * {@link #run(String, BorgAddress, InetAddress, Secrets, List, Launch, Duration)} told what Borg says and ended
+     * when {@code watch} asks: an outcome then says it was stopped.
+     */
+    public static @NonNull Outcome run(@NonNull String serverName, @NonNull BorgAddress address,
+                                       @NonNull InetAddress pinned, @NonNull Secrets secrets,
+                                       @NonNull List<String> arguments, @NonNull Launch launch,
+                                       @NonNull Duration waitAtMost, @NonNull Watch watch) throws IOException {
         Now.Stopwatch took = Now.stopwatch();
         String handle = start(serverName, address, pinned, secrets, arguments, launch, null);
         long started = took.realNanos() / 1_000_000;
         try {
-            Outcome outcome = follow(serverName, handle, waitAtMost, Watch.NONE, launch).redactedBy(secrets);
+            Outcome outcome = follow(serverName, handle, waitAtMost, watch, launch).redactedBy(secrets);
             // What each command costs, its helper's making apart: what a slow restore or read is read from.
             Blast.log("BORG:", arguments.getFirst(), "on", serverName, "exit", outcome.exitCode(), "in",
                 took.realNanos() / 1_000_000, "ms, its helper made in", started, "ms");
@@ -705,10 +716,96 @@ public final class BorgHelper {
      */
     private static @NonNull String cacheVolume(@NonNull DockerClient docker, int serverId,
                                                @NonNull BorgAddress address) throws IOException {
-        String name = ControllerScope.scoped("borg-cache-" + serverId + "-"
-            + DigestAlgorithm.SHA_256.hex(address.spelled().getBytes(StandardCharsets.UTF_8)).substring(0, 16));
+        String name = cacheVolumeName(serverId, address);
         docker.createVolume(name, OwnerLabels.of(HostModel.MODEL_ID, serverId));
         return name;
+    }
+
+    /** @return the start of the names of every Borg cache volume of one server */
+    static @NonNull String cachePrefix(int serverId) {
+        return ControllerScope.scoped("borg-cache-" + serverId + "-");
+    }
+
+    /** @return the name of the volume holding one repository's cache on one server */
+    static @NonNull String cacheVolumeName(int serverId, @NonNull BorgAddress address) {
+        return cachePrefix(serverId) + DigestAlgorithm.SHA_256.hex(address.spelled()
+            .getBytes(StandardCharsets.UTF_8)).substring(0, 16);
+    }
+
+    /**
+     * What a sweep of a server's Borg caches found and did.
+     *
+     * @param sizes   each remaining cache's bytes by the repository's address, as the daemon counted them
+     * @param removed the volumes removed: a repository no storage here names, or a cache over the limit
+     */
+    public record CacheSweep(@NonNull Map<String, Long> sizes, @NonNull List<String> removed) {
+    }
+
+    /**
+     * Removes each Borg cache on the server of a repository no storage here names any more, and each one holding
+     * more than {@code limitBytes}: Borg rebuilds a lost cache from the repository's own index at its next run.
+     *
+     * AIDEV-NOTE: a used repository's cache is removed in that repository's writer turn (BorgRuns), so no helper of
+     * this Hohenheim reads it meanwhile; any other holder makes the daemon refuse the removal, and it stays.
+     *
+     * @param used         the addresses of the repositories this Hohenheim's storages name
+     * @param removeUnused whether a cache no address of {@code used} names is removed: false while a storage's
+     *                     address could not be read, which may name it
+     * @throws IOException when the server's Docker cannot be asked
+     */
+    public static @NonNull CacheSweep sweepCaches(@NonNull String serverName, @NonNull List<BorgAddress> used,
+                                                  long limitBytes, boolean removeUnused) throws IOException {
+        DockerClient docker = dockerOf(serverName);
+        Row server = Models.get(HostModel.class).findByName(serverName);
+        if (server == null) {
+            throw new IOException("No server named '" + serverName + "' whose Borg caches to sweep");
+        }
+        int serverId = server.get(HostModel.ID);
+        String prefix = cachePrefix(serverId);
+        Map<String, BorgAddress> byVolume = new LinkedHashMap<>();
+        for (BorgAddress address : used) {
+            byVolume.put(cacheVolumeName(serverId, address), address);
+        }
+        Map<String, Long> sizes = new LinkedHashMap<>();
+        List<String> removed = new ArrayList<>();
+        Map<String, Long> counted = docker.volumeSizes();
+        for (Object entry : docker.listVolumes()) {
+            if (!(entry instanceof Map<?, ?> volume) || !(volume.get("Name") instanceof String name)
+                    || !name.startsWith(prefix)) {
+                continue;
+            }
+            BorgAddress address = byVolume.get(name);
+            Long bytes = counted.get(name);
+            if (address == null && !removeUnused) {
+                continue;
+            }
+            if (address != null && (bytes == null || bytes <= limitBytes)) {
+                if (bytes != null) {
+                    sizes.put(address.spelled(), bytes);
+                }
+                continue;
+            }
+            boolean gone = address == null ? removeVolume(docker, name)
+                : BorgRuns.writing(address, () -> removeVolume(docker, name));
+            if (gone) {
+                removed.add(name);
+            } else if (address != null) {
+                sizes.put(address.spelled(), bytes);
+            }
+        }
+        return new CacheSweep(sizes, removed);
+    }
+
+    /** @return whether the daemon removed the volume; one in use or unreachable stays, logged */
+    private static boolean removeVolume(@NonNull DockerClient docker, @NonNull String name) {
+        try {
+            docker.removeVolume(name, false);
+            Blast.log("BORG: removed the cache volume", name);
+            return true;
+        } catch (IOException | RuntimeException kept) {
+            Blast.log("BORG: the cache volume", name, "stays -", kept.getMessage());
+            return false;
+        }
     }
 
     /** @return the last line that is not blank, Borg's JSON log line read for its message */

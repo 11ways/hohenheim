@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.HohenheimSettingsBoot;
 import be.elevenways.hohenheim.server.task.BackupControlPlane;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
+import be.elevenways.hohenheim.server.task.CheckBackupsDue;
 import be.elevenways.hohenheim.server.task.ReconcileEngineIsolation;
 import be.elevenways.hohenheim.server.task.SweepSandboxes;
 import be.elevenways.hohenheim.server.task.CheckDiskPools;
@@ -19,6 +20,7 @@ import be.elevenways.hohenheim.server.task.CleanOrphanCertificates;
 import be.elevenways.hohenheim.server.task.MonitorStacks;
 import be.elevenways.hohenheim.server.task.PollGitSources;
 import be.elevenways.hohenheim.server.task.CheckDnsDelegations;
+import be.elevenways.hohenheim.server.task.CheckRepositories;
 import be.elevenways.hohenheim.server.task.CleanOldOutages;
 import be.elevenways.hohenheim.server.task.CleanOldReleaseCopies;
 import be.elevenways.hohenheim.server.task.KeepLocalNetworks;
@@ -149,7 +151,9 @@ class HohenheimTaskBootstrapTest {
         KeepLocalNetworks.class,
         SettleServedFolders.class,
         ReportServerAddresses.class,
-        KeepSharedFolderAccess.class);
+        KeepSharedFolderAccess.class,
+        CheckBackupsDue.class,
+        CheckRepositories.class);
 
     private static TaskService service;
 

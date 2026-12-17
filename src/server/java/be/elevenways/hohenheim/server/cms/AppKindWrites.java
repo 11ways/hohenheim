@@ -131,7 +131,8 @@ public final class AppKindWrites {
     /** The app kinds: an app's name and crash policy besides its kind's settings, a template's settings too. */
     private static final KindSettingsWrites.Family APPS = KindSettingsWrites.family("app", InstanceModel.MODEL_ID,
             InstanceOperations.INSTANCE, InstanceModel.ID, InstanceModel.KIND, InstanceModel.SETTINGS)
-        .common(List.of(InstanceModel.NAME, InstanceModel.DESCRIPTION, InstanceModel.CRASH_POLICY))
+        .common(List.of(InstanceModel.NAME, InstanceModel.DESCRIPTION, InstanceModel.CRASH_POLICY,
+            InstanceModel.BACKUP_NOT_NEEDED))
         .settings(AppKindWrites::settings)
         .createEntries(kind -> LINKS.entries(kind, true))
         .changeEntries(kind -> {

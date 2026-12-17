@@ -146,6 +146,8 @@ public final class AttentionCollector {
         traffic(items);
         proteusSignIn(items);
         borgPassphrasesNeverShown(items);
+        BorgAttention.repositories(items, Now.instant());
+        BorgAttention.pinnedBorg(items, Now.instant());
         if (HohenheimRoles.enabled(Role.DNS)) {
             DnsAttention.dnsIssues(items);
         } else if (HohenheimRoles.enabled(Role.INSTANCES)) {
@@ -170,6 +172,7 @@ public final class AttentionCollector {
             InstanceAttention.unfinishedDestroys(items);
             InstanceAttention.failedInstanceBackups(items);
             InstanceAttention.staleInstanceBackups(items);
+            InstanceAttention.unscheduledApps(items);
             InstanceAttention.instancesLowOnDisk(items);
             InstanceAttention.restoredAppsWaiting(items);
             MemoryAttention.appMemory(items);
