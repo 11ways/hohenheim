@@ -30,6 +30,7 @@ import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostShell;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
@@ -1239,31 +1240,55 @@ class ExclusiveVolumeReleaseDrainTest {
     /** The local server's capabilities before {@link #localServerReads} first read it, put back by its null. */
     private static Object capabilitiesBefore;
 
-    /** The shells installed before {@link #localServerReads} first read it. */
+    /** The shells installed before {@link #localServerReads} first read it, null for none. */
     private static HostShell.Shells shellsBefore;
+
+    /** Whether {@link #localServerReads} has its shells installed. */
+    private static boolean readsInstalled;
 
     /**
      * Reads the local server's devices from {@code shell}, its other shell work its real one's; null puts back the
      * shells and the capabilities it had.
+     *
+     * AIDEV-NOTE: the shells before are often none (null), which a put back restores too: an install kept past this
+     * class read the controller's own machine as root to every later class of its JVM (RB2: InstanceBackupsTest's
+     * storage area, refused as "not mounted" by the root branch). The stand-in answers as its real shell does.
      */
     private static void localServerReads(String shell) {
         Row local = Models.get(HostModel.class).findById(HostModel.localHostId());
         if (shell == null) {
-            if (shellsBefore != null) {
+            if (readsInstalled) {
                 HostShell.SHELLS.restoreInstalled(shellsBefore);
                 local.set(HostModel.CAPABILITIES, capabilitiesBefore);
                 Models.get(HostModel.class).save(local);
                 shellsBefore = null;
+                readsInstalled = false;
             }
             return;
         }
         shellsBefore = HostShell.SHELLS.installed();
+        readsInstalled = true;
         capabilitiesBefore = local.get(HostModel.CAPABILITIES);
         HostShell.Shells real = HostShell.SHELLS.require();
         HostShell.SHELLS.install(server -> {
             HostShell own = real.of(server);
-            return (script, timeoutSeconds) -> script.contains("'@@nodes'") ? new HostShell.Result(0, shell)
-                : own.run(script, timeoutSeconds);
+            return new HostShell() {
+                @Override
+                public HostShell.@NonNull Result run(@NonNull String script, long timeoutSeconds) {
+                    return script.contains("'@@nodes'") ? new HostShell.Result(0, shell)
+                        : own.run(script, timeoutSeconds);
+                }
+
+                @Override
+                public boolean elevated() {
+                    return own.elevated();
+                }
+
+                @Override
+                public @NonNull String machine() {
+                    return own.machine();
+                }
+            };
         });
         HostDevices.observe(local);
     }
