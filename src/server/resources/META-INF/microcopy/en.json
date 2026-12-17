@@ -2033,6 +2033,10 @@
     {
       "text": "Restore",
       "scope": "instance_snapshot"
+    },
+    {
+      "text": "Restore",
+      "scope": "instance_backup"
     }
   ],
   "restore_description": {
@@ -7246,7 +7250,7 @@
     "scope": "instance_backup"
   },
   "restore_new": {
-    "text": "Restore to new app",
+    "text": "Restore into a new app",
     "scope": "instance_backup"
   },
   "restore_new_confirm": {
@@ -12042,7 +12046,7 @@
       "scope": "settings"
     },
     {
-      "text": "Where sites keep their files and where backups go.",
+      "text": "Where addresses keep their files and where backups go.",
       "scope": "backup_target"
     },
     {
@@ -27609,6 +27613,7 @@
   "borg_silent_after": {"text": " tries now.", "scope": "instance_backup"},
   "borg_silent_test": {"text": "Test on", "scope": "instance_backup"},
   "borg_storage_page": {"text": "the storage's page", "scope": "instance_backup"},
+  "restore_over": {"text": "Restore over the app", "scope": "instance_backup"},
   "backup_restore_path": {"text": "One kept folder to put back, by its name; left out, every folder the backup keeps. Only with in_place.", "scope": "help"},
   "back_up_removed_at": {"text": "{$at :datetime style=numeric}", "scope": "instance"},
   "borg_compact_failed": {"text": "The backups were removed, but the repository did not give their room back; the next removal tries again. {$reason}", "scope": "violations"},

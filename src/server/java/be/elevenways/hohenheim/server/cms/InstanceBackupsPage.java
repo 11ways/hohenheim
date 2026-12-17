@@ -102,12 +102,13 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
             .column(HohenheimSlugs.INSTANCE_BACKUPS, SubjectType.record(InstanceBackupModel.REF), failureColumn(),
                 (backup, request) -> WithheldFailure.of(request.conduit()).shown(backup.get(InstanceBackupModel.ERROR)))
             // A Borg repository's backups read as FO144 4a draws them, in the backups part's own columns
-            // (InstanceBackupParts): its generic when and status give way to them, the others to its.
+            // (InstanceBackupParts): its generic when and status give way to them, the others to its. A failure is
+            // said under the backup's date there (BorgBackupsTab.mark), never as a column of "No error".
             .hideWhen(HohenheimSlugs.INSTANCE_BACKUPS, (instance, access) -> !BorgBackupsTab.goesToBorg(instance),
                 BorgBackupsTab.COLUMNS)
             .hideWhen(HohenheimSlugs.INSTANCE_BACKUPS, (instance, access) -> BorgBackupsTab.goesToBorg(instance),
                 InstanceBackupModel.CREATED_AT.getName(), InstanceBackupModel.STATUS.getName(),
-                InstanceBackupParts.HOST_VOLUMES_COLUMN)
+                InstanceBackupParts.HOST_VOLUMES_COLUMN, FAILURE_COLUMN)
             .column(HohenheimSlugs.INSTANCE_SNAPSHOTS, SubjectType.record(InstanceSnapshotModel.REF),
                 failureColumn(), (snapshot, request) -> WithheldFailure.of(request.conduit())
                     .shown(snapshot.get(InstanceSnapshotModel.ERROR)))
@@ -210,6 +211,8 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
                 return target.byDefault() ? goTo.withArg("target", HohenheimMicrocopy.INSTANCE
                     .of("backup_target_default").withArg("target", target.name())) : goTo.withArg("target", target.name());
             })
+            // A Borg repository's tab says where its backups go in its lead (FO144 4a), never a second time here.
+            .shownWhen((instance, access) -> !BorgBackupsTab.goesToBorg(instance))
             .icon(Icon.of("box-archive"))
             .route((instance, request) -> CmsRoutes.detail(request.panelSlug(), HohenheimSlugs.INSTANCES,
                 instance.get(InstanceModel.ID)))

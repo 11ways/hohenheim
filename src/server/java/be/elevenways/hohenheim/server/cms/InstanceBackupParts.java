@@ -277,7 +277,8 @@ public final class InstanceBackupParts {
         HohenheimSlugs.INSTANCE_BACKUPS, HohenheimMicrocopy.INSTANCE_BACKUP.of("plural"),
         HohenheimMicrocopy.INSTANCE_BACKUP.of("singular"), 17, InstanceBackupModel::title,
         InstanceBackupOperations.DELETE_BACKUP, InstanceBackupModel.CREATED_AT, InstanceBackupModel.STATUS,
-        InstanceBackupModel.SIZE_BYTES, InstanceBackupModel.TARGET_ID, InstanceBackupModel.REMOTE_KEY);
+        InstanceBackupModel.SIZE_BYTES, InstanceBackupModel.TARGET_ID, InstanceBackupModel.REMOTE_KEY,
+        HohenheimMicrocopy.INSTANCE_BACKUP.of("restore"));
 
     /**
      * The parts both twins share: identity, list, title and the delete that removes the artifact too.
@@ -316,9 +317,12 @@ public final class InstanceBackupParts {
                 .computed(borgMadeBy, (backup, request) -> BorgBackupsTab.madeBy(backup, request.access())), held));
     }
 
-    /** Both restores, in the order a row's menu offers them. */
+    /**
+     * Both restores, in the order the row's Restore button offers them (board FO144 4a): over the app first, then
+     * into a new one; both in the ledger's restore group (BackupLedgerList.RESTORES), never in the menu's tail.
+     */
     private static @NonNull List<PanelAction<Row>> restores() {
-        return List.of(restoreToNew(), restoreInPlace());
+        return List.of(restoreInPlace(), restoreToNew());
     }
 
     /**
@@ -337,6 +341,7 @@ public final class InstanceBackupParts {
             // A rare verb in a list read by when and how each backup went: in the row's menu, so a phone keeps the
             // created and status columns beside a narrow actions column; the record's band still draws it inline.
             .inlineInRow(false)
+            .menuGroup(BackupLedgerList.RESTORES)
             .confirmation(confirm)
             // An application's backup says what the new app gets and what it does not, its databases above all.
             .dynamicConfirmation(backup -> {
@@ -356,10 +361,13 @@ public final class InstanceBackupParts {
             HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_confirm_generic"), ActionStyle.DESTRUCTIVE);
         return PanelAction.<Row, Integer>placesRun(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE,
                 ActionPlacement.ROW)
-            .label(verb)
+            .label(HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_over"))
             .icon(Icon.of("clock-rotate-left"))
             .style(ActionStyle.DESTRUCTIVE)
             .inlineInRow(false)
+            // Beside its sibling in the row's Restore button; its confirmation still warns of the replace.
+            .inDestructiveTail(false)
+            .menuGroup(BackupLedgerList.RESTORES)
             .confirmation(confirm)
             .dynamicConfirmation(backup -> {
                 Microcopy app = InstanceBackups.restoreInPlaceWords(backup);

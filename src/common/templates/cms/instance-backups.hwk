@@ -16,6 +16,10 @@
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
+{#- The Borg list's own line, inside its card under the rows (board FO144 4a). -#}
+{% snippet borgFoot() %}
+<p class="hh-borg-backups-muted" data-hh-borg-list-footer>{{ borg.footer }}</p>
+{% /snippet %}
 <section class="cms-child-list-page">
     {% render "zenitcms:record-head" var:head=head %}
 
@@ -40,9 +44,10 @@
     </pl-alert>
     {% /if %}
     {% /if %}
-    {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug var:card=true var:lead=leads[section.resourceSlug] %}
     {% if section.resourceSlug == databasesAfter and borg != null and borg.footer != null %}
-    <p class="hh-borg-backups-muted" data-hh-borg-list-footer>{{ borg.footer }}</p>
+    {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug var:card=true var:lead=leads[section.resourceSlug] var:foot=borgFoot %}
+    {% else %}
+    {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug var:card=true var:lead=leads[section.resourceSlug] %}
     {% /if %}
     {% if section.resourceSlug == databasesAfter and databases %}
     <section class="cms-child-list-section" data-hh-attached-database-backups>

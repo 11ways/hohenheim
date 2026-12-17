@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -12,6 +13,8 @@ import be.elevenways.zenit.cms.common.resource.ResourceMutations;
 import be.elevenways.zenit.cms.common.resource.ResourceParent;
 import be.elevenways.zenit.cms.common.resource.ResourceReads;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
+import be.elevenways.zenit.cms.common.schema.SortOrder;
+import be.elevenways.zenit.cms.common.schema.SortSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.RelationPick;
@@ -47,6 +50,8 @@ import java.util.function.UnaryOperator;
  * @param sizeBytes the artifact's size
  * @param targetId  where the artifact went
  * @param remoteKey the artifact's key on its target, also the record page's one field
+ * @param restore   the word of a row's Restore button, holding its verbs of {@link #RESTORES}; null where the ledger's
+ *                  restores stay in the row's menu
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -54,7 +59,10 @@ record BackupLedgerList(@NonNull SubjectType<Row> subject, @NonNull String slug,
                         @NonNull Microcopy singular, int navOrder, @NonNull Function<Row, @Nullable Microcopy> title,
                         @NonNull Operation<Row, ?, ?> delete, @NonNull Field<?, ?> createdAt,
                         @NonNull Field<?, ?> status, @NonNull Field<?, ?> sizeBytes, @NonNull Field<?, ?> targetId,
-                        @NonNull Field<?, ?> remoteKey) {
+                        @NonNull Field<?, ?> remoteKey, @Nullable Microcopy restore) {
+
+    /** The menu group of a row's restores, drawn as its Restore button where the ledger names one. */
+    static final Identifier RESTORES = HohenheimIds.id("backup_restores");
 
     /**
      * The ledger's resource, ready for its parts' actions and tabs.
@@ -71,9 +79,15 @@ record BackupLedgerList(@NonNull SubjectType<Row> subject, @NonNull String slug,
                                                  @NonNull List<ColumnSpec> described, boolean targetShown,
                                                  @NonNull List<ColumnSpec> details,
                                                  @NonNull UnaryOperator<ResourceList.Builder<Row>> list) {
+        // Newest on top, as every list of things made over time reads.
         TableSpec.Builder<Row> table = TableSpec.<Row>builder()
+            .defaultSort(SortSpec.of(this.createdAt.getName(), SortOrder.DESC))
             .column(ColumnSpec.fromField(this.createdAt).build())
             .column(ColumnSpec.fromField(this.status).filterable().subtext(this.sizeBytes.getName()).build());
+        if (this.restore != null) {
+            // A row's restores are its Restore button (board FO144 4a): their verbs declare this group.
+            table.menuButton(RESTORES, this.restore);
+        }
         described.forEach(table::column);
         table.column(ColumnSpec.fromField(this.targetId)
                 .relation(RelationPick.of(this.targetId, BackupTargetModel.MODEL_ID).build())

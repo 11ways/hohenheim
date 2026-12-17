@@ -45,8 +45,8 @@
         {% if data.users %}
         <pl-table>
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fill"><span class="hh-borg-hidden">{{ t("name", scope: "hohenheim_field") }}</span></pl-table-head>
-                <pl-table-head columnWidth="sm"><span class="hh-borg-hidden">{{ t("kind", scope: "hohenheim_field") }}</span></pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("name", scope: "hohenheim_field") }}</pl-table-head>
+                <pl-table-head columnWidth="sm">{{ t("kind", scope: "hohenheim_field") }}</pl-table-head>
                 <pl-table-head columnWidth="md" nowrap={% true %}>{{ t("borg_keeps_here", scope: "backup_target") }}</pl-table-head>
                 <pl-table-head columnWidth="md" nowrap={% true %}>{{ t("borg_newest", scope: "backup_target") }}</pl-table-head>
             </pl-table-row></pl-table-header>

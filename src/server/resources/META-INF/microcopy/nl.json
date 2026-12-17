@@ -2033,6 +2033,10 @@
     {
       "text": "Herstellen",
       "scope": "instance_snapshot"
+    },
+    {
+      "text": "Herstellen",
+      "scope": "instance_backup"
     }
   ],
   "restore_description": {
@@ -7246,7 +7250,7 @@
     "scope": "instance_backup"
   },
   "restore_new": {
-    "text": "Herstellen naar nieuwe app",
+    "text": "Herstellen in een nieuwe app",
     "scope": "instance_backup"
   },
   "restore_new_confirm": {
@@ -12042,7 +12046,7 @@
       "scope": "settings"
     },
     {
-      "text": "Waar sites hun bestanden bewaren en waar back-ups terechtkomen.",
+      "text": "Waar adressen hun bestanden bewaren en waar back-ups terechtkomen.",
       "scope": "backup_target"
     },
     {
@@ -27609,6 +27613,7 @@
   "borg_silent_after": {"text": " probeert het nu.", "scope": "instance_backup"},
   "borg_silent_test": {"text": "Testen op", "scope": "instance_backup"},
   "borg_storage_page": {"text": "de pagina van de opslag", "scope": "instance_backup"},
+  "restore_over": {"text": "Over de app terugzetten", "scope": "instance_backup"},
   "backup_restore_path": {"text": "Eén bewaarde map om terug te zetten, bij naam; weggelaten worden alle mappen van de back-up teruggezet. Enkel met in_place.", "scope": "help"},
   "back_up_removed_at": {"text": "{$at :datetime style=numeric}", "scope": "instance"},
   "borg_compact_failed": {"text": "De back-ups zijn verwijderd, maar de repository gaf hun ruimte niet terug; de volgende verwijdering probeert het opnieuw. {$reason}", "scope": "violations"},

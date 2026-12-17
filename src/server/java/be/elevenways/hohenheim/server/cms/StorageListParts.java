@@ -184,8 +184,9 @@ public final class StorageListParts {
     private static @NonNull TableSpec<Listed> table() {
         TableSpec<Listed> drawn = BackupTargetParts.table(TableSpec.<Listed>builder()
             .column(ColumnSpec.fromField(NAME).subtext(BackupTargetParts.NAME_DETAIL_COLUMN).build()));
-        // Test and Edit side by side in a record's row, as drawn; never behind its menu.
-        return drawn.toBuilder().inlineRowActions(2).build();
+        // Test and Edit side by side in a record's row, as drawn; never behind its menu. An empty cell stands empty,
+        // as the board leaves a Room or Last backup nobody can say: never "None".
+        return drawn.toBuilder().inlineRowActions(2).blankWhenEmpty().build();
     }
 
     /** The list's primary verb: the storage entry's add form, in the list's own panel. */

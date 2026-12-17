@@ -34,6 +34,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * An app's Backups tab while its backups go to a Borg repository (board FO144 4a, 4c): the backups' own columns
@@ -113,7 +114,10 @@ final class BorgBackupsTab {
         return started != null ? started : backup.get(InstanceBackupModel.CREATED_AT);
     }
 
-    /** @return the row's mark where the repository and Hohenheim disagree: found without a record, or gone */
+    /**
+     * @return the row's mark: where the repository and Hohenheim disagree (found without a record, or gone), else why
+     *         it failed as the reader may read it (the tab draws no failure column for a Borg repository)
+     */
     static @Nullable String mark(@NonNull Row backup, @NonNull AccessContext access) {
         if (Boolean.TRUE.equals(summary(backup).get(InstanceBackupModel.SUMMARY_FOUND))) {
             return access.text(words("borg_mark_found"));
@@ -121,7 +125,12 @@ final class BorgBackupsTab {
         if (BackupStatus.GONE.key().equals(String.valueOf((Object) backup.get(InstanceBackupModel.STATUS)))) {
             return access.text(HohenheimMicrocopy.VIOLATIONS.of("borg_backup_gone"));
         }
-        return null;
+        String error = backup.get(InstanceBackupModel.ERROR);
+        if (error == null || error.isBlank() || access.conduit() == null) {
+            return null;
+        }
+        String shown = WithheldFailure.of(Objects.requireNonNull(access.conduit())).shown(error);
+        return shown.isEmpty() ? null : shown;
     }
 
     /** @return what the backup added to the repository as Borg counted it, null when it did not count it */

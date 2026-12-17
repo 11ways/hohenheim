@@ -93,6 +93,10 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .contains("7 daily, for each app and database");
             assertThat(borg.locator("[data-hh-borg-user]").textContent()).as("step 1: used by its app")
                 .contains("bg2-app-" + world.tag(), "App", "2 backups");
+            assertThat(borg.locator("pl-table-head").allTextContents().toString()).as("step 1: every head says itself")
+                .contains("Name", "Kind", "Keeps here", "Newest");
+            assertThat(page.locator("a[href='/admin/" + HohenheimSlugs.STORAGES + "']").count())
+                .as("step 1: the Storages crumb opens the Storages list").isPositive();
             assertThat(borg.locator("[data-hh-borg-never-shown]").textContent()).as("step 1: 3c")
                 .contains("Nobody has been shown the passphrase yet");
             assertThat(page.content().replace(world.path(), "")).as("step 1: no secret before the press, the folder"
@@ -129,6 +133,7 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 "Holds ");
             assertThat(page.locator("pl-table-head").allTextContents().toString()).as("step 3: the heads")
                 .contains("Where", "Used by", "Last backup", "Room").doesNotContain("Room left");
+            assertThat(page.content()).as("step 3: the lead").contains("Where addresses keep their files");
             shootAll("1-storages");
 
             // 4. The app's Backups tab (4a): where they go and what it keeps, then the backups in their columns,
@@ -143,8 +148,24 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 assertThat(page.locator("pl-table-head").allTextContents().toString()).as("step 4: " + head)
                     .contains(head);
             }
-            assertThat(page.locator("[data-hh-borg-list-footer]").textContent()).as("step 4: the list's line")
+            assertThat(page.locator("[data-cms-child-list-foot] [data-hh-borg-list-footer]").textContent())
+                .as("step 4: the list's line, inside its card")
                 .startsWith("2 backups of bg2-app-" + world.tag() + ". Read from " + world.name() + " at ");
+            assertThat(page.locator("pl-table-head").allTextContents().toString()).as("step 4: no column of No error")
+                .doesNotContain("Failure");
+            assertThat(page.locator("pl-button:has-text('Backups go to')").count())
+                .as("step 4: where they go is said once, in the lead").isZero();
+            Locator restores = page.locator("[data-cms-row-menu-button] pl-button");
+            assertThat(restores.allTextContents()).as("step 4: each backup's Restore, a button of its own")
+                .hasSize(2).allMatch(words -> words.strip().equals("Restore"));
+            List<Integer> keys = page.locator("pl-table-row:has([data-cms-row-menu-button])").all().stream()
+                .map(listed -> Integer.valueOf(Objects.requireNonNull(listed.getAttribute("data-row-key")))).toList();
+            assertThat(keys).as("step 4: the newest on top").isSortedAccordingTo((a, b) -> b - a);
+            restores.first().click();
+            assertThat(page.locator("pl-dropdown-menu-item").allTextContents().toString())
+                .as("step 4: its menu, in the board's words")
+                .contains("Restore over the app", "Restore into a new app");
+            page.keyboard().press("Escape");
             shootAll("4a-app-backups");
 
             // 5. The repository stops answering (4c): a read of it at a port nothing answers on fails, and the tab

@@ -719,11 +719,12 @@
     }
 
     // An app's Backups tab over a Borg repository (FO144 4a): where they go and what it keeps, the next removal in
-    // muted words under it; the list's own line under the list.
+    // muted words under it, a step above the card; the list's own line inside the card, under the rows.
     .hh-borg-backups-lead {
         display: flex;
         flex-direction: column;
         gap: 2px;
+        margin-block-end: var(--pl-space-md);
 
         > p {
             margin: 0;
@@ -733,6 +734,10 @@
     .hh-borg-backups-muted {
         color: var(--pl-color-text-muted);
         margin: 0;
+    }
+
+    [data-hh-borg-silent] {
+        margin-block-end: var(--pl-space-md);
     }
 
     // A server's temperatures and fans (FO187 screen 1): the temperatures and the fans as two lists side by side, the

@@ -386,7 +386,7 @@ public final class DatabaseDumpParts {
     private static final BackupLedgerList LEDGER_LIST = new BackupLedgerList(DUMP, HohenheimSlugs.DATABASE_DUMPS,
         HohenheimMicrocopy.DATABASE_DUMP.of("dump_plural"), HohenheimMicrocopy.DATABASE_DUMP.of("dump_singular"), 51,
         DatabaseDumpParts::title, DELETE, DatabaseDumpModel.CREATED_AT, DatabaseDumpModel.STATUS,
-        DatabaseDumpModel.SIZE_BYTES, DatabaseDumpModel.TARGET_ID, DatabaseDumpModel.REMOTE_KEY);
+        DatabaseDumpModel.SIZE_BYTES, DatabaseDumpModel.TARGET_ID, DatabaseDumpModel.REMOTE_KEY, null);
 
     /** @return the operator's dumps: each database's, its Backups tab's rows, restorable from their row */
     public static @NonNull PanelResource<Row> admin() {
