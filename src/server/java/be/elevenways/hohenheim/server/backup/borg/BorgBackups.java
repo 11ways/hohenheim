@@ -301,13 +301,13 @@ public final class BorgBackups {
      * @param files     what is put into the helper before it starts: the manifest and the program file
      * @param staging   the controller's folder those files lie in, removed once they were put
      * @param summary   the row's summary as the manifest gives it, with how the app was held still
-     * @param dataBytes what the app's folders held, as their storage counts them
+     * @param dataBytes what the app's folders held, as their storage counts them; null when one could not say
      * @param took      how the app was held still, said by the run; null when nothing was held still
      */
     public record Capture(@NonNull Repository repository, @NonNull Begun begun, int instanceId,
                           @NonNull String appName, InstanceVolumes.@NonNull Held held,
                           @NonNull Map<String, String> binds, @NonNull Map<String, Path> files, @Nullable Path staging,
-                          @NonNull Map<String, Object> summary, long dataBytes, @NonNull Instant heldAt,
+                          @NonNull Map<String, Object> summary, @Nullable Long dataBytes, @NonNull Instant heldAt,
                           @Nullable Microcopy took) {
     }
 
@@ -414,7 +414,8 @@ public final class BorgBackups {
     }
 
     /** @return the watch that tells a run how far its Borg read and what it added, and asks it for a stop */
-    private static BorgHelper.@NonNull Watch watch(@NonNull AtomicReference<BackupRun> reporting, long dataBytes) {
+    private static BorgHelper.@NonNull Watch watch(@NonNull AtomicReference<BackupRun> reporting,
+                                                   @Nullable Long dataBytes) {
         return new BorgHelper.Watch() {
             @Override
             public void said(@NonNull String line) {
@@ -424,7 +425,7 @@ public final class BorgBackups {
                     return;
                 }
                 long added = progress.get("deduplicated_size") instanceof Number number ? number.longValue() : 0;
-                reporting.get().progress(dataBytes > 0
+                reporting.get().progress(dataBytes != null && dataBytes > 0
                     ? HohenheimMicrocopy.INSTANCE.of("back_up_sending_of").withArg("read", read.longValue())
                         .withArg("total", dataBytes).withArg("added", added)
                     : HohenheimMicrocopy.INSTANCE.of("back_up_sending").withArg("read", read.longValue())
@@ -476,10 +477,11 @@ public final class BorgBackups {
             if (exit != 0) {
                 made.put(InstanceBackupModel.SUMMARY_WARNINGS, messagesOf(outcome.errors()));
             }
+            // What Borg added is said only as it counted it: one it did not count is no zero.
             run.stepDone(stats.get("original_size") instanceof Number read && stats.get("nfiles") instanceof Number n
+                    && made.get(InstanceBackupModel.SUMMARY_ADDED_BYTES) instanceof Number added
                 ? HohenheimMicrocopy.INSTANCE.of("back_up_sent").withArg("read", read.longValue())
-                    .withArg("files", n.longValue()).withArg("added", ((Number) made.getOrDefault(
-                        InstanceBackupModel.SUMMARY_ADDED_BYTES, 0L)).longValue())
+                    .withArg("files", n.longValue()).withArg("added", added.longValue())
                 : HohenheimMicrocopy.INSTANCE.of("back_up_sent_unmeasured"));
         } else {
             run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_sent_unmeasured"));
@@ -560,13 +562,18 @@ public final class BorgBackups {
         Models.get(InstanceBackupModel.class).saveWrittenUnlessGone(row);
     }
 
-    /** Keeps the summary the capture gave and what the folders held in the row's journal, for a settle to complete. */
-    private static void journalCaptured(int id, @NonNull Map<String, Object> captured, long dataBytes) {
+    /**
+     * Keeps the summary the capture gave and what the folders held in the row's journal, for a settle to complete; an
+     * unknown size is left out, so the completed row's size stays unknown, never zero.
+     */
+    private static void journalCaptured(int id, @NonNull Map<String, Object> captured, @Nullable Long dataBytes) {
         Row row = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(id), "its row is ours");
         Map<String, Object> summary = new LinkedHashMap<>(captured);
         Map<String, Object> journal = new LinkedHashMap<>(RawValues.map(RawValues.map(
             row.get(InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_RUN)));
-        journal.put(DATA_BYTES, dataBytes);
+        if (dataBytes != null) {
+            journal.put(DATA_BYTES, dataBytes);
+        }
         summary.put(InstanceBackupModel.SUMMARY_RUN, journal);
         row.set(InstanceBackupModel.SUMMARY, summary);
         Models.get(InstanceBackupModel.class).saveWritten(row);
@@ -1063,7 +1070,7 @@ public final class BorgBackups {
             run.onStop(() -> BorgHelper.stop(server, helper));
             try {
                 outcome = BorgHelper.follow(server, helper, SEND_WAIT, watch(REPORTING.computeIfAbsent(backupId,
-                    ignored -> new AtomicReference<>(run)), 0)).redactedBy(repository.secrets());
+                    ignored -> new AtomicReference<>(run)), null)).redactedBy(repository.secrets());
             } catch (InterruptedException stopping) {
                 Thread.currentThread().interrupt();
                 return;

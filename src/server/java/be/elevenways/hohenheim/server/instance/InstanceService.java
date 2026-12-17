@@ -52,6 +52,7 @@ import be.elevenways.hohenheim.server.source.GitCheckout;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -225,7 +226,14 @@ public final class InstanceService {
         START,
 
         /** Made anew from its spec: refused for an unmoved app before anything changes. */
-        RENEW
+        RENEW,
+
+        /**
+         * Up in the container it was stopped in, when that container stands stopped and made as it is declared: what a
+         * backup's capture that stopped it for its snapshot hands back (InstanceBackups). Otherwise made anew as
+         * {@link #RENEW} makes it; an unmoved app is brought up as {@link #START} brings it.
+         */
+        RESUME
     }
 
     /**
@@ -332,6 +340,23 @@ public final class InstanceService {
     }
 
     /**
+     * THE start of a workload a backup's capture stopped for its snapshot: the container it was stopped in, as it was
+     * ({@link Bring#RESUME}), after every gate a start asks; never a new build, nor a new container while the one it
+     * has is made as declared.
+     *
+     * AIDEV-NOTE: found 2026-12-17 on Daystrom (BG2d): the capture's start was a deploy, which made the container
+     * anew; an app with kept folders on Btrfs then stood still 17 s for a snapshot of an instant, 6 s of it the remake.
+     *
+     * @throws Violations naming why it did not start; the record is stamped {@code error}
+     */
+    public @NonNull InstanceStatus startCaptured(int instanceId) {
+        return operation(instanceId, () -> {
+            admitDeploy(instanceId, DeployTrigger.SYSTEM, Bring.RESUME);
+            return deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, null, false, Bring.RESUME);
+        });
+    }
+
+    /**
      * THE deploy admission every lane asks before it spends anything: the power gate and
      * the databases-ready guard, thrown as the same named Violations on every surface.
      *
@@ -399,7 +424,7 @@ public final class InstanceService {
             Resolved resolved = resolve(instanceId);
             switch (bring) {
                 case RENEW -> ContainerVolumeMoves.requireMoved(resolved.handler(), instanceId, resolved.settings());
-                case START -> ContainerVolumeMoves.existingToStart(resolved);
+                case START, RESUME -> ContainerVolumeMoves.existingToStart(resolved);
             }
         }
         startAttachedDatabases(instanceId, trigger);
@@ -654,6 +679,7 @@ public final class InstanceService {
                 yield null;
             }
             case START -> ContainerVolumeMoves.existingToStart(resolved);
+            case RESUME -> resumable(resolved);
         };
         InstanceSpec held = null;
         if (admitHalt != null) {
@@ -685,6 +711,8 @@ public final class InstanceService {
         Map<Integer, String> claimsBefore = PortPublications.claimsBefore(instanceId);
         InstanceConsoles.Watch watch = null;
         boolean started = false;
+        // Whether this deploy made the container, so its environment is the one resolved now.
+        boolean made = false;
         try {
             // A previous run's console session (if any) watches a container this
             // deploy is about to replace, and a shell's process lives in it: end both
@@ -710,6 +738,7 @@ public final class InstanceService {
             } else if (existing == null) {
                 prepareHost(resolved, instanceId, restoreVolumes == null);
                 handle = createPrepared(resolved, instanceId, spec);
+                made = true;
             } else {
                 List<Microcopy> otherwise = madeOtherwise(resolved, spec);
                 if (otherwise.isEmpty()) {
@@ -718,8 +747,15 @@ public final class InstanceService {
                     // does, and a folder taken away that it does not mount is let go of, as a create lets it go.
                     PortReach.apply(resolved, instanceId, spec);
                     SharedFolders.settleTakenAway(instanceId);
-                } else {
+                } else if (ContainerVolumeMoves.unmoved(resolved.row())) {
                     handle = remakeAsDeclared(resolved, instanceId, spec, otherwise);
+                    made = true;
+                } else {
+                    // A workload resumed after its capture, made otherwise than declared since: made anew as RENEW
+                    // makes it.
+                    prepareHost(resolved, instanceId, restoreVolumes == null);
+                    handle = createPrepared(resolved, instanceId, spec);
+                    made = true;
                 }
             }
             if (restoreVolumes != null) {
@@ -786,7 +822,8 @@ public final class InstanceService {
             // The published port is fresh (loopback publications are ephemeral), so any
             // generated SRV rows riding this proxy re-reconcile now.
             GameDomains.afterInstanceDeploy(instanceId);
-            if (held == null) InstanceDatabaseLinks.stampDeployed(credentials);
+            // A container started as it was carries the credentials it was made with: only a made one stamps them.
+            if (made) InstanceDatabaseLinks.stampDeployed(credentials);
             recordPower(instanceId, HohenheimActivityAction.DEPLOYED, resolved);
             return status;
         } catch (IOException e) {
@@ -805,6 +842,33 @@ public final class InstanceService {
             }
             throw failedDeploy(resolved, instanceId, failed, claimsBefore);
         }
+    }
+
+    /**
+     * The container a {@link Bring#RESUME} starts as it is: an unmoved app's as {@link Bring#START} finds it, any
+     * other's when its daemon says it stands stopped and its runtime can tell how it was made (CreatedBindingSupport),
+     * so that {@link #madeOtherwise} judges it; a runtime that cannot tell has it made anew.
+     *
+     * AIDEV-NOTE: absence of evidence is no evidence: a runtime that cannot read how its container was made would be
+     * judged made as declared, and one made with a host port left to the daemon then came up on another port
+     * (found 2026-12-17 in ApplicationBackupRecoveryTest's wrapping runtime).
+     *
+     * @return its status, null when it is made anew (gone, running, unjudgeable, or its daemon did not answer)
+     */
+    private static @Nullable InstanceStatus resumable(@NonNull Resolved resolved) {
+        if (ContainerVolumeMoves.unmoved(resolved.row())) {
+            return ContainerVolumeMoves.existingToStart(resolved);
+        }
+        if (!(resolved.runtime() instanceof CreatedBindingSupport)) {
+            return null;
+        }
+        InstanceStatus live;
+        try {
+            live = resolved.liveStatus();
+        } catch (RuntimeException unanswered) {
+            return null;
+        }
+        return live.state() == ContainerState.STOPPED ? live : null;
     }
 
     /**
@@ -1821,7 +1885,7 @@ public final class InstanceService {
         service.finishInterruptedDestroys();
         List<Row> stuck = Models.get(InstanceModel.class).find()
             .where(Criteria.or(interruptedStatuses(), InstanceModel.RESTORE_SETTLED.isNotNull(),
-                InstanceModel.LANDING.eq(true)))
+                InstanceModel.LANDING.eq(true), InstanceModel.CAPTURE_RESTART.eq(true)))
             .all();
         for (Row row : stuck) {
             service.settleLeftInterrupted(row);
@@ -1925,6 +1989,73 @@ public final class InstanceService {
     }
 
     /**
+     * Settles one record an earlier process left mid-operation ({@link #settleProtectedStatus}), then starts the
+     * workload a backup's capture stopped and never started again ({@link InstanceModel#CAPTURE_RESTART}).
+     *
+     * @return true when the record was settled and owes no start; false when the daemon did not answer, or when what
+     *         the record owes (a take-back, a put back, a start) failed and its state says so
+     */
+    boolean settleInterrupted(int instanceId) {
+        if (!settleProtectedStatus(instanceId)) {
+            return false;
+        }
+        Row row = liveRow(instanceId);
+        return row == null || !Boolean.TRUE.equals(row.get(InstanceModel.CAPTURE_RESTART))
+            || startOwedByCapture(resolve(instanceId));
+    }
+
+    /**
+     * Starts at boot the workload a backup's capture stopped, as the capture would have, unless it runs already; the
+     * mark is cleared once the daemon answered, before the start, so a start that fails holds it in error for that
+     * cause and is not tried again, and one the daemon did not answer is asked again at a later settle.
+     *
+     * @return whether it runs; false when the daemon did not answer or the start failed
+     */
+    private boolean startOwedByCapture(@NonNull Resolved resolved) {
+        int instanceId = resolved.row().get(InstanceModel.ID);
+        this.leases.requireFence(resolved.serverId());
+        InstanceStatus live;
+        try {
+            live = resolved.liveStatus();
+        } catch (RuntimeException unanswered) {
+            return false;   // refusing to answer is not evidence; the mark stays for the next settle
+        }
+        if (live.state() == ContainerState.UNREACHABLE) {
+            return false;
+        }
+        owesCaptureStart(instanceId, false);
+        if (live.running()) {
+            return true;
+        }
+        try {
+            TenantWrites.inAuthorizedOperation(() -> startCaptured(instanceId));
+            Blast.log("INSTANCE: started", resolved.row().get(InstanceModel.NAME), "again, which a backup had stopped"
+                + " for its snapshot when a restart of Hohenheim cut it off");
+            return true;
+        } catch (RuntimeException notStarted) {
+            try {
+                InstanceOperationGuard.stampError(this.leases, instanceId, resolved.serverId(),
+                    resolved.row().get(InstanceModel.NAME), HohenheimActivityAction.WORKLOAD_START_FAILED,
+                    "it ran before its backup stopped it for its snapshot, which a restart of Hohenheim cut off, and"
+                        + " could not be started again - " + HohenheimViolations.reasonOf(notStarted));
+            } catch (RuntimeException fenced) {
+                notStarted.addSuppressed(fenced);
+            }
+            Blast.log("INSTANCE: could not start", resolved.row().get(InstanceModel.NAME),
+                "again after its interrupted backup -", notStarted.getMessage());
+            return false;
+        }
+    }
+
+    /** Marks that a backup's capture stopped the running workload and owes it its start, or that it tried it. */
+    static void owesCaptureStart(int instanceId, boolean owes) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+            .assign(InstanceModel.CAPTURE_RESTART, owes)
+            .assign(InstanceModel.UPDATED_AT, Now.instant())
+            .updateAll();
+    }
+
+    /**
      * Settle one dead-controller {@code capturing}/{@code restoring} record, or one an in-place restore or the making
      * of a new app left recorded.
      *
@@ -1942,7 +2073,7 @@ public final class InstanceService {
      * @return true when the record was settled; false when the daemon did not answer, or when what the record owes
      *         (a take-back, a put back, a start) failed and its state says so
      */
-    boolean settleInterrupted(int instanceId) {
+    private boolean settleProtectedStatus(int instanceId) {
         // An application owns no container to resolve: the restore of its kept folders it records is settled by the
         // folders' own journal, its serving release started as it stands (ApplicationFolderRestore).
         Row stored = liveRow(instanceId);

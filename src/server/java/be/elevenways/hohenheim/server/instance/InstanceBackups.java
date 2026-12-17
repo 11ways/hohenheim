@@ -733,13 +733,21 @@ public final class InstanceBackups {
             boolean stops = pause == SnapshotPause.STOPPED;
             String prior = wasRunning ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
             boolean stopped = false;
+            boolean owesStart = false;
             Instant stoppedAt = null;
             Exception captureFailure = null;
             InstanceVolumes.Held[] held = new InstanceVolumes.Held[1];
             this.instances.leases().requireFence(resolved.serverId());
             ImageIdentity knownImage = applicationImage;
             try {
+                // AIDEV-NOTE: nothing but the stop, the window's stamps, the daemon's named volumes and the snapshot
+                // lies between the stop and the start (BG2d, 2026-12-17): what the app runs is read before it stops.
+                imageHolder.add(application ? Objects.requireNonNull(knownImage)
+                    : support.imageIdentity(resolved.spec()));
                 if (stops) {
+                    // Marked before the stop: a restart of Hohenheim that cuts the capture off starts it again.
+                    InstanceService.owesCaptureStart(runtimeId, true);
+                    owesStart = true;
                     stoppedAt = Now.instant();
                     TenantWrites.inAuthorizedOperation(() -> this.instances.stop(runtimeId));
                     stopped = true;
@@ -750,8 +758,6 @@ public final class InstanceBackups {
                         InstanceMaintenanceWindow.Failure.HAND_BACK),
                     () -> {
                         Files.createDirectories(staging);
-                        imageHolder.add(application ? Objects.requireNonNull(knownImage)
-                            : support.imageIdentity(resolved.spec()));
                         List<VolumeSnapshotSupport.CapturedVolume> volumeTars =
                             support.captureVolumes(resolved.spec(), volumes, staging,
                                 cap);
@@ -773,15 +779,10 @@ public final class InstanceBackups {
                         // AIDEV-NOTE: the RUNTIME the capture stopped comes back as it was, never a new
                         // build of it. deploy() folds a source-deploying workspace into WorkspaceBuilds
                         // (checkout + build + restart), so a workspace whose current source does not
-                        // build could never be backed up; deployWorkload starts the last built image.
-                        // An application's serving release keeps its own converge (deploy).
-                        TenantWrites.inAuthorizedOperation(() -> {
-                            if (application) {
-                                this.instances.deploy(runtimeId);
-                            } else {
-                                this.instances.deployWorkload(runtimeId);
-                            }
-                        });
+                        // build could never be backed up; deployWorkload started the last built image.
+                        // Since BG2d (2026-12-17) not even a new container where its driver can tell how it was
+                        // made (Docker): the one it was stopped in is started (startCaptured), a release's too.
+                        TenantWrites.inAuthorizedOperation(() -> this.instances.startCaptured(runtimeId));
                     }
                 } catch (RuntimeException restartFailed) {
                     release(held[0]);
@@ -802,6 +803,11 @@ public final class InstanceBackups {
                         "instance_backup_failed", owner, null).withArg("reason", notRestarted));
                     refused.initCause(restartFailed);
                     throw refused;
+                } finally {
+                    // Its start was tried, or its stop failed and was said so: nothing is owed to a restart.
+                    if (owesStart) {
+                        InstanceService.owesCaptureStart(runtimeId, false);
+                    }
                 }
                 if (captureFailure != null) {
                     release(held[0]);
@@ -2863,15 +2869,16 @@ public final class InstanceBackups {
             // The app's own folders, each held now from a copy of its own: no computer and not the app stops for them.
             held.takePlanned(begun.folders());
             Map<String, String> binds = new LinkedHashMap<>();
-            long dataBytes = 0;
+            // What the folders hold, unknown (null) once one of them cannot say: never counted as zero.
+            Long dataBytes = 0L;
             List<BackupManifest.HostVolumeEntry> hostVolumes = new ArrayList<>();
             for (InstanceVolumes.Planned volume : begun.volumes()) {
                 String name = volume.row().get(InstanceVolumeModel.NAME);
-                long used = Math.max(0, volume.operations().usage(volume.copyPath()));
-                dataBytes += used;
+                long used = volume.operations().usage(volume.copyPath());
+                dataBytes = used < 0 || dataBytes == null ? null : Long.valueOf(dataBytes + used);
                 binds.put(volume.copyPath(), "/data/" + name);
                 hostVolumes.add(new BackupManifest.HostVolumeEntry(declarationOf(volume.row()),
-                    new BackupManifest.PayloadEntry(name, "", used)));
+                    new BackupManifest.PayloadEntry(name, "", Math.max(0, used))));
             }
             List<Row> folderRows = new ArrayList<>();
             begun.folders().forEach(folder -> folderRows.add(folder.row()));
@@ -2881,7 +2888,7 @@ public final class InstanceBackups {
                 Row row = folder.row();
                 String name = SharedFolders.backupNameOf(row);
                 Long used = SharedFolders.usedBytesOf(row);
-                dataBytes += used == null ? 0 : Math.max(0, used);
+                dataBytes = used == null || used < 0 || dataBytes == null ? null : Long.valueOf(dataBytes + used);
                 binds.put(folder.copyPath(), "/shared/" + name);
                 folders.add(new BackupManifest.FolderEntry(name, SharedFolders.limitOfFolder(row),
                     row.get(SharedFolderModel.GROUP_ID), uses.getOrDefault((Integer) row.get(SharedFolderModel.ID),
@@ -2897,6 +2904,10 @@ public final class InstanceBackups {
             files.put(BackupManifest.BORG_MANIFEST_PATH, written);
             applicationFiles.forEach((name, file) -> files.put("hohenheim/" + name, file));
             Map<String, Object> summary = new LinkedHashMap<>(manifest.toSummary());
+            if (dataBytes == null) {
+                // The manifest sums its entries' sizes, an unknown one as zero: unknown stays unknown here.
+                summary.remove(InstanceBackupModel.SUMMARY_FOLDER_BYTES);
+            }
             if (taken != null) {
                 taken.into(summary);
                 // The answer of every surface says how the app was held still for it, as the backup's read does.
@@ -3330,6 +3341,8 @@ public final class InstanceBackups {
         Exception failure = null;
         try {
             if (stoppedAt != null) {
+                // Marked before the stop: a restart of Hohenheim that cuts the capture off starts it again.
+                InstanceService.owesCaptureStart(runtimeId, true);
                 TenantWrites.inAuthorizedOperation(() -> this.instances.stop(runtimeId));
             }
             held = SnapshotInstant.take(owner, pause, () -> InstanceVolumes.hold(instanceId, serverName));
@@ -3338,7 +3351,8 @@ public final class InstanceBackups {
         }
         if (stoppedAt != null) {
             try {
-                TenantWrites.inAuthorizedOperation(() -> this.instances.deployWorkload(runtimeId));
+                // The container it was stopped in, as the volume lane's capture starts it (startCaptured).
+                TenantWrites.inAuthorizedOperation(() -> this.instances.startCaptured(runtimeId));
             } catch (RuntimeException restartFailed) {
                 release(held);
                 if (failure != null) {
@@ -3350,6 +3364,8 @@ public final class InstanceBackups {
                     "instance_backup_failed", owner, null).withArg("reason", notRestarted));
                 refused.initCause(restartFailed);
                 throw refused;
+            } finally {
+                InstanceService.owesCaptureStart(runtimeId, false);
             }
         }
         if (failure != null) {

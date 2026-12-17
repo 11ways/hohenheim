@@ -80,6 +80,9 @@ import java.util.List;
  * A database dump in a Borg repository (lane hh-screens, 2026-12-17, Borg module 5): database_dumps.summary, what the
  * archive carries beside the row (its id, what it added, whether it was found), null for every existing row; an added
  * nullable column only, so down() drops it first.
+ * A backup's stop that owes its app the start (lane hh-gw, 2026-12-17, wave BG2d): instances.capture_restart,
+ * whether a capture stopped the running app and has not tried its start yet, false for every existing row through the
+ * column's default; an added column only, so down() drops it first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -273,10 +276,15 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         // A database dump in a Borg repository (lane hh-screens, 2026-12-17, Borg module 5).
         builder.alterTable("database_dumps", table -> table.addColumn("summary", ColumnType.TEXT,
             column -> column.nullable(true)));
+        // A backup's stop that owes its app the start (lane hh-gw, 2026-12-17, wave BG2d).
+        builder.alterTable("instances", table -> table.addColumn("capture_restart", ColumnType.BOOLEAN,
+            column -> column.nullable(false).defaultValue(false)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A backup's stop that owes its app the start (lane hh-gw, 2026-12-17, wave BG2d).
+        builder.alterTable("instances", table -> table.dropColumn("capture_restart"));
         // A database dump in a Borg repository (lane hh-screens, 2026-12-17, Borg module 5).
         builder.alterTable("database_dumps", table -> table.dropColumn("summary"));
         // Where a dumped database lived (lane hh-drive, 2026-12-17, wave LE9).

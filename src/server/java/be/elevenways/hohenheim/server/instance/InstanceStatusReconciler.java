@@ -287,8 +287,10 @@ public final class InstanceStatusReconciler {
         }
         // A capture or restore an EARLIER process left is settled here as at boot, once no operation holds the
         // record (R18 B1: the dead process's claim outlived the boot settle by its TTL); one this process wrote is an
-        // operation in flight and stays. Any other protected status (migrating) has its OWN settle.
-        if (InstanceModel.STATUS_CAPTURING.equals(stored) || InstanceModel.STATUS_RESTORING.equals(stored)) {
+        // operation in flight and stays. Any other protected status (migrating) has its OWN settle. So is a start a
+        // backup's capture owed the workload it stopped, whatever its status (InstanceModel.CAPTURE_RESTART).
+        if (InstanceModel.STATUS_CAPTURING.equals(stored) || InstanceModel.STATUS_RESTORING.equals(stored)
+                || Boolean.TRUE.equals(instance.get(InstanceModel.CAPTURE_RESTART))) {
             return new Outcome(instanceId, this.instances.settleLeftInterrupted(instance)
                 ? Verdict.SETTLED : Verdict.SKIPPED, stored, null);
         }

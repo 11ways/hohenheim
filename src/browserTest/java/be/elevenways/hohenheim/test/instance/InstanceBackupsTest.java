@@ -2558,41 +2558,83 @@ class InstanceBackupsTest {
             service.deploy(restoring);
             stampStatusAt(restoring, InstanceModel.STATUS_RESTORING, deadStamp);
 
-            // 4. The boot settle (what ServerMain runs at every INSTANCES-role boot).
+            // 4. A dead controller's backup that had stopped its running app for the snapshot (BG2d): cut off
+            //    inside its window (capturing), and cut off after its window, before its start (stopped); and an app
+            //    an operator stopped before its backup, cut off inside the window, which owes it no start.
+            int cutInWindow = stoppedByADeadBackup(service, "settle-capture-stopped", deadStamp,
+                InstanceModel.STATUS_CAPTURING, true);
+            int cutBeforeStart = stoppedByADeadBackup(service, "settle-capture-unstarted", deadStamp,
+                InstanceModel.STATUS_STOPPED, true);
+            int stoppedBefore = stoppedByADeadBackup(service, "settle-capture-was-stopped", deadStamp,
+                InstanceModel.STATUS_CAPTURING, false);
+            FakeNativeDaemons.STARTS.clear();
+
+            // 5. The boot settle (what ServerMain runs at every INSTANCES-role boot).
             InstanceService.recoverInterrupted();
 
-            // 5. The bricked one settled from DAEMON truth: the workload kept running
+            // 6. The bricked one settled from DAEMON truth: the workload kept running
             //    through the killed native-lane capture, so the record says running.
             assertThat(statusOf(bricked))
-                .as("step 5: a dead capture settles to what the daemon reports (running)")
+                .as("step 6: a dead capture settles to what the daemon reports (running)")
                 .isEqualTo(InstanceModel.STATUS_RUNNING);
 
-            // 6. And it is OPERABLE again, proven end-to-end: a real backup runs.
+            // 7. And it is OPERABLE again, proven end-to-end: a real backup runs.
             int recovered = backups.backupNow(bricked, targetId, target);
             assertThat((String) Models.get(InstanceBackupModel.class).findById(recovered)
                     .get(InstanceBackupModel.STATUS))
-                .as("step 6: the recovered instance completes a whole new backup")
+                .as("step 7: the recovered instance completes a whole new backup")
                 .isEqualTo(InstanceBackupModel.STATUS_COMPLETE);
 
-            // 7. The LIVE capture is untouched -- settling it would let a rival
+            // 8. The LIVE capture is untouched -- settling it would let a rival
             //    operation loose on data the running capture is reading.
             assertThat(statusOf(liveCapture))
-                .as("step 7: a capture stamped by THIS process stays protected")
+                .as("step 8: a capture stamped by THIS process stays protected")
                 .isEqualTo(InstanceModel.STATUS_CAPTURING);
             assertThat(violationKeys(catchThrowable(() -> service.deploy(liveCapture))))
-                .as("step 7: and still refuses rival operations")
+                .as("step 8: and still refuses rival operations")
                 .isEqualTo("instance_busy ");
 
-            // 8. The interrupted restore settles to ERROR: operable (an operator can
+            // 9. The interrupted restore settles to ERROR: operable (an operator can
             //    re-restore or redeploy), but loudly not "fine".
             assertThat(statusOf(restoring))
-                .as("step 8: a dead restore settles to error, never to a clean status")
+                .as("step 9: a dead restore settles to error, never to a clean status")
                 .isEqualTo(InstanceModel.STATUS_ERROR);
 
-            service.destroy(bricked);
-            service.destroy(liveCapture);
-            service.destroy(restoring);
+            // 10. THE ASSERTION of BG2d's boot half: each app a dead backup stopped runs again and owes nothing more;
+            //     the one stopped before it stays stopped and is never started. (Which container it starts is the
+            //     driver's: a Docker one it was stopped in, BorgStandstillLiveTest.)
+            for (int owed : List.of(cutInWindow, cutBeforeStart)) {
+                Row settled = Models.get(InstanceModel.class).findById(owed);
+                assertThat((String) settled.get(InstanceModel.STATUS)).as("step 10: %s runs again",
+                    (Object) settled.get(InstanceModel.NAME)).isEqualTo(InstanceModel.STATUS_RUNNING);
+                assertThat((Boolean) settled.get(InstanceModel.CAPTURE_RESTART)).as("step 10: and owes no start")
+                    .isFalse();
+            }
+            assertThat(FakeNativeDaemons.STARTS).as("step 10: each started once, the one stopped before not")
+                .containsExactlyInAnyOrder(FakeNativeDaemons.handleOf(cutInWindow),
+                    FakeNativeDaemons.handleOf(cutBeforeStart));
+            assertThat(statusOf(stoppedBefore)).as("step 10: an app stopped before its backup stays stopped")
+                .isEqualTo(InstanceModel.STATUS_STOPPED);
+
+            for (int made : List.of(bricked, liveCapture, restoring, cutInWindow, cutBeforeStart, stoppedBefore)) {
+                service.destroy(made);
+            }
         });
+    }
+
+    /**
+     * An app a dead controller's backup left: deployed, its workload stopped in its daemon, its status and the start
+     * that backup owed it written back-dated as that controller wrote them.
+     */
+    private static int stoppedByADeadBackup(InstanceService service, String name, Instant deadStamp, String status,
+                                            boolean owesStart) {
+        int app = instanceRecord(name, hostId);
+        service.deploy(app);
+        FakeNativeDaemons.daemonOf(hostId).get(FakeNativeDaemons.handleOf(app)).running = false;
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(app))
+            .assign(InstanceModel.CAPTURE_RESTART, owesStart).updateAll();
+        stampStatusAt(app, status, deadStamp);
+        return app;
     }
 
     /** The instance row's current status. */

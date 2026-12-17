@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 import static be.elevenways.hohenheim.test.backup.BorgLiveMachine.fact;
 import static be.elevenways.hohenheim.test.backup.BorgLiveMachine.facts;
@@ -31,7 +32,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * How long an app stands still for its Borg backup on real kernel code (design BG0 module 2, live), on the live
  * machine ({@link BorgLiveMachine}): an app with a kept folder on XFS stands stopped for a copy, Gobelijn's shape (its
  * kept folder on Btrfs, the one on XFS not kept) only for its snapshot's instant; the daemon's own events split each
- * standstill into the stop, the time stopped and the start of the container made again.
+ * standstill into the stop and the time stopped until the start of the container it was stopped in, never one made
+ * again (BG2d).
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -47,16 +49,18 @@ class BorgStandstillLiveTest extends HohenheimHttpTestBase {
             InstanceBackups backups = new InstanceBackups();
 
             // 1. A kept folder on XFS takes no snapshot: the app stands stopped while it is copied. The daemon's own
-            //    events split its standstill into the stop, the time stopped (the copy, and Hohenheim's own work)
-            //    and the start of the container made again.
+            //    events split its standstill into the stop and the time stopped (the copy, and Hohenheim's own work)
+            //    until the start of the same container.
             in("head -c 30000000 /dev/urandom > " + made.logs() + "/big.log", 120);
             String since = in("date +%s.%N", 30);
             Row copied = row(backups.backupNow(made.app()));
-            String split = standstill(made.app(), since, in("date +%s.%N", 30));
-            fact("an app with a kept folder on XFS: " + facts(copied) + "; " + split);
+            Standstill split = standstill(made.app(), since, in("date +%s.%N", 30));
+            fact("an app with a kept folder on XFS: " + facts(copied) + "; " + split.said());
             assertThat(RawValues.map(copied.get(InstanceBackupModel.SUMMARY))).as("step 1: held still by a stop,"
                     + " for a copy").containsEntry(InstanceBackupModel.SUMMARY_SNAPSHOT, SnapshotPause.STOPPED.token())
                 .containsEntry(InstanceBackupModel.SUMMARY_COPIED, true);
+            assertThat(split.events()).as("step 1: started again in the container it was stopped in, none made again")
+                .doesNotContain("destroy", "create").contains("die", "start");
 
             // 2. Gobelijn's shape, its kept folder on Btrfs and the one on XFS not kept (with 20 MB in it): the app
             //    is stopped for its snapshot's instant and never for a copy, and the folder not kept is not in the
@@ -64,12 +68,16 @@ class BorgStandstillLiveTest extends HohenheimHttpTestBase {
             since = in("date +%s.%N", 30);
             Row snapshot = row(backups.backupNow(made.gobelijn()));
             split = standstill(made.gobelijn(), since, in("date +%s.%N", 30));
-            fact("Gobelijn's shape: " + facts(snapshot) + "; " + split);
+            fact("Gobelijn's shape: " + facts(snapshot) + "; " + split.said());
             assertThat((String) snapshot.get(InstanceBackupModel.STATUS)).as("step 2").isEqualTo("complete");
             assertThat(RawValues.map(snapshot.get(InstanceBackupModel.SUMMARY)))
                 .as("step 2: THE ASSERTION, held still for the snapshot, not for a copy")
                 .containsEntry(InstanceBackupModel.SUMMARY_SNAPSHOT, SnapshotPause.STOPPED.token())
                 .doesNotContainKey(InstanceBackupModel.SUMMARY_COPIED);
+            assertThat(split.events()).as("step 2: THE ASSERTION of BG2d, the container it was stopped in started"
+                + " again").doesNotContain("destroy", "create").contains("die", "start");
+            assertThat((Long) snapshot.get(InstanceBackupModel.SIZE_BYTES)).as("step 2: a folder Btrfs cannot measure"
+                + " without quota groups leaves the size unknown, never zero").isNull();
             String listed = plain(made, "/usr/local/bin/borg list --short \"$2\"", snapshot.get(
                 InstanceBackupModel.REMOTE_KEY));
             assertThat(listed).as("step 2: its kept folder only").contains("data/data/g.txt")
@@ -91,11 +99,17 @@ class BorgStandstillLiveTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * @return how the app's container stood still between two of the machine's times, by its daemon's own events:
-     *         from the stop asked to its end, then stopped until the container was made again (the snapshot or the
-     *         copy, and Hohenheim's own work), then its start
+     * How the app's container stood still, by its daemon's own events.
+     *
+     * @param events the actions the daemon told of it, each once, in the order first told
+     * @param said   the stop asked to its end, then stopped until its start (the snapshot or the copy, and Hohenheim's
+     *               own work), and the whole standstill
      */
-    private static @NonNull String standstill(int app, @NonNull String since, @NonNull String until) {
+    private record Standstill(@NonNull Set<String> events, @NonNull String said) {
+    }
+
+    /** @return how the app's container stood still between two of the machine's times */
+    private static @NonNull Standstill standstill(int app, @NonNull String since, @NonNull String until) {
         String container = ControllerScope.handle(ControllerScope.KIND_INSTANCE, app);
         String events = in("docker events --since " + since + " --until " + until + " --filter container="
             + container + " --format '{{.TimeNano}} {{.Action}}'", 60);
@@ -108,10 +122,10 @@ class BorgStandstillLiveTest extends HohenheimHttpTestBase {
         }
         Long asked = first.containsKey("kill") ? first.get("kill") : first.get("stop");
         Long ended = first.get("die");
-        Long remade = first.containsKey("destroy") ? first.get("destroy") : first.get("create");
         Long started = first.get("start");
-        return "stopping " + between(asked, ended) + " ms, stopped " + between(ended, remade) + " ms, made again and"
-            + " started " + between(remade, started) + " ms (events " + String.join(", ", first.keySet()) + ")";
+        return new Standstill(first.keySet(), "stopping " + between(asked, ended) + " ms, stopped "
+            + between(ended, started) + " ms, standing still " + between(asked, started) + " ms (events "
+            + String.join(", ", first.keySet()) + ")");
     }
 
     /** @return the milliseconds between two of the daemon's nanosecond times, "?" when either is missing */

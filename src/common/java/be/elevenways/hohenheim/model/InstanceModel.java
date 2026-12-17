@@ -816,6 +816,14 @@ public class InstanceModel extends Model {
         .defaultValue(false).filterable(false).build());
 
     /**
+     * Whether a backup's capture stopped the running workload for its snapshot and owes it its start: set before the
+     * stop, cleared once the start was tried; a record a restart of Hohenheim finds holding it is started again
+     * (InstanceService.settleInterrupted), one stopped before its backup never holds it.
+     */
+    public static final BooleanField CAPTURE_RESTART = SCHEMA.addField(BooleanField.builder("capture_restart")
+        .defaultValue(false).filterable(false).build());
+
+    /**
      * A new app a restore or a copy makes, from its insert until it landed; a record a restart finds still landing
      * never finished and is taken back whole (InstanceBackups.takeBackUnlanded). A move's arrival has its own mark
      * ({@link #MOVE_FROM}).
@@ -918,7 +926,7 @@ public class InstanceModel extends Model {
         WORKLOAD_KILLED_AT, INSTALL_STATE, INSTALL_ERROR, RUNTIME_ROLE, IMAGE_FINGERPRINT, MIGRATE_TARGET_ID,
         MIGRATE_RESERVED_MB, STOPPAGE_CAUSE, STOPPAGE_DETAIL, STOPPAGE_AT, RESTART_WITHHELD, STARTED_AT,
         RESTORE_WAY_BACK, RESTORE_SETTLED, RESTORE_RESTART, RESTORE_BACKUP_ID, RESTORE_PUT_BACK, LANDING, LANDING_MADE,
-        RESTORE_MADE, OLD_VOLUMES);
+        RESTORE_MADE, OLD_VOLUMES, CAPTURE_RESTART);
 
     /**
      * The {@link #OPERATION_OWNED} columns a change records: every create carried their first values, and a
