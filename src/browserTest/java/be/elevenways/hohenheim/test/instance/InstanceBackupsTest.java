@@ -6,6 +6,7 @@ import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.ports.PortLedger;
@@ -65,6 +66,7 @@ import be.elevenways.zenit.auth.model.GrantModel;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormEntry;
@@ -2798,6 +2800,12 @@ class InstanceBackupsTest {
                     .contains("is not there: the area's drive is away");
                 assertThat(violationKeys(catchThrowable(() -> backups.restoreToNew(first, "b1-away", hostId))))
                     .as("step 3: a restore is refused, never read as no backup").isEqualTo("backup_target_area_away ");
+                assertThat(violationKeys(catchThrowable(() -> PanelResourceCalls.create(HohenheimSlugs.ADMIN,
+                        HohenheimSlugs.BACKUP_TARGETS, Map.of("name", "b1-typed", "kind",
+                            LocalFolderStorageKind.ID.toString(), "settings",
+                            Map.of("folder", root.resolve("typed").toString())), TenantConduits.operator()))))
+                    .as("step 3: a new storage typed onto it is refused before its check makes the folder")
+                    .isEqualTo("backup_target_area_choose ");
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 1);
                 catchThrowable(() -> backups.pruneForRetention(instanceId));
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);

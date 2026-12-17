@@ -503,6 +503,8 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/" + diskId + "/page/" + RecordOverview.SLUG);
             waitForHydration();
             assertThat(page.content()).as("step 1: the page").contains(folder.toString());
+            assertThat(trailOf(page.content())).as("step 1: its page stands in Settings, as the Storages list does")
+                .contains("href=\"/admin/configure\"");
 
             // 2. Its next save (the form's, through the tool) writes the folder kind's shape, and it keeps working.
             McpHttpSession.Answer resaved = admin.call("backup_target_set", Map.of("code", diskCode, "settings",

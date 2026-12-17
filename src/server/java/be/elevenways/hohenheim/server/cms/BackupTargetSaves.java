@@ -88,6 +88,11 @@ final class BackupTargetSaves {
         HohenheimStorages.keepSwitchesOperators(row, owner);
         DeclaredStorage declaration;
         try {
+            // The same judgements the save hook makes first: an SSH-era row keeps its link to its host record, and a
+            // folder on a storage area stays on it and is there, so no trial makes one beneath an empty mount point.
+            HohenheimStorages.keepHostRecordLink(row);
+            AreaStorages.requireStays(row);
+            AreaStorages.requireThere(row);
             declaration = HohenheimStorages.declarationOf(row, owner);
         } catch (RuntimeException unreadable) {
             // Refused by the save's own judgement, in its words, before anything is reached.

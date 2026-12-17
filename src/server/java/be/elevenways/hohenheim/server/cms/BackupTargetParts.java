@@ -407,6 +407,7 @@ public final class BackupTargetParts {
     public static @NonNull PanelResource<Row> admin() {
         return base(HohenheimIds.id("backup_target"), ADMIN_FORM, TRY)
             .showInNav(false)
+            .standsUnder(HohenheimSlugs.STORAGES)
             .writes(ResourceMutations.rows().createAroundOutside(BackupTargetSaves::around)
                 .updateAround(BackupTargetSaves::around).delete(DELETE)
                 // The area chosen becomes the kind and the folder before the save's own check judges them; what can
