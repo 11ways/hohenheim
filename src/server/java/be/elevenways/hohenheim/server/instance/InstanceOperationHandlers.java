@@ -69,6 +69,7 @@ import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
 import be.elevenways.zenit.server.task.record.SchedulePlacements;
@@ -977,14 +978,24 @@ public final class InstanceOperationHandlers {
     }
 
     /**
-     * Ends a followed run's step in its words: left undone after a stop (ended or not), done with its outcome after an
-     * exit code of zero, failed for any other ending and abandoned for one that was not established.
+     * Ends a followed run's step in its words: left undone after a stop that ended it, done with its outcome after an
+     * exit code of zero, failed for an established other ending, and abandoned for one that was not established (a
+     * stop that could not end it included).
+     *
+     * AIDEV-NOTE: a failure is thrown as OperationRuns.failed, never as InstanceExec.Unfinished: a background run's
+     * first follow runs inside a command outside a transaction, which takes any other exception for an end nobody
+     * knows. Until 2026-12-17 (LE9) every program that exited non-zero there read "abandoned, the outcome is unknown",
+     * and a stop that let go of a program still running read as a success with its step undone.
      */
     private static void endFollowed(InstanceExec.@NonNull Followed run, @NonNull Consumer<Microcopy> undone,
                                     @NonNull Consumer<Microcopy> done, @NonNull Consumer<Microcopy> outcome) {
         switch (run.ending()) {
-            case STOPPED, LET_GO -> undone.accept(run.words());
-            case OK, FAILED, TIMED_OUT, UNKNOWN, LOST -> {
+            case STOPPED -> undone.accept(run.words());
+            case FAILED, TIMED_OUT -> throw OperationRuns.failed(run.words());
+            case LET_GO -> throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN,
+                "a stop let go of " + run.command() + " while it may still run", run.words());
+            case OK, UNKNOWN, LOST -> {
+                // An end that was not established throws OUTCOME_UNKNOWN here, in words saying what was seen last.
                 run.finished();
                 done.accept(run.words());
                 outcome.accept(run.words());

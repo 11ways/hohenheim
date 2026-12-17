@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.hohenheim.test.host.StandInShells;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -96,7 +97,7 @@ class VpnLanRouteLiveTest {
     private static LiveIncusHost remote;
     private static HttpsServer relay;
     private static OutboundTlsStub route;
-    private static HostShell.Shells shellsBefore;
+    private static StandInShells shells;
     private static Integer serverId;
     private static final List<String> vpnMade = new ArrayList<>();
 
@@ -121,7 +122,6 @@ class VpnLanRouteLiveTest {
                 + PrivilegedHelper.PATH + " && chmod 0755 " + PrivilegedHelper.PATH));
         assertThat(written.ok()).as("the router's helper written: " + written.text()).isTrue();
         Db.run(datasource, () -> serverId = HostFixtures.admittedDockerHost(SERVER, 4096));
-        shellsBefore = HostShell.SHELLS.installed();
         HostShell.Shells real = HostShell.SHELLS.require();
         HostShell router = new HostShell() {
             @Override
@@ -139,7 +139,7 @@ class VpnLanRouteLiveTest {
                 }
             }
         };
-        HostShell.SHELLS.install(row -> row != null && Objects.equals(row.get(HostModel.ID), serverId) ? router
+        shells = StandInShells.install(row -> row != null && Objects.equals(row.get(HostModel.ID), serverId) ? router
             : real.of(row));
         relay = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         route = OutboundFixture.routeTls(API_HOST, relay.getAddress().getPort());
@@ -183,7 +183,10 @@ class VpnLanRouteLiveTest {
             });
         }
         VpnWayIns.overrideManagementForTest(null);
-        if (shellsBefore != null) HostShell.SHELLS.restoreInstalled(shellsBefore);
+        if (shells != null) {
+            shells.restore();
+            shells = null;
+        }
         if (relay != null) relay.stop(0);
         if (route != null) route.close();
     }

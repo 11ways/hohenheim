@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
@@ -48,6 +49,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
@@ -108,10 +110,24 @@ public final class DatabaseDumpParts {
         .withHelp(record -> HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_placement_help"));
 
     /**
-     * @param name      the new database's name
-     * @param placement where it goes ({@link DatabaseModel#PLACEMENT}), null for where it lands asked nothing
+     * The database server the new database goes on, by its code, as database_set takes it: left out, where
+     * {@link DatabaseRestores#landingsOf} puts it.
      */
-    public record RestoreInput(@Nullable String name, @Nullable String placement) {
+    public static final FormEntry NEW_DATABASE_SERVER = OperationForms.recordId(DatabaseRecordWrites.ENGINE,
+        HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_server_help"), DatabaseEngineModel.MODEL_ID, false);
+
+    /** The memory a new database of its own may use, as database_set takes it; left out, its engine's own. */
+    public static final FormEntry NEW_MEMORY = Plain.of(DatabaseModel.MEMORY_LIMIT_MB)
+        .withHelp(record -> HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_memory_help"));
+
+    /**
+     * @param name           the new database's name
+     * @param placement      where it goes ({@link DatabaseModel#PLACEMENT}), null for where it lands asked nothing
+     * @param database_server the database server it goes on, null for where it lands
+     * @param memory_limit_mb the memory a database of its own may use, null for its engine's own
+     */
+    public record RestoreInput(@Nullable String name, @Nullable String placement, @Nullable Integer database_server,
+                               @Nullable Integer memory_limit_mb) {
     }
 
     /**
@@ -127,9 +143,12 @@ public final class DatabaseDumpParts {
             .one(DUMP)
             .verb(HohenheimVerbs.RESTORE_TO_NEW)
             .gate(HohenheimSources.OPERATOR)
-            .input(OperationInput.of(FormSpec.builder().add(NEW_NAME).add(NEW_PLACEMENT).build(), RestoreInput.class,
+            .input(OperationInput.of(FormSpec.builder().add(NEW_NAME).add(NEW_PLACEMENT).add(NEW_DATABASE_SERVER)
+                    .add(NEW_MEMORY).build(), RestoreInput.class,
                 values -> new RestoreInput(values.get(NEW_NAME.getName()) instanceof String name ? name : null,
-                    placement(text(values.get(NEW_PLACEMENT.name()))))))
+                    placement(text(values.get(NEW_PLACEMENT.name()))),
+                    RawValues.positiveInt(values.get(NEW_DATABASE_SERVER.name())),
+                    RawValues.positiveInt(values.get(NEW_MEMORY.name())))))
             .result(Integer.class)
             .command(COMMAND)
             .background(OperationSteps.of(
@@ -251,16 +270,28 @@ public final class DatabaseDumpParts {
                 }
             }
         });
+        // AIDEV-NOTE: a host with no room refuses the call before a run starts, in the words its booking would refuse
+        // with, judged where THIS call puts it (LE9, 2026-12-17): an availability judged where it lands asked nothing,
+        // so a call naming a database server with room, or less memory, was refused in the words of another landing.
         OperationHandlers.attach(RESTORE_TO_NEW)
             .applies(DatabaseDumpModel::isRestorable)
-            // A host with no room refuses the call before a run starts, in the words its booking would refuse with.
-            .availability(Availability.batch((dumps, access) -> DatabaseRestores.newDatabaseRefusals(dumps)))
+            .preflight((dump, input) -> {
+                RestoreInput asked = Objects.requireNonNull(input, "the restore names its database");
+                Microcopy refused = DatabaseRestores.newDatabaseRefusal(dump, DatabaseRestores.landingOf(dump,
+                    asked.placement(), asked.database_server()), asked.memory_limit_mb());
+                if (refused != null) {
+                    throw new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE,
+                        "no room for the new database where it lands", refused).asFinalReport();
+                }
+            })
             .handle(call -> {
                 RestoreInput input = Objects.requireNonNull(call.input(), "the restore names its database");
                 // Where it goes is settled before anything is made, and said with what was made.
-                DatabaseRestores.Landing landing = DatabaseRestores.landingOf(call.subject(), input.placement());
+                DatabaseRestores.Landing landing = DatabaseRestores.landingOf(call.subject(), input.placement(),
+                    input.database_server());
                 DatabaseRestores.Restored restored = DatabaseRestores.restoreToNew(new DatabaseService(),
-                    call.subject().get(DatabaseDumpModel.ID), Objects.requireNonNullElse(input.name(), ""), landing);
+                    call.subject().get(DatabaseDumpModel.ID), Objects.requireNonNullElse(input.name(), ""), landing,
+                    input.memory_limit_mb());
                 Row created = restored.record();
                 call.attachSubject(DATABASE, created);
                 call.reportStepDone(restored.line(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_new")
@@ -332,12 +363,17 @@ public final class DatabaseDumpParts {
         List<Row> dumps = Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.ID.in(ids)).all()
             .stream().filter(DatabaseDumpModel::isRestorable).toList();
         List<DatabaseRestores.@Nullable Landing> landings = DatabaseRestores.landingsOf(dumps, null);
+        List<@Nullable Microcopy> refusals = DatabaseRestores.newDatabaseRefusals(dumps);
         Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
         for (int at = 0; at < dumps.size(); at++) {
             DatabaseRestores.Landing landing = landings.get(at);
             if (landing != null) {
+                // Where it lands asked nothing, and what a host without room says of that before anything is made.
+                Microcopy refused = refusals.get(at);
+                Microcopy words = refused == null ? landing.words() : HohenheimMicrocopy.DATABASE_DUMP
+                    .of("dump_lands_no_room").withArg("lands", landing.words()).withArg("why", refused);
                 lines.put(String.valueOf((Object) dumps.get(at).get(DatabaseDumpModel.ID)),
-                    List.of(new RecordReadLines.Line(LANDS_LINE, access.text(landing.words()))));
+                    List.of(new RecordReadLines.Line(LANDS_LINE, access.text(words))));
             }
         }
         return lines;

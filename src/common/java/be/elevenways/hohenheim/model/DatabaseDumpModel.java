@@ -68,6 +68,14 @@ public class DatabaseDumpModel extends Model {
     public static final StringField DATABASE_NAME = SCHEMA.addField(StringField.builder().name("database_name")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("name")).build());
 
+    /**
+     * The database server the database lived on when the dump was taken, null for a container of its own: where a
+     * restore of a database gone since lands asked nothing (DatabaseRestores.landingsOf). No foreign key, as
+     * {@link #DATABASE_ID}: a dump outlives its server too.
+     */
+    public static final IntegerField DATABASE_SERVER_ID = SCHEMA.addField(IntegerField.builder()
+        .name("database_server_id").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("database_server")).build());
+
     /** The engine token, {@link DatabaseModel#ENGINE}'s vocabulary: a restore refuses a database of another kind. */
     public static final EnumField ENGINE = SCHEMA.addField(DatabaseModel.engineFieldBuilder("engine")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("engine")).build());

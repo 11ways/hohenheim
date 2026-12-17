@@ -75,6 +75,7 @@ public final class HohenheimDataTools {
             .code(HohenheimTools.words("mcp_code_database_dump"))
             .argument(DatabaseDumpParts.DUMP_SITE.name(), ADDRESS.word())
             .formerArgument(ADDRESS.former(), ADDRESS.word())
+            .formerArgument(DATABASE_SERVER.former(), DATABASE_SERVER.word())
             .flag(IN_PLACE, HohenheimTools.words("mcp_in_place_dump"))
             .route(DatabaseDumpParts.RESTORE_TO_NEW, null, IN_PLACE, "false")
             .route(DatabaseDumpParts.RESTORE_IN_PLACE, null, IN_PLACE, "true")

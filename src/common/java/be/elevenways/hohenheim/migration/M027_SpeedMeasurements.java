@@ -75,6 +75,8 @@ import java.util.List;
  * controller_identity.next_repository_key, the key pair the next Borg storage is added with, encrypted, null until
  * first asked; and controller_identity.next_repository_passphrases, the passphrases of repositories Hohenheim created
  * before a storage held them, encrypted, null while none. Three nullable columns only, so down() drops them first.
+ * Where a dumped database lived (lane hh-drive, 2026-12-17, wave LE9): database_dumps.database_server_id, the database
+ * server it lived on, null for every existing row; an added nullable column only, so down() drops it first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -262,10 +264,15 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             column -> column.nullable(true)));
         builder.alterTable("controller_identity", table -> table.addColumn("next_repository_passphrases",
             ColumnType.TEXT, column -> column.nullable(true)));
+        // Where a dumped database lived (lane hh-drive, 2026-12-17, wave LE9).
+        builder.alterTable("database_dumps", table -> table.addColumn("database_server_id", ColumnType.INTEGER,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Where a dumped database lived (lane hh-drive, 2026-12-17, wave LE9).
+        builder.alterTable("database_dumps", table -> table.dropColumn("database_server_id"));
         // A Borg repository as a storage (lane hh-gw, 2026-12-17, Borg module 1).
         builder.alterTable("controller_identity", table -> table.dropColumn("next_repository_passphrases"));
         builder.alterTable("controller_identity", table -> table.dropColumn("next_repository_key"));

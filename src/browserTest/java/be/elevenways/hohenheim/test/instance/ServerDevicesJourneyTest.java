@@ -399,10 +399,25 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .containsExactly("/dev/dri/renderD129", "/dev/dri/card1");
             String dockerCode = McpCalls.code(HostModel.MODEL_ID, dockerHostId, operator);
             String dockerName = PREFIX + "docker";
-            assertThat(admin.call("read", Map.of("codes", List.of(amp))).text())
-                .as("step 4a: THE ASSERTION, what the application's container sees, in the server's numbers")
-                .contains("sees: Its container sees /dev/dri/renderD129, /dev/dri/card1, /dev/kfd of " + dockerName
-                    + " and runs in its groups 105 (render) and 44 (video)");
+            //     (LE9) Before the deploy that gives them, the application's container sees none of them: its read
+            //     says it gets them at its next deploy. The Docker app, started again after the card was given, sees
+            //     the card's files, in the server's group numbers.
+            String ampRead = admin.call("read", Map.of("codes", List.of(amp))).text();
+            assertThat(ampRead).as("step 4a: THE ASSERTION, nothing is seen before the deploy that gives it")
+                .doesNotContain("sees:").contains("gets: Its container gets /dev/dri/renderD129, /dev/dri/card1,"
+                    + " /dev/kfd of " + dockerName + " at its next restart or deploy");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(jellyId))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING)
+                .assign(InstanceModel.STARTED_AT, Now.instant().plusMillis(500)).updateAll();
+            assertThat(admin.call("read", Map.of("codes", List.of(McpCalls.code(InstanceModel.MODEL_ID, jellyId,
+                    operator)))).text())
+                .as("step 4a: what the Docker app's container sees once started after the give, in the server's"
+                    + " numbers")
+                .contains("sees: Its container sees /dev/dri/renderD129, /dev/dri/card1 of " + dockerName
+                    + " and runs in its groups 105 (render) and 44 (video)").doesNotContain("gets:");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(jellyId))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_CREATED)
+                .assign(InstanceModel.STARTED_AT, null).updateAll();
             assertThat(admin.call("read", Map.of("codes", List.of(dockerCode))).text())
                 .as("step 4a: every holder of the card, and which one computes")
                 .contains("device pci:0000:01:00.0: Graphics card, 1002:731f (no name known), at 01:00. Held by: "

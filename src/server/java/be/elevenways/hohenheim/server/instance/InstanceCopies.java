@@ -134,9 +134,10 @@ public final class InstanceCopies {
         InstanceBackups.saveLanding(record);
         int newId = record.get(InstanceModel.ID);
         Path staging = InstanceBackups.stagingRoot().resolve("copy-" + sourceId + "-" + UtcStamp.now());
+        List<Microcopy> placed;
         try {
             HohenheimAccess.grantCreatorManage(InstanceModel.MODEL_ID, newId, TenantWrites.acting());
-            land(source, machine, profile, folders, record, newId, staging, notCopied);
+            placed = land(source, machine, profile, folders, record, newId, staging, notCopied);
             InstanceBackups.landed(newId);
         } catch (RuntimeException failed) {
             new InstanceBackups(this.instances).abandonRestore(newId, failed);
@@ -148,7 +149,7 @@ public final class InstanceCopies {
             Map.of(HohenheimActivityAction.ORIGINAL_KEY, new RecordRef(InstanceModel.MODEL_ID,
                 String.valueOf(sourceId)))));
         InstanceBackups.Restored copied = new InstanceBackups.Restored(newId, List.copyOf(notCopied),
-            identity.moved(), null);
+            identity.moved(), null, null, placed);
         Blast.log("COPY: copied instance", sourceId, "as NEW instance", newId, "- not carried:",
             copied.describeLosses());
         return copied;
@@ -158,23 +159,28 @@ public final class InstanceCopies {
      * Land the copy in the record just made: its variables, config files and folders first, then the machine at the
      * daemon inside the record's window, which starts it through the ordinary deploy.
      *
+     * @return each folder that went on another area than its source's, said by name (InstanceVolumes.declareLanded)
      * @throws Violations naming the failure; the caller takes the record back
      */
-    private void land(@NonNull Resolved source, @NonNull NativeSnapshotSupport machine,
-                      @NonNull InstanceProfile profile, @NonNull List<Row> folders, @NonNull Row record, int newId,
-                      @NonNull Path staging, @NonNull List<String> notCopied) {
+    private @NonNull List<Microcopy> land(@NonNull Resolved source, @NonNull NativeSnapshotSupport machine,
+                                          @NonNull InstanceProfile profile, @NonNull List<Row> folders,
+                                          @NonNull Row record, int newId, @NonNull Path staging,
+                                          @NonNull List<String> notCopied) {
         int sourceId = source.row().get(InstanceModel.ID);
         String serverName = HostModel.nameOf(source.serverId());
         InstanceBackups.restoreVariables(newId, profile);
         InstanceBackups.restoreFiles(newId, profile, notCopied);
+        List<Microcopy> placed = new ArrayList<>();
         for (Row folder : folders) {
-            Row made = InstanceVolumes.declare(newId, folder.get(InstanceVolumeModel.NAME),
+            // A folder not kept is copied as its declaration, empty: hold() takes none of its files.
+            InstanceVolumes.Landed landed = InstanceVolumes.declareLanded(newId, folder.get(InstanceVolumeModel.NAME),
                 folder.get(InstanceVolumeModel.CONTAINER_PATH), folder.get(InstanceVolumeModel.QUOTA_BYTES),
                 Boolean.TRUE.equals(folder.get(InstanceVolumeModel.EXCLUSIVE)),
-                folder.get(InstanceVolumeModel.IN_PLACE), null);
-            InstanceVolumes.markManaged(made, Boolean.TRUE.equals(folder.get(InstanceVolumeModel.MANAGED)));
-            // A folder not kept is copied as its declaration, empty: hold() takes none of its files.
-            InstanceVolumes.markKept(made, InstanceVolumes.kept(folder));
+                folder.get(InstanceVolumeModel.IN_PLACE), InstanceVolumes.kept(folder), folder);
+            InstanceVolumes.markManaged(landed.row(), Boolean.TRUE.equals(folder.get(InstanceVolumeModel.MANAGED)));
+            if (landed.said() != null) {
+                placed.add(landed.said());
+            }
         }
         boolean extraNics = !InstanceDevices.extraNicsOf(sourceId).isEmpty();
         Resolved resolved = this.instances.resolve(newId);
@@ -209,6 +215,7 @@ public final class InstanceCopies {
         } catch (IOException error) {
             throw HohenheimViolations.instanceRefusal("instance_copy_failed", record, error);
         }
+        return placed;
     }
 
     /**

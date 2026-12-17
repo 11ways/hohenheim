@@ -20358,7 +20358,7 @@
     "scope": "certificate"
   },
   "title_taken": {
-    "text": "{$at :datetime}",
+    "text": "{$at :datetime style=numeric}",
     "scope": "instance_backup"
   },
   "backup_took": {
@@ -20716,7 +20716,7 @@
   "dump_tab": {"text": "Backups", "scope": "database_dump"},
   "dump_lead": {"text": "Dumps of this database, stored encrypted on the backup target.", "scope": "database_dump"},
   "dump_empty": {"text": "No backups yet", "scope": "database_dump"},
-  "dump_title_taken": {"text": "{$at :datetime}", "scope": "database_dump"},
+  "dump_title_taken": {"text": "{$at :datetime style=numeric}", "scope": "database_dump"},
   "dump_new_name": {"text": "Name of the new database", "scope": "database_dump"},
   "dump_new_name_help": {"text": "The backup is restored into a new database of the same kind and version with this name; the source keeps running.", "scope": "database_dump"},
   "dump_restore_new": {"text": "Restore to a new database", "scope": "database_dump"},
@@ -27466,5 +27466,16 @@
   "storage_keeps_no_files_site_files": {"text": "{$name} is a {$kind}: it keeps no files, so a site's files cannot be kept there.", "scope": "violations"},
   "borg_passphrase_never_shown": {"text": "{$name}: its passphrase was never shown", "scope": "attention_title"},
   "borg_passphrase_never_shown_detail": {"text": "Without the passphrase its backups cannot be read once this server is lost. Show it with the repository key on the storage's page, or download them as a file, and keep a copy on neither machine.", "scope": "attention_detail"},
-  "act_open_storage": {"text": "Open the storage", "scope": "attention_action"}
+  "act_open_storage": {"text": "Open the storage", "scope": "attention_action"},
+  "landed_area_elsewhere": {"text": "Folder {$name} is on {$area}: {$had}, where its source's lies, is not on this server.", "scope": "storage_area"},
+  "landed_area_lacks_need": {"text": "Folder {$name} is on {$area}: {$had}, where its source's lies, lacks the {$need} its kind asks of a kept folder.", "scope": "storage_area"},
+  "dump_restore_server_help": {"text": "The database server the new database goes on, by its code, as database_set takes it. Left empty, it goes where the dump's database lives or lived.", "scope": "database_dump"},
+  "dump_restore_memory_help": {"text": "The memory in MB a new database in a container of its own may use, as database_set takes it; left empty, its engine's own.", "scope": "database_dump"},
+  "dump_lands_beside_gone": {"text": "on database server {$engine}, where its database lived", "scope": "database_dump"},
+  "dump_lands_server_named": {"text": "on database server {$engine}, as asked", "scope": "database_dump"},
+  "dump_holds_other_engine": {"text": "it runs {$engine}, another engine", "scope": "database_dump"},
+  "dump_lands_no_room": {"text": "{$lands}; asked nothing, it is refused there: {$why}. Name a database server, or less memory.", "scope": "database_dump"},
+  "dump_server_with_own": {"text": "A database server and a container of its own exclude each other: name one of them. Nothing was restored.", "scope": "violations"},
+  "dump_server_cannot_hold": {"text": "Database server {$engine} cannot hold this dump: {$why}. Nothing was restored.", "scope": "violations"},
+  "gets_line": {"text": "Its container gets {$files} of {$server} at its next restart or deploy: the one running now was made before they were given", "scope": "instance_device"}
 }

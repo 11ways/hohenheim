@@ -598,7 +598,16 @@ public record BackupManifest(int version,
         summary.put("image_id", this.imageId);
         summary.put("install_media", this.installMedia);
         summary.put("volume_count", this.volumes.size());
-        summary.put("volume_bytes", this.totalVolumeBytes());
+        // AIDEV-NOTE: a backup whose folders are host volumes or owned folders carries no daemon volume: it says
+        // nothing of volume bytes then (LE9: BK5 read "volume_bytes 0" while it held 3.7 GB of folders), and what its
+        // folders hold under folder_bytes.
+        if (!this.volumes.isEmpty()) {
+            summary.put("volume_bytes", this.totalVolumeBytes());
+        }
+        long folderBytes = Math.addExact(this.totalHostVolumeBytes(), this.totalFolderBytes());
+        if (!this.hostVolumes.isEmpty() || !this.folders.isEmpty()) {
+            summary.put(InstanceBackupModel.SUMMARY_FOLDER_BYTES, folderBytes);
+        }
         summary.put(InstanceBackupModel.SUMMARY_DISKS, this.disks.stream().map(DiskEntry::device).toList());
         summary.put(InstanceBackupModel.SUMMARY_HOST_VOLUMES,
             this.hostVolumes.stream().map(volume -> volume.declaration().name()).toList());

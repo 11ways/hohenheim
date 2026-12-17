@@ -414,6 +414,23 @@ class InstanceScheduleLiveTest {
                     .isEqualTo("sh -c 'echo importing; sleep 4; echo imported' finished with exit code 0."
                         + " Its last output: importing\nimported");
 
+                // 3c2. (LE9) A background program that falls SILENT, then ends by itself with exit 2, the shape of
+                //      the install script that read "abandoned, the outcome is unknown" on 2026-12-17: its end is
+                //      established (Docker's stream and the program's record both say exit 2), so the run FAILED in
+                //      words carrying the code and the end of its output, never abandoned.
+                String silent = "sh -c 'echo installing; sleep 3; echo pip failed >&2; exit 2'";
+                long silentId = RunWaits.runOf(OperationPipeline.invoke(OperationRequest.of(
+                        InstanceOperations.EXEC_IN_BACKGROUND, McpToolSurface.MCP_TOOL)
+                    .caller(TenantConduits.operator()).subjectKeys(List.of(String.valueOf(id)))
+                    .invocation(Uuids.v7()).form(Map.of("command", silent))));
+                OperationRun silentEnd = RunWaits.ended(silentId, TenantConduits.operator(), "step 3c2",
+                    Duration.ofSeconds(15));
+                assertThat(List.of(silentEnd.status(), Objects.requireNonNull(silentEnd.outcome()).resolve(
+                        LocaleChain.ofTags("en"), Zenit.getMessageResolver())))
+                    .as("step 3c2: THE ASSERTION, an established exit 2 is a failure in its own words")
+                    .isEqualTo(List.of(OperationRunStatus.FAILED, silent + " failed with exit code 2."
+                        + " Its last output: installing\npip failed"));
+
                 // 3d. A stop ENDS the program and what it started (the sleep its shell runs), signalled inside the
                 //     app: the run ends with its step undone in words saying it stopped, and neither runs any more.
                 long stoppedId = RunWaits.runOf(OperationPipeline.invoke(OperationRequest.of(

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.hohenheim.test.host.StandInShells;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -52,7 +53,7 @@ class SshPenaltiesLiveTest {
 
     private static LiveIncusHost daystrom;
     private static String guest;
-    private static HostShell.Shells shellsBefore;
+    private static StandInShells shells;
     private static List<String> neverBanBefore;
 
     @Test
@@ -81,7 +82,6 @@ class SshPenaltiesLiveTest {
             }
         };
         HostShell[] current = {service};
-        shellsBefore = HostShell.SHELLS.installed();
         HostShell.Shells real = HostShell.SHELLS.require();
         neverBanBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NEVER_BAN);
         int id = Db.supply(APP.database(), () -> {
@@ -92,7 +92,7 @@ class SshPenaltiesLiveTest {
             Models.get(HostModel.class).save(server);
             return (int) server.get(HostModel.ID);
         });
-        HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), id)
+        shells = StandInShells.install(server -> server != null && Objects.equals(server.get(HostModel.ID), id)
             ? current[0] : real.of(server));
         Instant start = Now.instant();
 
@@ -228,8 +228,9 @@ class SshPenaltiesLiveTest {
         if (guest == null) {
             return;
         }
-        if (shellsBefore != null) {
-            HostShell.SHELLS.restoreInstalled(shellsBefore);
+        if (shells != null) {
+            shells.restore();
+            shells = null;
         }
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN,
             neverBanBefore == null ? List.of() : neverBanBefore);

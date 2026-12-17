@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.hohenheim.test.host.StandInShells;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
@@ -109,7 +110,7 @@ class KerberosKdcLiveTest {
     private static String savedVolumeRoot;
     private static String volumeRoot;
     private static Integer appId;
-    private static HostShell.Shells shellsBefore;
+    private static StandInShells shells;
     private static Integer freshId;
 
     @BeforeAll
@@ -148,8 +149,9 @@ class KerberosKdcLiveTest {
         if (datasource != null && freshId != null) {
             Db.run(datasource, () -> HostFixtures.remove(freshId));
         }
-        if (shellsBefore != null) {
-            HostShell.SHELLS.restoreInstalled(shellsBefore);
+        if (shells != null) {
+            shells.restore();
+            shells = null;
         }
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, savedNftables);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedVolumeRoot);
@@ -501,7 +503,6 @@ class KerberosKdcLiveTest {
         }
         assertThat(written.ok()).as("the fresh server's helper written: " + written.text()).isTrue();
         freshId = HostFixtures.admittedDockerHost(FRESH_SERVER, 768);
-        shellsBefore = HostShell.SHELLS.installed();
         HostShell.Shells real = HostShell.SHELLS.require();
         HostShell vm = new HostShell() {
             @Override
@@ -519,8 +520,8 @@ class KerberosKdcLiveTest {
                 }
             }
         };
-        HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), freshId) ? vm
-            : real.of(server));
+        shells = StandInShells.install(server -> server != null && Objects.equals(server.get(HostModel.ID), freshId)
+            ? vm : real.of(server));
         return Models.get(HostModel.class).findById(freshId);
     }
 

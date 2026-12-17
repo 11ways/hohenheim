@@ -8,6 +8,8 @@ FROM eclipse-temurin:25-jdk-noble
 # ffmpeg, libchromaprint-tools: decoding and fingerprinting audio. python3-venv is needed at
 # RUN time: the app makes its own virtual environment under /home/site and installs into it
 # with pip, as any uid, never into the system's Python. unzip: archives the app unpacks.
+# libatomic1: libatomic.so.1, which PyTorch's ROCm build loads on import (Ampcove's analysis, 2026-12-17); nothing of
+# PyTorch itself is in the image, the app installs it into its own environment.
 # AIDEV-NOTE: no bubblewrap. Jelle ruled against a nested sandbox inside an app
 # (RULINGS 2026-12-16 01:30); untrusted decoding, if ever, goes through Hohenheim's sandbox API.
 RUN apt-get update \
@@ -17,7 +19,7 @@ RUN apt-get update \
         libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libxext6 libx11-6 libxcb1 \
         libgbm1 libdrm2 libasound2t64 libcups2t64 libpango-1.0-0 libcairo2 libexpat1 libglib2.0-0t64 \
         fontconfig fonts-dejavu-core fonts-liberation fonts-noto-color-emoji \
-        ffmpeg libchromaprint-tools python3 python3-venv python3-pip unzip \
+        ffmpeg libchromaprint-tools python3 python3-venv python3-pip unzip libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 
 # Sketerm exactly as java-25-browsing pins it (version and hash): a newer one is a new tag of both.
@@ -32,8 +34,9 @@ RUN curl -fsSL -o /tmp/sketerm.tar.gz \
  && (ldd /opt/sketerm/cef/libcef.so | grep 'not found' && exit 1 || true) \
  && (ldd /opt/sketerm/bin/sketerm-webengine | grep 'not found' && exit 1 || true)
 
-# The build fails here when a media program is missing or cannot start.
-RUN ffmpeg -hide_banner -version >/dev/null && fpcalc -version >/dev/null && python3 -m venv --help >/dev/null
+# The build fails here when a media program or a library the app's Python packages load is missing or cannot start.
+RUN ffmpeg -hide_banner -version >/dev/null && fpcalc -version >/dev/null && python3 -m venv --help >/dev/null \
+ && ldconfig -p | grep -q 'libatomic\.so\.1 '
 
 # The Incus lane's PID 1 (see ../hohenheim-init): shared by every runtime image and
 # copied into each build context by RuntimeImages.materializeContext.

@@ -2517,6 +2517,49 @@ public final class InstanceVolumes {
         return server == null ? null : placementFor(ownerInstanceId, server);
     }
 
+    /**
+     * A folder declared as it lands from another app's folder (a restore as a new app, a copy).
+     *
+     * @param row  the stored declaration
+     * @param said where it went instead of its source's area, by name; null when it went there or no source is known
+     */
+    public record Landed(@NonNull Row row, @Nullable Microcopy said) {
+    }
+
+    /**
+     * Declares a folder that lands from another app's folder of that name: on the area its source lives on when that
+     * area is the owner's server's and holds what a kept folder needs, else where a new folder of the owner goes
+     * ({@link #placementFor}), said by name.
+     *
+     * AIDEV-NOTE: until 2026-12-17 (LE9) a landed folder was always placed anew, so a heavy writer's folder on a slow
+     * disposable area came back on the fast standard one beside its siblings.
+     *
+     * @param source the folder it lands from, null when none is known here: it is placed anew and nothing is said
+     */
+    public static @NonNull Landed declareLanded(int instanceId, @NonNull String name, @NonNull String containerPath,
+                                                @Nullable Long quotaBytes, boolean exclusive,
+                                                @Nullable Boolean inPlace, boolean kept, @Nullable Row source) {
+        Row server = serverOfOwner(instanceId);
+        Row sourceServer = source == null ? null : serverOfOwner(source.get(InstanceVolumeModel.INSTANCE_ID));
+        StorageAreas.Area had = sourceServer == null ? null : StorageAreas.ofVolume(Objects.requireNonNull(source),
+            sourceServer);
+        StorageAreas.Area area = null;
+        Microcopy said = null;
+        if (server != null && had != null) {
+            StorageAreas.Area here = StorageAreas.byId(server, had.id());
+            if (here != null && (!kept || needOf(instanceId).satisfiedBy(here.kind()))) {
+                area = here;
+            } else {
+                area = placementFor(instanceId, server);
+                said = HohenheimMicrocopy.STORAGE_AREA.of(here == null ? "landed_area_elsewhere"
+                    : "landed_area_lacks_need").withArg("name", name).withArg("had", had.words())
+                    .withArg("area", area.words()).withArg("need", needOf(instanceId).words());
+            }
+        }
+        return new Landed(declare(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, null, area, false,
+            null, kept), said);
+    }
+
     /** @return what the owner's kind asks of the area its folders live on */
     public static @NonNull StorageNeed needOf(int ownerInstanceId) {
         Row owner = Models.get(InstanceModel.class).findById(ownerInstanceId);

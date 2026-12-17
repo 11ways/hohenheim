@@ -13,10 +13,12 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.RecordNames;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
@@ -1370,8 +1372,9 @@ public final class HostDevices {
 
     /**
      * The read lines of apps' devices of their servers: one per given row, by its code, saying its kind, model, server
-     * and state, and for an app whose container Docker makes, one saying what that container sees of them (the device
-     * files and the server's groups it runs in); two queries however many apps and devices.
+     * and state, and for an app whose container Docker makes, one saying what the container running now sees of them
+     * (the device files and the server's groups it runs in) and one saying what it gets only at its next restart or
+     * deploy; two queries however many apps, and one per application for the release serving it.
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> appLines(@NonNull List<Row> apps,
                                                                            @NonNull AccessContext access) {
@@ -1419,28 +1422,61 @@ public final class HostDevices {
             if (holder == null || !holder.givenFiles() || server == null || !byApp.containsKey(appId)) {
                 continue;
             }
-            Seen seen = seen(byApp.get(appId), readings.get((Integer) server.get(HostModel.ID)));
-            if (seen.files().isEmpty()) {
-                continue;
+            // Only what the container running now was made with is seen in it (LE9): an application's serving release
+            // records the device files it was made with; a container Docker makes for the app itself was made at its
+            // last start, so a device given or changed since reaches it at its next restart or deploy.
+            Reading reading = readings.get((Integer) server.get(HostModel.ID));
+            Set<String> made = null;
+            if (holder == DeviceHolder.RELEASES) {
+                Row serving = ApplicationReleases.ownedServing(appId);
+                made = serving == null ? Set.of() : EnvVars.toMap(InstanceModel.settingsOf(serving)
+                    .get(ApplicationReleases.DEVICE_FILES)).keySet();
             }
-            List<Microcopy> groups = new ArrayList<>();
-            seen.groups().forEach((number, name) -> groups.add(HohenheimMicrocopy.INSTANCE_DEVICE.of("sees_group")
-                .withArg("number", String.valueOf(number)).withArg("name", name)));
-            Microcopy said = groups.isEmpty()
-                ? HohenheimMicrocopy.INSTANCE_DEVICE.of("sees_line_no_groups")
-                    .withArg("files", String.join(", ", seen.files())).withArg("server", String.valueOf(
-                        (Object) server.get(HostModel.NAME)))
-                : HohenheimMicrocopy.INSTANCE_DEVICE.of("sees_line")
-                    .withArg("files", String.join(", ", seen.files())).withArg("groups", Microcopy.list(groups))
-                    .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)));
-            lines.computeIfAbsent(String.valueOf(appId), unused -> new ArrayList<>())
-                .add(new RecordReadLines.Line(SEES_LINE, access.text(said)));
+            Instant started = app.get(InstanceModel.STARTED_AT);
+            List<Row> reached = new ArrayList<>();
+            List<Row> waiting = new ArrayList<>();
+            for (Row row : byApp.get(appId)) {
+                boolean madeWith;
+                if (made != null) {
+                    madeWith = made.containsAll(seen(List.of(row), reading).files());
+                } else {
+                    Instant changed = Objects.requireNonNullElse(row.get(InstanceDeviceModel.UPDATED_AT),
+                        row.get(InstanceDeviceModel.CREATED_AT));
+                    madeWith = started != null && changed != null && !changed.isAfter(started);
+                }
+                (madeWith ? reached : waiting).add(row);
+            }
+            String serverName = String.valueOf((Object) server.get(HostModel.NAME));
+            Seen seen = seen(reached, reading);
+            if (!seen.files().isEmpty()) {
+                List<Microcopy> groups = new ArrayList<>();
+                seen.groups().forEach((number, name) -> groups.add(HohenheimMicrocopy.INSTANCE_DEVICE
+                    .of("sees_group").withArg("number", String.valueOf(number)).withArg("name", name)));
+                Microcopy said = groups.isEmpty()
+                    ? HohenheimMicrocopy.INSTANCE_DEVICE.of("sees_line_no_groups")
+                        .withArg("files", String.join(", ", seen.files())).withArg("server", serverName)
+                    : HohenheimMicrocopy.INSTANCE_DEVICE.of("sees_line")
+                        .withArg("files", String.join(", ", seen.files())).withArg("groups", Microcopy.list(groups))
+                        .withArg("server", serverName);
+                lines.computeIfAbsent(String.valueOf(appId), unused -> new ArrayList<>())
+                    .add(new RecordReadLines.Line(SEES_LINE, access.text(said)));
+            }
+            Seen gets = seen(waiting, reading);
+            if (!gets.files().isEmpty()) {
+                lines.computeIfAbsent(String.valueOf(appId), unused -> new ArrayList<>())
+                    .add(new RecordReadLines.Line(GETS_LINE, access.text(HohenheimMicrocopy.INSTANCE_DEVICE
+                        .of("gets_line").withArg("files", String.join(", ", gets.files()))
+                        .withArg("server", serverName))));
+            }
         }
         return lines;
     }
 
     /** The read line saying what an app's container sees of its server's devices. */
     public static final String SEES_LINE = "sees";
+
+    /** The read line saying which of its server's devices an app's container gets only at its next restart or deploy. */
+    public static final String GETS_LINE = "gets";
 
     /**
      * What a container Docker makes for an app is given of its server's devices.

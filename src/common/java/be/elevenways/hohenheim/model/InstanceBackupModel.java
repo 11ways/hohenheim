@@ -169,6 +169,9 @@ public class InstanceBackupModel extends Model {
     /** The summary key naming the folders the app owns that a backup carries; absent when it carries none. */
     public static final String SUMMARY_FOLDERS = "folders";
 
+    /** The summary key of what a backup's host volumes and owned folders hold, in bytes; absent when it carries none. */
+    public static final String SUMMARY_FOLDER_BYTES = "folder_bytes";
+
     /** The summary key naming how the app was held still for its folders' snapshot (SnapshotPause's token). */
     public static final String SUMMARY_SNAPSHOT = "snapshot";
 
@@ -246,9 +249,15 @@ public class InstanceBackupModel extends Model {
         return summaryNamesOf(backup, SUMMARY_FOLDERS);
     }
 
-    /** @return the folders (names) this backup left out because they are not kept, empty when it left out none */
+    /**
+     * @return the folders (names) this backup left out because they are not kept, empty when it left out none; a name
+     *         its summary also lists as carried is said neither way, as a record that cannot know which held (LE9)
+     */
     public static @NonNull List<String> notKeptOf(@NonNull Row backup) {
-        return summaryNamesOf(backup, SUMMARY_NOT_KEPT);
+        List<String> notKept = summaryNamesOf(backup, SUMMARY_NOT_KEPT);
+        notKept.removeAll(summaryNamesOf(backup, SUMMARY_HOST_VOLUMES));
+        notKept.removeAll(summaryNamesOf(backup, SUMMARY_FOLDERS));
+        return notKept;
     }
 
     private static @NonNull List<String> summaryNamesOf(@NonNull Row backup, @NonNull String key) {

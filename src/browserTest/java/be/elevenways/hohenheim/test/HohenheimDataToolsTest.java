@@ -46,6 +46,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.storage.sftp.server.SftpStorageProblem;
 import be.elevenways.zenit.test.support.TestAccessContexts;
@@ -67,6 +68,7 @@ import java.util.regex.Pattern;
 
 import static be.elevenways.hohenheim.test.FixtureRows.record;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The data tools through the real MCP endpoint, as an administrator's key: an app using a database is not moved
@@ -246,6 +248,46 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             assertThat(sideways.error()).as("step 5b': a placement of no such name is refused " + sideways.text())
                 .isTrue();
             assertThat(RUN_CODE.matcher(sideways.text()).find()).as("step 5b': no run started").isFalse();
+
+            // 5b''. (LE9) A database server is named as database_set takes it: one that cannot hold the dump is
+            //       refused by name before any run; one that can takes it, said as asked, and a host with no room for
+            //       a container of its own refuses no call that names it; beside a container of its own it is
+            //       refused. A dump whose database is gone lands on the server it lived on, which it remembers.
+            Row named = Objects.requireNonNull(Models.get(DatabaseDumpModel.class).findById(dumpId));
+            assertThat(MicrocopyText.say(((Violations) catchThrowable(() -> DatabaseRestores.landingOf(named, null,
+                    pgServerId))).all().getFirst().message()))
+                .as("step 5b'': a server of another version is refused by name")
+                .startsWith("Database server " + engineName + " cannot hold this dump: it runs pgvector");
+            Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.ID.eq(pgServerId))
+                .assign(DatabaseEngineModel.IMAGE, null).updateAll();
+            assertThat(MicrocopyText.say(DatabaseRestores.landingOf(named, null, pgServerId).words()))
+                .as("step 5b'': one that can hold it takes it").isEqualTo("on database server " + engineName
+                    + ", as asked");
+            assertThat(catchThrowable(() -> DatabaseRestores.landingOf(named, DatabaseModel.PLACEMENT_DEDICATED,
+                    pgServerId))).as("step 5b'': a server and a container of its own exclude each other")
+                .isInstanceOf(Violations.class);
+            HostFixtures.makeLocalPlaceable(768);
+            McpHttpSession.Answer onServer = admin.call("database_dump_restore", Map.of("code", dumpCode,
+                "name", PREFIX + "named-" + tag, "database_server",
+                McpCalls.code(DatabaseEngineModel.MODEL_ID, pgServerId, operator)));
+            assertThat(onServer.error()).as("step 5b'': THE ASSERTION, no room for a container of its own refuses no"
+                + " call naming a server: " + onServer.text()).isFalse();
+            Matcher onServerRun = RUN_CODE.matcher(onServer.text());
+            assertThat(onServerRun.find()).as("step 5b'': a run: " + onServer.text()).isTrue();
+            McpCalls.followed(admin, onServerRun.group(), "step 5b''");
+            cleanUp.push(() -> Models.get(DatabaseModel.class).find()
+                .where(DatabaseModel.NAME.eq(PREFIX + "named-" + tag)).all()
+                .forEach(row -> HardDeletes.row(Models.get(DatabaseModel.class), row)));
+            HostFixtures.makeLocalPlaceable(16L * 1024);
+            Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.ID.eq(dumpId))
+                .assign(DatabaseDumpModel.DATABASE_ID, Integer.MAX_VALUE)
+                .assign(DatabaseDumpModel.DATABASE_SERVER_ID, pgServerId).updateAll();
+            assertThat(admin.call("read", Map.of("codes", List.of(dumpCode))).text())
+                .as("step 5b'': THE ASSERTION, its database gone, on the server it lived on")
+                .contains("on database server " + engineName + ", where its database lived");
+            Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.ID.eq(dumpId))
+                .assign(DatabaseDumpModel.DATABASE_ID, databaseId)
+                .assign(DatabaseDumpModel.DATABASE_SERVER_ID, null).updateAll();
             Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(databaseId))
                 .assign(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_DEDICATED)
                 .assign(DatabaseModel.ENGINE_ID, null).updateAll();

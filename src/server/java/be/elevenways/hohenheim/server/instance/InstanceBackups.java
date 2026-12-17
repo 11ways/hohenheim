@@ -883,13 +883,15 @@ public final class InstanceBackups {
      *                    restored app holds no folder allowance, ApplicationKind.withoutOperatorSettings), or null;
      *                    said apart from {@link #notRestored}, so {@link #complete} does not count them
      */
+    /** @param foldersPlaced each folder that went on another area than its source's, said by name */
     public record Restored(int instanceId, @NonNull List<String> notRestored, @NonNull List<String> movedPorts,
-                           @Nullable Microcopy poolMoved, @Nullable Microcopy foldersLeft) {
+                           @Nullable Microcopy poolMoved, @Nullable Microcopy foldersLeft,
+                           @NonNull List<Microcopy> foldersPlaced) {
 
-        /** A restore that leaves no folder behind. */
+        /** A restore that leaves no folder behind and placed every folder where its source's was. */
         public Restored(int instanceId, @NonNull List<String> notRestored, @NonNull List<String> movedPorts,
                         @Nullable Microcopy poolMoved) {
-            this(instanceId, notRestored, movedPorts, poolMoved, null);
+            this(instanceId, notRestored, movedPorts, poolMoved, null, List.of());
         }
 
         /** Whether the restored record is everything the archive described. */
@@ -1591,17 +1593,28 @@ public final class InstanceBackups {
             // Marked before anything of it could start: from here only a person's deploy starts it.
             RestoreWaits.begin(newId, waits);
         }
+        // Each folder lands on the area its source's lies on, when that is still there and fits it (declareLanded).
+        Map<String, Row> sourceFolders = new HashMap<>();
+        if (sourceId != null) {
+            InstanceVolumes.declaredFor(sourceId).forEach(folder -> sourceFolders.put(
+                folder.get(InstanceVolumeModel.NAME), folder));
+        }
+        List<Microcopy> placed = new ArrayList<>();
         for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
             BackupManifest.VolumeDeclaration declared = volume.declaration();
-            InstanceVolumes.markManaged(InstanceVolumes.declare(newId, declared.name(), declared.containerPath(),
-                declared.quotaBytes(), declared.exclusive(), declared.inPlace(), null), declared.managed());
+            InstanceVolumes.Landed landed = InstanceVolumes.declareLanded(newId, declared.name(),
+                declared.containerPath(), declared.quotaBytes(), declared.exclusive(), declared.inPlace(), true,
+                sourceFolders.get(declared.name()));
+            InstanceVolumes.markManaged(landed.row(), declared.managed());
+            placed.add(landed.said());
         }
         // A folder that was not kept comes back declared and empty: the backup holds none of its files.
         for (BackupManifest.VolumeDeclaration declared : manifest.notKept()) {
-            Row made = InstanceVolumes.declare(newId, declared.name(), declared.containerPath(), declared.quotaBytes(),
-                declared.exclusive(), declared.inPlace(), null);
-            InstanceVolumes.markManaged(made, declared.managed());
-            InstanceVolumes.markKept(made, false);
+            InstanceVolumes.Landed landed = InstanceVolumes.declareLanded(newId, declared.name(),
+                declared.containerPath(), declared.quotaBytes(), declared.exclusive(), declared.inPlace(), false,
+                sourceFolders.get(declared.name()));
+            InstanceVolumes.markManaged(landed.row(), declared.managed());
+            placed.add(landed.said());
         }
         // A container backed up while its volumes were named volumes lands on host folders: its daemon tars are
         // unpacked into them through the container (restorePayload), as the named volumes once were.
@@ -1614,9 +1627,11 @@ public final class InstanceBackups {
                 manifest.hostVolumes().forEach(volume -> declaredAbove.add(volume.declaration().name()));
                 for (BackupManifest.VolumeDeclaration volume : manifest.application().declarations()) {
                     if (!declaredAbove.contains(volume.name())) {
-                        InstanceVolumes.markManaged(InstanceVolumes.declare(newId, volume.name(),
-                            volume.containerPath(), volume.quotaBytes(), volume.exclusive(), volume.inPlace(), null),
-                            volume.managed());
+                        InstanceVolumes.Landed landed = InstanceVolumes.declareLanded(newId, volume.name(),
+                            volume.containerPath(), volume.quotaBytes(), volume.exclusive(), volume.inPlace(), true,
+                            sourceFolders.get(volume.name()));
+                        InstanceVolumes.markManaged(landed.row(), volume.managed());
+                        placed.add(landed.said());
                     }
                 }
                 Map<String, Path> applicationFiles = BackupArchive.extractApplication(opened,
@@ -1652,7 +1667,7 @@ public final class InstanceBackups {
                     });
                 }
                 Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts, poolMoved,
-                    foldersLeft(manifest));
+                    foldersLeft(manifest), said(placed));
                 if (records) {
                     recordRestore(newId, backupId, restored);
                 }
@@ -1681,7 +1696,7 @@ public final class InstanceBackups {
             throw HohenheimViolations.instanceRefusal("instance_restore_failed", record, error);
         }
         Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts, poolMoved,
-            foldersLeft(manifest));
+            foldersLeft(manifest), said(placed));
         if (records) {
             recordRestore(newId, backupId, restored);
         }
@@ -1689,6 +1704,11 @@ public final class InstanceBackups {
             "to NEW instance", newId, restored.complete()
                 ? "(complete)" : "- NOT restored: " + restored.describeLosses());
         return restored;
+    }
+
+    /** @return the words among {@code placed}, none for a folder that went where its source's was */
+    private static @NonNull List<Microcopy> said(@NonNull List<Microcopy> placed) {
+        return placed.stream().filter(Objects::nonNull).toList();
     }
 
     /** @return the server of the record a backup was made of, null when that record is gone */
@@ -3296,9 +3316,17 @@ public final class InstanceBackups {
      */
     private void requireRestoreInPlaceRoom(@NonNull Row instance, @NonNull Row backup,
                                            @Nullable Long dataBytes) {
-        Object restored = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY)).get("volume_bytes");
-        requireRestoreInPlaceRoom(instance, backup, restored instanceof Number bytes ? bytes.longValue() : null,
-            dataBytes);
+        Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
+        // Its daemon volumes and its folders together: a backup of either carries only its own key (toSummary).
+        Object volumes = summary.get("volume_bytes");
+        Object folders = summary.get(InstanceBackupModel.SUMMARY_FOLDER_BYTES);
+        long held = Math.addExact(volumes instanceof Number volumeBytes ? volumeBytes.longValue() : 0,
+            folders instanceof Number folderBytes ? folderBytes.longValue() : 0);
+        // An older backup carrying folders kept no folder bytes: what they hold is unknown, never zero.
+        boolean foldersUnknown = folders == null && (!InstanceBackupModel.hostVolumesOf(backup).isEmpty()
+            || !InstanceBackupModel.foldersOf(backup).isEmpty());
+        Long restored = summary.isEmpty() || foldersUnknown ? null : held;
+        requireRestoreInPlaceRoom(instance, backup, restored, dataBytes);
     }
 
     /** {@link #requireRestoreInPlaceRoom(Row, Row, Long)} of a restore unpacking {@code restoredBytes}. */

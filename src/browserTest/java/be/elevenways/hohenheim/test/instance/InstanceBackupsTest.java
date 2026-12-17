@@ -1285,6 +1285,48 @@ class InstanceBackupsTest {
                     assertThat(storage.directoryOf("backup-volume-spare",
                             InstanceVolumes.hostPathOrPlacement(remade, "cache")).resolve("transcode.part"))
                         .as("step 7: and empty").doesNotExist();
+
+                    // 8. (LE9) A folder its app keeps on another area of its server, the heavy writer's slow disposable
+                    //    one: a restore as a new app on that server puts it back there, beside a kept folder placed as
+                    //    its kind asks; restored on a server without that area, it goes where a new folder goes and the
+                    //    restore says so by name.
+                    String rustyRoot = "/srv/le9-rusty";
+                    int rustyId = HostFixtures.plantArea(hostId, "Rusty", rustyRoot, HostFixtures.xfs());
+                    FakeHostVolumes.FREE_UNDER.put(rustyRoot, Long.MAX_VALUE / 4);
+                    InstanceVolumes.declareOnHost(liveId, "analysis", "/analysis", null, false, null, null, null,
+                        "Rusty", false);
+                    int heavy = backups.backupNow(liveId, targetId, target);
+                    //    (LE9) Its folders are host volumes: it says nothing of volume bytes, and what its folders
+                    //    hold under folder bytes. An old record naming a folder both carried and left out says neither.
+                    Row heavyRow = Models.get(InstanceBackupModel.class).findById(heavy);
+                    Map<String, Object> heavySummary = new LinkedHashMap<>(RawValues.map(
+                        (Object) heavyRow.get(InstanceBackupModel.SUMMARY)));
+                    assertThat(List.of(heavySummary.containsKey("volume_bytes"),
+                            heavySummary.get(InstanceBackupModel.SUMMARY_FOLDER_BYTES) instanceof Number))
+                        .as("step 8: no volume bytes said, its folders' bytes said").containsExactly(false, true);
+                    assertThat(InstanceBackupModel.notKeptOf(heavyRow)).as("step 8: as taken, both left out")
+                        .containsExactly("analysis", "cache");
+                    heavySummary.put(InstanceBackupModel.SUMMARY_HOST_VOLUMES, List.of("data", "analysis"));
+                    heavyRow.set(InstanceBackupModel.SUMMARY, heavySummary);
+                    assertThat(InstanceBackupModel.notKeptOf(heavyRow))
+                        .as("step 8: an old record that held analysis does not say it left it out")
+                        .containsExactly("cache");
+                    InstanceBackups.Restored beside = backups.restoreToNew(heavy, "hv-heavy", hostId);
+                    restored.add(beside.instanceId());
+                    assertThat(InstanceVolumes.declaredFor(beside.instanceId()).stream().map(folder ->
+                            folder.get(InstanceVolumeModel.NAME) + "="
+                                + Objects.equals(rustyId, folder.get(InstanceVolumeModel.AREA_ID))).sorted().toList())
+                        .as("step 8: analysis back on Rusty, data on the area its kind asks")
+                        .containsExactly("analysis=true", "cache=false", "data=false");
+                    assertThat(beside.foldersPlaced()).as("step 8: every folder where its source's lies, nothing said")
+                        .isEmpty();
+                    InstanceBackups.Restored away = backups.restoreToNew(heavy, "hv-heavy-away", spareId);
+                    restored.add(away.instanceId());
+                    assertThat(away.foldersPlaced().stream().map(words -> words.resolve(LocaleChain.ofTags("en"),
+                            Zenit.getMessageResolver())).filter(said -> said.startsWith("Folder analysis is on ")))
+                        .as("step 8: THE ASSERTION, elsewhere it is said by name where analysis went and why")
+                        .singleElement().satisfies(said -> assertThat(said).endsWith(": the Rusty area ("
+                            + rustyRoot + "), where its source's lies, is not on this server."));
                 } finally {
                     FakeHostVolumes.availableBytes = Long.MAX_VALUE / 4;
                     HostFixtures.setVolumeRootKind(hostId, VolumeBackend.UNCHECKED);

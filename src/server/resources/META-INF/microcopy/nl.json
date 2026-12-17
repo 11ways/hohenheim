@@ -20358,7 +20358,7 @@
     "scope": "certificate"
   },
   "title_taken": {
-    "text": "{$at :datetime}",
+    "text": "{$at :datetime style=numeric}",
     "scope": "instance_backup"
   },
   "backup_took": {
@@ -20716,7 +20716,7 @@
   "dump_tab": {"text": "Back-ups", "scope": "database_dump"},
   "dump_lead": {"text": "Dumps van deze database, versleuteld bewaard op het back-updoel.", "scope": "database_dump"},
   "dump_empty": {"text": "Nog geen back-ups", "scope": "database_dump"},
-  "dump_title_taken": {"text": "{$at :datetime}", "scope": "database_dump"},
+  "dump_title_taken": {"text": "{$at :datetime style=numeric}", "scope": "database_dump"},
   "dump_new_name": {"text": "Naam van de nieuwe database", "scope": "database_dump"},
   "dump_new_name_help": {"text": "De back-up wordt hersteld in een nieuwe database van dezelfde soort en versie met deze naam; de bron blijft draaien.", "scope": "database_dump"},
   "dump_restore_new": {"text": "Herstellen in een nieuwe database", "scope": "database_dump"},
@@ -27466,5 +27466,16 @@
   "storage_keeps_no_files_site_files": {"text": "{$name} is een {$kind}: die bewaart geen bestanden, dus de bestanden van een site kunnen er niet staan.", "scope": "violations"},
   "borg_passphrase_never_shown": {"text": "{$name}: de wachtzin werd nooit getoond", "scope": "attention_title"},
   "borg_passphrase_never_shown_detail": {"text": "Zonder de wachtzin zijn de back-ups niet meer te lezen zodra deze server verloren is. Toon ze met de sleutel van de repository op de pagina van de opslag, of download ze als bestand, en bewaar een kopie op geen van beide machines.", "scope": "attention_detail"},
-  "act_open_storage": {"text": "De opslag openen", "scope": "attention_action"}
+  "act_open_storage": {"text": "De opslag openen", "scope": "attention_action"},
+  "landed_area_elsewhere": {"text": "Map {$name} staat op {$area}: {$had}, waar die van de bron ligt, is niet op deze server.", "scope": "storage_area"},
+  "landed_area_lacks_need": {"text": "Map {$name} staat op {$area}: {$had}, waar die van de bron ligt, mist de {$need} die haar soort van een bewaarde map vraagt.", "scope": "storage_area"},
+  "dump_restore_server_help": {"text": "De databaseserver waarop de nieuwe database komt, met zijn code, zoals database_set die neemt. Leeg gelaten komt ze waar de database van de dump leeft of leefde.", "scope": "database_dump"},
+  "dump_restore_memory_help": {"text": "Het geheugen in MB dat een nieuwe database in een eigen container mag gebruiken, zoals database_set het neemt; leeg gelaten dat van haar engine.", "scope": "database_dump"},
+  "dump_lands_beside_gone": {"text": "op databaseserver {$engine}, waar haar database leefde", "scope": "database_dump"},
+  "dump_lands_server_named": {"text": "op databaseserver {$engine}, zoals gevraagd", "scope": "database_dump"},
+  "dump_holds_other_engine": {"text": "die draait {$engine}, een andere engine", "scope": "database_dump"},
+  "dump_lands_no_room": {"text": "{$lands}; zonder meer gevraagd wordt ze daar geweigerd: {$why}. Noem een databaseserver, of minder geheugen.", "scope": "database_dump"},
+  "dump_server_with_own": {"text": "Een databaseserver en een eigen container sluiten elkaar uit: noem er een van. Er werd niets hersteld.", "scope": "violations"},
+  "dump_server_cannot_hold": {"text": "Databaseserver {$engine} kan deze dump niet houden: {$why}. Er werd niets hersteld.", "scope": "violations"},
+  "gets_line": {"text": "Zijn container krijgt {$files} van {$server} bij zijn volgende herstart of deploy: de container die nu draait werd gemaakt voor ze gegeven werden", "scope": "instance_device"}
 }

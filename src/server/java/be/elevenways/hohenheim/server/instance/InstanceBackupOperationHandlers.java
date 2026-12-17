@@ -247,6 +247,8 @@ public final class InstanceBackupOperationHandlers {
             // Its own step: the copy is on another pool than its backup named (InstancePlacement.poolOnArrival).
             call.reportStepDone(outcome.poolMoved());
         }
+        // Each its own step: a folder that went on another area than its source's, and why (declareLanded).
+        outcome.foldersPlaced().forEach(call::reportStepDone);
         if (outcome.foldersLeft() != null) {
             // Its own step: the folders the backup carries that the new app does not get.
             call.reportStepDone(outcome.foldersLeft());

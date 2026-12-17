@@ -291,6 +291,8 @@ public final class DatabaseBackups {
         dump.set(DatabaseDumpModel.DATABASE_ID, databaseId);
         dump.set(DatabaseDumpModel.DATABASE_NAME, name);
         dump.set(DatabaseDumpModel.ENGINE, database.get(DatabaseModel.ENGINE));
+        dump.set(DatabaseDumpModel.DATABASE_SERVER_ID, DatabaseModel.isShared(database)
+            ? database.get(DatabaseModel.ENGINE_ID) : null);
         dump.set(DatabaseDumpModel.IMAGE, servingImage(database));
         dump.set(DatabaseDumpModel.DB_NAME, database.get(DatabaseModel.DB_NAME));
         dump.set(DatabaseDumpModel.TARGET_ID, destination.targetId());

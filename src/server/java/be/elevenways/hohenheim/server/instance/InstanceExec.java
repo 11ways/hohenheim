@@ -472,9 +472,9 @@ public final class InstanceExec {
      * schedule step throws the refusal itself ({@link #refusal()}): the step's command takes any other exception for an
      * end nobody knows (Commands), and a retriable refusal is what fails a step.
      *
-     * AIDEV-TODO: a background run's first follow is a command outside a transaction too, where Commands takes this
-     * exception for an end nobody knows: such a run may end ABANDONED, as Install what is missing did until 2026-12-16
-     * (it throws OperationRuns.failed now); not verified for this run, whose resumed follow does end FAILED.
+     * AIDEV-NOTE: a background run's first follow is a command outside a transaction too, where Commands takes this
+     * exception for an end nobody knows: such a run ended ABANDONED until 2026-12-17 (LE9). Its handler throws
+     * OperationRuns.failed in the same words instead (InstanceOperationHandlers.endFollowed).
      */
     public static final class Unfinished extends RuntimeException {
 

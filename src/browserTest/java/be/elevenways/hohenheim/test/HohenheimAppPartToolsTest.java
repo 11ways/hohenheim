@@ -432,6 +432,14 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                 assertThat(reader.call("list", Map.of("kind", "schedule_run", "of", scheduleCode)).text())
                     .as("step 3: the schedule's runs").contains(runCode).doesNotContain(diagnostic);
             }
+            // (LE9) A schedule that runs as the customer reads so to the customer, who may read no account records,
+            //     and its times in the house form.
+            Models.get(RecordScheduleModel.class).find().where(RecordScheduleModel.ID.eq(scheduleId))
+                .assign(RecordScheduleModel.RUN_AS, customerId).updateAll();
+            assertThat(customer.call("read", Map.of("codes", List.of(scheduleCode))).text())
+                .as("step 3: THE ASSERTION (LE9), its own account is named so, in times of the house form")
+                .contains("runs_as: your own account").doesNotContain("may not see")
+                .containsPattern("last_run: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}");
             McpHttpSession.Answer gone = admin.call("delete", Map.of("code", scheduleCode));
             assertThat(gone.error()).as("step 3: " + gone.text()).isFalse();
             assertThat(Models.get(RecordScheduleModel.class).findById(scheduleId)).as("step 3: deleted").isNull();
