@@ -1156,6 +1156,24 @@ helper_fact() {
     printf '%s\n' "$1" | sed -n "s/^$2 //p"
 }
 
+# Remote sh lines running the installer the new jar carries, as root with these quoted words: its last lines in the
+# section "installer", then its status.
+installer_run() {
+    printf '%s' "f=\$(mktemp)
+trap 'rm -f \"\$f\"' 0
+$SERVICE_JVM
+if cd '$PREFIX' && $RUN_AS \"\$JAVA\" -jar '$REMOTE_JAR' --host-installer > \"\$f\"; then
+  said=\$($SUDO bash \"\$f\"$1 2>&1)
+  rc=\$?
+else
+  said='the new jar did not print its installer'
+  rc=1
+fi
+echo '@@installer'
+printf '%s\\n' \"\$said\" | tail -n 5
+echo \"@@rc \$rc\""
+}
+
 helper_named() {
     if [ "$1" = "0" ]; then printf 'no helper'; else printf 'helper %s' "$1"; fi
 }
@@ -1185,19 +1203,7 @@ else
         while IFS= read -r argument; do
             WORDS="$WORDS $(sh_quote "$argument")"
         done < <(helper_fact "$LEVEL" argument)
-        LEVELLED="$(remote "f=\$(mktemp)
-trap 'rm -f \"\$f\"' 0
-$SERVICE_JVM
-if cd '$PREFIX' && $RUN_AS \"\$JAVA\" -jar '$REMOTE_JAR' --host-installer > \"\$f\"; then
-  said=\$($SUDO bash \"\$f\"$WORDS 2>&1)
-  rc=\$?
-else
-  said='the new jar did not print its installer'
-  rc=1
-fi
-echo '@@installer'
-printf '%s\\n' \"\$said\" | tail -n 5
-echo \"@@rc \$rc\"
+        LEVELLED="$(remote "$(installer_run "$WORDS")
 echo '@@level'
 $HELPER_ASK")" || LEVELLED=""
         INSTALLER_RC="$(printf '%s\n' "$LEVELLED" | sed -n 's/^@@rc //p')"
@@ -1207,6 +1213,15 @@ $HELPER_ASK")" || LEVELLED=""
         else
             warn "the helper could not be brought level ($(helper_named "$INSTALLED"), this jar ships $SHIPPED; the installer said: $(section "$LEVELLED" installer | paste -sd ' ' -)); the deploy goes on. Run this as root on $SSH_TARGET: $BY_HAND"
         fi
+    fi
+
+    # The command a person runs the jar's offline commands with (the recovery sheet names it), written by the one
+    # installer that holds its text; a failure is a warning, as the helper's is.
+    OFFLINE="$(remote "$(installer_run " --offline-command-only")")" || OFFLINE=""
+    if [ "$(printf '%s\n' "$OFFLINE" | sed -n 's/^@@rc //p')" = "0" ]; then
+        info "hohenheim-offline is the one this jar ships"
+    else
+        warn "hohenheim-offline could not be written ($(section "$OFFLINE" installer | paste -sd ' ' -)); the deploy goes on, and a recovery sheet's restore command needs it"
     fi
 fi
 

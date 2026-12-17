@@ -50,6 +50,30 @@ MIGRATION_LINE="$(grep -m1 -F -- '--run-migrations' <<<"$PLAN" || true)"
 expect "the heap rule names its -Xmx" "$HEAP" "-Xmx"
 expect "the migration JVM gets the unit's options" "$MIGRATION_LINE" "env JAVA_TOOL_OPTIONS='-Xms128m $HEAP -XX:MaxMetaspaceSize=256m -XX:+UseSerialGC"
 expect "a person's offline command is written root-owned 0755" "$PLAN" "write /usr/local/sbin/hohenheim-offline (mode 0755, owner root:root"
+# A deploy asks for that command alone: nothing else is planned, and it runs what the unit says when it is called.
+OFFLINE_PLAN="$(bash "$SCRIPT" --dry-run --offline-command-only 2>&1)"
+expect "a deploy's ask writes the offline command alone" "$(grep -c 'PLAN' <<<"$OFFLINE_PLAN")" "1"
+expect "and it is that command" "$OFFLINE_PLAN" "write /usr/local/sbin/hohenheim-offline (mode 0755, owner root:root"
+sed -n "/^    body=.*<<'OFFLINE'\$/,/^OFFLINE\$/p" "$SCRIPT" | sed '1d;$d; s/@SERVICE@/hohenheim/g' > "$WORK/offline"
+mkdir -p "$WORK/offline-bin" "$WORK/place"
+cat > "$WORK/offline-bin/systemctl" <<'SHIM'
+#!/bin/sh
+case "$4:$3" in
+    *ExecStart*) [ -z "$NO_UNIT" ] && echo "{ path=/opt/j/bin/java ; argv[]=/opt/j/bin/java -XX:+AutoCreateSharedArchive -XX:SharedArchiveFile=/opt/h/s.jsa -jar /opt/h/s.jar ; ignore_errors=no ; start_time=[n/a] }" ;;
+    *Environment*) echo '"JAVA_TOOL_OPTIONS=-Xmx768m -Djava.io.tmpdir=/opt/h/tmp" OTHER=1' ;;
+    *User*) echo hoh ;;
+    *WorkingDirectory*) echo "$PLACE" ;;
+esac
+SHIM
+printf '#!/bin/sh\necho 0\n' > "$WORK/offline-bin/id"
+printf '#!/bin/sh\nprintf "%%s|" runuser "$@"\npwd\n' > "$WORK/offline-bin/runuser"
+chmod +x "$WORK/offline-bin/"*
+RAN="$(PLACE="$WORK/place" PATH="$WORK/offline-bin:$PATH" sh "$WORK/offline" --restore-control-plane "/a b/c.zrec" 2>&1 || true)"
+expect "it runs the unit's java, jar and options as the unit's user, in its directory, each word whole" "$RAN" \
+    "runuser|-u|hoh|--|env|JAVA_TOOL_OPTIONS=-Xmx768m -Djava.io.tmpdir=/opt/h/tmp|/opt/j/bin/java|-jar|/opt/h/s.jar|--restore-control-plane|/a b/c.zrec|$WORK/place"
+RAN="$(NO_UNIT=1 PLACE="$WORK/place" PATH="$WORK/offline-bin:$PATH" sh "$WORK/offline" --build-info 2>&1 || true)"
+expect "without a unit it says so and runs nothing" "$RAN" "the unit hohenheim does not say which java, jar and directory it runs with"
+expect "no program ran" "$RAN" "runuser|" no
 expect "prints the setup step" "$PLAN" "redirects to /setup"
 expect "no docker without a docker role" "$PLAN" "docker-ce" no
 expect "no volume root without the flag" "$PLAN" "neither --volume-root nor --volume-root-size given"

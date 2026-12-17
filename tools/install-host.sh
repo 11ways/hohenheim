@@ -40,6 +40,7 @@ SWAP_SIZE=""
 WITH_DOCKER="no"
 DRY_RUN="no"
 HELPER_ONLY="no"
+OFFLINE_ONLY="no"
 INCUS_POOLS=()
 LAN_BRIDGE_RAW=""
 LAN_BRIDGE_DNS_NAME=""
@@ -247,6 +248,8 @@ Options:
   --dry-run                 print the plan, execute nothing
   --helper-only             install or update only the privileged helper and its sudoers grant
                             (what a server's page asks after an upgrade); needs no --jar or --roles
+  --offline-command-only    write only /usr/local/sbin/hohenheim-offline, which runs the jar's offline
+                            commands as the service would (what a deploy asks); needs no --jar or --roles
   --help                    this text
 
 Root surface: the service user gets NO unrestricted root binary. Every nftables
@@ -260,6 +263,46 @@ Every sudoers file is validated with visudo -cf BEFORE it is installed.
 The first administrator is created through the panel's /setup page after the
 service is up; this script prints that step and never writes to the database.
 USAGE
+}
+
+# THE way a person runs one of the jar's offline commands on this host (a restore of the recovery archive, which the
+# Borg storage's sheet spells as `hohenheim-offline --restore-control-plane <file>`): as the service's user, in its
+# directory, with its java, its jar and its JVM options, all read from the unit when it runs, so it never goes stale.
+# AIDEV-NOTE: a bare `java -jar` takes the JVM's default heap, a quarter of RAM, which on a 1 GB host ran out of memory
+# in the boot scan (2026-12-07); so a command typed by hand goes through this. A deploy writes it too (deploy-host.sh
+# step 9, --offline-command-only): until 2026-12-17 only an install did, so no server that was deployed to had it.
+OFFLINE_COMMAND="/usr/local/sbin/hohenheim-offline"
+write_offline_command() {
+    local body
+    body="$(cat <<'OFFLINE'
+#!/bin/sh
+# Runs one of Hohenheim's offline commands as the service's user, with the java, jar and JVM options of its unit
+# (tools/install-host.sh writes this file).
+unit() { systemctl show '@SERVICE@' -p "$1" --value 2>/dev/null; }
+START="$(unit ExecStart)"
+JAVA="$(printf '%s\n' "$START" | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -n 1)"
+JAR="$(printf '%s\n' "$START" | sed -n 's/.* -jar \([^ ;]*\).*/\1/p' | head -n 1)"
+OPTIONS="$(unit Environment | xargs -n1 printf '%s\n' | sed -n 's/^JAVA_TOOL_OPTIONS=//p' | tail -n 1)"
+RUNS_AS="$(unit User)"
+PLACE="$(unit WorkingDirectory)"
+if [ -z "$JAVA" ] || [ -z "$JAR" ] || [ -z "$PLACE" ]; then
+    echo "hohenheim-offline: the unit @SERVICE@ does not say which java, jar and directory it runs with" >&2
+    exit 1
+fi
+cd "$PLACE" || exit 1
+if [ "$(id -u)" = 0 ]; then
+    exec runuser -u "${RUNS_AS:-root}" -- env JAVA_TOOL_OPTIONS="$OPTIONS" "$JAVA" -jar "$JAR" "$@"
+fi
+exec sudo -u "${RUNS_AS:-root}" env JAVA_TOOL_OPTIONS="$OPTIONS" "$JAVA" -jar "$JAR" "$@"
+OFFLINE
+)"
+    body="${body//@SERVICE@/$SERVICE_NAME}"
+    if [ -f "$OFFLINE_COMMAND" ] && [ "$(cat "$OFFLINE_COMMAND" 2>/dev/null)" = "$body" ]; then
+        skip "$OFFLINE_COMMAND up to date"
+    else
+        write_file "$OFFLINE_COMMAND" 0755 root:root "$body
+"
+    fi
 }
 
 # --- argument parsing -------------------------------------------------------
@@ -289,10 +332,16 @@ while [ $# -gt 0 ]; do
         --with-docker) WITH_DOCKER="yes"; shift ;;
         --dry-run) DRY_RUN="yes"; shift ;;
         --helper-only) HELPER_ONLY="yes"; shift ;;
+        --offline-command-only) OFFLINE_ONLY="yes"; shift ;;
         --help|-h) usage; exit 0 ;;
         *) fail "Unknown option: $1 (--help for usage)" ;;
     esac
 done
+
+if [ "$OFFLINE_ONLY" = "yes" ]; then
+    write_offline_command
+    exit 0
+fi
 
 if [ "$HELPER_ONLY" = "no" ]; then
     [ -n "$JAR_PATH" ] || fail "--jar is required"
@@ -9626,21 +9675,7 @@ else
     CHANGED_UNIT="yes"
 fi
 
-# THE way a person runs one of the jar's offline commands on this host (a restore of the recovery archive, which the
-# Borg storage's sheet spells as `hohenheim-offline --restore-control-plane <file>`): as the service user, in its
-# directory, with the JVM options the service runs with.
-# AIDEV-NOTE: a bare `java -jar` takes the JVM's default heap, a quarter of RAM, which on a 1 GB host ran out of memory
-# in the boot scan (2026-12-07); so a command typed by hand goes through this, rewritten with the options each run.
-OFFLINE_COMMAND="/usr/local/sbin/hohenheim-offline"
-OFFLINE_BODY="#!/bin/sh
-# Runs one of Hohenheim's offline commands as $SERVICE_USER with the service's JVM options (install-host.sh writes it).
-$OFFLINE_JAVA \"\$@\"
-"
-if [ -f "$OFFLINE_COMMAND" ] && [ "$(cat "$OFFLINE_COMMAND" 2>/dev/null)" = "$(printf '%s' "$OFFLINE_BODY")" ]; then
-    skip "$OFFLINE_COMMAND up to date"
-else
-    write_file "$OFFLINE_COMMAND" 0755 root:root "$OFFLINE_BODY"
-fi
+write_offline_command
 
 # --- 14. migrations ---------------------------------------------------------
 
