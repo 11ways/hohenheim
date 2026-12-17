@@ -229,15 +229,26 @@ public final class HostDevices {
 
         /**
          * Whether it is known to be the processor's own graphics: an Intel graphics function on the processor's own
-         * PCI bus, bus 0, where Intel puts its processor graphics (device 2) and where no slot is.
+         * PCI bus, bus 0, where Intel puts its processor graphics (device 2) and where no slot is; or an AMD graphics
+         * function whose slot holds a function of AMD's processor maker id beside it (Raphael's Secure Processor
+         * 1022:1649 and its USB controllers), which no card in a slot carries.
          *
-         * AIDEV-NOTE: false is "not known", never "a card in a slot": AMD's processor graphics (Raphael) sits behind
-         * the processor's internal bridge on a bus of its own, as a card does, and nothing this read keeps tells the
-         * two apart, so it keeps its name.
+         * AIDEV-NOTE: false is "not known", never "a card in a slot". AMD's processor graphics sits behind the
+         * processor's internal bridge on a bus of its own, as a card does; what tells it apart is the slot it shares
+         * with the processor's own functions. Linux names the two maker ids apart (pci_ids.h: PCI_VENDOR_ID_ATI 0x1002,
+         * the graphics; PCI_VENDOR_ID_AMD 0x1022, the processors) and its ccp driver takes 1022:1649, the Secure
+         * Processor, as AMD's (sp-pci.c, read 2026-12-17). A read that kept only the graphics function keeps the name.
          */
         public boolean processorGraphics() {
-            return this.type == DeviceType.GPU && "8086".equals(this.vendor()) && !this.addresses.isEmpty()
-                && ON_BUS_ZERO.matcher(this.addresses.getFirst()).lookingAt();
+            if (this.type != DeviceType.GPU || this.addresses.isEmpty()) {
+                return false;
+            }
+            String vendor = this.vendor();
+            if (CardCompute.INTEL.equals(vendor)) {
+                return ON_BUS_ZERO.matcher(this.addresses.getFirst()).lookingAt();
+            }
+            return CardCompute.AMD.equals(vendor) && this.ids.stream().anyMatch(id ->
+                id.toLowerCase(Locale.ROOT).startsWith(CardCompute.AMD_PROCESSOR + ":"));
         }
 
         /** @return a device file an app holds, as the server's page and read list it: known by its path */

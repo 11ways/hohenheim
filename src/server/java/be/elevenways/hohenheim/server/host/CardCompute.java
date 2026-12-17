@@ -31,6 +31,12 @@ public final class CardCompute {
     /** NVIDIA's PCI maker id. */
     public static final String NVIDIA = "10de";
 
+    /**
+     * AMD's PCI maker id of its processors and the functions they carry (Linux's PCI_VENDOR_ID_AMD); its graphics,
+     * the processor's own too, carry {@link #AMD} (Linux's PCI_VENDOR_ID_ATI).
+     */
+    public static final String AMD_PROCESSOR = "1022";
+
     private CardCompute() {
     }
 

@@ -1327,6 +1327,31 @@ class InstanceBackupsTest {
                         .as("step 8: THE ASSERTION, elsewhere it is said by name where analysis went and why")
                         .singleElement().satisfies(said -> assertThat(said).endsWith(": the Rusty area ("
                             + rustyRoot + "), where its source's lies, is not on this server."));
+
+                    // 9. A server with an area of that name, however it is written, takes analysis there by the name
+                    //    its area is carried under, nothing said; and with the source's own row of it gone, the
+                    //    backup's manifest says that name, so it comes back on Rusty still.
+                    String spareRusty = "/srv/le9-spare-rusty";
+                    int spareRustyId = HostFixtures.plantArea(spareId, "rusty", spareRusty, HostFixtures.xfs());
+                    FakeHostVolumes.FREE_UNDER.put(spareRusty, Long.MAX_VALUE / 4);
+                    InstanceBackups.Restored named = backups.restoreToNew(heavy, "hv-heavy-named", spareId);
+                    restored.add(named.instanceId());
+                    assertThat(InstanceVolumes.declaredFor(named.instanceId()).stream().filter(folder ->
+                            "analysis".equals(folder.get(InstanceVolumeModel.NAME)))
+                            .map(folder -> folder.get(InstanceVolumeModel.AREA_ID)).toList())
+                        .as("step 9: on the other server's area of the same name").containsExactly(spareRustyId);
+                    assertThat(named.foldersPlaced().stream().map(words -> words.resolve(LocaleChain.ofTags("en"),
+                            Zenit.getMessageResolver())).filter(said -> said.startsWith("Folder analysis ")))
+                        .as("step 9: where its source's lies by name, nothing said").isEmpty();
+                    InstanceVolumes.forget(liveId, "analysis");
+                    InstanceBackups.Restored remembered = backups.restoreToNew(heavy, "hv-heavy-gone", hostId);
+                    restored.add(remembered.instanceId());
+                    assertThat(InstanceVolumes.declaredFor(remembered.instanceId()).stream().filter(folder ->
+                            "analysis".equals(folder.get(InstanceVolumeModel.NAME)))
+                            .map(folder -> folder.get(InstanceVolumeModel.AREA_ID)).toList())
+                        .as("step 9: THE ASSERTION, its source's row gone, the manifest's name puts it back on Rusty")
+                        .containsExactly(rustyId);
+                    assertThat(remembered.foldersPlaced()).as("step 9: nothing said").isEmpty();
                 } finally {
                     FakeHostVolumes.availableBytes = Long.MAX_VALUE / 4;
                     HostFixtures.setVolumeRootKind(hostId, VolumeBackend.UNCHECKED);

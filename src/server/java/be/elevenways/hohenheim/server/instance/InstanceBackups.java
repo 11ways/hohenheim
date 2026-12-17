@@ -1719,7 +1719,8 @@ public final class InstanceBackups {
             // Marked before anything of it could start: from here only a person's deploy starts it.
             RestoreWaits.begin(newId, waits);
         }
-        // Each folder lands on the area its source's lies on, when that is still there and fits it (declareLanded).
+        // Each folder lands on the area its source's lies on, when that is still there and fits it; with the source's
+        // rows gone or on another server, on the area of the name the manifest carries (declareLanded).
         Map<String, Row> sourceFolders = new HashMap<>();
         if (sourceId != null) {
             InstanceVolumes.declaredFor(sourceId).forEach(folder -> sourceFolders.put(
@@ -1730,7 +1731,7 @@ public final class InstanceBackups {
             BackupManifest.VolumeDeclaration declared = volume.declaration();
             InstanceVolumes.Landed landed = InstanceVolumes.declareLanded(newId, declared.name(),
                 declared.containerPath(), declared.quotaBytes(), declared.exclusive(), declared.inPlace(), true,
-                sourceFolders.get(declared.name()));
+                sourceFolders.get(declared.name()), declared.area());
             InstanceVolumes.markManaged(landed.row(), declared.managed());
             placed.add(landed.said());
         }
@@ -1738,7 +1739,7 @@ public final class InstanceBackups {
         for (BackupManifest.VolumeDeclaration declared : manifest.notKept()) {
             InstanceVolumes.Landed landed = InstanceVolumes.declareLanded(newId, declared.name(),
                 declared.containerPath(), declared.quotaBytes(), declared.exclusive(), declared.inPlace(), false,
-                sourceFolders.get(declared.name()));
+                sourceFolders.get(declared.name()), declared.area());
             InstanceVolumes.markManaged(landed.row(), declared.managed());
             placed.add(landed.said());
         }
@@ -1755,7 +1756,7 @@ public final class InstanceBackups {
                     if (!declaredAbove.contains(volume.name())) {
                         InstanceVolumes.Landed landed = InstanceVolumes.declareLanded(newId, volume.name(),
                             volume.containerPath(), volume.quotaBytes(), volume.exclusive(), volume.inPlace(), true,
-                            sourceFolders.get(volume.name()));
+                            sourceFolders.get(volume.name()), volume.area());
                         InstanceVolumes.markManaged(landed.row(), volume.managed());
                         placed.add(landed.said());
                     }
@@ -2753,7 +2754,8 @@ public final class InstanceBackups {
         for (InstanceVolumes.Archived volume : archivedHostVolumes) {
             hostVolumes.add(new BackupManifest.HostVolumeEntry(
                 new BackupManifest.VolumeDeclaration(volume.name(), volume.containerPath(), volume.quotaBytes(),
-                    volume.exclusive(), volume.inPlace(), volume.managed()),
+                    volume.exclusive(), volume.inPlace(), volume.managed(),
+                    InstanceVolumes.carriedAreaOf(owner.get(InstanceModel.ID), volume.name())),
                 new BackupManifest.PayloadEntry(volume.file().getFileName().toString(),
                     BackupArchive.sha256Of(volume.file()), volume.size())));
         }
@@ -2882,7 +2884,7 @@ public final class InstanceBackups {
             volume.get(InstanceVolumeModel.CONTAINER_PATH), volume.get(InstanceVolumeModel.QUOTA_BYTES),
             Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
             Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
-            Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED)));
+            Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED)), InstanceVolumes.carriedAreaOf(volume));
     }
 
     /** @return the owner's folders that are not kept, whose declarations a backup carries and none of their files */

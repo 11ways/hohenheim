@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -17,6 +19,8 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -27,6 +31,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -86,6 +91,15 @@ class InstanceVolumeMigrationTest {
                                                          String logical) {
         return FakeNativeDaemons.volumesOf(serverId)
             .get(FakeNativeDaemons.volumeNameOf(instanceId, logical));
+    }
+
+    /** @return each declared folder of the instance by name, with the area its row names */
+    private static Map<String, Integer> areasOf(int instanceId) {
+        Map<String, Integer> areas = new HashMap<>();
+        for (Row folder : InstanceVolumes.declaredFor(instanceId)) {
+            areas.put(folder.get(InstanceVolumeModel.NAME), folder.get(InstanceVolumeModel.AREA_ID));
+        }
+        return areas;
     }
 
     @Test
@@ -449,7 +463,24 @@ class InstanceVolumeMigrationTest {
                 service.deploy(id);
                 volumeOn(src, id, "data").data.put("marker", "named");
                 InstanceVolumes.declare(id, "home", "/home/dev", null, false);
+                // A folder on an area the destination has by that name (written otherwise), one on an area it lacks.
+                int srcRusty = HostFixtures.plantArea(src, "Rusty", "/srv/hvmig-src-rusty", HostFixtures.xfs());
+                int dstRusty = HostFixtures.plantArea(dst, "rusty", "/srv/hvmig-dst-rusty", HostFixtures.xfs());
+                HostFixtures.plantArea(src, "Scratch", "/srv/hvmig-src-scratch", HostFixtures.xfs());
+                InstanceVolumes.declareOnHost(id, "cache", "/cache", null, false, null, null, null, "Rusty", false);
+                InstanceVolumes.declareOnHost(id, "scratch", "/scratch", null, false, null, null, null, "Scratch",
+                    false);
                 InstanceVolumes.mountsFor(id, "hvmig-src", null);
+
+                // 0. Before the move, where each folder lands there is said by name: on the area of its own area's
+                //    name, else on the destination's first area, saying it has none of that name.
+                assertThat(InstanceVolumes.landingWords(id, dst).stream().map(words -> words.resolve(
+                        LocaleChain.ofTags("en"), Zenit.getMessageResolver())).toList())
+                    .as("step 0: each folder's landing, by name").hasSize(3)
+                    .anySatisfy(said -> assertThat(said).startsWith("home on the "))
+                    .anySatisfy(said -> assertThat(said).isEqualTo("cache on the rusty area (/srv/hvmig-dst-rusty)"))
+                    .anySatisfy(said -> assertThat(said).startsWith("scratch on the ")
+                        .endsWith(", as hvmig-dst has no area named Scratch"));
                 String home = InstanceVolumes.hostPathFor(id, "home");
                 Path sourceHome = storage.directoryOf("hvmig-src", home);
                 Path targetHome = storage.directoryOf("hvmig-dst", home);
@@ -480,7 +511,10 @@ class InstanceVolumeMigrationTest {
                 assertThat(Files.exists(sourceHome.getParent()))
                     .as("step 2: and the instance's own folder it left empty").isFalse();
                 assertThat(InstanceVolumes.declaredFor(id))
-                    .as("step 2: the record keeps its declaration").hasSize(1);
+                    .as("step 2: the record keeps its declarations").hasSize(3);
+                assertThat(areasOf(id)).as("step 2: THE ASSERTION, each folder's row names the area it landed on there,"
+                        + " by its area's name or the first").containsEntry("cache", dstRusty)
+                    .containsEntry("scratch", Models.get(StorageAreaModel.class).firstOf(dst).get(StorageAreaModel.ID));
 
                 // 3. An uninterrupted move back carries the home again and leaves the destination's copy behind none.
                 migrations().migrateTo(id, src);
@@ -490,6 +524,9 @@ class InstanceVolumeMigrationTest {
                     .as("step 3: the host it left keeps no copy").isFalse();
                 assertThat(Files.exists(targetHome.getParent()))
                     .as("step 3: nor the instance's empty folder").isFalse();
+                assertThat(areasOf(id)).as("step 3: back on the area of that name; scratch stays on the first")
+                    .containsEntry("cache", srcRusty)
+                    .containsEntry("scratch", Models.get(StorageAreaModel.class).firstOf(src).get(StorageAreaModel.ID));
 
                 // 4. Delete with data removes the home and the per-instance folder it leaves empty.
                 service.destroyWithData(id);

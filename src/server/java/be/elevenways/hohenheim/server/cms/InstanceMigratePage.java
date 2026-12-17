@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -121,12 +122,17 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
             }
             int to = destination(input);
             List<String> databases = DatabaseServerMoves.movingNames(instance, to);
-            return HohenheimMicrocopy.INSTANCE_MIGRATE.of(databases.isEmpty() ? "migrate_confirm"
+            Microcopy confirm = HohenheimMicrocopy.INSTANCE_MIGRATE.of(databases.isEmpty() ? "migrate_confirm"
                     : "migrate_confirm_databases")
                 .withArg("name", instance.get(InstanceModel.NAME))
                 .withArg("from", HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID)))
                 .withArg("to", HostModel.nameOf(to))
                 .withArg("databases", String.join(", ", databases));
+            // Where each folder lands there, by its area's name, before the move: the move's run says it again.
+            List<Microcopy> folders = InstanceVolumes.landingWords(instance.get(InstanceModel.ID), to);
+            return folders.isEmpty() ? confirm : HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_confirm_folders")
+                .withArg("confirm", confirm).withArg("to", HostModel.nameOf(to))
+                .withArg("folders", Microcopy.list(folders));
         })
         .transport(InstanceOperations.TARGET_HOST.name())
         .selectedByRoute(instance -> routeKey(instance, instance.get(InstanceModel.ID)))

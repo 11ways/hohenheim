@@ -578,7 +578,27 @@ public final class JoinedPoolType implements DiskPoolType {
             return DiskPools.words("pool_join_preview_installs").withArg("name", request.name())
                 .withArg("installs", Objects.requireNonNull(installs));
         }
-        JoinedPoolPreview judged = this.judge(server, request, shell);
+        JoinedPoolPreview judged;
+        if (request.reading() == null) {
+            judged = this.judge(server, request, shell);
+        } else {
+            // Named by its reading (as the page's Make is), it is judged from that reading as it was read: nothing is
+            // looked at or walked again, as the make page judges its ticks. A drive the reading did not read is none
+            // of it.
+            JoinedPoolReadings.Kept kept = JoinedPoolReadings.of(server);
+            if (kept == null || !kept.token().equals(request.reading())
+                    || !kept.serials().containsAll(JoinedPoolPreview.readable(server, request.drives()))) {
+                return DiskPools.refusedWords(DiskPoolVerbs.MAKE, request.name(),
+                    DiskPools.words("pool_join_reading_gone"));
+            }
+            // The drives asked alone, as the look a making takes keeps them; the paths on two of them as its walk
+            // counted them (judgeAgainst).
+            Reading read = parseReading(kept.text());
+            List<Drive> asked = read.drives().stream().filter(drive -> request.drives().contains(drive.serial))
+                .toList();
+            judged = JoinedPoolPreview.of(server, request.name(), request.drives(), null,
+                new Reading(asked, read.conflicts(), read.overlaps(), read.sized()), null);
+        }
         if (!judged.refusals().isEmpty()) {
             return DiskPools.words("pool_preview_refused").withArg("name", request.name())
                 .withArg("refusals", DiskPools.sentences(judged.refusals()));

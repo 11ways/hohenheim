@@ -2656,25 +2656,107 @@ public final class InstanceVolumes {
     public static @NonNull Landed declareLanded(int instanceId, @NonNull String name, @NonNull String containerPath,
                                                 @Nullable Long quotaBytes, boolean exclusive,
                                                 @Nullable Boolean inPlace, boolean kept, @Nullable Row source) {
+        return declareLanded(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, kept, source, null);
+    }
+
+    /**
+     * {@link #declareLanded(int, String, String, Long, boolean, Boolean, boolean, Row)} of a folder whose source lay
+     * on another server, or whose source's row is gone: it lands on the owner's server's area of the name its
+     * source's area is carried under ({@link StorageAreas#carriedName}), as the same rule judges it.
+     *
+     * @param carried the carried name of the area its source lay on, as a backup's manifest says it; read only where
+     *                no source is known here; null where the manifest does not say (an older backup): it is placed
+     *                anew and nothing is said
+     */
+    public static @NonNull Landed declareLanded(int instanceId, @NonNull String name, @NonNull String containerPath,
+                                                @Nullable Long quotaBytes, boolean exclusive,
+                                                @Nullable Boolean inPlace, boolean kept, @Nullable Row source,
+                                                @Nullable String carried) {
         Row server = serverOfOwner(instanceId);
         Row sourceServer = source == null ? null : serverOfOwner(source.get(InstanceVolumeModel.INSTANCE_ID));
         StorageAreas.Area had = sourceServer == null ? null : StorageAreas.ofVolume(Objects.requireNonNull(source),
             sourceServer);
+        String wanted = had != null ? StorageAreas.carriedName(had) : carried;
         StorageAreas.Area area = null;
         Microcopy said = null;
-        if (server != null && had != null) {
-            StorageAreas.Area here = StorageAreas.byId(server, had.id());
+        if (server != null && wanted != null) {
+            StorageAreas.Area here = had == null ? null : StorageAreas.byId(server, had.id());
+            if (here == null) {
+                // The first area stands for the first, as StorageAreas.ofVolume reads it.
+                here = had != null && had.first() ? StorageAreas.first(server)
+                    : StorageAreas.carriedNamed(server, wanted);
+            }
             if (here != null && (!kept || needOf(instanceId).satisfiedBy(here.kind()))) {
                 area = here;
             } else {
                 area = placementFor(instanceId, server);
                 said = HohenheimMicrocopy.STORAGE_AREA.of(here == null ? "landed_area_elsewhere"
-                    : "landed_area_lacks_need").withArg("name", name).withArg("had", had.words())
+                    : "landed_area_lacks_need").withArg("name", name).withArg("had", had != null ? had.words()
+                        : HohenheimMicrocopy.STORAGE_AREA.of("area_carried").withArg("name", wanted))
                     .withArg("area", area.words()).withArg("need", needOf(instanceId).words());
             }
         }
         return new Landed(declare(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, null, area, false,
             null, kept), said);
+    }
+
+    /** @return the carried name of the area a declared folder lies on, on its owner's server; null for none */
+    public static @Nullable String carriedAreaOf(@NonNull Row volume) {
+        Row server = serverOfOwner(volume.get(InstanceVolumeModel.INSTANCE_ID));
+        return server == null ? null : StorageAreas.carriedName(StorageAreas.ofVolume(volume, server));
+    }
+
+    /** @return {@link #carriedAreaOf(Row)} of the owner's folder of that name, null for none */
+    public static @Nullable String carriedAreaOf(int ownerInstanceId, @NonNull String name) {
+        Row volume = declaredNamed(ownerInstanceId, name);
+        return volume == null ? null : carriedAreaOf(volume);
+    }
+
+    /**
+     * Says where each folder of the owner lands when it moves to another server, before it moves: on that server's area
+     * of its area's carried name, else on its first area, as {@link StorageAreas#ofVolume} reads it there.
+     *
+     * @return per folder, in declaration order, the area it lands on by name; empty for an owner on no server
+     */
+    public static @NonNull List<Microcopy> landingWords(int ownerInstanceId, int targetServerId) {
+        Row source = serverOfOwner(ownerInstanceId);
+        Row target = Models.get(HostModel.class).findById(targetServerId);
+        List<Microcopy> words = new ArrayList<>();
+        if (source == null || target == null) {
+            return words;
+        }
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            StorageAreas.Area had = StorageAreas.ofVolume(volume, source);
+            StorageAreas.Area lands = StorageAreas.ofVolume(volume, target);
+            boolean named = had.first() || !lands.first()
+                || StorageAreas.carriedName(had).equalsIgnoreCase(StorageAreas.carriedName(lands));
+            words.add(HohenheimMicrocopy.STORAGE_AREA.of(named ? "move_folder_lands" : "move_folder_lands_first")
+                .withArg("name", volume.get(InstanceVolumeModel.NAME)).withArg("area", lands.words())
+                .withArg("server", HostModel.nameOf(targetServerId))
+                .withArg("had", StorageAreas.carriedName(had)));
+        }
+        return words;
+    }
+
+    /**
+     * Pins each folder of the owner to the area it reads as on the server a move handed it to ({@link
+     * StorageAreas#ofVolume}), so a later rename of an area never moves where its files are read.
+     *
+     * AIDEV-NOTE: called once the move's handoff is written, never before: until then the source's own removal and a
+     * roll back read each row on the source, where only its own area id names the right folder.
+     */
+    public static void pinAreas(int ownerInstanceId, int serverId) {
+        Row server = Models.get(HostModel.class).findById(serverId);
+        if (server == null) {
+            return;
+        }
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            Integer areaId = volume.get(InstanceVolumeModel.AREA_ID);
+            StorageAreas.Area area = StorageAreas.ofVolume(volume, server);
+            if (areaId != null && areaId != area.id()) {
+                switchArea(volume, area, pathOn(area, ownerInstanceId, volume.get(InstanceVolumeModel.NAME)));
+            }
+        }
     }
 
     /** @return what the owner's kind asks of the area its folders live on */

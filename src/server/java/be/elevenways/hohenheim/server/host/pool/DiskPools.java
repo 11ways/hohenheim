@@ -1630,7 +1630,9 @@ public final class DiskPools {
 
     /**
      * The read lines of servers' pools: one per pool, where it is mounted, its state and health, built and planned
-     * size, its parts and the work running on it with its progress; four queries however many pools and parts.
+     * size, its parts and the work running on it with its progress; four queries however many pools and parts. A
+     * server whose drives were read for a pool of drives as they are has one more line naming that reading, which a
+     * preview or making of server_pool_set names as its reading.
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                             @NonNull AccessContext access) {
@@ -1644,6 +1646,15 @@ public final class DiskPools {
         Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
         if (ids.isEmpty()) {
             return lines;
+        }
+        for (int id : ids) {
+            JoinedPoolReadings.Kept kept = JoinedPoolReadings.of(id);
+            if (kept != null) {
+                lines.computeIfAbsent(String.valueOf(id), unused -> new ArrayList<>()).add(new RecordReadLines.Line(
+                    JoinedPoolReadings.READ_LINE, words("pool_read_kept").withArg("at", kept.readAt())
+                        .withArg("drives", String.join(" ", kept.serials())).withArg("reading", kept.token())
+                        .resolve(access.getLocales(), access.getMessageResolver())));
+            }
         }
         List<Row> pools = Models.get(DiskPoolModel.class).find().where(DiskPoolModel.SERVER_ID.in(ids)).all();
         if (pools.isEmpty()) {

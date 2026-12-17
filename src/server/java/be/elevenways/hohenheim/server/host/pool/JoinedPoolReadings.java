@@ -25,6 +25,12 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class JoinedPoolReadings {
 
+    /** server_pool_set's action that reads the drives, as the make page's Read the drives does. */
+    public static final String ACTION = "read";
+
+    /** The key of a server's read line naming its kept reading. */
+    static final String READ_LINE = "pool drives read";
+
     /**
      * One kept reading.
      *
@@ -52,7 +58,12 @@ public final class JoinedPoolReadings {
     /** @return the server's kept reading, null for none */
     public static @Nullable Kept of(@NonNull Row server) {
         int id = server.get(HostModel.ID);
-        return KEPT.get(id);
+        return of(id);
+    }
+
+    /** @return the kept reading of the server with this id, null for none */
+    static @Nullable Kept of(int serverId) {
+        return KEPT.get(serverId);
     }
 
     /** Forgets a server's kept reading: its drives changed hands. */

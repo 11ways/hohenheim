@@ -425,6 +425,8 @@ public final class InstanceMigrations {
         // database busy with a dump, restore or another move refuses the move.
         DatabaseServerMoves databases = new DatabaseServerMoves(this.databaseService);
         DatabaseServerMoves.Plan plan = databases.plan(resolved.row(), targetServerId, databaseServerId);
+        // Where each folder lands there, as the move's dialog said it before: read before the move pins them.
+        List<Microcopy> folders = InstanceVolumes.landingWords(instanceId, targetServerId);
         Microcopy outputNotKept;
         try {
             outputNotKept = plan.holding(() -> moveHeld(instanceId, targetServerId, resolved, targetName,
@@ -436,6 +438,10 @@ public final class InstanceMigrations {
         List<Microcopy> told = new ArrayList<>();
         if (arrival.told() != null) {
             told.add(arrival.told());
+        }
+        if (!folders.isEmpty()) {
+            told.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_folders_landed").withArg("to", targetName)
+                .withArg("folders", Microcopy.list(folders)));
         }
         if (outputNotKept != null) {
             told.add(outputNotKept);
@@ -641,6 +647,9 @@ public final class InstanceMigrations {
         } finally {
             FileTrees.deleteQuietly(staging);
         }
+
+        // Handed over: each folder's row now names the area it was restored on there (StorageAreas.ofVolume).
+        InstanceVolumes.pinAreas(instanceId, targetServerId);
 
         Blast.log("MIGRATE: moved", handle, "from",
             HostModel.nameOf(resolved.serverId()), "to", targetName);
@@ -893,6 +902,7 @@ public final class InstanceMigrations {
                 InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(row),
                 arrival.told() == null ? null : arrival.settings(), image);
             new DatabaseServerMoves(this.databaseService).retireAll(row, targetId);
+            InstanceVolumes.pinAreas(instanceId, targetId);
             Blast.log("MIGRATE: completed interrupted migration of", handle,
                 "onto", targetName);
             return true;

@@ -226,6 +226,9 @@ public final class HostParts {
     /** Gives the server's own system mirror its second half and follows the rebuild. */
     public static final Operation<Row, ?, Microcopy> GIVE_MIRROR_HALF = DiskPoolActions.MIRROR;
 
+    /** Reads every drive of a host a pool of drives as they are may take, kept for its making; nothing is touched. */
+    public static final Operation<Row, ?, Microcopy> READ_POOL_DRIVES = DiskPoolActions.READ;
+
     /** Installs the programs a server lacks, as its page lists them, through its privileged helper. */
     public static final Operation<Row, Void, Microcopy> INSTALL_MISSING_PROGRAMS = ServerProgramActions.INSTALL;
 

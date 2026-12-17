@@ -119,7 +119,10 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             assertThat(helper.calls).as("step 1: ships off: nothing written").isEmpty();
 
             // 1b. An Intel graphics function on the processor's own bus is called the processor's graphics; the same
-            //     name in a slot is its marketing name; a card whose name has no brackets keeps it.
+            //     name in a slot is its marketing name; a card whose name has no brackets keeps it. AMD's processor
+            //     graphics is told by the processor's own functions in its slot (Raphael's Secure Processor and USB, as
+            //     Linux's ids name them); a Radeon card's slot holds only its own, and a read that kept only the
+            //     graphics function keeps "Raphael".
             HostDevices.Listed intel = new HostDevices.Listed("pci:0000:00:02.0", DeviceType.GPU,
                 "CoffeeLake-S GT2 [UHD Graphics 630]", "00:02.0", "graphics", List.of("0000:00:02.0"), null, null,
                 List.of(), null, List.of("8086:3e92"), true);
@@ -128,10 +131,19 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
                 List.of("8086:56a5"), true);
             HostDevices.Listed plain = new HostDevices.Listed("pci:0000:12:00.0", DeviceType.GPU, "Raphael", "12:00.0",
                 "graphics", List.of("0000:12:00.0"), null, null, List.of(), null, List.of("1002:164e"), true);
+            HostDevices.Listed raphael = new HostDevices.Listed("pci:0000:12:00.0", DeviceType.GPU, "Raphael",
+                "12:00.0", "graphics", List.of("0000:12:00.0", "0000:12:00.1", "0000:12:00.2", "0000:12:00.3"), null,
+                null, List.of(), null, List.of("1002:164e", "1002:1640", "1022:1649", "1022:15b6"), true);
+            HostDevices.Listed navi = new HostDevices.Listed("pci:0000:03:00.0", DeviceType.GPU,
+                "Navi 22 [Radeon RX 6700/6700 XT/6750 XT / 6800M/6850M XT]", "03:00.0", "graphics",
+                List.of("0000:03:00.0", "0000:03:00.1"), null, null, List.of(), null,
+                List.of("1002:73df", "1002:ab28"), true);
             assertThat(List.of(say(intel.shortWords()), say(slotted.shortWords()), say(plain.shortWords()),
-                    say(intel.modelWords())))
-                .as("step 1b: the processor's own, a slot's by its marketing name, one without, the detail whole")
-                .containsExactly("Processor graphics", "Arc A380", "Raphael", "CoffeeLake-S GT2 [UHD Graphics 630]");
+                    say(intel.modelWords()), say(raphael.shortWords()), say(navi.shortWords())))
+                .as("step 1b: the processor's own, a slot's by its marketing name, one without, the detail whole,"
+                    + " AMD's processor graphics by its slot, a Radeon card by its marketing name")
+                .containsExactly("Processor graphics", "Arc A380", "Raphael", "CoffeeLake-S GT2 [UHD Graphics 630]",
+                    "Processor graphics", "Radeon RX 6700/6700 XT");
 
             // 2. botany at 66 of 70: the drive warning names it as the temperatures do, never by its serial, and says
             //    no fan follows the drives instead of its advice.

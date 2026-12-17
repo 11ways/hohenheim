@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.i18n.PlantedNames;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.LocaleContext;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -59,8 +60,9 @@ import java.util.regex.Pattern;
  * an area is registered, renamed and given up.
  *
  * AIDEV-NOTE: a folder's area is read off its row ({@code area_id}); an id of no area of the server the folder is on
- * now (a host move carried it) reads as that server's FIRST area, which is where the move's restore put it, so a path
- * is never derived from another server's area.
+ * now (a host move carried it) reads as that server's area of the same carried name ({@link #carriedName}), else as its
+ * FIRST area, which is where the move's restore put it, so a path is never derived from another server's area. The
+ * move pins the row to that area once the app is handed over (InstanceVolumes.pinAreas).
  *
  * AIDEV-NOTE: a read never writes. A server's first area is made with the server (HostModel's create hook, which
  * every lane that saves a server runs; M018 and M020 for the servers stored without it); a read of a server without
@@ -74,6 +76,9 @@ public final class StorageAreas {
 
     /** A root an area may have: a plain absolute path, no {@code .} or {@code ..} component, no trailing slash. */
     private static final Pattern PLAIN_ROOT = Pattern.compile("(/[A-Za-z0-9_][A-Za-z0-9_.@+-]{0,127}){1,16}");
+
+    /** The language an area's name is carried in to another server ({@link #carriedName}). */
+    private static final LocaleChain CARRIED = LocaleChain.ofTags("en");
 
     private StorageAreas() {
     }
@@ -190,8 +195,9 @@ public final class StorageAreas {
     }
 
     /**
-     * @return the area a folder lives on, on the server it is on now: the area its row names, or the server's first
-     *         area for a row naming an area of another server (its app moved servers) or none (its area went)
+     * @return the area a folder lives on, on the server it is on now: the area its row names; for a row naming an area
+     *         of another server (its app moved servers), this server's area of that area's carried name, else its
+     *         first area; for a row naming none (its area went), the first area
      */
     public static @NonNull Area ofVolume(@NonNull Row volume, @NonNull Row server) {
         Integer areaId = volume.get(InstanceVolumeModel.AREA_ID);
@@ -199,11 +205,38 @@ public final class StorageAreas {
             return first(server);
         }
         Row row = Models.get(StorageAreaModel.class).findById(areaId);
-        if (row == null || !Objects.equals(row.get(StorageAreaModel.HOST_ID), server.get(HostModel.ID))) {
+        if (row == null) {
             return first(server);
+        }
+        if (!Objects.equals(row.get(StorageAreaModel.HOST_ID), server.get(HostModel.ID))) {
+            // The first area stands for the first, whatever either is called: each server's volume root.
+            Area named = Boolean.TRUE.equals(row.get(StorageAreaModel.VOLUME_ROOT)) ? null
+                : carriedNamed(server, carriedName(areaOf(row)));
+            return named == null ? first(server) : named;
         }
         return areaOf(row);
     }
+
+    /**
+     * The name an area is carried under to another server, by a move or a backup's manifest: its name as read in
+     * English, so an untyped (planted) name is the same on every server, a typed one as typed.
+     *
+     * AIDEV-NOTE: localized content: a planted name reads alike in every language, so one language suffices to match
+     * it; a typed name is stored text. Two areas match when these names are equal, case and surrounding space aside.
+     */
+    public static @NonNull String carriedName(@NonNull Area area) {
+        return PlantedNames.text(area.name(), CARRIED, null).trim();
+    }
+
+    /** @return the server's one area of that carried name ({@link #carriedName}), null for none or several */
+    public static @Nullable Area carriedNamed(@NonNull Row server, @Nullable String carried) {
+        if (carried == null || carried.isBlank()) {
+            return null;
+        }
+        List<Area> named = of(server).stream().filter(area -> sameName(carriedName(area), carried)).toList();
+        return named.size() == 1 ? named.getFirst() : null;
+    }
+
     /** @return the server's area of that row, null for one that went or is another server's */
     public static @Nullable Area byId(@NonNull Row server, int areaId) {
         Row row = Models.get(StorageAreaModel.class).findById(areaId);

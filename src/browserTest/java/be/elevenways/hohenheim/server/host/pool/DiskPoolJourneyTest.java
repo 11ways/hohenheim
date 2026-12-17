@@ -887,6 +887,38 @@ class DiskPoolJourneyTest {
                     .endsWith("1 file lies beside the folders (key.pub): it stays on its drive; no app sees it.");
                 assertThat(machine.calls).as("step 2: only read").containsExactly("pool-join tardis read D1 D2 D3");
 
+                // 2b. Read as the make page and server_pool_set's read do: every drive a pool may take walked once and
+                //     the reading kept; the server's read names it, and a preview naming it is the same plan with
+                //     nothing read or looked at again. A reading by another name is gone, said so.
+                machine.calls.clear();
+                Microcopy read = JoinedPoolType.readCandidates(server, machine, new DiskPools.Progress() {
+                    @Override
+                    public void stepDone(@NonNull String stage, @NonNull Microcopy words) {
+                    }
+
+                    @Override
+                    public boolean stopRequested() {
+                        return false;
+                    }
+                });
+                assertThat(said(read)).as("step 2b: read, nothing touched")
+                    .isEqualTo("6 drives of pool-journey read; nothing was touched");
+                assertThat(machine.calls).as("step 2b: one walk over every drive a pool may take")
+                    .containsExactly("pool-join probe read D1 D2 D3 D4 D5 D6");
+                String reading = Objects.requireNonNull(JoinedPoolReadings.of(server), "step 2b: kept").token();
+                assertThat(readLines(server)).as("step 2b: the server's read names the reading")
+                    .filteredOn(line -> line.startsWith("pool drives read: ")).singleElement().asString()
+                    .contains(": D1 D2 D3 D4 D5 D6; ").endsWith(" names this reading as " + reading);
+                machine.calls.clear();
+                assertThat(said(pools.preview(server, new DiskPools.Request("tardis", List.of("D1", "D2", "D3"),
+                        List.of(), "joined", reading), machine)))
+                    .as("step 2b: THE ASSERTION, the plan of the kept reading, as the walk said it").isEqualTo(preview);
+                assertThat(machine.calls).as("step 2b: nothing read or looked at again").isEmpty();
+                assertThat(said(pools.preview(server, new DiskPools.Request("tardis", List.of("D1", "D2", "D3"),
+                        List.of(), "joined", "another"), machine)))
+                    .as("step 2b: a reading by another name").isEqualTo("tardis cannot be made: The drives were read"
+                        + " again since, or their reading is gone: read the drives, then make the pool.");
+
                 // 3. Made: its programs installed first through the helper, as Install what is missing would; then
                 //    joined in the asked order, the area of the join's kind, one shared folder, healthy; its run walks
                 //    its type's own stages, and the run the panel or a tool starts names no other type's.
@@ -1627,16 +1659,16 @@ class DiskPoolJourneyTest {
                             .contains("keeps no checksums of file content: no check reads its files"));
 
                     // 4. An app of releases gets its folder transcodes made on fast1 in one act (the area named at its
-                    //    making, with a size limit) and its folder cache on the first area; its release mounts both.
-                    //    Moving cache is refused in words before anything stops: its release keeps the folders it was
-                    //    made with.
+                    //    making, with a size limit, not kept: fast1 takes no snapshots, so it holds only what the app
+                    //    can lose) and its folder cache on the first area; its release mounts both. Moving cache is
+                    //    refused in words before anything stops: its release keeps the folders it was made with.
                     int app = FakeApps.application("one-app", "v1");
                     made.add(app);
                     Row appRow = Objects.requireNonNull(Models.get(InstanceModel.class).findById(app));
                     appRow.set(InstanceModel.HOST_ID, serverId);
                     Models.get(InstanceModel.class).save(appRow);
                     Row volume = InstanceVolumes.declareOnHost(app, "transcodes", "/transcodes", 1073741824L, false,
-                        null, null, null, "fast1");
+                        null, null, null, "fast1", false);
                     assertThat(volume.get(InstanceVolumeModel.AREA_ID) + " " + volume.get(InstanceVolumeModel.HOST_PATH))
                         .as("step 4: made on fast1, never on the first area").isEqualTo(area.id() + " "
                             + InstanceVolumes.pathOn(area, app, "transcodes"));

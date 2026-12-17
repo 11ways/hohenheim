@@ -312,14 +312,23 @@ public record BackupManifest(int version,
      *
      * @param inPlace whether its files are overwritten in place, absent (false) in a manifest written before the mark
      * @param managed whether Hohenheim alone writes it, absent (false) in a manifest written before the mark
+     * @param area    the storage area it lay on, by the name a server carries it under (StorageAreas.carriedName);
+     *                absent (null) in a manifest written before 2026-12-17 or of a folder whose owner was on no server
      */
     public record VolumeDeclaration(@NonNull String name, @NonNull String containerPath,
-                                    @Nullable Long quotaBytes, boolean exclusive, boolean inPlace, boolean managed) {
+                                    @Nullable Long quotaBytes, boolean exclusive, boolean inPlace, boolean managed,
+                                    @Nullable String area) {
 
         /** A declaration whose files are copied on write. */
         public VolumeDeclaration(@NonNull String name, @NonNull String containerPath, @Nullable Long quotaBytes,
                                  boolean exclusive) {
             this(name, containerPath, quotaBytes, exclusive, false, false);
+        }
+
+        /** A declaration that names no area. */
+        public VolumeDeclaration(@NonNull String name, @NonNull String containerPath, @Nullable Long quotaBytes,
+                                 boolean exclusive, boolean inPlace, boolean managed) {
+            this(name, containerPath, quotaBytes, exclusive, inPlace, managed, null);
         }
     }
 
@@ -870,6 +879,9 @@ public record BackupManifest(int version,
         entry.put("exclusive", volume.exclusive());
         entry.put("in_place", volume.inPlace());
         entry.put("managed", volume.managed());
+        if (volume.area() != null) {
+            entry.put("area", volume.area());
+        }
         return entry;
     }
 
@@ -882,7 +894,8 @@ public record BackupManifest(int version,
         requireSegment(name, what + " name");
         return new VolumeDeclaration(name, requireText(volume.get("path"), what + " path"),
             volume.get("quota_bytes") instanceof Number quota ? quota.longValue() : null, exclusive,
-            Boolean.TRUE.equals(volume.get("in_place")), Boolean.TRUE.equals(volume.get("managed")));
+            Boolean.TRUE.equals(volume.get("in_place")), Boolean.TRUE.equals(volume.get("managed")),
+            volume.get("area") instanceof String area && !area.isBlank() ? area : null);
     }
 
     /**
