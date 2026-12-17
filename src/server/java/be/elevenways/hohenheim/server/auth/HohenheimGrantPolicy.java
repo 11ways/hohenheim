@@ -31,6 +31,7 @@ import be.elevenways.zenit.auth.server.GrantableModel;
 import be.elevenways.zenit.auth.server.GroupRights;
 import be.elevenways.zenit.auth.server.RecordCompanion;
 import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.auth.server.SharingOperations;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.KnownCapabilities;
@@ -375,6 +376,9 @@ final class HohenheimGrantPolicy {
                 .admin(HohenheimPanel.ACCESS)
                 .typeLevelFor(HohenheimAccess.FILES_ALL, FILES_READ, FILES_WRITE)
                 .typeLevelFor(HohenheimAccess.FILES_READ_ALL, FILES_READ));
+        // A share of manage makes its holder an owner of the app, and on a server taking no apps of others refuses
+        // the app's next deploy there: its giver is told so beside the choice, in the answer and in share_read.
+        SharingOperations.giftToldBy(InstanceModel.MODEL_ID, HohenheimGrantPolicy.class, RecordOwners::giftsOfApp);
 
         // Preview deployments: no vocabulary and not grantable. A preview is a projection of its application, so
         // its authority is the application's (TenantScopes.PREVIEWS lists exactly these): manage on the preview is

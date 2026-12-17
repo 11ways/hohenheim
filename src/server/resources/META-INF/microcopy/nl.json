@@ -27364,5 +27364,7 @@
   "restored_in_place_kept": {"text": "De bewaarde mappen {$folders} zijn teruggezet uit de back-up van {$at}; wat ze tot dan bevatten, is snapshot {$way_back}, en de back-up die net daarvoor genomen werd, is die van {$before}", "scope": "instance_backup"},
   "volume_unpack_no_room": {"text": "Er werd niets hersteld en niets veranderd: {$folders} naast zichzelf uitpakken op {$root} vraagt {$needed :bytes} vrije ruimte, waarvan {$reserve :bytes} vrij blijft, en daar is {$free :bytes} vrij.", "scope": "violations"},
   "volume_unpack_room_unknown": {"text": "Er werd niets hersteld en niets veranderd: hoeveel ruimte {$root} heeft om {$folders} naast zichzelf uit te pakken, kon niet gelezen worden.", "scope": "violations"},
-  "volume_unpack_standing": {"text": "Er werd niets hersteld en niets aan {$folder} veranderd: {$path} staat er al naast, en een herstel verwijdert niets wat het zelf niet maakte.", "scope": "violations"}
+  "volume_unpack_standing": {"text": "Er werd niets hersteld en niets aan {$folder} veranderd: {$path} staat er al naast, en een herstel verwijdert niets wat het zelf niet maakte.", "scope": "violations"},
+  "manage_instance_gift": {"text": "Beheren maakt wie het heeft eigenaar van {$app}.", "scope": "capability"},
+  "manage_instance_gift_refused": {"text": "Beheren maakt wie het heeft eigenaar van {$app}; {$server} staat op Enkel vertrouwd en neemt geen apps van anderen aan, dus zodra {$app} een eigenaar heeft, wordt de volgende deploy ervan daar geweigerd.", "scope": "capability"}
 }

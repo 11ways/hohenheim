@@ -27364,5 +27364,7 @@
   "restored_in_place_kept": {"text": "Put back the kept folders {$folders} from the backup from {$at}; what they held until then is snapshot {$way_back}, and the backup taken just before is the one from {$before}", "scope": "instance_backup"},
   "volume_unpack_no_room": {"text": "Nothing was restored and nothing changed: unpacking {$folders} beside them on {$root} needs {$needed :bytes} free, {$reserve :bytes} of it kept free, and {$free :bytes} is free there.", "scope": "violations"},
   "volume_unpack_room_unknown": {"text": "Nothing was restored and nothing changed: how much room {$root} has to unpack {$folders} beside them could not be read.", "scope": "violations"},
-  "volume_unpack_standing": {"text": "Nothing was restored and nothing of {$folder} changed: {$path} stands beside it already, and a restore removes nothing it did not make.", "scope": "violations"}
+  "volume_unpack_standing": {"text": "Nothing was restored and nothing of {$folder} changed: {$path} stands beside it already, and a restore removes nothing it did not make.", "scope": "violations"},
+  "manage_instance_gift": {"text": "Manage makes whoever holds it an owner of {$app}.", "scope": "capability"},
+  "manage_instance_gift_refused": {"text": "Manage makes whoever holds it an owner of {$app}; {$server} is set to Trusted only and takes no apps of others, so once {$app} has an owner its next deploy there is refused.", "scope": "capability"}
 }

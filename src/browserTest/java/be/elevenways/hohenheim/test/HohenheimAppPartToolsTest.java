@@ -63,7 +63,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * service's set and listed by their owner; a schedule made with steps, an exec step among them, listed by its app,
  * changed, run, its run read and deleted, one the system switched off read with why, and a back up step an app
  * cannot take refused at save; a command run in the background by app_exec's flag; then a customer's key refused
- * what the customer panel refuses him.
+ * what the customer panel refuses him; and manage shared saying it makes an owner, refused on a Trusted only server.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -491,6 +491,31 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                 .contains("Rights of this kind, each given on its own, not a ladder: manage, view")
                 .contains("manage also gives view, console, power, config, destroy, and no other.")
                 .contains("Only an administrator gives exec").doesNotContain("Access levels");
+
+            // 7. (LE8) Manage shared on an app whose server is set to Trusted only, which takes no
+            //    apps of others. Its giver is told before the giving (share_read) and after it (share_set's answer)
+            //    that manage makes an owner and that the app's next deploy there is refused; the customer, who may
+            //    not read the server, reads the ownership alone and nothing of the server.
+            Models.get(HostModel.class).find().where(HostModel.ID.eq(HostModel.localHostId()))
+                .assign(HostModel.POSTURE, HostModel.POSTURE_TRUSTED_ONLY).updateAll();
+            String appName = PREFIX + "app-" + tag;
+            String localCode = McpCalls.code(HostModel.MODEL_ID, HostModel.localHostId(), TenantConduits.operator());
+            String refused = " is set to Trusted only and takes no apps of others, so once " + appName
+                + " has an owner its next deploy there is refused.";
+            McpHttpSession.Answer before = admin.call("share_read", Map.of("code", appCode));
+            assertThat(before.error()).as("step 7: " + before.text()).isFalse();
+            assertThat(before.text()).as("step 7: THE ASSERTION (LE8), told before the giving")
+                .contains("Manage makes whoever holds it an owner of " + appName + "; " + localCode + " ")
+                .contains(refused);
+            McpHttpSession.Answer gave = admin.call("share_set", Map.of("record", appCode, "to", accountCode,
+                "access", HohenheimCapabilities.MANAGE));
+            assertThat(gave.error()).as("step 7: " + gave.text()).isFalse();
+            assertThat(gave.text()).as("step 7: THE ASSERTION (LE8), told after the giving").contains(refused);
+            McpHttpSession.Answer theirs = customer.call("share_read", Map.of("code", appCode));
+            assertThat(theirs.error()).as("step 7: " + theirs.text()).isFalse();
+            assertThat(theirs.text()).as("step 7: THE ASSERTION (LE8), nothing of a server its reader may not see")
+                .contains("Manage makes whoever holds it an owner of " + appName + ".")
+                .doesNotContain(localCode + " ").doesNotContain("Trusted only");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             local.restore();

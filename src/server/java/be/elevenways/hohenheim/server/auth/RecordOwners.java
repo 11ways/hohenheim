@@ -1,7 +1,11 @@
 package be.elevenways.hohenheim.server.auth;
 
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.auth.cms.SubjectTag;
@@ -17,6 +21,7 @@ import be.elevenways.zenit.auth.server.ZenitAuth;
 import be.elevenways.zenit.common.orm.OrmConstants;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -345,5 +350,39 @@ final class RecordOwners {
             SubjectTag subject = GrantSubjects.require(token);
             RecordGrants.revoke(subject.type(), subject.id(), model, recordId, MANAGE);
         }
+    }
+
+    /**
+     * What a share of {@link HohenheimCapabilities#MANAGE} on an app does beyond its rights: it makes its holder an
+     * owner of the app (ownership IS the set of manage holders), and on a server that takes no apps of others the
+     * app's next deploy there is refused ({@code HostAdmission}'s posture check judges an owned app a tenant's).
+     *
+     * AIDEV-NOTE: the server is named, and its posture said, only to a giver who may read the server; anyone else is
+     * told the ownership alone, never a word of a server they may not see (LE8: an app shared with manage on
+     * 2026-12-17 had its next release refused on its Trusted only server, nobody told).
+     *
+     * @return the sentence for manage, none for a record that is no app
+     */
+    static @NonNull Map<String, Microcopy> giftsOfApp(@NonNull Object recordId, @NonNull AccessContext giver) {
+        int id;
+        try {
+            id = Integer.parseInt(String.valueOf(recordId));
+        } catch (NumberFormatException notAnApp) {
+            return Map.of();
+        }
+        Row app = Models.get(InstanceModel.class).findById(id);
+        if (app == null) {
+            return Map.of();
+        }
+        String name = String.valueOf((Object) app.get(InstanceModel.NAME));
+        Integer hostId = app.get(InstanceModel.HOST_ID);
+        Row server = hostId == null ? null : Models.get(HostModel.class).findById(HostModel.canonicalHostId(hostId));
+        String serverCode = server == null ? null
+            : RecordCodes.code(HostModel.MODEL_ID, String.valueOf((Object) server.get(HostModel.ID)), giver);
+        Microcopy told = serverCode != null && !HostModel.acceptsTenantWorkloads(server)
+            ? HohenheimMicrocopy.CAPABILITY.of("manage_instance_gift_refused").withArg("app", name)
+                .withArg("server", serverCode + " " + HostModel.labelOf(server))
+            : HohenheimMicrocopy.CAPABILITY.of("manage_instance_gift").withArg("app", name);
+        return Map.of(MANAGE, told);
     }
 }
