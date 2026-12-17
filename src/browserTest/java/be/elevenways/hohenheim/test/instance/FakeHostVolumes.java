@@ -174,6 +174,11 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         VolumeOperations.HOSTS.uninstall();
     }
 
+    /** @return the folder this fake's own storage trees lie in, which its installer removes when done */
+    public @NonNull Path root() {
+        return this.root;
+    }
+
     /**
      * Whether every host keeps its folders at their own paths on this machine, so a container of this machine's
      * Docker binds them as a server's would (a Borg helper reading held copies); off, each host has a tree of its own.

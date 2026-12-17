@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.docker.ContainerFolderRemoval;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.live.LiveLane;
@@ -89,6 +90,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -131,6 +133,9 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     private static @Nullable SshKeyPair testKey;
     private static @Nullable String hostKey;
 
+    /** Every folder an attach made under this machine's temporary folder: none may be left once a class ends. */
+    private static final List<Path> MADE = new CopyOnWriteArrayList<>();
+
     @AfterAll
     static void stopTheServer() throws IOException {
         try {
@@ -141,6 +146,10 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             server = null;
             PrivateNetns.uninstall(netns);
             netns = null;
+            List<Path> left = MADE.stream().filter(Files::exists).toList();
+            MADE.clear();
+            assertThat(left).as("at the end: no folder an attach made (bg2-volumes*, fake-host-volumes*) is left")
+                .isEmpty();
         }
     }
 
@@ -873,11 +882,12 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
      * @param path       the repository's path, whose last name is also its passphrase (planted for a masking step)
      * @param apps       the apps a journey made, destroyed by {@link #detach}
      * @param savedRoot  the volume root setting before
+     * @param fakeRoot   the fake host's own folder, removed by {@link #detach} as {@code root} is
      */
     record Attached(@NonNull String tag, @NonNull String path, @NonNull String passphrase,
                             @NonNull String name, int storageId, int app, @NonNull Path root,
                             @NonNull McpHttpSession admin, @NonNull List<Integer> apps, @Nullable String savedRoot,
-                            @NonNull PrivateNetworkBootFixture networks) {
+                            @NonNull PrivateNetworkBootFixture networks, @NonNull Path fakeRoot) {
     }
 
     /** @return a storage on a fresh repository and an app backing up to it, deployed */
@@ -898,38 +908,61 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         String passphrase = kind + "-" + tag;
         String name = "bg2 " + kind + " " + tag;
         Path root = Files.createTempDirectory("bg2-volumes");
-        FakeHostVolumes.install();
-        FakeHostVolumes.realPaths = true;
+        MADE.add(root);
+        Path fakeRoot = null;
         String savedRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, root.toString());
-        PrivateNetworkBootFixture networks = new PrivateNetworkBootFixture();
-        PrivateNetworkBootFixture.declare(StorageKinds.PRIVATE_NETWORKS, true);
+        PrivateNetworkBootFixture networks = null;
         List<Integer> apps = new ArrayList<>();
-        assertThat(borg(path, passphrase, "init", "--encryption", "repokey", BorgHelper.REPOSITORY).exitCode())
-            .as("setup: the repository").isZero();
-        repositories.authorize(BorgKeys.pendingPublicKey().fileLine());
-        McpHttpSession.Answer attached = admin.call("backup_target_set", Map.of("name", name, "kind", "borg",
-            "private_addresses_allowed", true, "settings", Map.of("address", repositories.address("root", path),
-                "host_key", Objects.requireNonNull(hostKey), "passphrase", passphrase, "keep_daily", 7,
-                "keep_weekly", 0, "keep_monthly", 0)));
-        assertThat(attached.error()).as("setup: attached, " + attached.text()).isFalse();
-        int storageId = Objects.requireNonNull(named(name)).get(BackupTargetModel.ID);
-        HostFixtures.setVolumeRootKind(HostModel.localHostId(), HostFixtures.btrfs());
-        int app = dockerApp("bg2-app-" + tag, storageId);
-        apps.add(app);
-        InstanceVolumes.declare(app, "data", "/data", null, false);
-        InstanceVolumes.declare(app, "logs", "/logs", null, false);
-        InstanceVolumes.markKept(InstanceVolumes.declare(app, "cache", "/cache", null, false), false);
-        new InstanceService().deploy(app);
-        Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "data")).resolve("notes.txt"), "one");
-        Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "logs")).resolve("app.log"), "started");
-        Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "cache")).resolve("scratch"), "not kept");
-        return new Attached(tag, path, passphrase, name, storageId, app, root, admin, apps, savedRoot, networks);
+        try {
+            fakeRoot = FakeHostVolumes.install().root();
+            MADE.add(fakeRoot);
+            FakeHostVolumes.realPaths = true;
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, root.toString());
+            networks = new PrivateNetworkBootFixture();
+            PrivateNetworkBootFixture.declare(StorageKinds.PRIVATE_NETWORKS, true);
+            assertThat(borg(path, passphrase, "init", "--encryption", "repokey", BorgHelper.REPOSITORY).exitCode())
+                .as("setup: the repository").isZero();
+            repositories.authorize(BorgKeys.pendingPublicKey().fileLine());
+            McpHttpSession.Answer attached = admin.call("backup_target_set", Map.of("name", name, "kind", "borg",
+                "private_addresses_allowed", true, "settings", Map.of("address", repositories.address("root", path),
+                    "host_key", Objects.requireNonNull(hostKey), "passphrase", passphrase, "keep_daily", 7,
+                    "keep_weekly", 0, "keep_monthly", 0)));
+            assertThat(attached.error()).as("setup: attached, " + attached.text()).isFalse();
+            int storageId = Objects.requireNonNull(named(name)).get(BackupTargetModel.ID);
+            HostFixtures.setVolumeRootKind(HostModel.localHostId(), HostFixtures.btrfs());
+            // A restore as a new app places it: the local server measured, as a live one is.
+            HostFixtures.makeLocalPlaceable(2048);
+            int app = dockerApp("bg2-app-" + tag, storageId);
+            apps.add(app);
+            InstanceVolumes.declare(app, "data", "/data", null, false);
+            InstanceVolumes.declare(app, "logs", "/logs", null, false);
+            InstanceVolumes.markKept(InstanceVolumes.declare(app, "cache", "/cache", null, false), false);
+            new InstanceService().deploy(app);
+            Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "data")).resolve("notes.txt"), "one");
+            Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "logs")).resolve("app.log"), "started");
+            Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "cache")).resolve("scratch"), "not kept");
+            return new Attached(tag, path, passphrase, name, storageId, app, root, admin, apps, savedRoot, networks,
+                fakeRoot);
+        } catch (Exception | Error failed) {
+            release(name, apps, networks, savedRoot, root, fakeRoot);
+            throw failed;
+        }
     }
 
     /** Removes what {@link #attach} and its journey made; never throws over the journey's own failure. */
     static void detach(@NonNull Attached world) {
-        for (int app : world.apps()) {
+        release(world.name(), world.apps(), world.networks(), world.savedRoot(), world.root(), world.fakeRoot());
+    }
+
+    /**
+     * Removes what an attach made as far as it got: its apps, its storage, its networks and settings, and its two
+     * folders whole, whoever owns what is in them (ContainerFolderRemoval); a folder left is the class's red at its
+     * end ({@link #stopTheServer}).
+     */
+    private static void release(@NonNull String name, @NonNull List<Integer> apps,
+                                @Nullable PrivateNetworkBootFixture networks, @Nullable String savedRoot,
+                                @NonNull Path root, @Nullable Path fakeRoot) {
+        for (int app : apps) {
             try {
                 new InstanceService().destroy(app, UnfinishedDestroys.Policy.REQUESTED);
             } catch (RuntimeException left) {
@@ -937,20 +970,33 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             }
         }
         try {
-            Row made = named(world.name());
+            Row made = named(name);
             if (made != null) {
                 Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(
                     made.get(BackupTargetModel.ID))).delete();
             }
-            Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(world.name())).delete();
+            Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(name)).delete();
         } catch (RuntimeException left) {
             // An app a failed step left holding the storage keeps it named.
             System.out.println("BG2 CLEANUP: " + left.getMessage());
         }
-        world.networks().close();
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, world.savedRoot());
+        if (networks != null) {
+            try {
+                networks.close();
+            } catch (RuntimeException left) {
+                System.out.println("BG2 CLEANUP: " + left.getMessage());
+            }
+        }
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedRoot);
         FakeHostVolumes.uninstall();
         FakeHostVolumes.realPaths = false;
+        for (Path folder : fakeRoot == null ? List.of(root) : List.of(root, fakeRoot)) {
+            try {
+                ContainerFolderRemoval.remove(folder);
+            } catch (IOException | RuntimeException left) {
+                System.out.println("BG2 CLEANUP: " + folder + " " + left.getMessage());
+            }
+        }
     }
 
     /** A backup's run as a test reads it: each step's line, and a stop asked once Borg said how far it read. */
