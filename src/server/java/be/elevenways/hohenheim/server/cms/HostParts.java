@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -278,6 +279,8 @@ public final class HostParts {
             ServerCooling.readLines(keys, access).forEach((key, cooling) -> lines.merge(key, cooling, both));
             // Its machine's processor boost: on or off as it said, left to it or held off by Hohenheim.
             ProcessorBoost.readLines(keys, access).forEach((key, boost) -> lines.merge(key, boost, both));
+            // Its machine's graphics cards' speed: each card's level as it said, left to it or kept at its lowest.
+            CardSpeed.readLines(keys, access).forEach((key, speed) -> lines.merge(key, speed, both));
             // Its machine's sshd: what it exempts from its penalties as it answered, the addresses never banned.
             SshPenalties.readLines(keys, access).forEach((key, ssh) -> lines.merge(key, ssh, both));
             // What it is doing as the minute sampler last read it, its filesystems and its apps' last minute.

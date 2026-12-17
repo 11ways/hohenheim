@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
@@ -335,6 +336,7 @@ public final class UsageTrouble {
         }
         ServerCooling.settle(server, reading, at);
         ProcessorBoost.settle(server, reading, at);
+        CardSpeed.settle(server, reading, at);
         // Its sshd told the addresses never banned, where due; one that cannot be told never stops the minute.
         try {
             SshPenalties.settle(server, at);

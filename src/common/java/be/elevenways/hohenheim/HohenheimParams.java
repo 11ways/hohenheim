@@ -182,4 +182,14 @@ public final class HohenheimParams {
     public static final ParameterDefinition<String> DRIVE_USE =
         ParameterDefinition.builder(String.class).name("use")
             .stringResolver(value -> value).build();
+
+    /** The PCI address of the graphics card whose row a server's page opens, and whose speed a press sets. */
+    public static final ParameterDefinition<String> CARD =
+        ParameterDefinition.builder(String.class).name("card")
+            .stringResolver(value -> value).build();
+
+    /** A card's speed as server_set's {@code graphics_speed} names it: picked on opening, set on a press. */
+    public static final ParameterDefinition<String> SPEED =
+        ParameterDefinition.builder(String.class).name("speed")
+            .stringResolver(value -> value).build();
 }

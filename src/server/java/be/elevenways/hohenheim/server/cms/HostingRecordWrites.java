@@ -8,12 +8,14 @@ import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.files.ServedFolders;
+import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.HostPostureAcknowledgement;
 import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
@@ -23,6 +25,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -64,12 +67,13 @@ public final class HostingRecordWrites {
             HostModel.LAN_PARENT, HostModel.SERVES_FOLDERS, HostModel.SERVES_SFTP))
         .also(List.of(Plain.of(ACCEPT), ServerScreenActions.SCREEN_ENTRY, IncusStores.Kind.IMAGES.entry(),
             IncusStores.Kind.BACKUPS.entry(), ServerCooling.FANS_ENTRY, DrivesOutOfUse.DRIVES_ENTRY,
-            ProcessorBoost.BOOST_ENTRY),
+            ProcessorBoost.BOOST_ENTRY, CardSpeed.SPEED_ENTRY),
             HostingRecordWrites::alsoWritten)
         // Switched on, the answer never claims what the background has not served yet (ServedFolders#switchedOn); a
-        // processor boost switched says what the machine says now (ProcessorBoost#saidAfterSwitch).
+        // processor boost or a card's speed switched says what the machine says now (ProcessorBoost#saidAfterSwitch,
+        // CardSpeed#saidAfterSwitch).
         .sayingOnChange((host, changed) -> changed.contains(HostModel.SERVES_FOLDERS.getName())
-            ? ServedFolders.switchedOn(host) : ProcessorBoost.saidAfterSwitch(host, changed))
+            ? ServedFolders.switchedOn(host) : switched(host, changed))
         .preflightChange((host, input) -> ScreenShowsKinds.checkScreenText(input.get(ServerScreenActions.SCREEN)))
         // Enrolling spends a trust token on the daemon, outside the receipt's transaction, as the panel's save does.
         .createsOutsideTransaction().changesAs(CmsCommands.EXTERNAL)
@@ -122,9 +126,9 @@ public final class HostingRecordWrites {
      * A server change's own steps, after its settings were written: a risk accepted, what its own screen shows
      * ({@link ServerScreenActions#fromTool}), its daemon's images and backups volumes ({@link IncusStores}, an empty
      * value giving a store back), then what its machine's fans cool ({@link ServerCooling#fromTool}), which of its
-     * drives are out of use ({@link DrivesOutOfUse#fromTool}) and its processor's boost
-     * ({@link ProcessorBoost#fromTool}); each judged before the record's settings are written, so a refused store
-     * leaves the whole call unwritten.
+     * drives are out of use ({@link DrivesOutOfUse#fromTool}), its processor's boost
+     * ({@link ProcessorBoost#fromTool}) and its graphics cards' speed ({@link CardSpeed#fromTool}); each judged before
+     * the record's settings are written, so a refused store leaves the whole call unwritten.
      */
     private static @NonNull Runnable alsoWritten(@NonNull Row host, OperationInput.@NonNull Values input,
                                                  @NonNull Set<String> sent, @NonNull AccessContext caller) {
@@ -138,6 +142,7 @@ public final class HostingRecordWrites {
         Runnable fans = ServerCooling.fromTool(host, input.get(ServerCooling.FANS));
         Runnable drives = DrivesOutOfUse.fromTool(host, input.get(DrivesOutOfUse.DRIVES));
         Runnable boost = ProcessorBoost.fromTool(host, input.get(ProcessorBoost.BOOST));
+        Runnable speed = CardSpeed.fromTool(host, input.get(CardSpeed.SPEED));
         return () -> {
             accepted.run();
             screen.run();
@@ -145,7 +150,16 @@ public final class HostingRecordWrites {
             fans.run();
             drives.run();
             boost.run();
+            speed.run();
         };
+    }
+
+    /** @return what a change says of the boost and the cards' speed it switched, as the machine says them now */
+    private static @Nullable Microcopy switched(@NonNull Row host, @NonNull Set<String> changed) {
+        Microcopy boost = ProcessorBoost.saidAfterSwitch(host, changed);
+        Microcopy speed = CardSpeed.saidAfterSwitch(host, changed);
+        return boost == null ? speed : speed == null ? boost : Microcopy.concat(List.of(boost, Microcopy.literal(" "),
+            speed));
     }
 
     /**

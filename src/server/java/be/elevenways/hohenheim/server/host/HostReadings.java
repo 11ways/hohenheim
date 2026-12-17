@@ -169,13 +169,16 @@ public final class HostReadings {
      * @param boost          the processor's boost as its files say it (ProcessorBoost), null where it was not read
      * @param peaks          the highest each sensor read since the machine's fans were last set, where the helper's
      *                       guard keeps them (ServerCooling.PEAK_FILE); empty where no fan is driven
+     * @param graphics       each card whose driver takes a performance level, as its file says it (CardSpeed), null
+     *                       where they were not read
      */
     public record Reading(@NonNull Memory memory, long freeBytes, long zfsCacheBytes, @Nullable Counters processor,
                           int cores, @Nullable Double load, @Nullable Double waitingDisk,
                           @Nullable Double waitingMemory, @Nullable Long uptimeSeconds, @NonNull List<Card> cards,
                           @NonNull List<Sensor> sensors, @NonNull List<Filesystem> filesystems,
                           @NonNull List<BtrfsFilesystem> btrfs, @NonNull List<Fan> fans,
-                          ProcessorBoost.@Nullable Found boost, @NonNull List<Sensor> peaks) {
+                          ProcessorBoost.@Nullable Found boost, @NonNull List<Sensor> peaks,
+                          @Nullable List<CardSpeed.Card> graphics) {
 
         public Reading {
             cards = List.copyOf(cards);
@@ -184,6 +187,7 @@ public final class HostReadings {
             btrfs = List.copyOf(btrfs);
             fans = List.copyOf(fans);
             peaks = List.copyOf(peaks);
+            graphics = graphics == null ? null : List.copyOf(graphics);
         }
 
         /** @return memory in use: the total less what is available, the ZFS cache counted as cache, never below 0 */
@@ -394,7 +398,7 @@ public final class HostReadings {
             + "$(cat \"$d/fan${i}_input\" 2>/dev/null || echo -) $(cat \"$d/pwm$i\" 2>/dev/null || echo -) "
             + "$(cat \"$d/pwm${i}_enable\" 2>/dev/null || echo -)\"; fi; i=$((i + 1)); done; done; "
             + "echo '" + MARK + "btrfs'; awk '$3 == \"btrfs\" { print $1, $4, $2 }' /proc/mounts 2>/dev/null; "
-            + ProcessorBoost.READ
+            + ProcessorBoost.READ + CardSpeed.READ
             + "echo '" + MARK + "disk'; timeout " + DISK_SECONDS + " df -B1 --output=size,used,target --" + quoted
             + " 2>/dev/null; echo '" + MARK + "end'";
     }
@@ -529,7 +533,8 @@ public final class HostReadings {
         return new Reading(memory, free, zfsCache, processor, cores, load,
             pressure(parts.get("pressure_io")), pressure(parts.get("pressure_memory")), uptime, cards, sensors,
             filesystems, btrfs(parts.getOrDefault("btrfs", List.of())), fans,
-            parts.containsKey("boost") ? ProcessorBoost.found(parts.get("boost")) : null, peaks);
+            parts.containsKey("boost") ? ProcessorBoost.found(parts.get("boost")) : null, peaks,
+            parts.containsKey(CardSpeed.PART) ? CardSpeed.found(parts.get(CardSpeed.PART)) : null);
     }
 
     /**

@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.server.cms.ScreenShowsKinds;
 import be.elevenways.hohenheim.server.cms.ServerScreenPages;
 import be.elevenways.hohenheim.server.files.ServedState;
+import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
@@ -109,7 +110,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("61 b9107919cbd963b54b194b6e8599c007e763ab03ef83b8a8cf17b5fba2196235");
+            .isEqualTo("62 2727e469c82b9f5e6159f4ef9c1bf77003992b21e6f097fcea316c2177a01516");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -752,5 +753,21 @@ class PrivilegedHelperDriftTest {
                 PrivilegedHelper.needed() < 61))
             .as("step 39: read and written with ACLs, the confined write as it was, and no server asked for 61")
             .containsExactly(true, true, true, true);
+
+        // 40. (GS1, 2026-12-17) Helper 62: card-speed writes only CardSpeed.LEVELS to CardSpeed.LEVEL_FILE of the card
+        //     below CardSpeed.PCI at the address named, only while its ids are those named and its driver one of
+        //     CardSpeed.DRIVERS, read back, printing the words CardSpeed reads; asked only of a machine an operator keeps
+        //     a card slow on, so no server is asked for 62.
+        PrivilegedHelper.Verb speed = PrivilegedHelper.Verb.CARD_SPEED;
+        assertThat(List.of(speed.since(), speed.optional(), PrivilegedHelper.needed() < 62))
+            .as("step 40: card-speed is since 62, optional, and no server is asked for 62")
+            .containsExactly(62, true, true);
+        assertThat(body).as("step 40: the folder, file, drivers and levels are CardSpeed's")
+            .contains("\nCARD_PCI=" + CardSpeed.PCI + "\n")
+            .contains("\nCARD_LEVEL_FILE=" + CardSpeed.LEVEL_FILE + "\n")
+            .contains("\nCARD_DRIVERS='" + String.join(" ", CardSpeed.DRIVERS) + "'\n")
+            .contains("\nCARD_LEVELS='" + String.join(" ", CardSpeed.LEVELS) + "'\n")
+            .as("step 40: it prints what CardSpeed reads")
+            .contains("        printf 'card %s %s\\n' \"$2\" \"$level\"\n");
     }
 }

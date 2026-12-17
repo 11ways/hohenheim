@@ -1,23 +1,28 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
+import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.TrafficFixtures;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.Test;
@@ -34,11 +39,14 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -48,9 +56,11 @@ import static be.elevenways.hohenheim.server.cms.CoolingWorld.machine;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A machine's processor boost walked minute by minute, one row per way a kernel offers it and one for a processor that
- * offers none: the machine's files are a folder of the test mounted over the kernel's own place in a user namespace,
- * read by the minute's own script part and written by the privileged helper's own processor-boost arm.
+ * What Hohenheim holds of a machine (HeldSetting) walked minute by minute, the processor's boost and a graphics card's
+ * speed beside it: one row per way a kernel offers the boost and one for a processor that offers none; three cards, two
+ * Hohenheim sets and one whose driver it does not, each named by its address and ids; and the helper's card-speed arm
+ * refusing every other card, value and path. The machine's files are a folder of the test mounted over the kernel's own
+ * place in a user namespace, read by the minute's own script part and written by the privileged helper's own arm.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -84,7 +94,8 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             String name = "boost-" + row + "-" + tag;
             int id = machine(name, cleanUp);
             cleanUp.push(() -> UsageCounting.retain(Set.of(), Set.of()));
-            Machine box = new Machine(root.resolve(row + "-" + tag), files, real.of(null));
+            Machine box = new Machine(root.resolve(row + "-" + tag), ProcessorBoost.CPU, ProcessorBoost.READ,
+                PrivilegedHelper.Verb.PROCESSOR_BOOST, files, real.of(null));
             HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), id) ? box
                 : real.of(server));
             cleanUp.push(() -> HostShell.SHELLS.restoreInstalled(shellsBefore));
@@ -296,31 +307,264 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
         }
     }
 
+    /** Gobelijn's RX 6700 XT, its processor's own Raphael graphics, and an old card a driver Hohenheim does not set. */
+    private static final String RX = "0000:03:00.0";
+    private static final String RAPHAEL = "0000:12:00.0";
+    private static final String OLD = "0000:05:00.0";
+    private static final String LEVEL = "/" + CardSpeed.LEVEL_FILE;
+
+    /** @return three cards below the kernel's PCI folder: each one's ids and its level, its driver a link of its own */
+    private static Machine cards(Path dir, HostShell local) throws IOException {
+        Map<String, String> files = new LinkedHashMap<>();
+        for (String[] card : List.of(new String[] {RX, "1002", "73df"}, new String[] {RAPHAEL, "1002", "164e"},
+                new String[] {OLD, "1002", "6779"})) {
+            files.put(card[0] + "/vendor", "0x" + card[1]);
+            files.put(card[0] + "/device", "0x" + card[2]);
+            files.put(card[0] + LEVEL, CardSpeed.AUTO);
+        }
+        Machine box = new Machine(dir, CardSpeed.PCI, CardSpeed.READ, PrivilegedHelper.Verb.CARD_SPEED, files, local);
+        box.link(RX + "/driver", "../../../bus/pci/drivers/amdgpu");
+        box.link(RAPHAEL + "/driver", "../../../bus/pci/drivers/amdgpu");
+        box.link(OLD + "/driver", "../../../bus/pci/drivers/radeon");
+        return box;
+    }
+
+    @Test
+    void aCardIsKeptAtItsLowestEveryMinuteThatCardAloneAndGivenBackAsFound() throws Exception {
+        String tag = McpCalls.letters();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        HostShell.Shells real = HostShell.SHELLS.require();
+        try {
+            TrafficFixtures.countUnder(cleanUp, "speed-" + tag);
+            String name = "speed-" + tag;
+            int id = machine(name, cleanUp);
+            cleanUp.push(() -> UsageCounting.retain(Set.of(), Set.of()));
+            Machine box = cards(root.resolve("cards-" + tag), real.of(null));
+            HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), id) ? box
+                : real.of(server));
+            cleanUp.push(() -> HostShell.SHELLS.restoreInstalled(shellsBefore));
+            AccessContext operator = TenantConduits.operator();
+            McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+            URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            String code = McpCalls.code(HostModel.MODEL_ID, id, operator);
+            CoolingWorld.Minutes minutes = new CoolingWorld.Minutes(Now.instant().truncatedTo(ChronoUnit.HOURS)
+                .plus(Duration.ofDays(2)));
+            List<String> rx = List.of(RX + LEVEL);
+            List<String> both = List.of(RX + LEVEL, RAPHAEL + LEVEL);
+
+            // 1. Before its first minute nothing is known: keeping a card at its lowest is refused in words, and the
+            //    read says nothing.
+            assertThat(admin.call("server_set", Map.of("code", code, "graphics_speed", RX + "=lowest")).text())
+                .as("step 1: not read yet").contains("Hohenheim has not read the graphics cards of " + name + " yet");
+            assertThat(speedLine(id, operator)).as("step 1: no line").isEmpty();
+
+            // 2. The minute's script carries the part reading every card whose driver takes a level; each card is
+            //    found by its address and ids, left to the card; the old card's driver offers nothing. Ships off.
+            assertThat(HostReadings.script(List.of("/"))).as("step 2: the minute reads it").contains(CardSpeed.READ);
+            minutes.readWith(id, 0, box.read());
+            assertThat(CardSpeed.statesOf(CoolingWorld.server(id))).as("step 2: each card by address and ids")
+                .containsOnlyKeys(RX + " 1002:73df", OLD + " 1002:6779", RAPHAEL + " 1002:164e");
+            assertThat(speedLine(id, operator)).as("step 2: as found").singleElement().asString()
+                .isEqualTo("Graphics card at " + RX + ": speed chosen by its driver, left to the card (graphics_speed="
+                    + RX + "=card). Graphics card at " + OLD + ": its driver, radeon, does not offer its speed as a"
+                    + " setting. Graphics card at " + RAPHAEL + ": speed chosen by its driver, left to the card"
+                    + " (graphics_speed=" + RAPHAEL + "=card).");
+            assertThat(box.take()).as("step 2: ships off: nothing written").isEmpty();
+
+            // 3. Refused in words, nothing written: no choice, a card whose driver Hohenheim does not set, an address
+            //    with no card, a helper older than card-speed, and an account that does not manage the server.
+            assertThat(admin.call("server_set", Map.of("code", code, "graphics_speed", RX + "=fast")).text())
+                .as("step 3: no such choice").contains("'" + RX + "=fast' names no card and its speed");
+            assertThat(admin.call("server_set", Map.of("code", code, "graphics_speed", OLD + "=lowest")).text())
+                .as("step 3: radeon").contains("is driven by radeon, whose speed Hohenheim does not set");
+            assertThat(admin.call("server_set", Map.of("code", code, "graphics_speed", "0000:09:00.0=lowest"))
+                .text()).as("step 3: no card there").contains(name + " has no graphics card at 0000:09:00.0");
+            CoolingWorld.helperVersion(id, PrivilegedHelper.Verb.CARD_SPEED.since() - 1);
+            assertThat(admin.call("server_set", Map.of("code", code, "graphics_speed", RX + "=lowest")).text())
+                .as("step 3: too old").contains("version " + (PrivilegedHelper.Verb.CARD_SPEED.since() - 1));
+            CoolingWorld.helperVersion(id, PrivilegedHelper.VERSION);
+            UUID customer = ApiSupport.user("speed-" + tag + "@speed.test", "Speed Customer");
+            cleanUp.push(() -> HardDeletes.byId(Models.get(UserModel.class), customer));
+            McpHttpSession his = McpCalls.presetSession(server, endpoint, customer, "Speed Customer");
+            McpHttpSession.Answer refused = his.call("server_set", Map.of("code", code, "graphics_speed",
+                RX + "=lowest"));
+            assertThat(refused.error()).as("step 3: an account that does not manage it: " + refused.text()).isTrue();
+            assertThat(List.of(CardSpeed.chosenOf(CoolingWorld.server(id)), box.take(), box.values(both)))
+                .as("step 3: nothing chosen, nothing written")
+                .containsExactly(Map.of(), List.of(), List.of(CardSpeed.AUTO, CardSpeed.AUTO));
+
+            // 4. Set outside Hohenheim to manual: keeping it at its lowest is refused, as it could not be given back.
+            box.write(rx, "manual");
+            minutes.readWith(id, 1, box.read());
+            assertThat(admin.call("server_set", Map.of("code", code, "graphics_speed", RX + "=lowest")).text())
+                .as("step 4: refused").contains("runs at 'manual', set outside Hohenheim, which Hohenheim could not"
+                    + " put back");
+            box.write(rx, CardSpeed.AUTO);
+            minutes.readWith(id, 2, box.read());
+            assertThat(box.take()).as("step 4: nothing written").isEmpty();
+
+            // 5. Kept at its lowest: set at once through the helper, that card alone by its address and ids, the other
+            //    untouched; the answer and the read say what the card says now, since when and by whom. Nothing is
+            //    written the next minute.
+            McpHttpSession.Answer held = admin.call("server_set", Map.of("code", code, "graphics_speed",
+                RX + "=lowest"));
+            assertThat(held.error()).as("step 5: held: " + held.text()).isFalse();
+            assertThat(List.of(box.take(), box.values(both)))
+                .as("step 5: THE ASSERTION, that card alone, at once")
+                .containsExactly(List.of("set " + RX + " 1002:73df low"), List.of(CardSpeed.LOW, CardSpeed.AUTO));
+            assertThat(held.text()).as("step 5: the answer says it")
+                .contains("Graphics card at " + RX + ": speed at its lowest, kept at its lowest by Hohenheim since");
+            assertThat(speedLine(id, operator)).as("step 5: by whom, in the house form").singleElement().asString()
+                .containsPattern("Graphics card at " + RX + ": speed at its lowest, kept at its lowest by Hohenheim"
+                    + " since \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}, as .+ chose \\(graphics_speed=" + RX + "=lowest\\)\\.");
+            minutes.readWith(id, 3, box.read());
+            assertThat(box.take()).as("step 5: nothing written").isEmpty();
+
+            // 6. The machine starts again: its kernel says auto: set at its lowest at the next minute, and counted.
+            box.write(rx, CardSpeed.AUTO);
+            minutes.readWith(id, 4, box.read());
+            assertThat(box.take()).as("step 6: set again").containsExactly("set " + RX + " 1002:73df low");
+            assertThat(speedLine(id, operator)).as("step 6: counted").singleElement().asString()
+                .containsPattern("The machine changed it back once, at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2};");
+
+            // 7. It starts again with a helper older than card-speed: not set, in the helper's words; the helper
+            //    level again, it is set and the refusal leaves, the count still one.
+            box.write(rx, CardSpeed.AUTO);
+            box.helperVersion(PrivilegedHelper.Verb.CARD_SPEED.since() - 1);
+            minutes.readWith(id, 5, box.read());
+            assertThat(box.values(rx)).as("step 7: still auto").containsExactly(CardSpeed.AUTO);
+            assertThat(speedLine(id, operator)).as("step 7: refused").singleElement().asString()
+                .contains("the privileged helper said: " + PrivilegedHelper.TOO_OLD);
+            box.helperVersion(PrivilegedHelper.VERSION);
+            minutes.readWith(id, 6, box.read());
+            assertThat(box.values(rx)).as("step 7: low again").containsExactly(CardSpeed.LOW);
+            assertThat(speedLine(id, operator)).as("step 7: set, still once").singleElement().asString()
+                .contains("changed it back once").doesNotContain("cannot set it");
+
+            // 8. Two cards: the processor's own graphics kept at its lowest too, written by its own address and ids.
+            box.take();
+            assertThat(admin.call("server_set", Map.of("code", code, "graphics_speed", RAPHAEL + "=lowest")).error())
+                .as("step 8: the second card").isFalse();
+            assertThat(List.of(box.take(), box.values(both))).as("step 8: that card alone")
+                .containsExactly(List.of("set " + RAPHAEL + " 1002:164e low"), List.of(CardSpeed.LOW, CardSpeed.LOW));
+
+            // 9. Another card at the RX's address after a restart (other ids, at auto): the choice is said gone and set
+            //    on no other card; the new card is left to itself. The RX back: held again at the next minute.
+            box.write(List.of(RX + "/device"), "0x73ff");
+            box.write(rx, CardSpeed.AUTO);
+            minutes.readWith(id, 7, box.read());
+            assertThat(List.of(box.take(), box.values(rx))).as("step 9: THE ASSERTION, nothing on the other card")
+                .containsExactly(List.of(), List.of(CardSpeed.AUTO));
+            assertThat(speedLine(id, operator)).as("step 9: gone, said").singleElement().asString()
+                .contains("Graphics card at " + RX + ": speed chosen by its driver, left to the card")
+                .containsPattern("Graphics card 1002:73df at " + RX + ": not found since \\d{4}-\\d{2}-\\d{2}"
+                    + " \\d{2}:\\d{2}; its choice waits for that card and is set on no other");
+            box.write(List.of(RX + "/device"), "0x73df");
+            minutes.readWith(id, 8, box.read());
+            assertThat(List.of(box.take(), box.values(rx))).as("step 9: back, held again")
+                .containsExactly(List.of("set " + RX + " 1002:73df low"), List.of(CardSpeed.LOW));
+
+            // 10. Given back at once, set in the call to what it said when Hohenheim took it (auto); nothing written
+            //     after, and the other card stays at its lowest.
+            McpHttpSession.Answer back = admin.call("server_set", Map.of("code", code, "graphics_speed", RX + "=card"));
+            assertThat(back.error()).as("step 10: given back: " + back.text()).isFalse();
+            assertThat(List.of(box.take(), box.values(both))).as("step 10: as found, in the call")
+                .containsExactly(List.of("set " + RX + " 1002:73df auto"), List.of(CardSpeed.AUTO, CardSpeed.LOW));
+            minutes.readWith(id, 9, box.read());
+            assertThat(box.take()).as("step 10: nothing after").isEmpty();
+            assertThat(speedLine(id, operator)).as("step 10: the card's own again").singleElement().asString()
+                .startsWith("Graphics card at " + RX + ": speed chosen by its driver, left to the card");
+        } finally {
+            while (!cleanUp.isEmpty()) {
+                cleanUp.pop().run();
+            }
+        }
+    }
+
+    /** @return per row: what is asked, the arguments after {@code set}, and the words of its refusal (null: set) */
+    static Stream<Arguments> helperCalls() {
+        return Stream.of(
+            Arguments.of("the card by its address and ids, at its lowest", List.of(RX, "1002:73df", "low"), null),
+            Arguments.of("another card's ids at that address", List.of(RX, "1002:73ff", "low"),
+                "the device at " + RX + " is 1002:73df, not 1002:73ff"),
+            Arguments.of("a speed it never writes", List.of(RX, "1002:73df", "high"), "'high' is no speed"),
+            Arguments.of("a profile", List.of(RX, "1002:73df", "profile_peak"), "'profile_peak' is no speed"),
+            Arguments.of("two words as one speed", List.of(RX, "1002:73df", "auto low"), "'auto low' is no speed"),
+            Arguments.of("a path for an address", List.of("../../../../etc", "1002:73df", "low"), "is no PCI address"),
+            Arguments.of("a driver it does not set", List.of(OLD, "1002:6779", "low"), "is driven by radeon"),
+            Arguments.of("no device there", List.of("0000:09:00.0", "1002:73df", "low"), "no device is at"),
+            Arguments.of("a level file that is a link", List.of(RAPHAEL, "1002:164e", "low"), "has no "
+                + CardSpeed.LEVEL_FILE));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("helperCalls")
+    void theHelperSetsTheSpeedOfTheCardItIsNamedAndNothingElse(String row, List<String> args, String refusal)
+            throws Exception {
+        Machine box = cards(root.resolve("helper-" + McpCalls.letters()), HostShell.SHELLS.require().of(null));
+        box.write(List.of("elsewhere"), "auto");
+        box.link(RAPHAEL + LEVEL, "../elsewhere");
+        List<String> called = new ArrayList<>(List.of("set"));
+        called.addAll(args);
+        HostShell.Result result = box.run(PrivilegedHelper.throughHelper(box, PrivilegedHelper.Verb.CARD_SPEED,
+            called.toArray(String[]::new)), 30);
+        List<String> files = List.of(RX + LEVEL, OLD + LEVEL, "elsewhere");
+        if (refusal == null) {
+            assertThat(List.of(result.ok(), PrivilegedHelper.saidBy(result.text()), box.values(files)))
+                .as(row + ": set and said (" + result.text() + ")")
+                .containsExactly(true, "card " + RX + " low", List.of(CardSpeed.LOW, CardSpeed.AUTO, CardSpeed.AUTO));
+        } else {
+            assertThat(List.of(result.ok(), box.values(files))).as(row + ": refused, nothing written (" + result.text()
+                + ")").containsExactly(false, List.of(CardSpeed.AUTO, CardSpeed.AUTO, CardSpeed.AUTO));
+            assertThat(result.text()).as(row + ": in words").contains(refusal);
+        }
+    }
+
     /** @return the server's read lines of its processor boost, as the record's read says them */
     private static List<String> boostLine(int serverId, AccessContext operator) {
         return McpCalls.readLinesNamed(HostModel.MODEL_ID, serverId, operator, ProcessorBoost.READ_BOOST);
     }
 
+    /** @return the server's read line of its graphics cards' speed, as the record's read says it */
+    private static List<String> speedLine(int serverId, AccessContext operator) {
+        return McpCalls.readLinesNamed(HostModel.MODEL_ID, serverId, operator, CardSpeed.READ_SPEED);
+    }
+
     /**
-     * One machine: its processor's files in a folder of the test, mounted over the kernel's own place in a user
-     * namespace for every script it runs, with the privileged helper as the installer writes it; each helper call kept.
+     * One machine: the files of one of its kernel's places in a folder of the test, mounted over that place in a user
+     * namespace for every script it runs, with the privileged helper as the installer writes it; each call of one of
+     * its arms kept.
      */
     private static final class Machine implements HostShell {
 
-        private static final Pattern CALL = Pattern.compile(Pattern.quote(PrivilegedHelper.PATH)
-            + "' " + PrivilegedHelper.Verb.PROCESSOR_BOOST.token() + "((?: '[^']*')*)");
-
         final List<String> calls = new CopyOnWriteArrayList<>();
-        private final Path cpu;
+        private final Path folder;
+        private final String place;
+        private final String part;
+        private final Pattern call;
         private final Path helper;
         private final HostShell local;
 
-        Machine(Path dir, Map<String, String> files, HostShell local) throws IOException {
-            this.cpu = Files.createDirectories(dir.resolve("cpu"));
+        /**
+         * @param place the kernel's place the folder is mounted over
+         * @param part  the minute's script part that reads it
+         * @param verb  the helper's arm whose calls are kept
+         * @param files each file below the place and what it holds
+         */
+        Machine(Path dir, String place, String part, PrivilegedHelper.Verb verb, Map<String, String> files,
+                HostShell local) throws IOException {
+            this.folder = Files.createDirectories(dir.resolve("place"));
+            this.place = place;
+            this.part = part;
+            this.call = Pattern.compile(Pattern.quote(PrivilegedHelper.PATH) + "' " + verb.token()
+                + "((?: '[^']*')*)");
             this.helper = dir.resolve("hohenheim-helper");
             this.local = local;
             for (Map.Entry<String, String> file : files.entrySet()) {
-                Path path = this.cpu.resolve(file.getKey());
+                Path path = this.folder.resolve(file.getKey());
                 Files.createDirectories(path.getParent());
                 Files.writeString(path, file.getValue().isEmpty() ? "" : file.getValue() + "\n");
             }
@@ -335,9 +579,17 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             assertThat(this.helper.toFile().setExecutable(true)).isTrue();
         }
 
+        /** Makes {@code file} below the place a link to {@code target}, as a device's driver is. */
+        void link(String file, String target) throws IOException {
+            Path path = this.folder.resolve(file);
+            Files.createDirectories(path.getParent());
+            Files.deleteIfExists(path);
+            Files.createSymbolicLink(path, Path.of(target));
+        }
+
         /** @return what the minute's script part prints on this machine */
         String read() {
-            Result read = this.run(ProcessorBoost.READ, 30);
+            Result read = this.run(this.part, 30);
             assertThat(read.exitCode()).as("the read: " + read.text()).isZero();
             // The shell's text ends where the output does; the minute's next part starts on a line of its own.
             return read.text().endsWith("\n") ? read.text() : read.text() + "\n";
@@ -346,7 +598,7 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
         /** Writes {@code value} to each of the files, as the kernel at a start or a person by hand does. */
         void write(List<String> files, String value) throws IOException {
             for (String file : files) {
-                Files.writeString(this.cpu.resolve(file), value + "\n");
+                Files.writeString(this.folder.resolve(file), value + "\n");
             }
         }
 
@@ -354,7 +606,7 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
         List<String> values(List<String> files) {
             return files.stream().map(file -> {
                 try {
-                    return Files.readString(this.cpu.resolve(file)).trim();
+                    return Files.readString(this.folder.resolve(file)).trim();
                 } catch (IOException unreadable) {
                     throw new UncheckedIOException(unreadable);
                 }
@@ -370,13 +622,13 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
 
         @Override
         public Result run(String script, long timeoutSeconds) {
-            Matcher call = CALL.matcher(script);
-            if (call.find()) {
-                this.calls.add(call.group(1).replace("'", "").trim());
+            Matcher found = this.call.matcher(script);
+            if (found.find()) {
+                this.calls.add(found.group(1).replace("'", "").trim());
             }
             String own = script.replace(PrivilegedHelper.PATH, this.helper.toString());
             return this.local.run("unshare --user --map-root-user --mount --pid --fork --mount-proc bash -c "
-                + HostShell.quote("mount --bind " + HostShell.quote(this.cpu.toString()) + " " + ProcessorBoost.CPU
+                + HostShell.quote("mount --bind " + HostShell.quote(this.folder.toString()) + " " + this.place
                 + " && exec bash -c " + HostShell.quote(own)), timeoutSeconds);
         }
     }

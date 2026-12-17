@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.host.CoolingView;
 import be.elevenways.hohenheim.host.DriveView;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
@@ -55,10 +56,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * minute, the quiet part, a refusal in the row, a fan that stands still, fans that cannot be set; the processor's boost
  * switched each way from its row and its line standing while Hohenheim holds it; argon taken out of use through its
  * dialog, receding with its line in the drives and the temperatures, found spinning, put back; the RX 6700 XT near its
- * limit for minutes, warned of and followed by the fans; a drive of a pool refused in words; a reader who does not
- * manage the server given the lines and no control; and Lambik, whose fans run
- * themselves and whose processor offers no boost. Each screen is kept under build/cooling/ to set beside the board's
- * render, screens 3, 6, 7 and 8 and the card's in the light and the dark scheme.
+ * limit for minutes, warned of and followed by the fans, then kept at its lowest speed from its row, which says its
+ * three inputs against their limits, and given back; a drive of a pool refused in words; a reader who does not
+ * manage the server given the lines and no control; and Lambik, whose fans run themselves and whose processor offers no
+ * boost. Each screen is kept under build/cooling/ to set beside the board's render, screens 3, 6, 7 and 8 and the
+ * card's in the light and the dark scheme.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -79,6 +81,10 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
     private static final String WHEN = "\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}";
     private static final String ON_SAYS = "Hohenheim turns the boost on and keeps it on, also after a restart: the"
         + " processor runs faster than its normal speed whenever it has work, and hotter.";
+    private static final String RX = "[data-hh-card='0000:03:00.0']";
+    private static final String LOWEST_SAYS = "Hohenheim keeps the card at its lowest speed, also after a restart:"
+        + " everything that uses this card is slower, converting video included; the card stays cool.";
+
     @Test
     void theFivePartsOfGobelijnsAndLambiksPages() throws Exception {
         String tag = McpCalls.letters();
@@ -449,6 +455,71 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
                     + " it is closer to its own limit, 110, than any drive.");
             shot("2-card-near", true);
             shot("1-card-near", page.locator(PART));
+
+            // 16b. Screen 6 for the RX 6700 XT: left to the card, its row has a chevron and no line. Opened, it says
+            //      what the card says and each of its inputs against its own limit; the one choice of its speed, whose
+            //      sentence changes with the pick; nothing is written before Save.
+            minutes.cards = helper;
+            minutes.read(gobelijn, 10, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            helper.take();
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            assertThat(page.locator(RX + " pl-table-fold-trigger").count()).as("step 16b: its chevron").isEqualTo(1);
+            assertThat(page.locator(RX + " [data-hh-heat-line]").isVisible()).as("step 16b: no line").isFalse();
+            page.locator(RX + " pl-table-fold-trigger").click();
+            page.waitForSelector(RX + "[data-open] [data-hh-fan-choice]");
+            assertThat(text(RX + " [data-hh-heat-line]")).as("step 16b: what the card says")
+                .isEqualTo("Its driver chooses its speed.");
+            assertThat(text(RX + " [data-hh-heat-readings]")).as("step 16b: its three inputs, each against its limit")
+                .isEqualTo("Edge 45 degrees, its own limit 110; Hottest spot (junction) 108 degrees, its own limit 110;"
+                    + " Memory 42 degrees, its own limit 105.");
+            assertThat(text(RX + " [data-hh-fan-choice] pl-label")).as("step 16b: the one choice")
+                .isEqualTo("The card's speed");
+            assertThat(text(RX + " [data-hh-fan-sentence]")).as("step 16b: left to the card")
+                .isEqualTo("Hohenheim leaves the card's speed alone: its driver runs it as fast as its work asks, and"
+                    + " as hot.");
+            chooseOptionOf(RX + " pl-select", "lowest");
+            assertThat(text(RX + " [data-hh-fan-sentence]")).as("step 16b: kept at its lowest").isEqualTo(LOWEST_SAYS);
+            assertThat(helper.take()).as("step 16b: nothing written before Save").isEmpty();
+            shot("6-card-open", page.locator(PART));
+
+            // 16c. Save writes at once, that card alone by its address and ids; the page lands on its row opened
+            //      again, its line saying it runs at its lowest, kept so since when and by whom. Shut, the line
+            //      stands; a reader who does not manage the server reads it and is offered no choice nor readings.
+            page.locator(RX + " [data-hh-fan-save]").click();
+            page.waitForURL("**heat=graphics**");
+            waitForHydration();
+            assertThat(helper.take()).as("step 16c: that card, at its lowest")
+                .containsExactly("card-speed set 0000:03:00.0 1002:73df low");
+            assertThat(page.locator(RX + "[data-open]").count()).as("step 16c: opened again").isEqualTo(1);
+            assertThat(text(RX + " [data-hh-heat-line]")).as("step 16c: its line")
+                .matches("It runs at its lowest speed\\. Kept at its lowest since " + WHEN + ", set by Test Admin\\.");
+            shot("6-card-saved", page.locator(PART));
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            assertThat(page.locator(RX + " [data-hh-heat-line]").isVisible()).as("step 16c: the line stands")
+                .isTrue();
+            shot("6-card-kept", page.locator(PART));
+            CoolingView.Heat readerCard = Objects.requireNonNull(CoolingParts.view(server(gobelijn),
+                HohenheimSlugs.ADMIN, reader)).temperatures().stream()
+                .filter(heat -> "0000:03:00.0".equals(heat.card())).findFirst().orElseThrow();
+            assertThat(List.of(String.valueOf(readerCard.line()).startsWith("It runs at its lowest speed. Kept at its"
+                    + " lowest since "), readerCard.choice() == null, readerCard.readings() == null))
+                .as("step 16c: the reader's line, no choice, no readings").containsExactly(true, true, true);
+
+            // 16d. Given back from its row: set at once to what it was found at, auto; left to the card, no line.
+            navigateToApp(gobelijnPage + "?heat=graphics&card=0000:03:00.0&speed=card");
+            waitForHydration();
+            page.locator(RX + " [data-hh-fan-save]").click();
+            page.waitForCondition(() -> CardSpeed.chosenOf(server(gobelijn)).values().stream()
+                .allMatch(chosen -> chosen.choice() == CardSpeed.CARD));
+            assertThat(helper.take()).as("step 16d: given back as found")
+                .containsExactly("card-speed set 0000:03:00.0 1002:73df auto");
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            assertThat(page.locator(RX + " [data-hh-heat-line]").isVisible()).as("step 16d: no line stands")
+                .isFalse();
+            minutes.cards = null;
 
             // 17. Screen 5 and 6: Lambik runs its fans itself and its processor offers no boost: its temperatures
             //     and the two lines, no fans, no choice.

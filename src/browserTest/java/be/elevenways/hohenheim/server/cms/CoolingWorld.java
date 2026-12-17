@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DriveTemperature;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
@@ -27,7 +28,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -163,6 +167,12 @@ final class CoolingWorld {
         /** What Gobelijn's boost files say each minute ({@code global 1}), null for a minute that reads none. */
         volatile String boost;
 
+        /**
+         * Gobelijn's cards whose driver takes a level, as the minute reads them ({@link Helper#cards}), null for a
+         * minute that reads none.
+         */
+        volatile Helper cards;
+
         /** The RX 6700 XT's junction each minute, in degrees; its edge reads 45 of 110 and its memory 42 of 105. */
         volatile int junction = 52;
 
@@ -185,7 +195,8 @@ final class CoolingWorld {
                 + "k10temp " + processor * 1000 + " - - 0000:00:18.3 Tccd1\n"
                 + (peak == null ? "" : "@@hh temp_peak\nk10temp " + peak * 1000 + " - - 0000:00:18.3 Tccd1\n")
                 + "@@hh fan\namdgpu 1 0 83 2\nnct6799 1 0 185 5\nnct6799 3 0 0 5\nnct6799 4 0 255 0\n" + fans
-                + (this.boost == null ? "" : "@@hh boost\n" + this.boost + "\n"));
+                + (this.boost == null ? "" : "@@hh boost\n" + this.boost + "\n")
+                + (this.cards == null ? "" : this.cards.cardLines()));
         }
 
         /** Reads Lambik's minute {@code k}: its sensors, and a processor whose kernel offers no boost file. */
@@ -210,9 +221,9 @@ final class CoolingWorld {
 
     /**
      * Gobelijn's privileged helper as its arms answer: each fan-control call kept as its arguments, each other call
-     * as its verb and arguments; the processor-boost arm sets and prints its global boost file, the drive-stop arm
-     * answers {@link #stop} for each drive, and the boost files and its devices read as they stand; a refusal when one
-     * is set.
+     * as its verb and arguments; the processor-boost arm sets and prints its global boost file, the card-speed arm
+     * sets and prints the level of the card of that address and ids, the drive-stop arm answers {@link #stop} for each
+     * drive, and the boost files, the cards' levels and its devices read as they stand; a refusal when one is set.
      */
     static final class Helper implements HostShell {
 
@@ -228,6 +239,19 @@ final class CoolingWorld {
         /** What drive-stop says of a drive: stopped (found spinning) or asleep. */
         volatile String stop = DrivesOutOfUse.STOPPED;
 
+        /** Each card whose driver takes a level, by address: its ids, driver and level, as the minute reads them. */
+        final Map<String, String[]> levels = new ConcurrentHashMap<>(Map.of(
+            "0000:03:00.0", new String[] {"1002:73df", "amdgpu", CardSpeed.AUTO},
+            "0000:12:00.0", new String[] {"1002:164e", "amdgpu", CardSpeed.AUTO}));
+
+        /** @return the minute's card part: one line a card, in the order of their addresses */
+        String cardLines() {
+            StringBuilder said = new StringBuilder("@@hh card_speed\n");
+            new TreeMap<>(this.levels).forEach((address, card) -> said.append(address).append(' ')
+                .append(String.join(" ", card)).append('\n'));
+            return said.toString();
+        }
+
         /** @return the calls since the last take, and forgets them */
         List<String> take() {
             List<String> taken = List.copyOf(this.calls);
@@ -239,6 +263,9 @@ final class CoolingWorld {
         public Result run(String script, long timeoutSeconds) {
             if (script.equals(ProcessorBoost.READ)) {
                 return new Result(0, "@@hh boost\nglobal " + (this.boostOn ? 1 : 0) + "\n");
+            }
+            if (script.equals(CardSpeed.READ)) {
+                return new Result(0, this.cardLines());
             }
             if (script.contains("lspci -D -mm")) {
                 return new Result(0, GOBELIJN_DEVICES);
@@ -256,6 +283,15 @@ final class CoolingWorld {
             if (verb.equals(PrivilegedHelper.Verb.PROCESSOR_BOOST.token())) {
                 this.boostOn = args.endsWith(" " + ProcessorBoost.ON);
                 return new Result(0, "boost global " + (this.boostOn ? ProcessorBoost.ON : ProcessorBoost.OFF));
+            }
+            if (verb.equals(PrivilegedHelper.Verb.CARD_SPEED.token())) {
+                String[] asked = args.split(" ");
+                String[] card = this.levels.get(asked[1]);
+                if (card == null || !card[0].equals(asked[2])) {
+                    return new Result(77, "hohenheim-helper: refused: no such card");
+                }
+                card[2] = asked[3];
+                return new Result(0, "card " + asked[1] + " " + asked[3]);
             }
             if (verb.equals(PrivilegedHelper.Verb.DRIVE_STOP.token())) {
                 StringBuilder said = new StringBuilder();

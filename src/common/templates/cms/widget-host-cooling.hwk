@@ -3,10 +3,11 @@
    row close to its limit) and the fans per connector with what each cools (a mark only on one that stands still),
    closed by the line of the connectors where nothing ever turned, which drive the drives' fans follow and the one
    quiet sentence of what happens in doubt. For whoever manages the server a fan's row opens to its one choice
-   (hh-fan-choice), and the Processor's row to its boost's, each answer's carrier form hidden here; the boost's line
-   stands under the Processor's row while Hohenheim holds it, and a drive out of use recedes with its line under it
-   (screens 6 and 8). A machine that runs its own fans shows its temperatures and the one line under them; one whose
-   processor offers no boost to set, why. #}
+   (hh-fan-choice), the Processor's row to its boost's and a graphics card's row to its speed's with each of its
+   inputs against its own limit, each answer's carrier form hidden here; the boost's line and a card's stand under
+   their row while Hohenheim holds them, and a drive out of use recedes with its line under it (screens 6 and 8). A
+   machine that runs its own fans shows its temperatures and the one line under them; one whose processor offers no
+   boost to set, why; a card a choice names that is gone, that it is set on no other card. #}
 {% declare widget: WidgetInstance %}
 {% declare data: CoolingView = null %}
 
@@ -33,7 +34,7 @@
                     <pl-table-head columnWidth="fit"></pl-table-head>
                 </pl-table-row></pl-table-header>
                 {% each data.temperatures as heat %}
-                <pl-table-body fold={% heat.choice != null %} untinted={% true %} open={% heat.open %} attr:data-hh-heat={% heat.name %}>
+                <pl-table-body fold={% heat.choice != null %} untinted={% true %} open={% heat.open %} attr:data-hh-heat={% heat.name %} attr:data-hh-card={% heat.card %}>
                     <pl-table-row group={% heat.group %} inactive={% heat.quiet %}>
                         <pl-table-cell>{{ heat.name }}</pl-table-cell>
                         <pl-table-cell nowrap={% true %}>{{ heat.now }}</pl-table-cell>
@@ -44,7 +45,7 @@
                     <pl-table-row data-detail stands={% heat.stands %}>
                         <pl-table-detail-cell>
                             {% if heat.line != null %}<span class="hh-cooling-line" data-hh-heat-line>{{ heat.line }}</span>{% /if %}
-                            <div class="hh-opened-only"><hh-fan-choice choice={% heat.choice %} picked={% heat.choice.picked %}></hh-fan-choice></div>
+                            <div class="hh-opened-only">{% if heat.readings != null %}<p data-hh-heat-readings>{{ heat.readings }}</p>{% /if %}<hh-fan-choice choice={% heat.choice %} picked={% heat.choice.picked %}></hh-fan-choice></div>
                         </pl-table-detail-cell>
                     </pl-table-row>
                     {% elseif heat.line != null %}
@@ -57,6 +58,7 @@
             </pl-table>
             {% if data.ownFans != null %}<p data-hh-cooling-own-fans>{{ data.ownFans }}</p>{% /if %}
             {% if data.noBoost != null %}<p data-hh-cooling-no-boost>{{ data.noBoost }}</p>{% /if %}
+            {% if data.cardsGone != null %}<p data-hh-cooling-cards-gone>{{ data.cardsGone }}</p>{% /if %}
         </div>
         {% if data.drivable %}
         <div class="hh-cooling-list">

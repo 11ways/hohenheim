@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
-import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.edit.FormEntry;
@@ -11,8 +10,6 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
-import be.elevenways.zenit.common.orm.revision.PublicationNote;
-import be.elevenways.zenit.common.security.Accountability;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import java.time.Instant;
@@ -35,6 +32,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * {@link #refusal}. One state per MACHINE, on the record it is read and driven through (ServerMachines#shellRecord), as
  * ServerCooling's. What the read says is what the machine said last, never what was asked: the minute's own script
  * reads the files of every way ({@link #READ}, no root needed), the helper's set prints them after it wrote.
+ * The hold itself, the switch's and the minute's writes, what was found and its give back, is HeldSetting's, which a
+ * graphics card's speed (CardSpeed) shares.
  *
  * AIDEV-NOTE: a switch ALWAYS acts on the machine in its call, never judged from the last minute's reading (Gobelijn
  * 2026-12-16: a boost turned on by hand after the minute read it off was answered "off" and nothing written): a hold
@@ -160,12 +159,9 @@ public final class ProcessorBoost {
     public record Found(@Nullable Way way, @Nullable Boolean on) {
     }
 
-    /** Why the boost was not set as chosen, in the helper's words, since when. */
-    public record Refusal(@NonNull String words, @NonNull Instant since) {
-    }
-
     /**
-     * A machine's boost as it was last read or set.
+     * A machine's boost as it was last read or set: its way, and what Hohenheim holds of it (HeldSetting.Held, whose
+     * fields these are, the machine's word for its value read as on or off).
      *
      * @param way         its way's token, null for a processor that offers none
      * @param on          whether it boosts, as the machine last said it; null for not known
@@ -179,8 +175,14 @@ public final class ProcessorBoost {
      *                    otherwise: only then is a reading that differs a change back
      */
     public record State(@Nullable String way, @Nullable Boolean on, @Nullable String taken, @Nullable Instant since,
-                        int again, @Nullable Instant againAt, @Nullable Refusal refusal, @NonNull Instant at,
+                        int again, @Nullable Instant againAt, HeldSetting.@Nullable Refusal refusal, @NonNull Instant at,
                         boolean established) {
+
+        /** @return what Hohenheim holds of it, as the shared mechanism reads it */
+        HeldSetting.@NonNull Held held() {
+            return new HeldSetting.Held(word(this.on), this.taken, this.since, this.again, this.againAt, this.refusal,
+                this.established);
+        }
     }
 
     /**
@@ -307,7 +309,7 @@ public final class ProcessorBoost {
                 && capabilities.get(CHOSEN_KEY) instanceof Map<?, ?> stored) {
             Choice choice = choiceOf(stored.get("choice"));
             if (choice != null) {
-                return new Chosen(choice, stored.get("by") instanceof String by ? by : null, instant(stored.get("at")));
+                return new Chosen(choice, HeldSetting.by(stored), HeldSetting.instant(stored.get("at")));
             }
         }
         return new Chosen(MACHINE, null, null);
@@ -338,62 +340,26 @@ public final class ProcessorBoost {
     private static @NonNull State settled(@NonNull Row through, @Nullable Way way, @Nullable Boolean on,
                                           @NonNull Choice chosen, @Nullable State before, @NonNull Instant at,
                                           boolean switching) {
-        String taken = before == null ? null : before.taken();
-        Instant since = before == null ? null : before.since();
-        int again = before == null ? 0 : before.again();
-        Instant againAt = before == null ? null : before.againAt();
-        Instant refusedSince = before != null && before.refusal() != null ? before.refusal().since() : at;
-        boolean established = before != null && before.established();
-        Refusal refusal = null;
-        Boolean holds = chosen.holds();
-        if (way != null && holds != null) {
-            if (taken == null && on != null) {
-                taken = on ? ON : OFF;
-                since = at;
-                established = false;
+        HeldSetting.Writer writer = new HeldSetting.Writer() {
+            @Override
+            public HostShell.@NonNull Result write(@NonNull String value) {
+                return set(through, Objects.requireNonNull(way), value);
             }
-            if (taken != null && (switching || !holds.equals(on))) {
-                boolean changedBack = !switching && established && on != null;
-                HostShell.Result result = set(through, way, holds ? ON : OFF);
-                if (result.ok()) {
-                    on = said(result.text(), way);
-                    established = holds.equals(on);
-                    if (changedBack) {
-                        again++;
-                        againAt = at;
-                    }
-                } else {
-                    refusal = new Refusal(refused(result), refusedSince);
-                    established = false;
-                    on = switching ? null : on;
-                }
-            } else if (taken == null) {
-                established = false;
+
+            @Override
+            public @Nullable String said(@NonNull String text) {
+                return word(ProcessorBoost.said(text, Objects.requireNonNull(way)));
             }
-        } else {
-            established = false;
-            if (way != null && taken != null) {
-                boolean given = !switching && Objects.equals(on, ON.equals(taken));
-                if (!given) {
-                    HostShell.Result result = set(through, way, taken);
-                    if (result.ok()) {
-                        on = said(result.text(), way);
-                        given = true;
-                    } else {
-                        refusal = new Refusal(refused(result), refusedSince);
-                        on = switching ? null : on;
-                    }
-                }
-                if (given) {
-                    taken = null;
-                    since = null;
-                    again = 0;
-                    againAt = null;
-                }
-            }
-        }
-        return new State(way == null ? null : way.token(), on, taken, since, again, againAt, refusal, at,
-            established);
+        };
+        HeldSetting.Held held = HeldSetting.settled(writer, way != null, word(on), word(chosen.holds()), value -> true,
+            before == null ? null : before.held(), at, switching, "the processor boost");
+        return new State(way == null ? null : way.token(), held.said() == null ? null : ON.equals(held.said()),
+            held.taken(), held.since(), held.again(), held.againAt(), held.refusal(), at, held.established());
+    }
+
+    /** @return the machine's word for a boost on or off, null for not known */
+    private static @Nullable String word(@Nullable Boolean on) {
+        return on == null ? null : on ? ON : OFF;
     }
 
     /**
@@ -427,12 +393,6 @@ public final class ProcessorBoost {
         String last = PrivilegedHelper.saidBy(text);
         return last.equals("boost " + way.token() + " " + ON) ? Boolean.TRUE
             : last.equals("boost " + way.token() + " " + OFF) ? Boolean.FALSE : null;
-    }
-
-    private static @NonNull String refused(HostShell.@NonNull Result result) {
-        String said = PrivilegedHelper.saidBy(result.text());
-        Blast.log("PROCESSOR BOOST: the helper did not set it -", said);
-        return said.isBlank() ? "-" : said;
     }
 
     /**
@@ -504,29 +464,19 @@ public final class ProcessorBoost {
         HostModel servers = Models.get(HostModel.class);
         Row through = Objects.requireNonNull(servers.findById(known.get(HostModel.ID)));
         Instant at = Now.instant();
-        Map<String, Object> chosen = new LinkedHashMap<>();
-        chosen.put("choice", asked.token());
-        chosen.put("by", person());
-        chosen.put("at", at.toString());
         Map<String, Object> keyed = new LinkedHashMap<>();
-        keyed.put(CHOSEN_KEY, chosen);
+        keyed.put(CHOSEN_KEY, HeldSetting.chosen(asked.token(), at));
         State before = stateOf(through);
         if (before != null && !Objects.equals(chosenOf(through).choice().holds(), asked.holds())) {
-            // The count of changes back belongs to the hold it was made under: a new hold starts it again.
-            before = new State(before.way(), before.on(), before.taken(), before.since(), 0, null, before.refusal(),
-                before.at(), before.established());
+            HeldSetting.Held anew = before.held().anew();
+            before = new State(before.way(), before.on(), before.taken(), before.since(), anew.again(),
+                anew.againAt(), before.refusal(), before.at(), before.established());
         }
         if (before != null) {
             keyed.put(KEY, toMap(switched(through, asked, before, at)));
         }
         HostPreflight.recordKeyed(through, keyed, at);
         servers.save(through);
-    }
-
-    /** @return who makes the call, named as history names them; null where nobody is attributed */
-    private static @Nullable String person() {
-        PublicationNote.Contributor who = PublicationNote.Contributor.of(Accountability.current());
-        return who == null ? null : who.label();
     }
 
     // -- what is stored ----------------------------------------------------------------------------------------------
@@ -537,39 +487,22 @@ public final class ProcessorBoost {
                 || !(capabilities.get(KEY) instanceof Map<?, ?> stored)) {
             return null;
         }
-        Instant at = instant(stored.get("at"));
+        Instant at = HeldSetting.instant(stored.get("at"));
         if (at == null) {
             return null;
         }
-        Refusal refusal = null;
-        if (stored.get("refusal") instanceof Map<?, ?> one && one.get("words") instanceof String words
-                && instant(one.get("since")) != null) {
-            refusal = new Refusal(words, Objects.requireNonNull(instant(one.get("since"))));
-        }
         Way way = wayOf(stored.get("way"));
-        String taken = ON.equals(stored.get("taken")) ? ON : OFF.equals(stored.get("taken")) ? OFF : null;
-        Integer again = stored.get("again") instanceof Number number ? number.intValue() : null;
+        HeldSetting.Held held = HeldSetting.held(stored, null, value -> ON.equals(value) || OFF.equals(value));
         return new State(way == null ? null : way.token(), stored.get("on") instanceof Boolean on ? on : null,
-            taken, taken == null ? null : instant(stored.get("since")), again == null ? 0 : again,
-            instant(stored.get("again_at")), refusal, at, Boolean.TRUE.equals(stored.get("established")));
+            held.taken(), held.since(), held.again(), held.againAt(), held.refusal(), at, held.established());
     }
 
     private static @NonNull Map<String, Object> toMap(@NonNull State state) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("way", state.way());
         map.put("on", state.on());
-        map.put("taken", state.taken());
-        map.put("since", state.since() == null ? null : state.since().toString());
-        map.put("again", state.again());
-        map.put("again_at", state.againAt() == null ? null : state.againAt().toString());
-        if (state.refusal() != null) {
-            Map<String, Object> refusal = new LinkedHashMap<>();
-            refusal.put("words", state.refusal().words());
-            refusal.put("since", state.refusal().since().toString());
-            map.put("refusal", refusal);
-        }
+        HeldSetting.put(map, state.held());
         map.put("at", state.at().toString());
-        map.put("established", state.established());
         return map;
     }
 
@@ -645,38 +578,40 @@ public final class ProcessorBoost {
             return null;
         }
         State state = Objects.requireNonNull(boost.state());
-        List<Microcopy> said = new ArrayList<>();
-        said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of(state.on() == null ? "boost_page_not_known"
-            : state.on() ? "boost_page_on" : "boost_page_off"));
         Chosen chosen = boost.chosen();
         Boolean holds = chosen.choice().holds();
-        if (holds != null && state.since() != null) {
-            Instant since = chosen.at() != null ? chosen.at() : state.since();
-            said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of(chosen.by() == null ? "boost_page_held"
-                    : "boost_page_held_by").withArg("held", onWords(holds)).withArg("since", since)
-                .withArg("by", Objects.toString(chosen.by(), "")));
-        } else if (holds != null) {
-            said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_page_held_next").withArg("held", onWords(holds)));
-        } else if (state.taken() != null) {
-            said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_page_giving_back")
-                .withArg("found", onWords(ON.equals(state.taken()))));
-        }
-        if (holds != null && state.again() > 0 && state.againAt() != null) {
-            said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_page_again").withArg("found", onWords(!holds))
-                .withArg("held", onWords(holds)).withArg("count", state.again()).withArg("at", state.againAt()));
-        }
-        if (state.refusal() != null) {
-            said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_read_refused")
-                .withArg("since", state.refusal().since()).withArg("words", state.refusal().words()));
-        }
-        List<Microcopy> spaced = new ArrayList<>();
-        for (Microcopy one : said) {
-            if (!spaced.isEmpty()) {
-                spaced.add(Microcopy.literal(" "));
+        HeldSetting.Words words = new HeldSetting.Words() {
+            @Override
+            public @NonNull Microcopy now(@Nullable String said) {
+                return HohenheimMicrocopy.SERVER_OVERVIEW.of(said == null ? "boost_page_not_known"
+                    : ON.equals(said) ? "boost_page_on" : "boost_page_off");
             }
-            spaced.add(one);
-        }
-        return Microcopy.concat(spaced);
+
+            @Override
+            public @NonNull Microcopy held(@NonNull Instant since, @Nullable String by) {
+                return HohenheimMicrocopy.SERVER_OVERVIEW.of(by == null ? "boost_page_held" : "boost_page_held_by")
+                    .withArg("held", onWords(holds)).withArg("since", since).withArg("by", Objects.toString(by, ""));
+            }
+
+            @Override
+            public @NonNull Microcopy heldNext(HeldSetting.@NonNull Held held) {
+                return HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_page_held_next").withArg("held", onWords(holds));
+            }
+
+            @Override
+            public @NonNull Microcopy givingBack(@NonNull String taken) {
+                return HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_page_giving_back")
+                    .withArg("found", onWords(ON.equals(taken)));
+            }
+
+            @Override
+            public @NonNull Microcopy again(int count, @NonNull Instant at) {
+                return HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_page_again")
+                    .withArg("found", onWords(holds == null ? null : !holds)).withArg("held", onWords(holds))
+                    .withArg("count", count).withArg("at", at);
+            }
+        };
+        return HeldSetting.pageWords(words, state.held(), holds != null, chosen.at(), chosen.by());
     }
 
     /** @return what server_set says after it switched the boost: the machine's line as it is now; null for none */
@@ -689,16 +624,5 @@ public final class ProcessorBoost {
                                                                             @NonNull AccessContext access) {
         return ServerMachines.readLines(keys, (server, all, controllerId) ->
             ServerMachines.line(READ_BOOST, access, of(server, all, controllerId).words()));
-    }
-
-    private static @Nullable Instant instant(@Nullable Object stored) {
-        if (stored == null) {
-            return null;
-        }
-        try {
-            return Instant.parse(String.valueOf(stored));
-        } catch (RuntimeException unreadable) {
-            return null;
-        }
     }
 }

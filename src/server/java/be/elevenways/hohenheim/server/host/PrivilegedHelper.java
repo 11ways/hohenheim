@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 61;
+    public static final int VERSION = 62;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -758,7 +758,16 @@ public final class PrivilegedHelper {
          * no file walked: what a release's copy holds (since 60). Asked only to count such copies, so an older helper
          * leaves that count not known.
          */
-        VOLUME_COPY_USAGE("volume-copy-usage", 60, false, true);
+        VOLUME_COPY_USAGE("volume-copy-usage", 60, false, true),
+
+        /**
+         * {@code set <pci address> <vendor>:<device> <level>}: one graphics card's speed, one of CardSpeed.LEVELS
+         * written to its CardSpeed.LEVEL_FILE below CardSpeed.PCI, only while the card at that address has those ids
+         * and a driver of CardSpeed.DRIVERS, and read back; prints {@code card <address> <level>} as the file says it
+         * after. Asked only of a machine an operator keeps a card slow on, or one being given back, so an older
+         * helper refuses that in words (since 62).
+         */
+        CARD_SPEED("card-speed", 62, false, true);
 
         private final String token;
         private final int since;

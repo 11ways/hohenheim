@@ -262,14 +262,14 @@ public final class ServedFolderScreens {
 
     /**
      * The presses of a server's page on its own change (server_set): its switches, "Serve shared folders to computers"
-     * and SFTP, turning the one its press names ({@link #SWITCH}) the other way, a fan's choice of what it cools or the
-     * processor's boost ({@link CoolingParts#pressed}), and a drive taken out of use or put back
-     * ({@link DriveUseParts#pressed}), which name a fan, the boost or a drive instead.
+     * and SFTP, turning the one its press names ({@link #SWITCH}) the other way, a fan's choice of what it cools, the
+     * processor's boost or a graphics card's speed ({@link CoolingParts#pressed}), and a drive taken out of use or put
+     * back ({@link DriveUseParts#pressed}), which name a fan, the boost, a card or a drive instead.
      */
     static final PanelAction<Row> SERVE_SWITCH = PanelAction.<Row, String>places(HostingRecordWrites.HOSTS.change(),
             ActionPlacement.ROW, (request, code) -> CmsActionResult.refresh())
         .query(SWITCH, HohenheimParams.FAN, HohenheimParams.FAN_COOLS, HohenheimParams.BOOST, HohenheimParams.DRIVE,
-            HohenheimParams.DRIVE_USE)
+            HohenheimParams.DRIVE_USE, HohenheimParams.CARD, HohenheimParams.SPEED)
         .preset((server, request) -> {
             OperationInput.Values cooling = CoolingParts.pressed(request.conduit());
             if (cooling != null) {

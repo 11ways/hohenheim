@@ -2000,7 +2000,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=61
+HELPER_VERSION=62
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3085,6 +3085,7 @@ usage() {
     printf '       hohenheim-helper processor-boost set <way> on|off\n' >&2
     printf '       hohenheim-helper ssh-penalties write <range>[,<range>...]\n' >&2
     printf '       hohenheim-helper backups-own <area root>\n' >&2
+    printf '       hohenheim-helper card-speed set <pci address> <vendor>:<device> auto|low\n' >&2
     exit 64
 }
 
@@ -5730,6 +5731,14 @@ serve_read() {
           else { if (k == "path") p = val; if (k == "valid users") v = val; if (k == "write list") w = val; if (k == "available") a = val } }
         END { flush() }')"
 }
+
+# A graphics card's speed (card-speed, since 62). Where the kernel lists the machine's PCI devices, the file a card's
+# driver takes its performance level in, the drivers whose file Hohenheim writes and the only levels it writes
+# (CardSpeed.PCI, LEVEL_FILE, DRIVERS and LEVELS, bound by PrivilegedHelperDriftTest).
+CARD_PCI=/sys/bus/pci/devices
+CARD_LEVEL_FILE=power_dpm_force_performance_level
+CARD_DRIVERS='amdgpu'
+CARD_LEVELS='auto low'
 
 verb="${1:-}"
 [ -n "$verb" ] || usage
@@ -8986,6 +8995,39 @@ case "$verb" in
         [ ! -L "$leaf" ] || refuse "'$leaf' is a symlink"
         [ "$(stat -c %i "./$leaf" 2>/dev/null || true)" = 256 ] || refuse "'$1' is not a copy"
         btrfs qgroup show --raw -f "./$leaf"
+        ;;
+    card-speed)
+        # One graphics card's speed (since 62): set writes one of CARD_LEVELS to CARD_LEVEL_FILE of the card at one
+        # PCI address, only while the card there has the <vendor>:<device> given and a driver of CARD_DRIVERS, reads it
+        # back and prints "card <address> <level>" as the file says it after. Nothing else is written. The kernel
+        # forgets it at every start; the controller settles it each minute.
+        [ $# -eq 4 ] && [ "$1" = set ] || usage
+        [[ "$2" =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$ ]] || refuse "'$2' is no PCI address; nothing was set"
+        [[ "$3" =~ ^[0-9a-f]{4}:[0-9a-f]{4}$ ]] || refuse "'$3' names no card as <vendor>:<device>; nothing was set"
+        level=""
+        for known in $CARD_LEVELS; do
+            [ "$4" != "$known" ] || level="$known"
+        done
+        [ -n "$level" ] || refuse "'$4' is no speed of a card Hohenheim sets; nothing was set"
+        card="$CARD_PCI/$2"
+        [ -d "$card" ] || refuse "no device is at $2; nothing was set"
+        ids="$(cat -- "$card/vendor" 2>/dev/null || true):$(cat -- "$card/device" 2>/dev/null || true)"
+        ids="${ids//0x/}"
+        [ "$ids" = "$3" ] || refuse "the device at $2 is ${ids}, not $3; nothing was set"
+        driver="$(readlink -- "$card/driver" 2>/dev/null || true)"
+        driver="${driver##*/}"
+        taken=""
+        for known in $CARD_DRIVERS; do
+            [ "$driver" != "$known" ] || taken="$known"
+        done
+        [ -n "$taken" ] || refuse "the card at $2 is driven by ${driver:-no driver}, whose speed Hohenheim does not set; nothing was set"
+        file="$card/$CARD_LEVEL_FILE"
+        [ -f "$file" ] && [ ! -L "$file" ] || refuse "the card at $2 has no $CARD_LEVEL_FILE; nothing was set"
+        printf '%s\n' "$level" 2>/dev/null > "$file" || refuse "$file did not take $level"
+        now=""
+        IFS= read -r now < "$file" || true
+        [ "$now" = "$level" ] || refuse "$file says ${now:-nothing} after $level was written"
+        printf 'card %s %s\n' "$2" "$level"
         ;;
     *)
         usage
