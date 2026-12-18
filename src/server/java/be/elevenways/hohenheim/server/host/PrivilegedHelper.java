@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 62;
+    public static final int VERSION = 63;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -372,7 +372,10 @@ public final class PrivilegedHelper {
     /** The helper's verbs; the token is the first argument it is called with. */
     public enum Verb {
 
-        /** {@code <path>}: make the parent, then create the btrfs subvolume unless one exists. */
+        /**
+         * {@code <path>}: make the parent, then create the btrfs subvolume unless one exists; on XFS a folder, walked to
+         * give its files its project only while its walk record does not stand (XfsVolumeOperations, since 63).
+         */
         VOLUME_CREATE("volume-create", 1),
 
         /**

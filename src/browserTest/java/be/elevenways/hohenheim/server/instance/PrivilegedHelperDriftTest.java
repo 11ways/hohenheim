@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.host.pool.SystemMirrorHalf;
 import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.ThermalSources;
+import be.elevenways.hohenheim.server.host.XfsVolumeOperations;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -110,7 +111,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("62 2727e469c82b9f5e6159f4ef9c1bf77003992b21e6f097fcea316c2177a01516");
+            .isEqualTo("63 1696d2a164e20f3682349d3bd657ad079a4a7ee048cc6301c8044257447659c0");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -769,5 +770,24 @@ class PrivilegedHelperDriftTest {
             .contains("\nCARD_LEVELS='" + String.join(" ", CardSpeed.LEVELS) + "'\n")
             .as("step 40: it prints what CardSpeed reads")
             .contains("        printf 'card %s %s\\n' \"$2\" \"$level\"\n");
+
+        // 41. (XF1, 2026-12-18) Helper 63: volume-create walks an XFS folder to give its files its project only while
+        //     the record beside it that its walk finished does not stand (XfsVolumeOperations.WALKED_RECORD), written
+        //     after the walk and removed before it, before a put-back's copy and with the folder. An older helper walks
+        //     at every create, as before, so no server is asked for 63.
+        assertThat(List.of(XfsVolumeOperations.WALKED_SINCE, PrivilegedHelper.needed() < 63))
+            .as("step 41: the walk record is since 63 and no server is asked for 63").containsExactly(63, true);
+        int created = body.indexOf("    volume-create)\n");
+        int reverted = body.indexOf("    volume-revert)\n");
+        int destroyed = body.indexOf("    volume-destroy)\n");
+        assertThat(body).as("step 41: the record's suffix is the controller's")
+            .contains("\nXFS_WALKED=" + XfsVolumeOperations.WALKED_RECORD + "\n");
+        assertThat(List.of(body.indexOf("            if xfs_walked \"$leaf\"; then\n", created) > created,
+                body.indexOf("            rm -f -- \"./.$leaf$XFS_WALKED\"\n", reverted)
+                    < body.indexOf("            if ! cp -a --reflink=auto", reverted),
+                body.indexOf("            xfs_walk \"$leaf\"\n", reverted) > reverted,
+                body.indexOf("            rm -f -- \"./.$leaf$XFS_WALKED\"\n", destroyed) > destroyed))
+            .as("step 41: create reads the record, a put-back drops it before its copy and walks again, a remove"
+                + " drops it").containsExactly(true, true, true, true);
     }
 }

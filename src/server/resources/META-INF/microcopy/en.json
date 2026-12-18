@@ -12624,6 +12624,10 @@
     "text": "The volume directory '{$path}' could not be created on the {$backend} backend: {$reason}",
     "scope": "violations"
   },
+  "volume_project_failed": {
+    "text": "The folder '{$path}' stands on the {$backend} backend, but it could not be given its size limit's project: {$reason}. No file in it was removed or written; the next attempt gives the project again.",
+    "scope": "violations"
+  },
   "volume_quota_failed": {
     "text": "The size limit of volume '{$path}' could not be applied on the {$backend} backend: {$reason}",
     "scope": "violations"

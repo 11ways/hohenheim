@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.QuotaCount;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.hohenheim.server.host.XfsVolumeOperations;
 import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -52,6 +53,8 @@ class VolumeOperationsTest {
 
         /** Written by the background count after a delete as well as by the test's own thread. */
         private final List<String> scripts = Collections.synchronizedList(new ArrayList<>());
+        /** The cap each script was run under, by the same index. */
+        private final List<Long> caps = Collections.synchronizedList(new ArrayList<>());
         private final Function<String, Result> answer;
         /** Whether the fake pretends to be root; the default every older step assumes. */
         private boolean elevated = true;
@@ -77,6 +80,7 @@ class VolumeOperationsTest {
         @Override
         public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
             this.scripts.add(script);
+            this.caps.add(timeoutSeconds);
             return this.answer.apply(script);
         }
 
@@ -528,9 +532,10 @@ class VolumeOperationsTest {
     }
 
     /**
-     * The XFS project-quota kind end to end: a plain folder given a project id of its own under a lock, a hard block
-     * limit on that project, its use read off the quota report (no walk), a consistent copy in the area's snapshot
-     * tree, no in-place mark to set, and every verb asking the helper that carries the kind.
+     * The XFS project-quota kind end to end: a plain folder given a project id of its own under a lock and walked only
+     * while the record that its walk finished does not stand, a hard block limit on that project, its use read off the
+     * quota report (no walk), a consistent copy in the area's snapshot tree, a put-back walked again, no in-place mark
+     * to set, and every verb asking the helper that carries the kind.
      */
     @Test
     void theXfsMemberSpeaksProjectQuotas() {
@@ -538,14 +543,56 @@ class VolumeOperationsTest {
         FakeShell shell = FakeShell.succeeding();
         VolumeOperations xfs = VolumeOperations.forBackend(HostFixtures.xfs(), shell);
         String volume = "/srv/fast/42/db";
+        String record = "'/srv/fast/42/.db" + XfsVolumeOperations.WALKED_RECORD + "'";
+        assertThat(XfsVolumeOperations.walkedRecordOf(volume)).as("step 1: the walk record lies beside the folder")
+            .isEqualTo("/srv/fast/42/.db.xfs-walked");
 
-        // 1. CREATE makes the folder and gives it a project id: its own when it has one, else the next free one above
-        //    every id the root's report or folders hold, under a lock on the root.
-        xfs.create(volume);
-        assertThat(shell.last()).as("step 1: a folder with a project id of its own")
+        // 1. A FIRST create makes the folder and reads its project id and its walk record in a probe's time; none
+        //    stands, so the walk follows, under the payload cap: its project id, else the next free one above every id
+        //    the root's report or folders hold, under a lock on the root, the record removed before the walk and
+        //    written after it, naming the project id and the folder's inode.
+        assertThat(xfs.create(volume)).as("step 1: made").isTrue();
+        assertThat(List.of(shell.scripts.size(), shell.caps.get(0), shell.caps.get(1)))
+            .as("step 1: a read, then the walk under the payload cap")
+            .containsExactly(2, HostShell.TIMEOUT_SECONDS, HostShell.PAYLOAD_TIMEOUT_SECONDS);
+        assertThat(shell.scripts.get(0)).as("step 1: the read makes the folder and reads its id and record")
             .contains("mkdir -p '" + volume + "'").contains("xfs_io -c lsproj '" + volume + "'")
+            .contains("cat " + record).contains("stat -c %i '" + volume + "'").doesNotContain("project -s");
+        String walk = shell.last();
+        assertThat(walk).as("step 1: a folder with a project id of its own")
             .contains("flock 9").contains("report -p -n -N' '/srv/fast'").contains("project -s -p");
+        assertThat(List.of(walk.indexOf("flock 9") < walk.indexOf("rm -f " + record),
+                walk.indexOf("rm -f " + record) < walk.indexOf("project -s -p"),
+                walk.indexOf("project -s -p") < walk.indexOf("> " + record)))
+            .as("step 1: THE ASSERTION, the record goes before the walk and is written only after it")
+            .containsExactly(true, true, true);
 
+        // 1b. A REPEATED create of a folder whose walk record stands issues no walk: what is made in it gets its
+        //     project by itself.
+        FakeShell established = new FakeShell(script -> new HostShell.Result(0, script.contains("mkdir -p")
+            ? "hohenheim-volume-kept\n" + XfsVolumeOperations.WALKED + "\n" : ""));
+        assertThat(VolumeOperations.forBackend(HostFixtures.xfs(), established).create(volume))
+            .as("step 1b: kept").isFalse();
+        assertThat(List.of(established.scripts.size(), established.all().contains("project -s")))
+            .as("step 1b: THE ASSERTION, one read and no walk").containsExactly(1, false);
+
+        // 1c. A folder that stands WITHOUT the record (made before records were kept, adopted with content, or a walk
+        //     cut off) is walked once, never trusted on its id.
+        FakeShell unrecorded = new FakeShell(script -> new HostShell.Result(0, script.contains("mkdir -p")
+            ? "hohenheim-volume-kept\n" : ""));
+        assertThat(VolumeOperations.forBackend(HostFixtures.xfs(), unrecorded).create(volume))
+            .as("step 1c: kept").isFalse();
+        assertThat(unrecorded.scripts.stream().filter(script -> script.contains("project -s -p")).count())
+            .as("step 1c: THE ASSERTION, walked once").isEqualTo(1L);
+
+        // 1d. A walk that did not finish (a busy drive) is refused in words naming the folder that stands and that no
+        //     file in it was removed or written, never "could not be created".
+        FakeShell busy = new FakeShell(script -> script.contains("project -s")
+            ? new HostShell.Result(1, "the host command timed out")
+            : new HostShell.Result(0, "hohenheim-volume-kept\n"));
+        assertThatThrownBy(() -> VolumeOperations.forBackend(HostFixtures.xfs(), busy).create(volume))
+            .as("step 1d: THE ASSERTION, the walk's own words").isInstanceOf(Violations.class)
+            .hasMessageContaining("volume_project_failed");
         // 2. The limit is a hard block limit on the folder's project, on the area's root; none clears it.
         xfs.setQuota(volume, 5L * 1024 * 1024 * 1024);
         assertThat(shell.last()).as("step 2: the limit in bytes on the folder's project")
@@ -569,6 +616,17 @@ class VolumeOperationsTest {
         assertThat(shell.last()).as("step 4: a copy keeping owners, a reflink where the filesystem has them")
             .contains("cp -a --reflink=auto '" + volume + "'");
 
+        // 4b. A PUT-BACK brings in content that carries no project: its walk record goes before the copy does, and the
+        //     folder is walked again and recorded anew, all under the payload cap.
+        xfs.revert(volume, copy);
+        String back = shell.last();
+        assertThat(List.of(back.indexOf("rm -f " + record) < back.indexOf("cp -a --reflink=auto"),
+                back.indexOf("cp -a --reflink=auto") < back.indexOf("project -s -p"),
+                back.indexOf("project -s -p") < back.indexOf("> " + record),
+                shell.caps.get(shell.caps.size() - 1)))
+            .as("step 4b: THE ASSERTION, record gone before the copy, walked after it, recorded again")
+            .containsExactly(true, true, true, HostShell.PAYLOAD_TIMEOUT_SECONDS);
+
         // 5. XFS never copies on write: an in-place mark is nothing to set.
         int asked = shell.all().split("\n").length;
         xfs.overwriteInPlace(volume);
@@ -585,6 +643,17 @@ class VolumeOperationsTest {
             .contains("else { printf '%s\\n' " + HostShell.quote(PrivilegedHelper.TOO_OLD) + " >&2; false; }; fi;"
                 + " else { printf '%s\\n' " + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }; fi")
             .doesNotContain("hohenheim_elevate");
+        assertThat(List.of(plain.scripts.size(), plain.caps.get(0)))
+            .as("step 6: the helper reads the record and walks in its one call, under the payload cap")
+            .containsExactly(1, HostShell.PAYLOAD_TIMEOUT_SECONDS);
+
+        // 6b. A helper call that failed while the folder stands says so in the walk's words.
+        FakeShell stalled = new FakeShell(script -> script.contains("volume-create")
+            ? new HostShell.Result(1, "the host command timed out")
+            : new HostShell.Result(0, "hohenheim-volume-present\n")).unprivileged();
+        assertThatThrownBy(() -> VolumeOperations.forBackend(HostFixtures.xfs(), stalled).create(volume))
+            .as("step 6b: the folder stands, its walk did not finish").isInstanceOf(Violations.class)
+            .hasMessageContaining("volume_project_failed");
 
         // 7. A btrfs folder on an area beside the first asks the same helper version, which confines it there.
         FakeShell area = FakeShell.succeeding().unprivileged();

@@ -417,7 +417,13 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
     /** @return the shell's answer to a script that succeeded */
     protected final HostShell.@NonNull Result run(@NonNull String script, @NonNull String violation,
                                                   @NonNull String hostPath) {
-        HostShell.Result result = this.shell.run(script);
+        return run(script, violation, hostPath, HostShell.TIMEOUT_SECONDS);
+    }
+
+    /** @return the shell's answer to a script that succeeded within {@code timeoutSeconds} */
+    protected final HostShell.@NonNull Result run(@NonNull String script, @NonNull String violation,
+                                                  @NonNull String hostPath, long timeoutSeconds) {
+        HostShell.Result result = this.shell.run(script, timeoutSeconds);
         if (!result.ok()) {
             throw failure(violation, hostPath, result.text());
         }
@@ -434,8 +440,22 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
      * @return whether it was absent, so this call made it
      */
     protected final boolean runCreate(@NonNull String exists, @NonNull String script, @NonNull String hostPath) {
-        return !run("if " + exists + "; then echo " + KEPT + "; fi; " + script, "volume_create_failed", hostPath)
-            .text().contains(KEPT);
+        HostShell.Result result = createRun(exists, script, HostShell.TIMEOUT_SECONDS);
+        if (!result.ok()) {
+            throw failure("volume_create_failed", hostPath, result.text());
+        }
+        return !kept(result);
+    }
+
+    /** {@link #runCreate}'s call under its own cap, answered as the shell gave it, failed or not. */
+    protected final HostShell.@NonNull Result createRun(@NonNull String exists, @NonNull String script,
+                                                        long timeoutSeconds) {
+        return this.shell.run("if " + exists + "; then echo " + KEPT + "; fi; " + script, timeoutSeconds);
+    }
+
+    /** @return whether {@link #createRun}'s probe found the volume there before its script ran */
+    protected static boolean kept(HostShell.@NonNull Result result) {
+        return result.text().contains(KEPT);
     }
 
     /** What {@link #present} prints, by its answer. */

@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=62
+HELPER_VERSION=63
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -4834,6 +4834,31 @@ xfs_assign() {
     xfs_quota -x -c "project -s -p $dir $PROJ" "$VOLUME_ROOT" >/dev/null
 }
 
+# The suffix of the record beside an XFS folder that the walk giving its files the folder's project finished:
+# ".<folder>$XFS_WALKED", holding "<project id> <inode>" (XfsVolumeOperations.WALKED_RECORD).
+XFS_WALKED=.xfs-walked
+
+# Whether the walk of LEAF (in the current directory) finished, by its record: it names the project id in PROJ and the
+# folder's inode now. A folder put back from a copy is another inode, so no record outlives what it recorded.
+xfs_walked() {
+    local record="./.$1$XFS_WALKED" ino
+    { [ -n "$PROJ" ] && [ "$PROJ" != 0 ] && [ -f "$record" ] && [ ! -L "$record" ]; } || return 1
+    ino="$(stat -c %i -- "./$1")" || return 1
+    [ "$(cat -- "$record" 2>/dev/null || true)" = "$PROJ $ino" ]
+}
+
+# Gives LEAF (in the current directory) and everything in it the project in PROJ, or the next free one (xfs_assign),
+# then records that the walk finished. The record goes first, so a walk cut off leaves none.
+xfs_walk() {
+    local leaf="$1" record="./.$1$XFS_WALKED" dir ino
+    rm -f -- "$record"
+    dir="$(cd -P -- "./$leaf" && pwd -P)" || refuse "cannot enter '$leaf'"
+    [ "$dir" = "$(pwd -P)/$leaf" ] || refuse "'$leaf' moved while it was being entered"
+    xfs_assign "$dir"
+    ino="$(stat -c %i -- "./$leaf")"
+    printf '%s %s\n' "$PROJ" "$ino" >"$record"
+}
+
 # Whether the volume root is ZFS: its volumes are then datasets below the dataset mounted there.
 on_zfs() {
     [ "$(stat -f -c %T "$VOLUME_ROOT" 2>/dev/null || true)" = zfs ]
@@ -5816,10 +5841,13 @@ case "$verb" in
             exit 0
         fi
         if on_xfs; then
+            # A folder whose walk finished is not walked again (since 63): what is made in it gets its project by itself.
             ensure_dir "$leaf"
-            enter "$VOLUME_ROOT" "$rel"
-            xfs_project_of .
-            xfs_assign "$(pwd -P)"
+            xfs_project_of "./$leaf"
+            if xfs_walked "$leaf"; then
+                exit 0
+            fi
+            xfs_walk "$leaf"
             exit 0
         fi
         btrfs subvolume show "./$leaf" >/dev/null 2>&1 || btrfs subvolume create "./$leaf"
@@ -5977,6 +6005,7 @@ case "$verb" in
             fi
             PROJ=""
             [ ! -e "$leaf" ] || xfs_project_of "./$leaf"
+            rm -f -- "./.$leaf$XFS_WALKED"
             rm -rf -- "./$work"
             if ! cp -a --reflink=auto "$from_dir/${from##*/}" "./$work"; then
                 rm -rf -- "./$work"
@@ -5991,7 +6020,7 @@ case "$verb" in
                 rm -rf -- "./$work"
                 refuse "'$1' could not take the copy's place; it is as it was"
             fi
-            xfs_assign "$(pwd -P)/$leaf"
+            xfs_walk "$leaf"
             rm -rf -- "./$old" || true
             exit 0
         fi
@@ -6049,6 +6078,7 @@ case "$verb" in
             PROJ=""
             [ ! -e "$leaf" ] || xfs_project_of "./$leaf"
             rm -rf -- "./$leaf"
+            rm -f -- "./.$leaf$XFS_WALKED"
             if [ -n "$PROJ" ] && [ "$PROJ" != 0 ]; then
                 xfs_quota -x -c "limit -p bhard=0 $PROJ" "$VOLUME_ROOT" >/dev/null
             fi

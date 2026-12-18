@@ -38,6 +38,7 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.Zenit;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -432,23 +433,41 @@ public final class HostFixtures {
 
     /**
      * A shell on {@code target} over plain ssh, the same argv shape {@link HostShell} builds for an ssh host, for a
-     * live test about what runs there rather than about enrolling it.
+     * live test about what runs there rather than about enrolling it; it gives a snippet its input too, the way to
+     * bring a text past the kernel's limit for one argument (128 KiB, the helper's) to the host.
      */
     public static @NonNull HostShell plainSsh(@NonNull String target) {
-        return (script, timeoutSeconds) -> {
-            List<String> argv = List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                "-o", "StrictHostKeyChecking=accept-new", target, "sh", "-c", HostShell.quote(script));
-            try {
-                ProcessOutcome outcome = Subprocess.of(argv).mergeStderr().timeout(Duration.ofSeconds(60))
-                    .runChecked();
-                if (outcome.termination() == Termination.TIMED_OUT) {
-                    return new HostShell.Result(1, "the ssh command timed out");
-                }
-                return new HostShell.Result(outcome.exitCode(), outcome.stdout().text().trim());
-            } catch (IOException failed) {
-                return new HostShell.Result(1, String.valueOf(failed.getMessage()));
+        return new HostShell() {
+            @Override
+            public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
+                return overSsh(target, script, null);
+            }
+
+            @Override
+            public @NonNull Result runGiving(@NonNull String script, @NonNull String input, long timeoutSeconds) {
+                return overSsh(target, script, input.getBytes(StandardCharsets.UTF_8));
             }
         };
+    }
+
+    /** One snippet on {@code target} over plain ssh, fed {@code input} when there is one. */
+    private static HostShell.@NonNull Result overSsh(@NonNull String target, @NonNull String script,
+                                                     byte @Nullable [] input) {
+        List<String> argv = List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+            "-o", "StrictHostKeyChecking=accept-new", target, "sh", "-c", HostShell.quote(script));
+        try {
+            Subprocess call = Subprocess.of(argv).mergeStderr().timeout(Duration.ofSeconds(60));
+            if (input != null) {
+                call.stdin(input);
+            }
+            ProcessOutcome outcome = call.runChecked();
+            if (outcome.termination() == Termination.TIMED_OUT) {
+                return new HostShell.Result(1, "the ssh command timed out");
+            }
+            return new HostShell.Result(outcome.exitCode(), outcome.stdout().text().trim());
+        } catch (IOException failed) {
+            return new HostShell.Result(1, String.valueOf(failed.getMessage()));
+        }
     }
 
     /**

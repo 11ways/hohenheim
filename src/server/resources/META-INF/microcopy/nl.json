@@ -12624,6 +12624,10 @@
     "text": "De volumemap '{$path}' kon niet aangemaakt worden op de {$backend}-backend: {$reason}",
     "scope": "violations"
   },
+  "volume_project_failed": {
+    "text": "De map '{$path}' staat op de {$backend}-backend, maar het project van haar groottelimiet kon haar niet toegekend worden: {$reason}. Er werd geen enkel bestand in verwijderd of beschreven; de volgende poging kent het project opnieuw toe.",
+    "scope": "violations"
+  },
   "volume_quota_failed": {
     "text": "De groottelimiet van volume '{$path}' kon niet toegepast worden op de {$backend}-backend: {$reason}",
     "scope": "violations"
