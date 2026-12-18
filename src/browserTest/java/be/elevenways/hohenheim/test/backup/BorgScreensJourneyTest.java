@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.backup.borg.BorgKeys;
 import be.elevenways.hohenheim.server.backup.borg.BorgRepository;
 import be.elevenways.hohenheim.server.backup.borg.BorgRuns;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
+import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -134,6 +135,23 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .containsPattern(" on \\d{4}-\\d{2}-\\d{2}$");
             assertThat(page.locator(".cms-record-head-actions").first().textContent())
                 .as("step 1: the heading's verbs").contains("Test", "Edit");
+            //    Delete stands in the heading after Edit (FO144 3a), dead while its app backs up here: focusable, it
+            //    says why to keyboard and reader, and it is no longer under More.
+            Locator delete = page.locator(".cms-record-head-actions pl-button[data-action-id='"
+                + BackupTargetParts.DELETE.id() + "']");
+            assertThat(delete.count()).as("step 1: Delete in the heading, once").isEqualTo(1);
+            Locator deleteFace = delete.locator("button").first();
+            assertThat(deleteFace.getAttribute("aria-disabled")).as("step 1: dead").isEqualTo("true");
+            assertThat(deleteFace.getAttribute("disabled")).as("step 1: yet focusable, so its reason is reached")
+                .isNull();
+            deleteFace.focus();
+            assertThat(delete.locator(".reason").textContent()).as("step 1: why, what uses it")
+                .startsWith("In use by").contains("Choose another storage");
+            assertThat(page.locator(".cms-record-head-actions").first().textContent().indexOf("Edit"))
+                .as("step 1: after Edit").isLessThan(page.locator(".cms-record-head-actions").first().textContent()
+                    .lastIndexOf("Delete"));
+            assertThat(page.locator("[data-action-id='" + BackupTargetParts.DELETE.id() + "']").count())
+                .as("step 1: drawn once on the page, no longer also under More").isEqualTo(1);
             assertThat(borg.locator("[data-hh-borg-repository]").textContent()).as("step 1: the repository")
                 .contains(world.path(), "Server's key", "Hohenheim's key",
                     "May add and remove backups", "Yes, before anything leaves the server", "1.4.5 on", "Checked",

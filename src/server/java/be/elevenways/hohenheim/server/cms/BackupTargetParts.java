@@ -523,9 +523,10 @@ public final class BackupTargetParts {
             .icon(Icon.of("box-archive"))
             .reads(ResourceReads.rows().pageBatch(BackupTargetParts::cells).mapValues(BackupTargetParts::readable))
             .list(list.build())
-            // FO144 3a: what it is and who added it beside the title, Edit in the heading beside Test. Delete stays the
-            // synthesized one, dead with its reason under More (its record-heading placement is zenit-cms's to offer).
+            // FO144 3a: what it is and who added it beside the title, then Test, Edit and Delete in the heading; Delete
+            // stands there dead with what uses the storage, its confirmation kept.
             .form(ResourceForm.<Row>of(form).landingTab(RecordOverview.SLUG).savesAtFootOnly().editInHeading()
+                .actionsInHeading(DELETE.id())
                 .lead((storage, access) -> storage.get(BackupTargetModel.ID) == null ? null
                     : new RecordLead(added(storage, access), null))
                 .notice((storage, access) -> noticeOf(storage)).build())
