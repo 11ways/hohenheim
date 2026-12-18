@@ -27728,5 +27728,15 @@
   "control_plane_backup_stale_never": {"text": "Van deze Hohenheim werd nog nooit een herstelarchief gemaakt, hoewel het al liep: gaat deze server nu verloren, dan gaat alles verloren. De opslag ervoor kiest u in de instellingen, onder Back-ups; een mislukte uitvoering zegt waarom ze mislukte.", "scope": "attention_detail"},
   "recovery_beside_same": {"text": "Het herstelarchief gaat naar {$storage}, op dezelfde schijven als de database van deze Hohenheim: een verloren schijf verliest beide.", "scope": "backup_target"},
   "recovery_beside_other": {"text": "Het herstelarchief gaat naar {$storage}, op andere schijven dan de database van deze Hohenheim.", "scope": "backup_target"},
-  "recovery_beside_unknown": {"text": "Het herstelarchief gaat naar {$storage}; of die schijven deelt met de database van deze Hohenheim, is niet gekend.", "scope": "backup_target"}
+  "recovery_beside_unknown": {"text": "Het herstelarchief gaat naar {$storage}; of die schijven deelt met de database van deze Hohenheim, is niet gekend.", "scope": "backup_target"},
+  "borg_fact_checked": {"text": "Gecontroleerd", "scope": "backup_target"},
+  "borg_checked_at": {"text": "{$at :datetime}, {$verdict}", "scope": "backup_target"},
+  "borg_checked_sound": {"text": "niets mis", "scope": "backup_target"},
+  "borg_checked_damaged": {"text": "schade gevonden", "scope": "backup_target"},
+  "borg_read_back_monthly": {"text": "Elke back-up wordt op de 1e van elke maand volledig teruggelezen; laatst op {$at :date style=numeric}, {$verdict}", "scope": "backup_target"},
+  "borg_read_back_monthly_none": {"text": "Elke back-up wordt op de 1e van elke maand volledig teruggelezen; dat is nog niet gebeurd", "scope": "backup_target"},
+  "borg_working_files_on": {"text": "Op {$server}", "scope": "backup_target"},
+  "borg_working_files": {"text": "{$bytes :bytes} aan werkbestanden", "scope": "backup_target"},
+  "borg_working_files_detail": {"text": "Het geheugen van Borg van wat het al verstuurde. Wordt met deze opslag verwijderd.", "scope": "backup_target"},
+  "borg_made_by_schedule": {"text": "Planning", "scope": "instance_backup"}
 }

@@ -295,16 +295,8 @@ public final class InstanceBackups {
             .where(InstanceModel.BACKUP_TARGET_ID.in(List.copyOf(targetIds))).all());
         List<Row> following = Models.get(InstanceModel.class).find().where(InstanceModel.OWNER_APP_ID.isNotNull())
             .and(InstanceModel.BACKUP_TARGET_ID.isNull()).all();
-        Map<Integer, Row> owners = new HashMap<>();
-        if (!following.isEmpty()) {
-            Set<Integer> ownerIds = new HashSet<>();
-            following.forEach(computer -> ownerIds.add(computer.get(InstanceModel.OWNER_APP_ID)));
-            for (Row owner : Models.get(InstanceModel.class).find().withTrashed()
-                    .where(InstanceModel.ID.in(List.copyOf(ownerIds))).all()) {
-                owners.put(owner.get(InstanceModel.ID), owner);
-            }
-            candidates.addAll(following);
-        }
+        Map<Integer, Row> owners = ownersOf(following);
+        candidates.addAll(following);
         candidates.sort(Comparator.comparing(row -> (Integer) row.get(InstanceModel.ID)));
         for (Row candidate : candidates) {
             Integer target = chosenTargetOf(candidate, owners::get);
@@ -313,6 +305,52 @@ public final class InstanceBackups {
             }
         }
         return chosen;
+    }
+
+    /**
+     * @return per instance id, the id of the storage its backups go to now ({@link #targetOf}), in at most two reads
+     *         whatever the count; an instance going nowhere is absent; a chosen storage since
+     *         removed keeps its id, where {@link #targetOf} answers null
+     */
+    public static @NonNull Map<Integer, Integer> targetIdsOf(@NonNull List<? extends Row> rows) {
+        Map<Integer, Row> owners = ownersOf(rows);
+        Map<Integer, Integer> targets = new HashMap<>();
+        Integer fallback = null;
+        boolean fallbackRead = false;
+        for (Row row : rows) {
+            Integer target = chosenTargetOf(row, owners::get);
+            if (target == null) {
+                if (!fallbackRead) {
+                    Row byDefault = DatabaseBackups.targetRowFor(null);
+                    fallback = byDefault == null ? null : byDefault.get(BackupTargetModel.ID);
+                    fallbackRead = true;
+                }
+                target = fallback;
+            }
+            if (target != null) {
+                targets.put(row.get(InstanceModel.ID), target);
+            }
+        }
+        return targets;
+    }
+
+    /** @return the owner apps, read withTrashed, of those rows that chose no storage but follow an owner, by id */
+    private static @NonNull Map<Integer, Row> ownersOf(@NonNull List<? extends Row> rows) {
+        Set<Integer> ownerIds = new HashSet<>();
+        for (Row row : rows) {
+            if (row.get(InstanceModel.BACKUP_TARGET_ID) == null && row.get(InstanceModel.OWNER_APP_ID) != null) {
+                ownerIds.add(row.get(InstanceModel.OWNER_APP_ID));
+            }
+        }
+        Map<Integer, Row> owners = new HashMap<>();
+        if (ownerIds.isEmpty()) {
+            return owners;
+        }
+        for (Row owner : Models.get(InstanceModel.class).find().withTrashed()
+                .where(InstanceModel.ID.in(List.copyOf(ownerIds))).all()) {
+            owners.put(owner.get(InstanceModel.ID), owner);
+        }
+        return owners;
     }
 
     /** @return the refusal of an instance with no storage of its own and no installation default */

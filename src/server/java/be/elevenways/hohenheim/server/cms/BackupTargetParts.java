@@ -507,8 +507,8 @@ public final class BackupTargetParts {
 
     /**
      * @param named the table with its name column, its second line the {@link #NAME_DETAIL_COLUMN}
-     * @return the storages' table as FO144 screen 1 draws it after the name: where (its detail under it), added by,
-     *         used by, last backup and room
+     * @return the storages' table as FO144 screen 1 draws it after the name, with the Storages board's added by: where
+     *         (its detail under it), added by, used by, last backup and room
      */
     static <T> @NonNull TableSpec<T> table(TableSpec.@NonNull Builder<T> named) {
         return named
@@ -822,7 +822,7 @@ public final class BackupTargetParts {
         Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.STATUS.eq(
                 InstanceBackupModel.STATUS_COMPLETE)).orderBy(InstanceBackupModel.CREATED_AT, SortOrder.DESC)
             .firstOfEach(InstanceBackupModel.TARGET_ID, keys).forEach((target, backup) -> {
-                Instant at = backup.get(InstanceBackupModel.CREATED_AT);
+                Instant at = InstanceBackupModel.madeAt(backup);
                 if (at != null) {
                     last.merge(target, at, (one, other) -> one.isAfter(other) ? one : other);
                 }

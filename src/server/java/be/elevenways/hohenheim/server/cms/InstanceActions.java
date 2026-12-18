@@ -16,6 +16,8 @@ import be.elevenways.zenit.server.peer.KeptRow;
 import java.util.Objects;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateCapture;
@@ -39,6 +41,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * THE instance verbs, built once for both panels: the operator list and the delegated subset read the same builders,
@@ -229,7 +232,10 @@ final class InstanceActions {
             .build();
     }
 
-    /** Export to the configured backup target; offered dead, with the operation's own reason, while none is set. */
+    /**
+     * Export to the configured backup target; offered dead, with the operation's own reason, while none is set, and
+     * with the storage's while its repository does not answer (board FO144 4c).
+     */
     private static @NonNull PanelAction<Row> backupAction() {
         return PanelAction.<Row, Integer>places(InstanceOperations.BACKUP, ActionPlacement.ROW,
                 (request, result) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.INSTANCE.of("backup_done")
@@ -238,6 +244,14 @@ final class InstanceActions {
             .icon(Icon.of("box-archive"))
             .inlineOnRecord(false)
             .inlineInRow(false)
+            .disabledWhenAmong((rows, access) -> {
+                Map<Integer, Integer> targets = InstanceBackups.targetIdsOf(rows);
+                Map<Integer, Microcopy> silent = BorgBackups.silentAmong(targets.values());
+                return row -> {
+                    Integer target = targets.get(row.get(InstanceModel.ID));
+                    return target == null ? null : silent.get(target);
+                };
+            })
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("backup_now"),
                 HohenheimMicrocopy.INSTANCE.of("backup_confirm"), ActionStyle.DEFAULT))
             .build();

@@ -5,15 +5,18 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgAddress;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgChecks;
 import be.elevenways.hohenheim.server.backup.borg.BorgRepository;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.task.record.RecordScheduleTestSupport;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.ColorScheme;
@@ -66,9 +69,13 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             InstanceBackups backups = new InstanceBackups();
             backups.backupNow(app);
             Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "data")).resolve("notes.txt"), "two");
-            backups.backupNow(app);
+            // The second backup a schedule's step asks for, as a schedule's run does: Made by says Schedule.
+            RecordScheduleTestSupport.asScheduleStep(() -> backups.backupNow(app));
             Row storage = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(storageId));
             BorgBackups.read(storage);
+            BorgChecks.checkDue(Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(storageId)),
+                Now.instant());
+            BorgChecks.sweepCaches(BorgChecks.saved());
             Map<String, Object> repository = RawValues.map(Objects.requireNonNull(Models.get(BackupTargetModel.class)
                 .findById(storageId)).get(BackupTargetModel.REPOSITORY));
             assertThat(repository).as("setup: the read kept what it found")
@@ -86,11 +93,13 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             Locator borg = page.locator("[data-hh-borg-storage]");
             assertThat(borg.locator("[data-hh-borg-repository]").textContent()).as("step 1: the repository")
                 .contains(world.path(), "Server's key", "Hohenheim's key",
-                    "May add and remove backups", "Yes, before anything leaves the server", "1.4.5 on");
+                    "May add and remove backups", "Yes, before anything leaves the server", "1.4.5 on", "Checked",
+                    ", nothing wrong", "Every backup is read back in full on the 1st of each month; last on ");
             assertThat(borg.locator("[data-hh-borg-holds-line]").textContent()).as("step 1: what it holds")
                 .contains("for 2 backups of").contains("the same data is stored once");
-            assertThat(borg.locator("[data-hh-borg-holds]").textContent()).as("step 1: its rule")
-                .contains("7 daily, for each app and database");
+            assertThat(borg.locator("[data-hh-borg-holds]").textContent()).as("step 1: its rule, its working files")
+                .contains("7 daily, for each app and database", "of working files",
+                    "Borg's memory of what it already sent. Removed with this storage.");
             assertThat(borg.locator("[data-hh-borg-user]").textContent()).as("step 1: used by its app")
                 .contains("bg2-app-" + world.tag(), "App", "2 backups");
             assertThat(borg.locator("pl-table-head").allTextContents().toString()).as("step 1: every head says itself")
@@ -161,6 +170,8 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             List<Integer> keys = page.locator("pl-table-row:has([data-cms-row-menu-button])").all().stream()
                 .map(listed -> Integer.valueOf(Objects.requireNonNull(listed.getAttribute("data-row-key")))).toList();
             assertThat(keys).as("step 4: the newest on top").isSortedAccordingTo((a, b) -> b - a);
+            assertThat(page.locator("pl-table-row:has([data-cms-row-menu-button])").first().textContent())
+                .as("step 4: the newest, a schedule's, made by Schedule").contains("Schedule");
             restores.first().click();
             assertThat(page.locator("pl-dropdown-menu-item").allTextContents().toString())
                 .as("step 4: its menu, in the board's words")
@@ -185,6 +196,12 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[data-hh-borg-silent]").textContent()).as("step 5: the alert")
                 .contains(world.name() + " does not answer", address.host() + " has not answered since",
                     "is not stopped or held for it", "tries now.");
+            assertThat(page.locator("pl-button:has-text('Back up now')").first().getAttribute("disabled"))
+                .as("step 5: Back up now is off while the repository does not answer").isNotNull();
+            page.locator("[data-cms-row-menu-button] pl-button").first().click();
+            assertThat(page.locator("pl-dropdown-menu-item[disabled]").allTextContents().toString())
+                .as("step 5: and both its restores with it").contains("Restore over the app", "Restore into a new app");
+            page.keyboard().press("Escape");
             assertThat(page.locator("[data-hh-borg-list-footer]").textContent()).as("step 5: the list's line")
                 .startsWith("What the repository held when it last answered, ")
                 .endsWith("Restoring needs the repository.");

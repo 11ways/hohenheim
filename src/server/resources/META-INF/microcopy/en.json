@@ -27728,5 +27728,15 @@
   "control_plane_backup_stale_never": {"text": "No recovery archive of this Hohenheim was ever made, though it ran: losing this server now loses everything. Its storage is chosen in the settings, under Backups; a failed run says why it failed.", "scope": "attention_detail"},
   "recovery_beside_same": {"text": "The recovery archive goes to {$storage}, on the same drives as this Hohenheim's database: a lost drive loses both.", "scope": "backup_target"},
   "recovery_beside_other": {"text": "The recovery archive goes to {$storage}, on other drives than this Hohenheim's database.", "scope": "backup_target"},
-  "recovery_beside_unknown": {"text": "The recovery archive goes to {$storage}; whether those share drives with this Hohenheim's database is not known.", "scope": "backup_target"}
+  "recovery_beside_unknown": {"text": "The recovery archive goes to {$storage}; whether those share drives with this Hohenheim's database is not known.", "scope": "backup_target"},
+  "borg_fact_checked": {"text": "Checked", "scope": "backup_target"},
+  "borg_checked_at": {"text": "{$at :datetime}, {$verdict}", "scope": "backup_target"},
+  "borg_checked_sound": {"text": "nothing wrong", "scope": "backup_target"},
+  "borg_checked_damaged": {"text": "damage found", "scope": "backup_target"},
+  "borg_read_back_monthly": {"text": "Every backup is read back in full on the 1st of each month; last on {$at :date style=numeric}, {$verdict}", "scope": "backup_target"},
+  "borg_read_back_monthly_none": {"text": "Every backup is read back in full on the 1st of each month; none has been yet", "scope": "backup_target"},
+  "borg_working_files_on": {"text": "On {$server}", "scope": "backup_target"},
+  "borg_working_files": {"text": "{$bytes :bytes} of working files", "scope": "backup_target"},
+  "borg_working_files_detail": {"text": "Borg's memory of what it already sent. Removed with this storage.", "scope": "backup_target"},
+  "borg_made_by_schedule": {"text": "Schedule", "scope": "instance_backup"}
 }

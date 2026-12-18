@@ -110,8 +110,7 @@ final class BorgBackupsTab {
 
     /** @return when the backup was made: when Borg began it, for a found one when its archive says it began */
     static @Nullable Instant when(@NonNull Row backup) {
-        Instant started = backup.get(InstanceBackupModel.STARTED_AT);
-        return started != null ? started : backup.get(InstanceBackupModel.CREATED_AT);
+        return InstanceBackupModel.madeAt(backup);
     }
 
     /**
@@ -154,9 +153,13 @@ final class BorgBackupsTab {
             : null;
     }
 
-    /** @return the person who asked for the backup, null when none did or it is not known */
+    /** @return who asked for the backup: a person, or "Schedule" for a schedule's step; null when none or unknown */
     static @Nullable String madeBy(@NonNull Row backup, @NonNull AccessContext access) {
-        PrincipalRef by = PrincipalRef.fromKey(summary(backup).get(InstanceBackupModel.SUMMARY_MADE_BY)
+        Map<String, Object> summary = summary(backup);
+        if (Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_MADE_BY_SCHEDULE))) {
+            return access.text(words("borg_made_by_schedule"));
+        }
+        PrincipalRef by = PrincipalRef.fromKey(summary.get(InstanceBackupModel.SUMMARY_MADE_BY)
             instanceof String key ? key : null);
         return by == null ? null : HistoryText.principal(by, access);
     }

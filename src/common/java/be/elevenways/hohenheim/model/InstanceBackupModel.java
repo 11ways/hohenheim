@@ -153,6 +153,19 @@ public class InstanceBackupModel extends Model {
             : Microcopy.literal("#" + backup.get(ID));
     }
 
+    /**
+     * THE reading of a backup's time wherever "the newest backup" is said.
+     *
+     * AIDEV-NOTE: a found archive's row is written when a read finds it, long after Borg made it; its STARTED_AT
+     * holds the archive's own start.
+     *
+     * @return when the backup was made: its capture's start, else when its row was written
+     */
+    public static @Nullable Instant madeAt(@NonNull Row backup) {
+        Instant started = backup.get(STARTED_AT);
+        return started != null ? started : backup.get(CREATED_AT);
+    }
+
     /** @return how long the backup took, null for one still running or written before a backup kept its times */
     public static @Nullable Duration took(@NonNull Row backup) {
         Instant started = backup.get(STARTED_AT);
@@ -211,6 +224,12 @@ public class InstanceBackupModel extends Model {
 
     /** The summary key naming the principal (its key) who asked for a backup; absent for system work or unknown. */
     public static final String SUMMARY_MADE_BY = "made_by";
+
+    /** The summary key set true when a record schedule's step asked for the backup; absent for any other asker. */
+    public static final String SUMMARY_MADE_BY_SCHEDULE = "made_by_schedule";
+
+    /** The summary keys saying who asked for a backup, kept from its start through its completion. */
+    public static final List<String> SUMMARY_ASKER = List.of(SUMMARY_MADE_BY, SUMMARY_MADE_BY_SCHEDULE);
 
     /**
      * The summary key journaling a Borg backup's run while it uploads: the server, its helper and the snapshots held

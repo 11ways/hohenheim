@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.instance.InstanceBackupOperations.Restored;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.data.DataItem;
@@ -49,6 +50,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
 
 /**
  * The backup entries from shared parts: the operator's on /admin and the tenant's on /manage. Backups are born from
@@ -319,10 +323,21 @@ public final class InstanceBackupParts {
 
     /**
      * Both restores, in the order the row's Restore button offers them (board FO144 4a): over the app first, then
-     * into a new one; both in the ledger's restore group (BackupLedgerList.RESTORES), never in the menu's tail.
+     * into a new one; both in the ledger's restore group (BackupLedgerList.RESTORES), never in the menu's tail, and
+     * dead with the storage's reason while its repository does not answer (4c).
      */
     private static @NonNull List<PanelAction<Row>> restores() {
         return List.of(restoreInPlace(), restoreToNew());
+    }
+
+    /** @return per backup row, why it cannot be restored while its storage's repository does not answer, else null */
+    private static @NonNull Function<Row, @Nullable Microcopy> silentStorage(@NonNull List<Row> backups) {
+        Map<Integer, Microcopy> silent = BorgBackups.silentAmong(backups.stream()
+            .map(backup -> backup.get(InstanceBackupModel.TARGET_ID)).filter(Objects::nonNull).toList());
+        return backup -> {
+            Integer target = backup.get(InstanceBackupModel.TARGET_ID);
+            return target == null ? null : silent.get(target);
+        };
     }
 
     /**
@@ -342,6 +357,7 @@ public final class InstanceBackupParts {
             // created and status columns beside a narrow actions column; the record's band still draws it inline.
             .inlineInRow(false)
             .menuGroup(BackupLedgerList.RESTORES)
+            .disabledWhenAmong((rows, access) -> silentStorage(rows))
             .confirmation(confirm)
             // An application's backup says what the new app gets and what it does not, its databases above all.
             .dynamicConfirmation(backup -> {
@@ -368,6 +384,7 @@ public final class InstanceBackupParts {
             // Beside its sibling in the row's Restore button; its confirmation still warns of the replace.
             .inDestructiveTail(false)
             .menuGroup(BackupLedgerList.RESTORES)
+            .disabledWhenAmong((rows, access) -> silentStorage(rows))
             .confirmation(confirm)
             .dynamicConfirmation(backup -> {
                 Microcopy app = InstanceBackups.restoreInPlaceWords(backup);

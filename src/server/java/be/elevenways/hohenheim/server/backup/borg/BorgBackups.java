@@ -39,6 +39,7 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.storage.StorageCheck;
 import be.elevenways.zenit.server.storage.StorageKinds;
 import be.elevenways.zenit.server.storage.StorageProblem;
+import be.elevenways.zenit.server.task.record.RecordSchedules;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -50,6 +51,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -289,9 +291,13 @@ public final class BorgBackups {
             journal.put(HELD, held);
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put(InstanceBackupModel.SUMMARY_RUN, journal);
-            // Who asked for it, when a person did: the Backups tab's Made by (FO144 4a); system work names nobody.
+            // Who asked for it, when a person did: the Backups tab's Made by (FO144 4a); a schedule's step is said as
+            // such (the run's own identity, never guessed from the time); other system work names nobody.
             AccessContext caller = ExecutionIdentity.currentCaller();
-            if (caller != null) {
+            ExecutionIdentity running = ExecutionIdentity.current();
+            if (running != null && RecordSchedules.isScheduleWork(running)) {
+                summary.put(InstanceBackupModel.SUMMARY_MADE_BY_SCHEDULE, true);
+            } else if (caller != null) {
                 summary.put(InstanceBackupModel.SUMMARY_MADE_BY, caller.principal().reference().key());
             }
             backup.set(InstanceBackupModel.REMOTE_KEY, archive);
@@ -575,13 +581,19 @@ public final class BorgBackups {
 
     /**
      * Keeps the summary the capture gave and what the folders held in the row's journal, for a settle to complete; an
-     * unknown size is left out, so the completed row's size stays unknown, never zero.
+     * unknown size is left out, so the completed row's size stays unknown, never zero. Who asked for the backup, as
+     * its start wrote it, stays.
      */
     private static void journalCaptured(int id, @NonNull Map<String, Object> captured, @Nullable Long dataBytes) {
         Row row = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(id), "its row is ours");
+        Map<String, Object> begun = RawValues.map(row.get(InstanceBackupModel.SUMMARY));
         Map<String, Object> summary = new LinkedHashMap<>(captured);
-        Map<String, Object> journal = new LinkedHashMap<>(RawValues.map(RawValues.map(
-            row.get(InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_RUN)));
+        for (String asker : InstanceBackupModel.SUMMARY_ASKER) {
+            if (begun.containsKey(asker)) {
+                summary.put(asker, begun.get(asker));
+            }
+        }
+        Map<String, Object> journal = new LinkedHashMap<>(RawValues.map(begun.get(InstanceBackupModel.SUMMARY_RUN)));
         if (dataBytes != null) {
             journal.put(DATA_BYTES, dataBytes);
         }
@@ -1010,6 +1022,26 @@ public final class BorgBackups {
     /** Keeps since when the repository does not answer a read, once: the first silent read is the time. */
     static void recordSilent(int storageId) {
         updateRepository(storageId, held -> held.putIfAbsent(BorgRepository.SILENT_SINCE, Now.instant().toString()));
+    }
+
+    /**
+     * @return per storage among these whose repository does not answer, why nothing is backed up to or restored from
+     *         it now ("Offsite Feeny does not answer"), in one read whatever the count; an answering one is absent
+     */
+    public static @NonNull Map<Integer, Microcopy> silentAmong(@NonNull Collection<Integer> storageIds) {
+        Map<Integer, Microcopy> silent = new LinkedHashMap<>();
+        if (storageIds.isEmpty()) {
+            return silent;
+        }
+        for (Row storage : Models.get(BackupTargetModel.class).find()
+                .where(BackupTargetModel.ID.in(List.copyOf(new LinkedHashSet<>(storageIds)))).all()) {
+            if (RawValues.map(storage.get(BackupTargetModel.REPOSITORY)).get(BorgRepository.SILENT_SINCE) != null) {
+                silent.put(storage.get(BackupTargetModel.ID),
+                    HohenheimMicrocopy.INSTANCE_BACKUP.of("borg_silent_title")
+                    .withArg("storage", String.valueOf((Object) storage.get(BackupTargetModel.NAME))));
+            }
+        }
+        return silent;
     }
 
     private static void putOrRemove(@NonNull Map<String, Object> held, @NonNull String key, @Nullable Long value) {

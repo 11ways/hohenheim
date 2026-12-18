@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgChecks;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.backup.borg.BorgKeepWords;
 import be.elevenways.hohenheim.server.backup.borg.BorgRepository;
@@ -24,7 +25,6 @@ import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -43,6 +43,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 /**
  * A Borg repository's page (board FO144 3a to 3c), drawn by {@link HohenheimWidgets#BORG_STORAGE}: its address and
@@ -106,6 +107,8 @@ final class BorgStoragePage {
         if (mode != null) {
             facts.add(fact("borg_encrypted", words("borg_encrypted_yes"), false, null));
         }
+        BorgChecks.Facts checks = BorgChecks.factsOf(storage);
+        facts.add(checked(checks));
         String version = BorgImage.version();
         if (version != null) {
             facts.add(fact("borg_version", words("borg_version_on").withArg("version", version)
@@ -145,12 +148,15 @@ final class BorgStoragePage {
         if (newest != null) {
             Integer app = newest.get(InstanceBackupModel.INSTANCE_ID);
             String name = app == null ? null : names.get(app);
-            Instant at = newest.get(InstanceBackupModel.CREATED_AT);
+            Instant at = InstanceBackupModel.madeAt(newest);
             if (at != null) {
                 held.add(fact("column_last_backup", name == null ? words("borg_last_backup_at").withArg("at", at)
                     : words("borg_last_backup_of").withArg("at", at).withArg("name", name), false, null));
             }
         }
+        checks.cache().forEach((server, bytes) -> held.add(new BorgStorageView.Fact(
+            words("borg_working_files_on").withArg("server", ServerPrograms.nameOf(server)),
+            words("borg_working_files").withArg("bytes", bytes), false, words("borg_working_files_detail"))));
 
         String panelSlug = CmsSupport.panelSlug(access.conduit());
         List<BorgStorageView.User> users = new ArrayList<>();
@@ -158,7 +164,7 @@ final class BorgStoragePage {
                 () -> Objects.requireNonNullElse(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(app)),
                     String.valueOf(app))),
             names.containsKey(app) ? CmsRoutes.open(panelSlug, HohenheimSlugs.INSTANCES, app).toUrl() : "",
-            "borg_user_app", rows, InstanceBackupModel.CREATED_AT)));
+            "borg_user_app", rows, InstanceBackupModel::madeAt)));
         Map<Integer, List<Row>> byDatabase = new LinkedHashMap<>();
         Map<Integer, String> databaseNames = new HashMap<>();
         for (Row dump : dumps) {
@@ -171,13 +177,43 @@ final class BorgStoragePage {
         byDatabase.forEach((database, rows) -> users.add(user("database-" + database,
             Objects.requireNonNullElse(databaseNames.get(database), String.valueOf(database)),
             CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASES, database).toUrl(), "borg_user_database", rows,
-            DatabaseDumpModel.CREATED_AT)));
+            dump -> dump.get(DatabaseDumpModel.CREATED_AT))));
 
         Object silentSince = repository.get(BorgRepository.SILENT_SINCE);
         Instant silent = BorgBackups.instantText(silentSince);
         return new BorgStorageView(BackupTargetParts.added(storage, access),
             silent == null ? null : words("borg_silent_since").withArg("since", silent), facts, holds, holdsLine,
             held, users, HohenheimAccess.isAdmin(access) ? key(storage, repository, access) : null);
+    }
+
+    /**
+     * @return the Checked row: the newest check and what it found, under it a standing damage, a check that gave no
+     *         verdict, or the monthly read-back, in that order
+     */
+    private static BorgStorageView.@NonNull Fact checked(BorgChecks.@NonNull Facts checks) {
+        BorgChecks.Ran checked = checks.checked();
+        Microcopy value = checked == null ? words("borg_check_never")
+            : words("borg_checked_at").withArg("at", checked.at()).withArg("verdict", verdict(checked));
+        BorgChecks.Ran damage = checks.damage();
+        BorgChecks.Ran readBack = checks.readBack();
+        Microcopy detail;
+        if (damage != null) {
+            detail = BorgChecks.damageWords(damage);
+        } else if (checks.unfinished() != null) {
+            detail = BorgChecks.unfinishedWords(checks.unfinished(), checks.lastRan(checks.unfinished().kind()));
+        } else if (readBack == null) {
+            detail = words("borg_read_back_monthly_none");
+        } else {
+            detail = words("borg_read_back_monthly").withArg("at", readBack.at()).withArg("verdict", verdict(readBack));
+        }
+        return new BorgStorageView.Fact(words("borg_fact_checked"), value, false, detail);
+    }
+
+    private static @NonNull Microcopy verdict(BorgChecks.@NonNull Ran ran) {
+        return words(switch (ran.verdict()) {
+            case SOUND -> "borg_checked_sound";
+            case DAMAGED -> "borg_checked_damaged";
+        });
     }
 
     /** @return the Repository key panel: both reveals, the sheet, and who was last shown the passphrase */
@@ -200,10 +236,10 @@ final class BorgStoragePage {
 
     private static BorgStorageView.@NonNull User user(@NonNull String key, @NonNull String name, @NonNull String href,
                                                       @NonNull String kind, @NonNull List<Row> rows,
-                                                      @NonNull DateTimeField at) {
+                                                      @NonNull Function<Row, @Nullable Instant> at) {
         Instant newest = null;
         for (Row row : rows) {
-            Instant made = row.get(at);
+            Instant made = at.apply(row);
             if (made != null && (newest == null || made.isAfter(newest))) {
                 newest = made;
             }
@@ -226,8 +262,8 @@ final class BorgStoragePage {
     }
 
     private static boolean later(@NonNull Row one, @NonNull Row other) {
-        Instant a = one.get(InstanceBackupModel.CREATED_AT);
-        Instant b = other.get(InstanceBackupModel.CREATED_AT);
+        Instant a = InstanceBackupModel.madeAt(one);
+        Instant b = InstanceBackupModel.madeAt(other);
         return a != null && (b == null || a.isAfter(b));
     }
 
