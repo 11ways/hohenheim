@@ -184,9 +184,8 @@ public final class BackupTargetParts {
         ADDED_BY_COLUMN, ADDED_BY_DETAIL_COLUMN, USED_BY_COLUMN, LAST_BACKUP_COLUMN, ROOM_COLUMN);
 
     /**
-     * The administrator's form: every kind the registry holds as a card with its description (FO144 2a), then, for a
-     * folder, the area of this server it goes on, and the kind's settings while no area is chosen (a folder typed
-     * among them).
+     * The administrator's form: every kind the registry holds as a card (kindCards, FO144 2a), then, for a folder, the
+     * area of this server it goes on, and the kind's settings while no area is chosen (a folder typed among them).
      *
      * AIDEV-NOTE: the area is asked for a folder only, and the settings while it holds none: an area the person chose
      * before switching to another kind is hidden, which counts as none (zenit FormCondition#selectorShown), so that
@@ -195,7 +194,7 @@ public final class BackupTargetParts {
     private static final FormSpec ADMIN_FORM = FormSpec.builder()
         .createTitle(HohenheimMicrocopy.BACKUP_TARGET.of("add_storage"))
         .add(BackupTargetModel.NAME)
-        .add(Select.of(BackupTargetModel.KIND).options(FieldFormEntryDefaults.enumOptionSource(BackupTargetModel.KIND))
+        .add(Select.of(BackupTargetModel.KIND).options(OptionSource.supplied(() -> kindCards(false)))
             .presentation(Select.Presentation.CARDS).build())
         .add(AREA_CHOICE)
         .add(Nested.of(BackupTargetModel.SETTINGS).schemaFrom(BackupTargetModel.KIND.getName()).unheaded().build())
@@ -209,7 +208,7 @@ public final class BackupTargetParts {
     private static final FormSpec MANAGE_FORM = FormSpec.builder()
         .createTitle(HohenheimMicrocopy.BACKUP_TARGET.of("add_storage"))
         .add(BackupTargetModel.NAME)
-        .add(Select.of(BackupTargetModel.KIND).options(OptionSource.supplied(BackupTargetParts::tenantKinds))
+        .add(Select.of(BackupTargetModel.KIND).options(OptionSource.supplied(() -> kindCards(true)))
             .presentation(Select.Presentation.CARDS).build())
         .add(Nested.of(BackupTargetModel.SETTINGS).schemaFrom(BackupTargetModel.KIND.getName()).unheaded().build())
         .build();
@@ -819,15 +818,23 @@ public final class BackupTargetParts {
                 : Microcopy.concat(problem, Microcopy.literal(" (" + redacted.key() + ")")));
     }
 
-    /** @return the kinds a tenant may declare, in the registry's own words and order */
-    private static @NonNull List<FieldOption<String>> tenantKinds() {
+    /**
+     * The kinds as FO144 2a draws their cards: in the registry's words and order, no icon, and a description only on
+     * a kind that keeps no files (a Borg repository), whose name alone does not say what it is for.
+     *
+     * AIDEV-NOTE: the kinds still declare their icons and descriptions (StorageKindInfo); this form alone leaves them
+     * out, so another host's chooser of the same registry keeps them. A file store's card is its name.
+     *
+     * @param tenantsOnly whether to offer only the kinds a tenant may declare (the customer's form)
+     */
+    private static @NonNull List<FieldOption<String>> kindCards(boolean tenantsOnly) {
         List<FieldOption<String>> kinds = new ArrayList<>();
         for (FieldOption<String> option : FieldFormEntryDefaults.enumOptionSource(BackupTargetModel.KIND)
                 .resolve(null)) {
             StorageKindInfo kind = option.value() == null ? null
                 : StorageKindRegistry.REGISTRY.get(Identifier.tryParse(option.value()));
-            if (kind != null && kind.tenantsMayDeclare()) {
-                kinds.add(option);
+            if (kind != null && (!tenantsOnly || kind.tenantsMayDeclare())) {
+                kinds.add(option.withIcon(null).withDescription(kind.keepsFiles() ? null : option.description()));
             }
         }
         return kinds;

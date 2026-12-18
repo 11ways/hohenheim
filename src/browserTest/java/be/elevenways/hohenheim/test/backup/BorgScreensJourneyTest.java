@@ -505,8 +505,8 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             //    words; stored before the rule refused it, it stays shown with its reason and an unchanged save stands.
             eighth(world, storageId);
 
-            // 9. Adding a storage (2a): a card per kind with its description, the four in one row in the kinds' own
-            //    order (Folder, S3, SFTP, Borg), the Borg repository's chosen; what it
+            // 9. Adding a storage (2a): a card per kind, the Borg repository's with its description, the four in one
+            //    row in the kinds' own order (Folder, S3, SFTP, Borg), the Borg repository's chosen; what it
             //    keeps stands in one row under one heading, with one sentence under it naming the numbers entered,
             //    following them as they are typed, one in the singular, a cleared one left out of it and all three
             //    cleared saying everything stays. No storage area and no field for the server's

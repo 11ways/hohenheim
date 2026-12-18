@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
+import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.files.SitePicks;
 import be.elevenways.hohenheim.server.host.HostPins;
@@ -68,6 +69,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -243,6 +245,27 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             //    foot, which runs the save's check over the form as it stands and says what it did, saving nothing.
             navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/new");
             waitForHydration();
+            //    The kinds as the board draws their cards (FO144 2a), in the card a 1280 px window gives the form (step
+            //    1's width): the four in one row in their order, no icon, a file store's card its name alone and the
+            //    Borg repository's saying what it is for.
+            page.setViewportSize(1265, 900);
+            String kindCards = "pl-choice-group[name='kind'] pl-choice-card";
+            assertThat(page.locator(kindCards).evaluateAll("cards => cards.map(card => card.dataset.value)"))
+                .as("step 3: a card per kind, by each kind's position").isEqualTo(List.of(
+                    LocalFolderStorageKind.ID.toString(), S3StorageKind.ID.toString(), SftpStorageKind.ID.toString(),
+                    BorgStorageKind.ID.toString()));
+            assertThat(page.locator(kindCards).evaluateAll("cards => cards.map(card => [card.querySelector("
+                + "'.label').textContent.trim(), card.querySelector('.description')?.textContent.trim() ?? ''])"))
+                .as("step 3: each card its name, only the Borg repository's with what it is for").isEqualTo(List.of(
+                    List.of("Folder on this server", ""), List.of("S3-compatible store", ""),
+                    List.of("SFTP server", ""), List.of("Borg repository", "For backups of apps and databases. Sends"
+                        + " only what changed, encrypted before it leaves.")));
+            assertThat(page.locator(kindCards + " > button > .icon, " + kindCards + " .label pl-icon").count())
+                .as("step 3: no icon on any card").isZero();
+            assertThat(new HashSet<>((List<?>) page.locator(kindCards)
+                .evaluateAll("cards => cards.map(card => Math.round(card.getBoundingClientRect().top))")))
+                .as("step 3: the four in one row").hasSize(1);
+            shoot("storage-add-kinds");
             chooseKind(S3StorageKind.ID.toString());
             page.waitForSelector("pl-input[name='settings.bucket']");
             assertThat(page.content()).as("step 3: the S3 form").contains("Bucket", "Folder inside the bucket",
@@ -352,8 +375,11 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
         assertThat(kindCards.evaluateAll("cards => cards.map(card => card.dataset.value)"))
             .as("step 5: the kinds a customer may add, as cards").isEqualTo(List.of(S3StorageKind.ID.toString(),
                 SftpStorageKind.ID.toString()));
-        assertThat(kindCards.first().textContent()).as("step 5: each with its description")
-            .contains("S3-compatible store", "A bucket on any server speaking the S3 protocol");
+        assertThat(kindCards.evaluateAll("cards => cards.map(card => [card.querySelector('.label').textContent.trim(),"
+            + " card.querySelector('.description')?.textContent.trim() ?? ''])"))
+            .as("step 5: each a file store, its name alone").isEqualTo(List.of(List.of("S3-compatible store", ""),
+                List.of("SFTP server", "")));
+        assertThat(kindCards.locator(":scope > button > .icon, .label pl-icon").count()).as("step 5: no icon").isZero();
         shoot("storage-add-customer");
 
         // 6. Where a site's own files are kept: one picker of the storages the person may use.
