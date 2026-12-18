@@ -1952,6 +1952,12 @@ public final class IncusInstanceRuntime
     }
 
     @Override
+    public void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn,
+                                   @NonNull Collection<String> devices) throws IOException {
+        this.archive.replaceFromStandIn(spec, standIn, devices);
+    }
+
+    @Override
     public @NonNull List<ImportedDevice> copyFrom(@NonNull InstanceSpec source, @NonNull InstanceSpec spec,
                                                   boolean extraNics, @NonNull Made made) throws IOException {
         return this.archive.copyFrom(source, spec, extraNics, made);

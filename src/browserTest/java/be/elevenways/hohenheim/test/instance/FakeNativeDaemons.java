@@ -1153,6 +1153,25 @@ public final class FakeNativeDaemons {
             return WAY_BACKS.containsKey(handleOrVolume + "@" + name);
         }
 
+        /** The fake's second half of a replace: the stand-in's data copied onto the workload and each disk named. */
+        @Override
+        public void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn,
+                                       @NonNull Collection<String> devices) throws IOException {
+            FakeWorkload workload = require(spec.handle());
+            FakeWorkload landed = require(standIn);
+            for (String device : devices) {
+                FakeVolume target = this.volumes.get(workload.disks.get(device));
+                FakeVolume source = this.volumes.get(standIn + "-" + device);
+                if (target == null || source == null) {
+                    throw new IOException("no disk " + device + " on " + spec.handle() + " or " + standIn);
+                }
+                target.data.clear();
+                target.data.putAll(source.data);
+            }
+            workload.data.clear();
+            workload.data.putAll(landed.data);
+        }
+
         /**
          * As the Incus lane: the export lands as a stand-in under names nothing holds, each noted in {@code made}
          * before it is made, its root and definition are copied over the workload, each carried disk over the

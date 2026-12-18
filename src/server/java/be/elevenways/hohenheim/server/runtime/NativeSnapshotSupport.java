@@ -9,6 +9,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -209,6 +210,17 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      */
     void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
                            boolean extraNics, @NonNull Made made) throws IOException;
+
+    /**
+     * The second half of {@link #replaceFromBackup}: the STOPPED workload's machine and the data disks named replaced
+     * from a stand-in that already stands landed beside it (a guest filled from a repository), keeping the workload
+     * itself as that does; the stand-in stays, the caller's to take back by its notes ({@link #takeBack}).
+     *
+     * @param standIn the stand-in's handle
+     * @param devices the data disks the stand-in carries by device name, each one the workload attaches
+     */
+    void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn,
+                            @NonNull Collection<String> devices) throws IOException;
 
     /**
      * Copy the workload {@code source} runs, running or not, as a NEW stopped workload under {@code spec}: its

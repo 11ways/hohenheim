@@ -16,11 +16,14 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static be.elevenways.hohenheim.server.runtime.IncusDefinitions.USER_PREFIX;
 
@@ -588,32 +591,14 @@ final class IncusArchiveLane {
     void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
                            boolean extraNics, LandingSupport.@NonNull Made made) throws IOException {
         Map<String, Object> before = this.incus.instance(spec.handle());
-        Map<String, DataDisk> attached = new LinkedHashMap<>();
-        dataDisks(before).forEach(disk -> attached.put(disk.device(), disk));
-        for (String device : disks.keySet()) {
-            if (!attached.containsKey(device)) {
-                throw new IOException("The backup carries data disk '" + device + "', which '" + spec.handle()
-                    + "' no longer attaches");
-            }
-        }
+        requireAttached(spec, before, disks.keySet());
         InstanceSpec standIn = spec.asStandIn(spec.handle() + STAND_IN_SUFFIX);
         StandInNotes notes = new StandInNotes(made);
         Exception failed = null;
         try {
+            // The first half lands the stand-in (the export imported); the second replaces from it, as a filled one.
             importBackup(standIn, archive, disks, extraNics, notes);
-            // Before anything of the workload is replaced: where the size the definition put back below keeps is
-            // smaller than the backup's, it must hold what the stand-in holds, or the refresh would fill the root to
-            // its limit and fail half-way.
-            this.runtime.requireRootHolds(spec, before, standIn.handle());
-            this.incus.copyInstance(standIn.handle(), spec.handle(), true, Map.of(), Map.of());
-            String standInPool = IncusPools.poolFor(this.incus, standIn.storagePool());
-            for (String device : disks.keySet()) {
-                DataDisk target = attached.get(device);
-                this.incus.copyCustomVolume(target.pool(), standInPool,
-                    IncusInstanceRuntime.volumeNameOf(standIn, device), target.volume(), true);
-                attribute(spec, target.pool(), target.volume());
-            }
-            this.incus.putDefinition(spec.handle(), before);
+            replaceFrom(spec, before, standIn, disks.keySet());
         } catch (IOException | RuntimeException thrown) {
             failed = thrown;
             throw thrown;
@@ -629,6 +614,53 @@ final class IncusArchiveLane {
                 failed.addSuppressed(stuck);
             }
         }
+    }
+
+    /**
+     * The second half of {@link #replaceFromBackup}: the STOPPED workload replaced from a stand-in that already stands
+     * landed beside it (a filled one), its definition put back; the stand-in is the caller's to take back by its
+     * notes.
+     *
+     * @param devices the data disks the stand-in carries by device name, each one the workload attaches
+     */
+    void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn, @NonNull Collection<String> devices)
+            throws IOException {
+        Map<String, Object> before = this.incus.instance(spec.handle());
+        requireAttached(spec, before, devices);
+        replaceFrom(spec, before, spec.asStandIn(standIn), devices);
+    }
+
+    /** @throws IOException naming a data disk the stand-in carries that the workload no longer attaches */
+    private void requireAttached(@NonNull InstanceSpec spec, @NonNull Map<String, Object> before,
+                                 @NonNull Collection<String> devices) throws IOException {
+        Set<String> attached = new HashSet<>();
+        dataDisks(before).forEach(disk -> attached.add(disk.device()));
+        for (String device : devices) {
+            if (!attached.contains(device)) {
+                throw new IOException("The backup carries data disk '" + device + "', which '" + spec.handle()
+                    + "' no longer attaches");
+            }
+        }
+    }
+
+    /** Copies the landed stand-in onto the workload with its disks and puts the workload's definition back. */
+    private void replaceFrom(@NonNull InstanceSpec spec, @NonNull Map<String, Object> before,
+                             @NonNull InstanceSpec standIn, @NonNull Collection<String> devices) throws IOException {
+        Map<String, DataDisk> attached = new LinkedHashMap<>();
+        dataDisks(before).forEach(disk -> attached.put(disk.device(), disk));
+        // Before anything of the workload is replaced: where the size the definition put back below keeps is
+        // smaller than the backup's, it must hold what the stand-in holds, or the refresh would fill the root to
+        // its limit and fail half-way.
+        this.runtime.requireRootHolds(spec, before, standIn.handle());
+        this.incus.copyInstance(standIn.handle(), spec.handle(), true, Map.of(), Map.of());
+        String standInPool = IncusPools.poolFor(this.incus, standIn.storagePool());
+        for (String device : devices) {
+            DataDisk target = attached.get(device);
+            this.incus.copyCustomVolume(target.pool(), standInPool,
+                IncusInstanceRuntime.volumeNameOf(standIn, device), target.volume(), true);
+            attribute(spec, target.pool(), target.volume());
+        }
+        this.incus.putDefinition(spec.handle(), before);
     }
 
     /** What an in-place restore's stand-in made, noted in the restore's own notes as it is made. */
