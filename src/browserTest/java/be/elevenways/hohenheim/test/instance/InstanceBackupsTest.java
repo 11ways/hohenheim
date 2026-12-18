@@ -93,6 +93,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
@@ -861,6 +862,22 @@ class InstanceBackupsTest {
                             List.of(Map.of("marker", "data1-before"), Map.of("marker", "data2-before")), false, "null",
                             false, "home-before", false, false, false);
                 }
+                // 6b2. (2026-12-18) One folder of a machine's backup alone, its folder carried: refused before the
+                //      archive is read and before a fresh backup stops anything, a machine's backup restoring whole.
+                //      Until then it took the disks, backed the machine up, then failed as a damaged backup.
+                machine.data.put("note", "before-6b2");
+                int carrying = backups.backupNow(nativeId, targetId, target);
+                long rowsBefore6b2 = backupCountOf(nativeId);
+                Throwable oneFolder = catchThrowable(() -> backups.restoreInPlace(carrying, "home", () -> { }));
+                assertThat(List.of(InstanceBackupModel.hostVolumesOf(Objects.requireNonNull(
+                            Models.get(InstanceBackupModel.class).findById(carrying))), violationKeys(oneFolder),
+                        backupCountOf(nativeId), machine.running, Map.copyOf(machine.data),
+                        String.valueOf((Object) freshRow(nativeId).get(InstanceModel.STATUS))))
+                    .as("step 6b2: THE ASSERTION, its folder carried, refused as whole, no backup taken, running")
+                    .containsExactly(List.of("home"), "backup_restore_machine_whole ", rowsBefore6b2, true,
+                        Map.of("note", "before-6b2"), InstanceModel.STATUS_RUNNING);
+                assertThat(TenantConduits.operator().text(StoredRefusalWords.wordsOf((Violations) oneFolder)))
+                    .as("step 6b2: in words naming the folder").contains("home").contains("whole");
                 // The folder served steps 6 and 6b; the steps after restore backups that carry none.
                 InstanceVolumes.forget(nativeId, "home");
                 machine.disks.clear();

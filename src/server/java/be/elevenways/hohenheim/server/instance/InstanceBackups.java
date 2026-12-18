@@ -2348,7 +2348,8 @@ public final class InstanceBackups {
      * {@link #restoreInPlace(int, Runnable)} of one kept folder alone, the other folders left as they are; null for
      * every folder.
      *
-     * @throws Violations {@code backup_restore_folder_unknown} for a folder the backup keeps none of by that name
+     * @throws Violations {@code backup_restore_folder_unknown} for a folder the backup keeps none of by that name;
+     *                    {@code backup_restore_machine_whole} for any folder of a machine, whose backup restores whole
      */
     public @NonNull InPlace restoreInPlace(int backupId, @Nullable String folder, @NonNull Runnable checked) {
         Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
@@ -2512,6 +2513,12 @@ public final class InstanceBackups {
         InstanceOperationGuard.requireOperable(resolved.row());
         String kind = resolved.row().get(InstanceModel.KIND);
         NativeSnapshotSupport machine = resolved.runtime() instanceof NativeSnapshotSupport lane ? lane : null;
+        // A machine's backup restores whole (its export, disks and folders are one moment): one folder alone is
+        // refused before its archive is read and before the fresh backup stops anything.
+        if (machine != null && folder != null) {
+            throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_machine_whole")
+                .withArg("folder", folder));
+        }
         String serverName = HostModel.nameOf(resolved.serverId());
         // Refused before the fresh backup where its folders' storage cannot put one back keeping its other snapshots.
         InstanceVolumes.requireRestorableInPlace(resolved.row(), serverName);

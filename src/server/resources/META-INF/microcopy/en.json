@@ -27655,6 +27655,7 @@
   "borg_restore_warned": {"text": "Borg fetched the folder {$folder} from {$storage} with warnings, so it is not taken as whole and what Borg wrote of it was removed. Borg warned: {$said}", "scope": "violations"},
   "borg_restore_runtime_image_unknown": {"text": "The backup names the runtime image {$image}, which this Hohenheim does not have; a runtime image is never made from a backup this Hohenheim did not make. Add it first, then restore.", "scope": "violations"},
   "backup_restore_folder_unknown": {"text": "This backup keeps no folder named {$folder}; it keeps {$folders}.", "scope": "violations"},
+  "backup_restore_machine_whole": {"text": "A machine's backup restores whole: its disks and folders come back together, so folder {$folder} cannot be put back alone. Restore the whole backup instead.", "scope": "violations"},
   "restore_new_found": {"text": " This backup was found in its repository and not made by this Hohenheim: the new app runs the program it holds, as it is.", "scope": "instance_backup"},
   "borg_column_backup": {"text": "Backup", "scope": "instance_backup"},
   "borg_column_mark": {"text": "In the repository", "scope": "instance_backup"},
