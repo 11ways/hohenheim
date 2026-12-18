@@ -99,8 +99,9 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
                 instance), InstanceBackupParts.DATA_DISKS_COLUMN)
             .hideWhen(HohenheimSlugs.INSTANCE_BACKUPS, (instance, access) -> !VolumeParts.mountsVolumes(instance),
                 InstanceBackupParts.HOST_VOLUMES_COLUMN)
-            // An empty section offers its making action instead of a dead end ("No backups yet" with Back up now).
-            .parentActions(HohenheimSlugs.INSTANCE_BACKUPS, InstanceOperations.BACKUP.id())
+            // An empty section offers its making action instead of a dead end ("No backups yet" with Back up now), the
+            // background run of InstanceActions' Back up now.
+            .parentActions(HohenheimSlugs.INSTANCE_BACKUPS, InstanceOperations.BACK_UP_NOW.id())
             .parentActions(HohenheimSlugs.INSTANCE_SNAPSHOTS, InstanceOperations.SNAPSHOT.id())
             // Newest first, eight of them, the rest is older: its link says how many (FO144 4a, 4c, "Show the 13 older
             // ones").

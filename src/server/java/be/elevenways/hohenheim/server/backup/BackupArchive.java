@@ -9,6 +9,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.FilterInputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -25,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
@@ -136,8 +138,20 @@ public final class BackupArchive {
     public static long create(@NonNull Map<String, Path> volumeFiles, @NonNull List<Streamed> streamed,
                               @NonNull ManifestOf manifestOf, @NonNull Path outFile,
                               @NonNull BackupKeys keys) throws IOException {
+        return create(volumeFiles, streamed, manifestOf, outFile, keys, () -> false);
+    }
+
+    /**
+     * {@link #create(Map, List, ManifestOf, Path, BackupKeys)}, ended at its next write once {@code stop} answers
+     * true (a person's Stop): it throws {@link Stopped} and {@code outFile} is removed, as on any failure.
+     *
+     * @throws IOException as that create, or {@link Stopped}
+     */
+    public static long create(@NonNull Map<String, Path> volumeFiles, @NonNull List<Streamed> streamed,
+                              @NonNull ManifestOf manifestOf, @NonNull Path outFile,
+                              @NonNull BackupKeys keys, @NonNull BooleanSupplier stop) throws IOException {
         BackupCipher.encryptWriting(MAGIC, outFile, keys, plain -> {
-            try (ZipOutputStream zip = new ZipOutputStream(plain)) {
+            try (ZipOutputStream zip = new ZipOutputStream(stopping(plain, stop))) {
                 Map<String, Written> made = new LinkedHashMap<>();
                 for (Streamed payload : streamed) {
                     zip.putNextEntry(new ZipEntry(payload.entry()));
@@ -166,6 +180,46 @@ public final class BackupArchive {
             }
         });
         return Files.size(outFile);
+    }
+
+    /** The archive's writing ended by a stop its caller asked ({@code create} given a stop). */
+    public static final class Stopped extends IOException {
+
+        public Stopped() {
+            super("The archive's writing was stopped");
+        }
+
+        /** @return whether a failure is a stopped writing, or was caused by one (a cause chain read 16 deep) */
+        public static boolean in(@NonNull Throwable failure) {
+            Throwable link = failure;
+            for (int depth = 0; link != null && depth < 16; depth++, link = link.getCause()) {
+                if (link instanceof Stopped) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /** @return {@code out}, every write of which throws {@link Stopped} once {@code stop} answers true */
+    private static @NonNull OutputStream stopping(@NonNull OutputStream out, @NonNull BooleanSupplier stop) {
+        return new FilterOutputStream(out) {
+            @Override
+            public void write(int b) throws IOException {
+                if (stop.getAsBoolean()) {
+                    throw new Stopped();
+                }
+                this.out.write(b);
+            }
+
+            @Override
+            public void write(byte @NonNull [] b, int off, int len) throws IOException {
+                if (stop.getAsBoolean()) {
+                    throw new Stopped();
+                }
+                this.out.write(b, off, len);
+            }
+        };
     }
 
     /** Copies one staged payload into its entry; @throws IOException naming the payload when no file holds it */

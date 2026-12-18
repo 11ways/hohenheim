@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -58,6 +59,7 @@ import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.server.instance.InstanceCopies;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
@@ -80,6 +82,7 @@ import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
+import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -94,6 +97,7 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.orm.history.RecordHistories;
+import be.elevenways.zenit.delivery.server.DeliveryModel;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
@@ -1183,18 +1187,31 @@ class InstanceBackupsTest {
                             InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_HOST_VOLUMES))))
                         .as("step 1: the backup carries the declared host volume").containsExactly("home");
 
-                    // 1b. Back up now as a run (board FO144 5a) to this ordinary storage, the app's own choice: its
-                    //     heading and its snapshot and send steps name the app's one folder and the storage as they
-                    //     stood when it started, in the reader's language, in its page's words and its read's alike;
-                    //     the storage renamed, the ended run keeps the name it started with.
+                    // 1b. A person's Back up now (board FO144 4a) to this ordinary storage, the app's own choice: the
+                    //     panel's button starts the background run the assistants' back_up starts, never the inline
+                    //     backup. Its heading and its snapshot and send steps name the app's one folder and the storage
+                    //     as they stood when it started, in the reader's language, in its page's words and its read's
+                    //     alike; once done its heading says what it did, and the storage renamed, the ended run keeps
+                    //     the name it started with. Its outcome says how long it took and names the backup.
                     Row app = Models.get(InstanceModel.class).findById(instanceId);
                     app.set(InstanceModel.BACKUP_TARGET_ID, targetId);
                     Models.get(InstanceModel.class).save(app);
                     Row storageRow = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(targetId));
                     String storageName = storageRow.get(BackupTargetModel.NAME);
-                    OperationRun backedUp = restoreRun(OperationRequest.of(InstanceOperations.BACK_UP_NOW,
-                        CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjects(List.of(app)),
-                        "step 1b");
+                    SubjectType<Row> apps = Objects.requireNonNull(InstanceOperations.BACK_UP_NOW.subjectType());
+                    int runsBefore = OperationRuns.recentFor(apps, String.valueOf(instanceId), 50,
+                        TenantConduits.operator()).size();
+                    PanelResourceCalls.Answer pressed = PanelResourceCalls.invoke(HohenheimSlugs.ADMIN,
+                        HohenheimSlugs.INSTANCES, InstanceOperations.BACK_UP_NOW.id(), instanceId, Map.of(), null,
+                        TenantConduits.operator());
+                    assertThat(pressed.status()).as("step 1b: the button is answered, not refused").isLessThan(400);
+                    List<OperationRun> runs = OperationRuns.recentFor(apps, String.valueOf(instanceId), 50,
+                        TenantConduits.operator());
+                    assertThat(runs).as("step 1b: THE ASSERTION, the button started one background run")
+                        .hasSize(runsBefore + 1);
+                    assertThat(Objects.requireNonNull(runs.get(0).operation()).id())
+                        .as("step 1b: of Back up now's background run").isEqualTo(InstanceOperations.BACK_UP_NOW.id());
+                    OperationRun backedUp = RunWaits.ended(runs.get(0).id(), TenantConduits.operator(), "step 1b");
                     assertThat(backedUp.status()).as("step 1b: backed up (%s)", backedUp.outcome())
                         .isEqualTo(OperationRunStatus.SUCCEEDED);
                     try {
@@ -1206,8 +1223,8 @@ class InstanceBackupsTest {
                         OperationRunOperations.lines(reread, TenantConduits.operator())
                             .forEach(line -> told.put(line.name(), line.value()));
                         assertThat(List.of(told.get("about"), told.get("step 1"), told.get("step 2")))
-                            .as("step 1b: THE ASSERTION, its run read names its folder and its storage as it started")
-                            .containsExactly("Backing up backup-host-volumes to " + storageName,
+                            .as("step 1b: its run read names its folder and its storage as it started")
+                            .containsExactly("backup-host-volumes is backed up to " + storageName,
                                 "Take a snapshot of its folder (done): " + TenantConduits.operator().text(
                                     Objects.requireNonNull(reread.stepDetail(0))),
                                 "Send the snapshot to " + storageName + " (done): " + TenantConduits.operator().text(
@@ -1218,10 +1235,63 @@ class InstanceBackupsTest {
                                 "De snapshot naar " + storageName + " sturen");
                         assertThat(told.get("step 3")).as("step 1b: a step naming nothing reads as declared")
                             .startsWith("Find the backup in the storage (done)");
+                        assertThat(told.get("outcome")).as("step 1b: how long it took, and the backup by its code")
+                            .startsWith("It took ").contains(" The backup is BK");
                     } finally {
                         storageRow.set(BackupTargetModel.NAME, storageName);
                         Models.get(BackupTargetModel.class).save(storageRow);
                     }
+
+                    // 1c. The same button, asked to stop while its folder is copied for the snapshot (this kind's
+                    //     folders are copied before the archive is written): no Stop is offered then, since nothing
+                    //     there acts on one, yet the stop asked ends it once its archive is written. The run ends
+                    //     STOPPED (never failed) halted on its send step, no partial file is left on the storage, no
+                    //     row of it is kept (so none counts as failed), its activity says it was stopped, never that
+                    //     it failed, and no alert is sent.
+                    long stoppedRowsBefore = Models.get(InstanceBackupModel.class).find()
+                        .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId)).count();
+                    long alertsBefore = Models.get(DeliveryModel.class).find().where(DeliveryModel.NOTIFICATION_KEY
+                        .eq(HohenheimIds.id(NotificationEvents.BACKUP_FAILED.token()).toString())).count();
+                    int failedBefore = RecordedChanges.withFact(Models.get(InstanceModel.class), instanceId,
+                        HohenheimActivityAction.BACKUP_FAILED).size();
+                    List<String> whileWritten = new CopyOnWriteArrayList<>();
+                    FakeHostVolumes.whileArchiving = () -> Db.run(datasource, () -> {
+                        OperationRun writing = OperationRuns.recentFor(apps, String.valueOf(instanceId), 1,
+                            TenantConduits.operator()).get(0);
+                        whileWritten.add(String.valueOf(writing.stopOffered(TenantConduits.operator()) != null));
+                        OperationRuns.requestStop(writing.id(), TenantConduits.operator());
+                    });
+                    OperationRun stopped;
+                    try {
+                        PanelResourceCalls.invoke(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES,
+                            InstanceOperations.BACK_UP_NOW.id(), instanceId, Map.of(), null, TenantConduits.operator());
+                        stopped = RunWaits.ended(OperationRuns.recentFor(apps, String.valueOf(instanceId), 1,
+                            TenantConduits.operator()).get(0).id(), TenantConduits.operator(), "step 1c");
+                    } finally {
+                        FakeHostVolumes.whileArchiving = null;
+                    }
+                    assertThat(whileWritten).as("step 1c: while its folder was copied, no Stop was offered")
+                        .isNotEmpty().containsOnly("false");
+                    assertThat(List.of(stopped.status(), stopped.stepState(0), stopped.stepState(1),
+                            stopped.stepState(3)))
+                        .as("step 1c: THE ASSERTION, stopped on its send step, never failed").containsExactly(
+                            OperationRunStatus.STOPPED, OperationRun.StepState.DONE, OperationRun.StepState.HALTED,
+                            OperationRun.StepState.UNREACHED);
+                    assertThat(TenantConduits.operator().text(Objects.requireNonNull(stopped.outcome())))
+                        .as("step 1c: in its words").contains("Nothing of it was kept");
+                    assertThat(partialsUnder(targetRoot)).as("step 1c: no partial file left").isEmpty();
+                    assertThat(Models.get(InstanceBackupModel.class).find()
+                        .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId)).count())
+                        .as("step 1c: no row of it, so none counts as failed").isEqualTo(stoppedRowsBefore);
+                    assertThat(RecordedChanges.withFact(Models.get(InstanceModel.class), instanceId,
+                            HohenheimActivityAction.BACKUP_STOPPED))
+                        .as("step 1c: its activity says it was stopped").hasSize(1);
+                    assertThat(RecordedChanges.withFact(Models.get(InstanceModel.class), instanceId,
+                            HohenheimActivityAction.BACKUP_FAILED))
+                        .as("step 1c: and never that it failed").hasSize(failedBefore);
+                    assertThat(Models.get(DeliveryModel.class).find().where(DeliveryModel.NOTIFICATION_KEY
+                        .eq(HohenheimIds.id(NotificationEvents.BACKUP_FAILED.token()).toString())).count())
+                        .as("step 1c: no alert").isEqualTo(alertsBefore);
 
                     // 2. A target host whose volume storage cannot hold it refuses by name and creates nothing.
                     long instancesBefore = Models.get(InstanceModel.class).find().count();

@@ -672,9 +672,9 @@ class AdminUiSurfaceTest extends HohenheimTestBase {
 
         // 4. And the housekeeping verbs that opted out are there with it.
         assertThat(inline).as("step 4: housekeeping opted out of the inline band")
-            .doesNotContain("snapshot_instance", "backup_instance", "expose_instance");
+            .doesNotContain("snapshot_instance", "back_up_instance_now", "expose_instance");
         assertThat(overflow).as("step 4: and is reachable in the menu")
-            .contains("snapshot_instance", "backup_instance");
+            .contains("snapshot_instance", "back_up_instance_now");
     }
 
     /** The list toolbar's one overflow MENU (the trigger's data attribute is not it). */

@@ -16,6 +16,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationCall;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.AfterAll;
@@ -171,11 +172,21 @@ class BorgSendingLiveTest extends HohenheimHttpTestBase {
         }
 
         @Override
+        public void lead(@NonNull Microcopy lead) {
+        }
+
+        @Override
         public void outcome(@NonNull Microcopy outcome) {
         }
 
         @Override
-        public void onStop(@NonNull Runnable listener) {
+        public java.time.@Nullable Duration took() {
+            return null;
+        }
+
+        @Override
+        public OperationCall.@NonNull StopListening onStop(@NonNull Runnable listener) {
+            return OperationCall.StopListening.NONE;
         }
 
         @Override

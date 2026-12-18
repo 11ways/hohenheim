@@ -71,6 +71,7 @@ import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.task.record.StepFailurePolicy;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
+import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -696,9 +697,9 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(run.lines.stream().filter(line -> line.startsWith("done: ") || line.startsWith("undone: ")
                 || line.equals("skipped")).toList()).as("step 1: the run's four steps, each done").hasSize(4)
                 .allMatch(line -> line.startsWith("done: "));
-            assertThat(run.lines).as("step 1: and its outcome").anyMatch(line -> line.startsWith("outcome: ")
-                && line.endsWith(" as " + RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID,
-                    String.valueOf((Object) first.get(InstanceBackupModel.ID)))));
+            assertThat(run.lines).as("step 1: and its outcome, naming the backup").anyMatch(line -> line.startsWith(
+                "outcome: ") && line.endsWith(" The backup is " + RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID,
+                    String.valueOf((Object) first.get(InstanceBackupModel.ID))) + "."));
             assertThat(heldCopies(root)).as("step 1: no copy left").isEmpty();
             assertThat(firstSummary.toString() + first.get(InstanceBackupModel.ERROR)).as("step 1: no secret")
                 .doesNotContain(passphrase);
@@ -991,7 +992,8 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             String code = Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
                 String.valueOf(app)));
 
-            // 1. A person's stop: Borg ends, the row FAILED in words, no copy left, no secret on the helper.
+            // 1. A person's stop: Borg ends, the backup ends stopped (never failed): no row of it, no copy left, no
+            //    secret on the helper.
             Path big = data.resolve("big.bin");
             byte[] random = new byte[1024 * 1024];
             java.util.Random seeded = new java.util.Random(7);
@@ -1002,15 +1004,20 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
                 }
             }
             Recorded stopping = new Recorded(true);
+            long rowsBefore = Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.INSTANCE_ID.eq(app)).count();
             Throwable stopped = catchThrowable(() -> backups.backupNow(app, stopping));
             System.out.println("BG2 ENDED 1 (" + millisSince(began) + " ms): " + stopping.lines + " helper "
                 + stopping.inspected);
-            assertThat(stopped).as("step 1: stopped").isInstanceOf(Violations.class);
+            assertThat(stopped).as("step 1: stopped, never failed").isNotNull()
+                .satisfies(end -> assertThat(OperationRuns.stoppedBy(end)).as("step 1: " + end).isTrue());
             // The repository's path holds the passphrase (attach plants it for the masking step); no secret itself.
             assertThat(stopping.inspected.replace(path, "<the repository's path>"))
                 .as("step 1: no secret in the helper's environment, arguments or labels")
                 .doesNotContain(passphrase).doesNotContain("PRIVATE KEY").isNotEmpty();
-            assertThat(latestStatus(app)).as("step 1: failed").isEqualTo("failed");
+            assertThat(Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.INSTANCE_ID.eq(app)).count()).as("step 1: no row of it, so none failed")
+                .isEqualTo(rowsBefore);
             assertThat(heldCopies(root)).as("step 1: no copy left").isEmpty();
 
             // 2. A helper killed from outside: failed, no copy left, and the next backup passes.
@@ -1465,7 +1472,17 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         }
 
         @Override
-        public void onStop(@NonNull Runnable listener) {
+        public void lead(@NonNull Microcopy lead) {
+        }
+
+        @Override
+        public java.time.@Nullable Duration took() {
+            return null;
+        }
+
+        @Override
+        public OperationCall.@NonNull StopListening onStop(@NonNull Runnable listener) {
+            return OperationCall.StopListening.NONE;
         }
 
         @Override

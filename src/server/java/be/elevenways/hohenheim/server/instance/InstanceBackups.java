@@ -86,6 +86,7 @@ import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.edit.EditContext;
@@ -96,13 +97,17 @@ import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationCall;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
@@ -135,6 +140,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -422,9 +428,10 @@ public final class InstanceBackups {
         int backupId = recorded(instanceId, attempt, () -> captured(instanceId, owner, targetId, target, attempt));
         // The count the storage keeps ran once the claim was let go (pruneForRetention).
         run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_kept"));
-        run.outcome(HohenheimMicrocopy.INSTANCE.of("back_up_app_now_done").withArg("backup", Objects.requireNonNullElse(
-            RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf(backupId)),
-            String.valueOf(backupId))));
+        Row made = Models.get(InstanceBackupModel.class).findById(backupId);
+        if (made != null) {
+            run.outcome(doneOutcome(made, String.valueOf((Object) owner.get(InstanceModel.NAME)), run.took()));
+        }
         // Its storage took this backup: an upload an earlier process left there while it was closed is settled now.
         if (targetId != null) {
             LEDGER.settleOpened(targetId, target);
@@ -530,7 +537,14 @@ public final class InstanceBackups {
         try {
             backupId = backup.get();
         } catch (RuntimeException failed) {
-            if (attempt.began || !(failed instanceof Violations || failed instanceof DomainRefusal)) {
+            if (OperationRuns.stoppedBy(failed)) {
+                // A person's stop ended it before anything was kept: said as such, never as a failure.
+                History.event(Models.get(InstanceModel.class), instanceId,
+                    Change.fact(HohenheimActivityAction.BACKUP_STOPPED));
+            } else if (failed instanceof DomainRefusal unknown && unknown.is(ZenitRefusalReason.OUTCOME_UNKNOWN)) {
+                // Whether it ended is not known: neither a failure nor a stop is said until it is.
+                Blast.log("BACKUP: the backup of instance", instanceId, "ended unknown -", unknown.getMessage());
+            } else if (attempt.began || !(failed instanceof Violations || failed instanceof DomainRefusal)) {
                 // Kept as words, each reader reading them in their own language; raw text only redacted, as a literal.
                 Blast.log("BACKUP: the backup of instance", instanceId, "failed -",
                     ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, instanceId, failed));
@@ -1045,6 +1059,12 @@ public final class InstanceBackups {
             attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_snapshot_taken")
                 .withArg("count", hostVolumes.size() + volumeStreams.size() + folderStreams.size())
                 .withArg("at", started));
+            // Said once the snapshot established it: the app kept running for it, so it runs while this sends.
+            Microcopy lead = taken == null ? null
+                : leadOf(taken, String.valueOf((Object) owner.get(InstanceModel.NAME)));
+            if (lead != null) {
+                attempt.run.lead(lead);
+            }
             backup.set(InstanceBackupModel.INSTANCE_ID, instanceId);
             backup.set(InstanceBackupModel.TARGET_ID, targetId);
             backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_UPLOADING);
@@ -1084,21 +1104,35 @@ public final class InstanceBackups {
             BackupManifest.ApplicationEntry carriedApplication = applicationEntry;
             BackupManifest[] made = new BackupManifest[1];
             Files.createDirectories(archive.getParent());
-            long size = BackupArchive.create(files, streamed, written -> {
-                List<InstanceVolumes.Archived> allVolumes = new ArrayList<>(hostVolumes);
-                for (InstanceVolumes.Held.Stream stream : volumeStreams) {
-                    allVolumes.add(InstanceVolumes.Archived.of(stream.row(), Path.of(stream.file()), Objects
-                        .requireNonNull(written.get(BackupArchive.HOST_VOLUME_PREFIX + stream.file())).size()));
-                }
-                List<SharedFolders.ArchivedFolder> allFolders = new ArrayList<>();
-                for (InstanceVolumes.Held.Stream stream : folderStreams) {
-                    allFolders.add(Objects.requireNonNull(folderHolds).archived(stream.row(), Path.of(stream.file()),
-                        Objects.requireNonNull(written.get(BackupArchive.FOLDER_PREFIX + stream.file())).size()));
-                }
-                made[0] = buildManifest(owner, image, payload, captured, disks, allVolumes, carriedApplication,
-                    allFolders, written);
-                return made[0];
-            }, archive, BackupKeys.of(keyring()));
+            // A Stop is offered while the archive is written, which a stop ends cleanly at its next write; never
+            // while it is read back or sent, which a storage cannot end part way (an S3 or SFTP send).
+            AtomicBoolean stopAsked = new AtomicBoolean();
+            OperationCall.StopListening listening = attempt.run.onStop(() -> stopAsked.set(true));
+            long size;
+            try {
+                size = BackupArchive.create(files, streamed, written -> {
+                    List<InstanceVolumes.Archived> allVolumes = new ArrayList<>(hostVolumes);
+                    for (InstanceVolumes.Held.Stream stream : volumeStreams) {
+                        allVolumes.add(InstanceVolumes.Archived.of(stream.row(), Path.of(stream.file()), Objects
+                            .requireNonNull(written.get(BackupArchive.HOST_VOLUME_PREFIX + stream.file())).size()));
+                    }
+                    List<SharedFolders.ArchivedFolder> allFolders = new ArrayList<>();
+                    for (InstanceVolumes.Held.Stream stream : folderStreams) {
+                        allFolders.add(Objects.requireNonNull(folderHolds).archived(stream.row(),
+                            Path.of(stream.file()), Objects.requireNonNull(written.get(BackupArchive.FOLDER_PREFIX
+                                + stream.file())).size()));
+                    }
+                    made[0] = buildManifest(owner, image, payload, captured, disks, allVolumes, carriedApplication,
+                        allFolders, written);
+                    return made[0];
+                }, archive, BackupKeys.of(keyring()), stopAsked::get);
+            } finally {
+                listening.close();
+            }
+            if (stopAsked.get()) {
+                // Asked while the archive was closed, after its last write: still stopped, as offered.
+                throw new BackupArchive.Stopped();
+            }
             BackupManifest manifest = made[0];
             // Read whole: the snapshots are let go before the archive is sent or read back.
             release(streamedVolumes);
@@ -1162,6 +1196,13 @@ public final class InstanceBackups {
                 }
             } catch (IOException | RuntimeException cleanupFailed) {
                 Blast.log("BACKUP: could not remove partial artifact", key);
+            }
+            if (BackupArchive.Stopped.in(error)) {
+                // A person's stop ended it while its archive was written: its partial file is gone above, and so
+                // is its row, so nothing of it is kept and nothing reads as a failed backup.
+                Models.get(InstanceBackupModel.class).find()
+                    .where(InstanceBackupModel.ID.eq(backup.get(InstanceBackupModel.ID))).delete();
+                throw OperationRuns.stopped(HohenheimMicrocopy.INSTANCE.of("back_up_stopped_file"));
             }
             if (attempt.keepsFailed) {
                 backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
@@ -4415,5 +4456,88 @@ public final class InstanceBackups {
         Target target = targetOf(app);
         return target == null ? null : HohenheimMicrocopy.INSTANCE.of("back_up_run_title")
             .withArg("app", String.valueOf((Object) app.get(InstanceModel.NAME))).withArg("storage", target.name());
+    }
+
+    /** @return a backup run's heading once it succeeded ("Shop is backed up to Offsite"); null when none resolves */
+    public static @Nullable Microcopy runDoneTitleOf(@NonNull Row app) {
+        Target target = targetOf(app);
+        return target == null ? null : HohenheimMicrocopy.INSTANCE.of("back_up_run_done_title")
+            .withArg("app", String.valueOf((Object) app.get(InstanceModel.NAME))).withArg("storage", target.name());
+    }
+
+    /** @return the storage the app's backups go to when it is a Borg repository, else null */
+    public static @Nullable Row borgStorageOf(@NonNull Row app) {
+        // A linked server's workload names another server's storages: never one of this server's.
+        if (app instanceof HeldRow) {
+            return null;
+        }
+        Target target = targetOf(app);
+        Row storage = target == null ? null : Models.get(BackupTargetModel.class).findById(target.id());
+        return BorgBackups.isBorg(storage) ? storage : null;
+    }
+
+    /**
+     * The keep step of a backup run as it starts (board FO144 5a): what the keep rule will remove once this backup is
+     * made, by THE calculation the Backups tab's "the next backup removes" reads ({@link BorgBackups#removedByNext}).
+     *
+     * @return null for a storage that is no Borg repository, or when it removes nothing
+     */
+    public static @Nullable Microcopy keepPlanOf(@NonNull Row app) {
+        Row storage = borgStorageOf(app);
+        return storage == null ? null : BorgBackups.removesNext(storage, app.get(InstanceModel.ID),
+            String.valueOf((Object) app.get(InstanceModel.NAME)), Now.instant());
+    }
+
+    /**
+     * The line under a backup run's heading once its snapshot was taken (board FO144 5a): that the app keeps running,
+     * said only when its snapshot's record establishes that it never stopped for it.
+     *
+     * @param summary the backup's summary as its capture wrote it ({@link InstanceBackupModel#SUMMARY_SNAPSHOT})
+     * @return null when the app did not keep running, or that is not known
+     */
+    public static @Nullable Microcopy leadOf(@NonNull Map<String, Object> summary, @NonNull String appName) {
+        SnapshotInstant.Taken taken = SnapshotInstant.Taken.of(summary);
+        return taken == null ? null : leadOf(taken, appName);
+    }
+
+    /** {@link #leadOf(Map, String)} of a snapshot just taken. */
+    static @Nullable Microcopy leadOf(SnapshotInstant.@NonNull Taken taken, @NonNull String appName) {
+        return keptRunning(taken) ? HohenheimMicrocopy.INSTANCE.of("back_up_run_lead").withArg("app", appName) : null;
+    }
+
+    /** @return whether a snapshot was taken while its app ran on, never stopped for it */
+    private static boolean keptRunning(SnapshotInstant.@NonNull Taken taken) {
+        return taken.pause() != null && taken.stopped() == null && switch (taken.pause()) {
+            case LIVE, PAUSED_SAVING -> true;
+            case STOPPED -> false;
+        };
+    }
+
+    /**
+     * What a finished backup run says it did (board FO144 5b): how long it took, whether the app ever stopped for it
+     * as its record says (never claimed where the record does not establish it), and the backup's code.
+     *
+     * @param took how long the run took, null when not known (a run taken up again): then not said
+     */
+    public static @NonNull Microcopy doneOutcome(@NonNull Row backup, @NonNull String appName,
+                                                 @Nullable Duration took) {
+        List<Microcopy> said = new ArrayList<>();
+        if (took != null) {
+            said.add(HohenheimMicrocopy.INSTANCE.of("back_up_run_took").withArg("took", took));
+        }
+        SnapshotInstant.Taken taken = SnapshotInstant.Taken.of(RawValues.map(backup.get(InstanceBackupModel.SUMMARY)));
+        Microcopy held = taken == null ? null : taken.pause() == null
+            ? HohenheimMicrocopy.INSTANCE.of("back_up_run_not_running").withArg("app", appName)
+            : keptRunning(taken) ? HohenheimMicrocopy.INSTANCE.of("back_up_run_never_stopped").withArg("app", appName)
+            : taken.stopped() == null ? null
+            : HohenheimMicrocopy.INSTANCE.of(taken.copied() ? "back_up_run_stopped_copied" : "back_up_run_stopped")
+                .withArg("app", appName).withArg("stopped", taken.stopped());
+        if (held != null) {
+            said.add(held);
+        }
+        said.add(HohenheimMicrocopy.INSTANCE.of("back_up_run_code").withArg("backup", Objects.requireNonNullElse(
+            RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf((Object) backup.get(
+                InstanceBackupModel.ID))), String.valueOf((Object) backup.get(InstanceBackupModel.ID)))));
+        return CmsMicrocopy.sentences(said);
     }
 }

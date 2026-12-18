@@ -49,6 +49,7 @@ import be.elevenways.hohenheim.server.source.GitWebhookProvisioning;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.data.RecordSource;
@@ -90,6 +91,7 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -177,12 +179,19 @@ public final class InstanceOperationHandlers {
                 .applies(InstanceOperationHandlers::authored)
                 .availability(backupAvailability)
                 // A run's snapshot and send steps and its heading name the app's folders and its storage as they
-                // stand when it starts (board FO144 5a); a finished run keeps those words.
+                // stand when it starts (board FO144 5a); a finished run keeps those words. Its keep step says what it
+                // will remove before it runs, by the keep rule the Backups tab's own sentence reads.
                 .namesStep("snapshot", (app, none) -> InstanceBackups.snapshotStepOf(Objects.requireNonNull(app)))
                 .namesStep("send", (app, none) -> InstanceBackups.sendStepOf(Objects.requireNonNull(app)))
                 .titles((app, none) -> InstanceBackups.runTitleOf(Objects.requireNonNull(app)))
+                .plansStep("keep", (app, none) -> InstanceBackups.keepPlanOf(Objects.requireNonNull(app)))
                 .resumes(run -> {
                     if (run.state().get(InstanceOperationHandlers.FOLLOWED_BACKUP) instanceof Number backup) {
+                        Row app = resumedApp(run.subjectKey());
+                        Microcopy done = app == null ? null : InstanceBackups.runDoneTitleOf(app);
+                        if (done != null) {
+                            run.reportSucceededTitle(done);
+                        }
                         try {
                             BorgBackups.followAgain(backup.intValue(), backupRun(run));
                         } catch (InterruptedException stopping) {
@@ -190,9 +199,17 @@ public final class InstanceOperationHandlers {
                         }
                     }
                 })
-            .handle(call -> new InstanceBackups(new InstanceService(), refused ->
-                new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "Backup prerequisite refused",
-                    StoredRefusalWords.wordsOf(refused)).asFinalReport()).backupNow(instanceId(call), backupRun(call)));
+            .handle(call -> {
+                // Its heading once done (board FO144 5b) is said by the words of its start, as its title is.
+                Microcopy done = InstanceBackups.runDoneTitleOf(call.subject());
+                if (done != null) {
+                    call.reportSucceededTitle(done);
+                }
+                return new InstanceBackups(new InstanceService(), refused ->
+                    new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "Backup prerequisite refused",
+                        StoredRefusalWords.wordsOf(refused)).asFinalReport()).backupNow(instanceId(call),
+                    backupRun(call));
+            });
         // Only an app whose source is bound to a git provider has somewhere to register a webhook; the provider kind
         // and a working HTTPS address decide whether it can now (GitWebhookProvisioning).
         OperationHandlers.attach(InstanceOperations.CONNECT_WEBHOOK).source(SUBJECTS)
@@ -923,8 +940,19 @@ public final class InstanceOperationHandlers {
     /** What a resumed backup's run keeps: the row its sending follows. */
     private static final String FOLLOWED_BACKUP = "backup";
 
-    /** @return a background run of Back up now as a backup reports into it */
+    /** @return the app a resumed backup's run is about, null when its key names none */
+    private static @Nullable Row resumedApp(@Nullable String subjectKey) {
+        try {
+            return subjectKey == null ? null : Models.get(InstanceModel.class).find().withTrashed()
+                .where(InstanceModel.ID.eq(Integer.parseInt(subjectKey))).first();
+        } catch (NumberFormatException notAnApp) {
+            return null;
+        }
+    }
+
+    /** @return a background run of Back up now as a backup reports into it, timed from its handler's start */
     private static @NonNull BackupRun backupRun(@NonNull OperationCall<Row, Void> call) {
+        Instant began = Now.instant();
         return new BackupRun() {
             @Override
             public void stepDone(@NonNull Microcopy detail) {
@@ -947,13 +975,23 @@ public final class InstanceOperationHandlers {
             }
 
             @Override
+            public void lead(@NonNull Microcopy lead) {
+                call.reportLead(lead);
+            }
+
+            @Override
             public void outcome(@NonNull Microcopy outcome) {
                 call.reportOutcome(outcome);
             }
 
             @Override
-            public void onStop(@NonNull Runnable listener) {
-                call.onStopRequested(listener);
+            public @NonNull Duration took() {
+                return Duration.between(began, Now.instant());
+            }
+
+            @Override
+            public OperationCall.@NonNull StopListening onStop(@NonNull Runnable listener) {
+                return call.onStopRequested(listener);
             }
 
             @Override
@@ -992,13 +1030,24 @@ public final class InstanceOperationHandlers {
             }
 
             @Override
+            public void lead(@NonNull Microcopy lead) {
+                run.reportLead(lead);
+            }
+
+            @Override
             public void outcome(@NonNull Microcopy outcome) {
                 run.reportOutcome(outcome);
             }
 
             @Override
-            public void onStop(@NonNull Runnable listener) {
-                run.onStopRequested(listener);
+            public @Nullable Duration took() {
+                // Its start was in another process: how long it took is not known here.
+                return null;
+            }
+
+            @Override
+            public OperationCall.@NonNull StopListening onStop(@NonNull Runnable listener) {
+                return run.onStopRequested(listener);
             }
 
             @Override

@@ -37,6 +37,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.http.SessionCookies;
+import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.ColorScheme;
@@ -464,8 +465,12 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
             @Override public void stepSkipped() { }
             @Override public void stepUndone(@NonNull Microcopy why) { }
             @Override public void progress(@NonNull Microcopy line) { said.add(line); }
+            @Override public void lead(@NonNull Microcopy lead) { }
             @Override public void outcome(@NonNull Microcopy outcome) { }
-            @Override public void onStop(@NonNull Runnable listener) { }
+            @Override public java.time.Duration took() { return null; }
+            @Override public OperationCall.@NonNull StopListening onStop(@NonNull Runnable listener) {
+                return OperationCall.StopListening.NONE;
+            }
             @Override public boolean stopAsked() { return false; }
             @Override public void following(int backupId) { }
         };

@@ -66,7 +66,7 @@ class InstanceRecordRouteTest {
         assertThat(delegated).as("step 1: the delegated instance verbs")
             .containsExactly("instance_open_site", "deploy_instance", "restart_instance", "stop_instance",
                 "snapshot_instance",
-                "backup_instance", "app_update_instance", "console_command_instance", "game_action_instance",
+                "back_up_instance_now", "app_update_instance", "console_command_instance", "game_action_instance",
                 "arrange_cards_instance");
 
         // 2. Every one of them is an operator verb too: one builder, two panels.

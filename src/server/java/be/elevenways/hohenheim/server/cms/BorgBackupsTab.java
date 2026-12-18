@@ -25,7 +25,6 @@ import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -68,20 +67,9 @@ final class BorgBackupsTab {
     private BorgBackupsTab() {
     }
 
-    /** @return the storage the app's backups go to when it is a Borg repository, else null */
-    static @Nullable Row borgTargetOf(@NonNull Row instance) {
-        // A linked server's workload names another server's storages: never one of this server's.
-        if (instance instanceof HeldRow) {
-            return null;
-        }
-        InstanceBackups.Target target = InstanceBackups.targetOf(instance);
-        Row storage = target == null ? null : Models.get(BackupTargetModel.class).findById(target.id());
-        return BorgBackups.isBorg(storage) ? storage : null;
-    }
-
     /** @return whether the app's backups go to a Borg repository */
     static boolean goesToBorg(@NonNull Row instance) {
-        return borgTargetOf(instance) != null;
+        return InstanceBackups.borgStorageOf(instance) != null;
     }
 
     static @NonNull ColumnSpec backupColumn() {
@@ -205,7 +193,7 @@ final class BorgBackupsTab {
      */
     static @Nullable BorgBackupsLead lead(@NonNull Row instance, @NonNull String panelSlug,
                                           @NonNull AccessContext access) {
-        Row storage = borgTargetOf(instance);
+        Row storage = InstanceBackups.borgStorageOf(instance);
         if (storage == null) {
             return null;
         }

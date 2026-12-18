@@ -1,7 +1,11 @@
 package be.elevenways.hohenheim.server.backup;
 
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.server.operation.OperationCall;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Duration;
 
 /**
  * What one backup of an app reports into while it runs: the four steps of its run (snapshot, send, find, keep), its
@@ -27,11 +31,20 @@ public interface BackupRun {
     /** Says how far the current step is. */
     void progress(@NonNull Microcopy line);
 
+    /** Says, under the run's heading while it goes, what goes on meanwhile ("Shop keeps running"). */
+    void lead(@NonNull Microcopy lead);
+
     /** States what the run achieved. */
     void outcome(@NonNull Microcopy outcome);
 
-    /** Runs {@code listener} once a person asks the run to stop; at once when that was asked already. */
-    void onStop(@NonNull Runnable listener);
+    /** @return how long the run has gone so far, null when that is not known (a run taken up again) */
+    @Nullable Duration took();
+
+    /**
+     * Runs {@code listener} once a person asks the run to stop; at once when that was asked already. The run offers
+     * its Stop while a listener is registered: close the answer once a stop would no longer act.
+     */
+    OperationCall.@NonNull StopListening onStop(@NonNull Runnable listener);
 
     /** @return whether a person asked the run to stop */
     boolean stopAsked();
@@ -58,11 +71,21 @@ public interface BackupRun {
         }
 
         @Override
+        public void lead(@NonNull Microcopy lead) {
+        }
+
+        @Override
         public void outcome(@NonNull Microcopy outcome) {
         }
 
         @Override
-        public void onStop(@NonNull Runnable listener) {
+        public @Nullable Duration took() {
+            return null;
+        }
+
+        @Override
+        public OperationCall.@NonNull StopListening onStop(@NonNull Runnable listener) {
+            return OperationCall.StopListening.NONE;
         }
 
         @Override

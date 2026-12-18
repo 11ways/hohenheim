@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.util.UtcStamp;
@@ -29,12 +30,16 @@ import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
+import be.elevenways.zenit.server.operation.OperationCall;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.storage.StorageCheck;
 import be.elevenways.zenit.server.storage.StorageKinds;
@@ -368,6 +373,11 @@ public final class BorgBackups {
         try {
             run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_snapshot_taken").withArg("count",
                 capture.binds().size()).withArg("at", capture.heldAt()));
+            // Said once the snapshot established it: the app kept running for it, so it runs while this sends.
+            Microcopy lead = InstanceBackups.leadOf(capture.summary(), capture.appName());
+            if (lead != null) {
+                run.lead(lead);
+            }
             journalCaptured(id, capture.summary(), capture.dataBytes());
             List<String> arguments = new ArrayList<>(List.of("create", "--json", "--log-json", "--progress",
                 "--compression", "zstd,3", "--numeric-ids", "--lock-wait", LOCK_WAIT,
@@ -399,7 +409,9 @@ public final class BorgBackups {
                 deleteStaging(capture.staging());
             }
             AtomicReference<BackupRun> reporting = REPORTING.get(id);
-            run.onStop(() -> BorgHelper.stop(repository.serverName(), capture.begun().helper()));
+            // A Stop is offered while Borg sends, the one thing a TERM ends; never once it ended (find and keep).
+            OperationCall.StopListening listening = run.onStop(() -> BorgHelper.stop(repository.serverName(),
+                capture.begun().helper()));
             try {
                 outcome = BorgHelper.follow(repository.serverName(), capture.begun().helper(), SEND_WAIT,
                     watch(reporting, capture.dataBytes())).redactedBy(repository.secrets());
@@ -409,11 +421,20 @@ public final class BorgBackups {
                 letGo = true;
                 throw Violations.ofForm(words("borg_backup_let_go"));
             } catch (IOException unread) {
-                // Its helper may still read the copies: they stay, and a follower of its own takes it up again.
+                // Its helper may still read the copies: they stay, and a follower of its own takes it up again. A
+                // stop asked meanwhile is not known to have ended it: the run says so, neither stopped nor failed.
                 letGo = true;
                 refollow = true;
-                throw Violations.ofForm(words("borg_backup_unfollowed").withArg("reason",
-                    literal(repository, unread.getMessage())));
+                Microcopy unfollowed = words("borg_backup_unfollowed").withArg("reason",
+                    literal(repository, unread.getMessage()));
+                if (run.stopAsked()) {
+                    throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN, "A stopped backup's helper was not"
+                        + " seen to end", words("borg_backup_stop_unknown").withArg("reason",
+                        literal(repository, unread.getMessage())));
+                }
+                throw Violations.ofForm(unfollowed);
+            } finally {
+                listening.close();
             }
             capture.held().close();
             removeHeld(Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(id)));
@@ -473,9 +494,18 @@ public final class BorgBackups {
                               boolean keeps) {
         Map<String, Object> made = new LinkedHashMap<>();
         if (outcome != null) {
-            if (outcome.stopped()) {
-                throw ended(id, keepsFailed, run, run.stopAsked() ? words("borg_backup_stopped")
-                    : words("borg_backup_too_long").withArg("days", SEND_WAIT.toDays()));
+            if (outcome.stopped() && run.stopAsked() && outcome.exitCode() != 0) {
+                // A person's stop ended Borg before it made the archive: no backup, so no failed one either. Its row
+                // goes; what Borg wrote of it stays in the repository until the next backup's keep step removes it.
+                Row stopped = Models.get(InstanceBackupModel.class).findById(id);
+                if (stopped != null) {
+                    removeHeld(stopped);
+                    Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(id)).delete();
+                }
+                throw OperationRuns.stopped(words("borg_backup_stopped"));
+            }
+            if (outcome.stopped() && !run.stopAsked()) {
+                throw ended(id, keepsFailed, run, words("borg_backup_too_long").withArg("days", SEND_WAIT.toDays()));
             }
             if (outcome.killedForMemory()) {
                 throw ended(id, keepsFailed, run, words("borg_backup_memory").withArg("setting",
@@ -538,9 +568,7 @@ public final class BorgBackups {
         } else {
             run.stepSkipped();
         }
-        run.outcome(HohenheimMicrocopy.INSTANCE.of("back_up_done").withArg("app", appName)
-            .withArg("storage", repository.storage()).withArg("backup", Objects.requireNonNullElse(
-                RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf(id)), String.valueOf(id))));
+        run.outcome(InstanceBackups.doneOutcome(row, appName, run.took()));
         return id;
     }
 
@@ -730,6 +758,21 @@ public final class BorgBackups {
             removed.add(byId.get(id));
         }
         return removed;
+    }
+
+    /**
+     * @return what the next backup of an app will remove from its storage ({@link #removedByNext}), in the words its
+     *         run's keep step says before it runs ("Will remove 1 backup of Shop: 08-11-2026 04:12"); null when it
+     *         removes nothing
+     */
+    public static @Nullable Microcopy removesNext(@NonNull Row storage, int instanceId, @NonNull String appName,
+                                                 @NonNull Instant next) {
+        List<Instant> dates = new ArrayList<>();
+        for (Row removed : removedByNext(storage, instanceId, next)) {
+            dates.add(madeAt(removed));
+        }
+        return dates.isEmpty() ? null : HohenheimMicrocopy.INSTANCE.of("back_up_step_keep_plan")
+            .withArg("count", dates.size()).withArg("app", appName).withArg("dates", datesOf(dates));
     }
 
     /** THE rows the keep rule sees ({@link BorgLedger#ownComplete}). */
@@ -1281,7 +1324,7 @@ public final class BorgBackups {
             return;
         }
         if (there) {
-            run.onStop(() -> BorgHelper.stop(server, helper));
+            OperationCall.StopListening listening = run.onStop(() -> BorgHelper.stop(server, helper));
             try {
                 outcome = BorgHelper.follow(server, helper, SEND_WAIT, watch(REPORTING.computeIfAbsent(backupId,
                     ignored -> new AtomicReference<>(run)), null)).redactedBy(repository.secrets());
@@ -1291,6 +1334,8 @@ public final class BorgBackups {
             } catch (IOException unread) {
                 Blast.log("BORG: could not follow helper", helper, "-", unread.getMessage());
                 return;
+            } finally {
+                listening.close();
             }
         }
         removeHeld(row);
@@ -1346,13 +1391,23 @@ public final class BorgBackups {
         }
 
         @Override
+        public void lead(@NonNull Microcopy lead) {
+            this.to.get().lead(lead);
+        }
+
+        @Override
         public void outcome(@NonNull Microcopy outcome) {
             this.to.get().outcome(outcome);
         }
 
         @Override
-        public void onStop(@NonNull Runnable listener) {
-            this.to.get().onStop(listener);
+        public @Nullable Duration took() {
+            return this.to.get().took();
+        }
+
+        @Override
+        public OperationCall.@NonNull StopListening onStop(@NonNull Runnable listener) {
+            return this.to.get().onStop(listener);
         }
 
         @Override

@@ -4,7 +4,6 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceBackupOperations;
-import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
@@ -29,7 +28,6 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
-import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.Zenit;
@@ -37,9 +35,8 @@ import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.history.HistoryText;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.SystemPrincipal;
-import be.elevenways.zenit.server.operation.OperationPipeline;
-import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -499,20 +496,25 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[name='settings.address']:visible").count())
                 .as("step 9: a folder asks its area, the Borg settings gone").isZero();
 
-            // 10. A backup as its run draws it (board FO144 5a, 5b): a run of Back up now to this repository, its
-            //    heading and its snapshot and send steps naming the app's 2 kept folders and the storage, what Borg
-            //    read so far under the send step and its Stop while Borg sends; once done, each step's line. A second
-            //    run is stopped while Borg sends: it ends failed, that step left undone in its words. The repository
-            //    is read again first, at its own address, which ends step 5's silence.
-            BorgBackups.read(Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(storageId)));
+            // 10. A backup as its run draws it (board FO144 5a, 5b), started by the Backups tab's own Back up now: the
+            //    button opens the run's page. Its heading and its snapshot and send steps name the app's 2 kept folders
+            //    and the storage; under the heading the line that the app keeps running only where its snapshot never
+            //    stopped it; the keep step says before it runs what it will remove, by the keep rule the tab's own
+            //    sentence reads; what Borg read so far under the send step and its Stop while Borg sends. Once done:
+            //    the heading says what happened, each step's line, how long it took and whether the app stopped, and
+            //    the way on to the app's backups. A second run is stopped while Borg sends: it ends STOPPED, never
+            //    failed, halted on its send step, and keeps no row. The repository is read again first, at its own
+            //    address, which ends step 5's silence.
+            Row borgStorage = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(storageId));
+            BorgBackups.read(borgStorage);
             Path bulk = Path.of(InstanceVolumes.hostPathFor(app, "data")).resolve("bulk.bin");
             String appName = "bg2-app-" + world.tag();
             try {
                 writeNoise(bulk, 1);
-                long sending = backUpNowRun(app);
+                // THE calculation the tab's "the next backup removes" reads, asked as the run starts.
+                List<Row> removing = BorgBackups.removedByNext(borgStorage, app, Now.instant());
                 page.setViewportSize(1440, 900);
-                navigateToApp(CmsRoutes.operationRun(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, sending).toUrl());
-                waitForHydration();
+                long sending = pressBackUpNow(tab);
                 page.locator("[data-cms-operation-run-stop]").waitFor();
                 assertThat(page.locator("[data-cms-operation-run-heading]").textContent().strip())
                     .as("step 10: 5a's heading").isEqualTo("Backing up " + appName + " to " + world.name());
@@ -522,41 +524,80 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                         "Find the backup in the storage", "Remove what the storage no longer keeps");
                 assertThat(page.locator("[data-cms-run-step='done'] [data-cms-run-step-detail]").textContent())
                     .as("step 10: when the snapshot was taken").startsWith("Taken at ");
+                Locator keepPlan = page.locator("[data-cms-run-step]:nth-child(4) [data-cms-run-step-detail]");
+                if (removing.isEmpty()) {
+                    assertThat(keepPlan.count()).as("step 10: the keep step removes nothing, so says nothing").isZero();
+                } else {
+                    assertThat(keepPlan.textContent().strip()).as("step 10: what the keep step will remove")
+                        .startsWith("Will remove " + removing.size() + " backup").contains(" of " + appName + ": ");
+                }
                 // The first line Borg reports may follow the Stop: waited for, never read before it lands.
                 page.locator("[data-cms-run-step='working'] [data-cms-run-step-detail]").filter(
                     new Locator.FilterOptions().setHasText(Pattern.compile("^\\s*Read .+ so far\\s*$"))).waitFor();
                 assertThat(page.locator("[data-cms-operation-run-stop]").textContent().strip())
                     .as("step 10: the Stop, in the board's words").isEqualTo("Stop the backup");
+                Microcopy lead = Objects.requireNonNull(OperationRuns.of(sending, TenantConduits.operator())).lead();
+                if (lead != null) {
+                    assertThat(page.locator("[data-cms-operation-run-lead]").textContent().strip())
+                        .as("step 10: the app keeps running, as its snapshot established").isEqualTo(appName
+                            + " keeps running. You can leave this page: the backup goes on.");
+                } else {
+                    assertThat(page.locator("[data-cms-operation-run-lead]").count())
+                        .as("step 10: an app stopped for its snapshot is never said to keep running").isZero();
+                }
                 shootAll("5a-backup-running");
                 OperationRun sent = RunWaits.ended(sending, TenantConduits.operator(), "step 10",
                     Duration.ofMinutes(3));
                 assertThat(sent.status()).as("step 10: backed up (%s)", sent.outcome())
                     .isEqualTo(OperationRunStatus.SUCCEEDED);
                 page.locator("[data-cms-operation-run-page] [data-cms-operation-run='succeeded']").waitFor();
+                assertThat(page.locator("[data-cms-operation-run-heading]").textContent().strip())
+                    .as("step 10: 5b's heading says what happened").isEqualTo(appName + " is backed up to "
+                        + world.name());
                 List<String> lines = page.locator("[data-cms-run-step] [data-cms-run-step-detail]").allTextContents()
                     .stream().map(String::strip).toList();
                 assertThat(lines.get(1)).as("step 10: 5b, what Borg read and added")
                     .startsWith("Read ").endsWith("that the repository did not hold yet");
                 assertThat(lines.get(2)).as("step 10: 5b, found").isEqualTo("It is there, complete");
+                String told = page.locator("[data-cms-operation-run-outcome]").textContent().strip();
+                Map<String, Object> made = RawValues.map(Objects.requireNonNull(Models.get(InstanceBackupModel.class)
+                    .find().where(InstanceBackupModel.INSTANCE_ID.eq(app)).orderBy(InstanceBackupModel.ID,
+                        SortOrder.DESC).first()).get(InstanceBackupModel.SUMMARY));
+                assertThat(told).as("step 10: 5b, how long it took").startsWith("It took ");
+                Object held = made.get(InstanceBackupModel.SUMMARY_SNAPSHOT);
+                assertThat(told).as("step 10: 5b, whether the app stopped, as its backup's record says (%s)", held)
+                    .contains("stopped".equals(held) ? appName + " stood stopped for "
+                        : "not_running".equals(held) ? appName + " was not running."
+                        : appName + " never stopped.");
+                assertThat(page.locator("[data-cms-operation-run-onward]").textContent().strip())
+                    .as("step 10: 5b, on to the app's backups").isEqualTo("Open " + appName + "'s backups");
+                assertThat(page.locator("[data-cms-operation-run-onward]").getAttribute("href"))
+                    .as("step 10: 5b, its Backups tab").isEqualTo(tab);
                 assertThat(page.locator("[data-cms-operation-run-stop]").count()).as("step 10: no Stop once done")
                     .isZero();
                 shootAll("5b-backup-done");
 
                 writeNoise(bulk, 2);
-                long stopping = backUpNowRun(app);
-                navigateToApp(CmsRoutes.operationRun(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, stopping)
-                    .toUrl());
-                waitForHydration();
+                long rowsBefore = Models.get(InstanceBackupModel.class).find()
+                    .where(InstanceBackupModel.INSTANCE_ID.eq(app)).count();
+                long stopping = pressBackUpNow(tab);
                 page.locator("[data-cms-operation-run-stop]").click();
                 OperationRun stopped = RunWaits.ended(stopping, TenantConduits.operator(), "step 10",
                     Duration.ofMinutes(1));
                 assertThat(List.of(stopped.status(), Objects.requireNonNull(stopped.outcome()).key(),
-                        stopped.stepState(1)))
-                    .as("step 10: THE ASSERTION, stopped while Borg sent, in its words, on the send step")
-                    .isEqualTo(List.of(OperationRunStatus.FAILED, "borg_backup_stopped",
-                        OperationRun.StepState.UNDONE));
-                page.locator("[data-cms-operation-run-page] [data-cms-operation-run='failed']").waitFor();
-                shoot("5a-backup-stopped");
+                        stopped.stepState(1), stopped.stepState(2), stopped.stepState(3)))
+                    .as("step 10: THE ASSERTION, stopped while Borg sent, in its words, never failed")
+                    .isEqualTo(List.of(OperationRunStatus.STOPPED, "borg_backup_stopped",
+                        OperationRun.StepState.HALTED, OperationRun.StepState.UNREACHED,
+                        OperationRun.StepState.UNREACHED));
+                assertThat(Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(app))
+                    .count()).as("step 10: no row of it, so none failed").isEqualTo(rowsBefore);
+                page.locator("[data-cms-operation-run-page] [data-cms-operation-run='stopped']").waitFor();
+                assertThat(page.locator("[data-cms-run-step]").all().stream()
+                    .map(step -> step.getAttribute("data-cms-run-step")).toList())
+                    .as("step 10: drawn halted on the send step, never a red cross on a step it never reached")
+                    .containsExactly("done", "halted", "unreached", "unreached");
+                shootAll("5a-backup-stopped");
             } finally {
                 Files.deleteIfExists(bulk);
             }
@@ -801,12 +842,19 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
         page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + ".png")));
     }
 
-    /** @return the run of Back up now the operator starts over the app, as an assistant's back_up does */
-    private static long backUpNowRun(int app) {
-        Row row = Objects.requireNonNull(Models.get(InstanceModel.class).findById(app));
-        return Objects.requireNonNull(OperationPipeline.invoke(OperationRequest.of(InstanceOperations.BACK_UP_NOW,
-            CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjects(List.of(row))).run(),
-            "a background run");
+    /**
+     * Presses the Backups tab's Back up now as a person does (board FO144 4a): the button opens the run's own page.
+     *
+     * @return the run it started, read from the page it opened
+     */
+    private long pressBackUpNow(@NonNull String tab) {
+        navigateToApp(tab);
+        waitForHydration();
+        page.locator("pl-button:has-text('Back up now')").first().click();
+        page.waitForURL(Pattern.compile(".*/run/\\d+$"));
+        waitForHydration();
+        String url = page.url();
+        return Long.parseLong(url.substring(url.lastIndexOf('/') + 1));
     }
 
     /** Writes 1 GiB that no compression shrinks, so Borg sends for seconds: long enough to draw and stop. */

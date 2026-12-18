@@ -233,13 +233,17 @@ final class InstanceActions {
     }
 
     /**
-     * Export to the configured backup target; offered dead, with the operation's own reason, while none is set, and
-     * with the storage's while its repository does not answer (board FO144 4c).
+     * Back up now (board FO144 4a, 5a): the background run the assistants' back_up starts too, opened on its run page,
+     * whose finished run leads on to the app's Backups tab; offered dead, with the operation's own reason, while no
+     * storage is set, and with the storage's while its repository does not answer (board FO144 4c).
+     *
+     * AIDEV-NOTE: one way a person backs up: the inline BACKUP stays only as a schedule's step (a schedule refuses a
+     * background operation as a step, SchedulePlacements) and the HTTP API's call, never a button.
      */
     private static @NonNull PanelAction<Row> backupAction() {
-        return PanelAction.<Row, Integer>places(InstanceOperations.BACKUP, ActionPlacement.ROW,
-                (request, result) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.INSTANCE.of("backup_done")
-                    .withArg("name", request.subject().get(InstanceModel.NAME))))
+        return PanelAction.<Row, Integer>placesRun(InstanceOperations.BACK_UP_NOW, ActionPlacement.ROW)
+            .finishedRunOpens(Row.class, row -> HohenheimSlugs.Tab.BACKUPS,
+                HohenheimMicrocopy.INSTANCE.of("back_up_run_open_backups"))
             .label(HohenheimMicrocopy.INSTANCE.of("backup_now"))
             .icon(Icon.of("box-archive"))
             .inlineOnRecord(false)
@@ -252,8 +256,6 @@ final class InstanceActions {
                     return target == null ? null : silent.get(target);
                 };
             })
-            .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("backup_now"),
-                HohenheimMicrocopy.INSTANCE.of("backup_confirm"), ActionStyle.DEFAULT))
             .build();
     }
 

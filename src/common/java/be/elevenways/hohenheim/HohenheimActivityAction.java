@@ -118,6 +118,8 @@ public enum HohenheimActivityAction implements ActivityAction {
     BACKUP("backup"),
     /** A backup attempt that stored nothing; the detail is the failure's own reason. */
     BACKUP_FAILED("backup_failed"),
+    /** A backup a person stopped before it was kept: nothing stored, and no failure. */
+    BACKUP_STOPPED("backup_stopped"),
     /** A certificate issuance or renewal that failed; the detail is the failure's own reason. */
     RENEWAL_FAILED("renewal_failed"),
     SNAPSHOT("snapshot"),
@@ -572,7 +574,7 @@ public enum HohenheimActivityAction implements ActivityAction {
                 FactShape.key(HELD_KEY, CoreTypes.TEXT));
             case MOVE_SHARED, DYNDNS_TOKEN_MINTED, DYNDNS_TOKEN_REVOKED, ROLLED_BACK, VOLUMES_PURGED, TESTED, APPROVED,
                  UNAPPROVED, BACKUP_DOWNLOADED, APP_UPDATED, ENABLED, HTTPS_FORCED, ADMISSION_CORDONED,
-                 ADMISSION_UNCORDONED, ADMISSION_ADMITTED, FORCED, RESTORE_UNDONE -> FactShape.NONE;
+                 ADMISSION_UNCORDONED, ADMISSION_ADMITTED, FORCED, RESTORE_UNDONE, BACKUP_STOPPED -> FactShape.NONE;
             case WORKLOAD_EXITED, WORKLOAD_CRASH_LOOPED, WORKLOAD_START_FAILED, WORKLOAD_ISOLATION_REFUSED,
                  WORKLOAD_NEVER_READY, WORKLOAD_STOP_FAILED, WORKLOAD_REMOVE_FAILED, WORKLOAD_RESTORE_FAILED,
                  WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST, WORKLOAD_RESTART_REFUSED, DESTROY_UNFINISHED,
@@ -650,7 +652,7 @@ public enum HohenheimActivityAction implements ActivityAction {
                  PREVIEW_TRIGGERED,
                  RESTORED_SNAPSHOT, EXEC, EXEC_ENDED,
                  DELETED_DATA, SETTLED_INTERRUPTED, RECONCILED, RESTARTED_UNANSWERED, FOLLOWED_APP, APP_FOLLOW_REFUSED,
-                 BACKUP, BACKUP_FAILED, SNAPSHOT,
+                 BACKUP, BACKUP_FAILED, BACKUP_STOPPED, SNAPSHOT,
                  SHELL_OPEN, SHELL_CLOSE, WORKLOAD_EXITED, WORKLOAD_CRASH_LOOPED, WORKLOAD_START_FAILED,
                  WORKLOAD_ISOLATION_REFUSED, WORKLOAD_NEVER_READY, WORKLOAD_STOP_FAILED, WORKLOAD_REMOVE_FAILED,
                  WORKLOAD_RESTORE_FAILED, WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST,
