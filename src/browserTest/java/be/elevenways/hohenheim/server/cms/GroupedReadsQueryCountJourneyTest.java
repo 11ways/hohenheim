@@ -38,6 +38,7 @@ import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
 import be.elevenways.zenit.cms.common.resource.LineageScope;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.network.NetworkPageView;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import java.nio.file.Path;
@@ -933,7 +934,8 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
                 .isInstanceOf(Offer.Unavailable.class);
             assertThat(twoDeletes.offers().get(1)).as("step 1: an unused one's is live")
                 .isInstanceOf(Offer.Available.class);
-            String[] listed = {"backup_targets", "sites", "database_dumps", "instances", "auth_record_grants"};
+            String[] listed = {"backup_targets", "sites", "database_dumps", "instances", "auth_record_grants",
+                "instance_backups"};
             Cells twoListed = storagesList(listed);
             assertThat(twoListed.cells()).as("step 1: the Storages list holds both records")
                 .contains(PREFIX + "store0", PREFIX + "store1");
@@ -952,6 +954,28 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             assertThat(fortyListed.statements()).as("step 2: the Storages list reads forty as it reads two")
                 .isEqualTo(twoListed.statements());
             assertThat(fortyListed.cells()).as("step 2: forty records listed").contains(PREFIX + "store39");
+
+            // 3. Apps and their backups grow on the first storage, two then eight, each app with a backup kept there:
+            //    the Used by cell and the Storages list (its Used by and Last backup) read as often for eight.
+            backup(cleanup, app, storages.get(0));
+            Row second = instance(cleanup, "store-app1");
+            second.set(InstanceModel.BACKUP_TARGET_ID, storages.get(0).get(BackupTargetModel.ID));
+            Models.get(InstanceModel.class).save(second);
+            backup(cleanup, second, storages.get(0));
+            Cells twoApps = cells(HohenheimSlugs.BACKUP_TARGETS, BackupTargetParts.USED_BY_COLUMN, storages, tables);
+            Cells twoAppsListed = storagesList(listed);
+            for (int i = 2; i < 8; i++) {
+                Row more = instance(cleanup, "store-app" + i);
+                more.set(InstanceModel.BACKUP_TARGET_ID, storages.get(0).get(BackupTargetModel.ID));
+                Models.get(InstanceModel.class).save(more);
+                backup(cleanup, more, storages.get(0));
+            }
+            Cells eightApps = cells(HohenheimSlugs.BACKUP_TARGETS, BackupTargetParts.USED_BY_COLUMN, storages, tables);
+            assertThat(eightApps.cells().get(0)).as("step 3: the storage says its eight apps").isEqualTo("8 apps");
+            assertThat(eightApps.statements()).as("step 3: THE ASSERTION -- eight apps, the same reads")
+                .isEqualTo(twoApps.statements());
+            assertThat(storagesList(listed).statements()).as("step 3: the Storages list reads eight apps' backups as"
+                + " it reads two").isEqualTo(twoAppsListed.statements());
         } finally {
             runAll(cleanup);
         }
@@ -1188,6 +1212,17 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             }
         }
         return new Cells(names, tableCounts(probe.preparedStatements(), tables));
+    }
+
+    /** A complete backup of the app kept on the storage, removed with the world. */
+    private static void backup(List<Runnable> cleanup, Row app, Row storage) {
+        Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
+        backup.set(InstanceBackupModel.INSTANCE_ID, app.get(InstanceModel.ID));
+        backup.set(InstanceBackupModel.TARGET_ID, storage.get(BackupTargetModel.ID));
+        backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+        Models.get(InstanceBackupModel.class).save(backup);
+        int id = backup.get(InstanceBackupModel.ID);
+        cleanup.add(() -> HardDeletes.byId(Models.get(InstanceBackupModel.class), id));
     }
 
     /** Reads one list's page of cells as the list page does, counting each table's reads. */
