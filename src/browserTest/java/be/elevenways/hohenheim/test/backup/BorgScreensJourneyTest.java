@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.backup;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
@@ -25,6 +26,7 @@ import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -45,6 +47,7 @@ import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.server.task.record.RecordScheduleTestSupport;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.options.AriaRole;
 import com.microsoft.playwright.options.ColorScheme;
 import com.microsoft.playwright.options.WaitForSelectorState;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -487,7 +490,10 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             //    following them as they are typed, one in the singular, a cleared one left out of it and all three
             //    cleared saying everything stays. No storage area and no field for the server's
             //    key: the area is a folder's alone, and the key the Test confirmed rides unseen in the form (its
-            //    edit page's Test at step 3b connected with the stored one it carried).
+            //    edit page's Test at step 3b connected with the stored one it carried). Hohenheim's key stands as code
+            //    with its Copy; a key of one's own and the passphrase wait folded behind their links, and a refused
+            //    Save draws the passphrase typed behind its opened link open again. The keep sentence's Dutch closes
+            //    in a whole sentence.
             navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/new");
             waitForHydration();
             page.locator("pl-choice-group[name='kind'] pl-choice-card[data-value='" + BorgStorageKind.ID + "'] button")
@@ -550,7 +556,57 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .as("step 9: no field for the server's key").isZero();
             assertThat(page.locator("input[type='hidden'][data-zf-carried][name='settings.host_key']").count())
                 .as("step 9: the form carries it unseen").isEqualTo(1);
+            Locator keyPanel = page.locator("pl-field[data-path='settings.own_public_key']");
+            assertThat(keyPanel.locator("pl-code").getAttribute("value")).as("step 9: the pending public key as code")
+                .isEqualTo(BorgKeys.pendingPublicKey().fileLine());
+            assertThat(keyPanel.textContent()).as("step 9: the key's words").contains("Hohenheim's key",
+                "Hohenheim made this key for this repository. Add it on the repository's server and give it access"
+                    + " to the repository.");
+            assertThat(keyPanel.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Copy")).count())
+                .as("step 9: the key's Copy").isEqualTo(1);
+            Locator ownKey = page.locator(".zf-form-link[data-section='own_key']");
+            Locator ownKeyLink = ownKey.locator("pl-collapsible-trigger button");
+            assertThat(List.of(ownKey.locator(".zf-link-description").textContent().strip(),
+                ownKeyLink.textContent().strip(), ownKeyLink.getAttribute("aria-expanded")))
+                .as("step 9: the public half's sentence, then the folded link").containsExactly(
+                    "This is the public half. The private half never leaves Hohenheim.", "Use a key of your own",
+                    "false");
+            Locator ownKeyField = page.locator("pl-field[data-path='settings.private_key']");
+            assertThat(ownKeyField.isVisible()).as("step 9: no field for a key of one's own until asked").isFalse();
+            Locator passphrase = page.locator(".zf-form-link[data-section='passphrase']");
+            Locator passphraseLink = passphrase.locator("pl-collapsible-trigger button");
+            assertThat(List.of(passphrase.locator("[data-zf-link-heading]").textContent().strip(),
+                passphraseLink.textContent().strip(), passphraseLink.getAttribute("aria-expanded")))
+                .as("step 9: the passphrase's heading, then its folded link").containsExactly("Passphrase",
+                    "The repository already holds backups: enter its passphrase", "false");
+            Locator passphraseField = page.locator("pl-field[data-path='settings.passphrase']");
+            assertThat(passphraseField.isVisible()).as("step 9: no passphrase field until asked").isFalse();
+            assertThat(HohenheimMicrocopy.BACKUP_TARGET.copy().of("borg_keep_help").withArg("keep_daily", 7)
+                .withArg("keep_weekly", 4)
+                .withArg("keep_monthly", 3).resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver()))
+                .as("step 9: the keep sentence in Dutch closes in a whole sentence")
+                .endsWith(" Als alle drie leeg zijn, blijft alles.");
             shootAll("2a-add");
+            ownKeyLink.click();
+            ownKeyField.waitFor();
+            assertThat(ownKeyLink.getAttribute("aria-expanded")).as("step 9: its link opens it").isEqualTo("true");
+            passphraseLink.click();
+            passphraseField.waitFor();
+            passphraseField.locator("input:not([type='hidden']):not([type='checkbox'])").first()
+                .fill("a passphrase of their own");
+            // No address yet: the Save is refused and the page draws the form again from what it posted. The refusal's
+            // error, which the page did not hold before the Save, is what says the redraw happened.
+            assertThat(page.locator("pl-field-error:visible").count()).as("step 9: no error before the Save").isZero();
+            page.locator(".cms-form-actions pl-button[type='submit']").first().click();
+            page.waitForSelector("pl-field-error", new Page.WaitForSelectorOptions()
+                .setState(WaitForSelectorState.VISIBLE));
+            waitForHydration();
+            page.waitForSelector(".zf-form-link[data-section='passphrase']");
+            assertThat(page.locator(".zf-form-link[data-section='passphrase'] pl-collapsible-trigger button")
+                .getAttribute("aria-expanded")).as("step 9: the refused Save draws the passphrase open again")
+                .isEqualTo("true");
+            assertThat(page.locator("pl-field[data-path='settings.passphrase']").isVisible())
+                .as("step 9: its field shown").isTrue();
             page.locator("pl-choice-group[name='kind'] pl-choice-card[data-value='" + LocalFolderStorageKind.ID
                 + "'] button").first().click();
             page.waitForSelector("pl-choice-group[name='area']", new Page.WaitForSelectorOptions()

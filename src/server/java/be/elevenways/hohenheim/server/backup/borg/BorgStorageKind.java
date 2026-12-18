@@ -12,6 +12,8 @@ import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.MicrocopyScope;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.edit.Computed;
+import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FormRow;
 import be.elevenways.zenit.common.edit.FormSection;
 import be.elevenways.zenit.common.edit.OptionRefusal;
@@ -86,9 +88,24 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
     public static final StringField HOST_KEY = SETTINGS.addField(StringField.builder().name("host_key")
         .label(HOST_KEY_LABEL).help(COPY.of("borg_host_key_help")).carried().build());
 
+    /**
+     * Hohenheim's key (FO144 2a): the public line a person adds at the repository's server, said by the server from the
+     * stored record (its own key) or the pending pair; never typed, never posted. Literal text in every language.
+     */
+    private static final StringField OWN_PUBLIC_KEY = StringField.builder().name("own_public_key")
+        .label(OWN_KEY_LABEL).help(COPY.of("borg_own_key_help")).monospace().build();
+
+    static {
+        SETTINGS.addEntry(Computed.onRecord(OWN_PUBLIC_KEY, context -> ownPublicKey(storedSettings(context))));
+    }
+
     /** A private key of the person's own; empty for the key Hohenheim made. Never shown again, stored encrypted. */
     public static final TextField PRIVATE_KEY = SETTINGS.addField(TextField.builder().name("private_key")
         .label(COPY.of("borg_private_key")).help(COPY.of("borg_private_key_help")).secret().encrypted().build());
+
+    /** A person's statement that the repository's server lets this key add backups only. */
+    public static final BooleanField APPEND_ONLY = SETTINGS.addField(BooleanField.builder("append_only")
+        .defaultValue(false).label(COPY.of("borg_append_only")).help(COPY.of("borg_append_only_help")).build());
 
     /** The passphrase: made at a Save that creates, or given to attach. Shown only on the storage's page. */
     public static final StringField PASSPHRASE = SETTINGS.addField(StringField.builder().name("passphrase")
@@ -98,10 +115,6 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
     public static final TextField REPOSITORY_KEY = SETTINGS.addField(TextField.builder().name("repository_key")
         .label(COPY.of("borg_repository_key")).help(COPY.of("borg_repository_key_help")).secret().encrypted()
         .build());
-
-    /** A person's statement that the repository's server lets this key add backups only. */
-    public static final BooleanField APPEND_ONLY = SETTINGS.addField(BooleanField.builder("append_only")
-        .defaultValue(false).label(COPY.of("borg_append_only")).help(COPY.of("borg_append_only_help")).build());
 
     /** The newest backup of each of the last this many days stays. */
     public static final IntegerField KEEP_DAILY = SETTINGS.addField(IntegerField.builder().name("keep_daily")
@@ -116,7 +129,12 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
         .label(COPY.of("borg_keep_monthly")).defaultValue(3).validator(Range.of(0, 1200)).build());
 
     static {
-        SETTINGS.addSection(FormSection.advanced(PRIVATE_KEY.getName(), REPOSITORY_KEY.getName()));
+        // FO144 2a: a key of one's own and the passphrase each wait behind a link, folded until used.
+        SETTINGS.addSection(FormSection.behindLink("own_key", COPY.of("borg_own_key_link"), PRIVATE_KEY.getName())
+            .describe(COPY.of("borg_own_key_note")));
+        SETTINGS.addSection(FormSection.behindLink("passphrase", COPY.of("borg_passphrase_link"),
+            PASSPHRASE.getName()).titled(COPY.of("borg_passphrase")).describe(COPY.of("borg_passphrase_lead")));
+        SETTINGS.addSection(FormSection.advanced(REPOSITORY_KEY.getName()));
         // FO144 2a: the three in one row under one heading, a sentence under it saying the numbers entered.
         SETTINGS.addRow(FormRow.of(KEEP_DAILY.getName(), KEEP_WEEKLY.getName(), KEEP_MONTHLY.getName())
             .labelled(COPY.of("borg_keep_label"))
@@ -327,6 +345,12 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
     public static @NonNull String ownPublicKey(@NonNull Map<String, Object> settings) {
         String key = textOf(settings.get(PRIVATE_KEY.getName()));
         return (key == null ? BorgKeys.pendingPublicKey() : BorgKeys.publicOf(key)).fileLine();
+    }
+
+    /** @return the settings the edit context's record stores when it is a Borg storage, else none (a create form) */
+    private static @NonNull Map<String, Object> storedSettings(@NonNull EditContext context) {
+        return context.record() instanceof Row row && ID.equals(HohenheimStorages.kindOf(row))
+            ? RawValues.map(row.get(BackupTargetModel.SETTINGS)) : Map.of();
     }
 
     /** @return the address the settings name, judged already by {@link #judge} */
