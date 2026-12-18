@@ -452,7 +452,7 @@ public class InstanceModel extends Model {
     /** The backup target (backup_targets.id) exports of this instance are written to. */
     public static final IntegerField BACKUP_TARGET_ID = SCHEMA.addField(
         IntegerField.builder().name("backup_target_id")
-            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("backup_target"))
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("instance_backup_target"))
             .build());
 
     /**

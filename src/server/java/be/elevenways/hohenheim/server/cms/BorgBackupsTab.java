@@ -86,7 +86,7 @@ final class BorgBackupsTab {
 
     static @NonNull ColumnSpec backupColumn() {
         return ColumnSpec.virtual(BACKUP_COLUMN, words("borg_column_backup")).dateTime()
-            .dateStyle(ColumnSpec.DateStyle.ABSOLUTE).subtext(MARK_COLUMN).build();
+            .dateStyle(ColumnSpec.DateStyle.RECENT_AT).subtext(MARK_COLUMN).build();
     }
 
     static @NonNull ColumnSpec markColumn() {

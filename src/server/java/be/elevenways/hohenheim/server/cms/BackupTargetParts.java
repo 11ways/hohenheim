@@ -547,8 +547,10 @@ public final class BackupTargetParts {
         return named
             .column(ColumnSpec.virtual(NAME_DETAIL_COLUMN, HohenheimMicrocopy.HOHENHEIM_FIELD.of("kind")).hidden()
                 .build())
+            // The address as typed, whole: it breaks onto a second line where the row has no room (FO144 1), never
+            // cut, while the row's Test and Edit stay in view.
             .column(ColumnSpec.virtual(WHERE_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_where"))
-                .subtext(WHERE_DETAIL_COLUMN).fills().build())
+                .subtext(WHERE_DETAIL_COLUMN).fills().code().wraps().build())
             .column(ColumnSpec.virtual(WHERE_DETAIL_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_where"))
                 .hidden().build())
             .column(ColumnSpec.virtual(ADDED_BY_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by"))
@@ -558,7 +560,7 @@ public final class BackupTargetParts {
             .column(ColumnSpec.virtual(USED_BY_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_used_by"))
                 .build())
             .column(ColumnSpec.virtual(LAST_BACKUP_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_last_backup"))
-                .dateTime().dateStyle(ColumnSpec.DateStyle.ABSOLUTE).build())
+                .dateTime().dateStyle(ColumnSpec.DateStyle.RECENT_AT).build())
             .column(ColumnSpec.virtual(ROOM_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_room_left"))
                 .build())
             .build();
@@ -1035,7 +1037,8 @@ public final class BackupTargetParts {
         Instant at = storage.get(BackupTargetModel.CREATED_AT);
         PrincipalRef by = BackupTargetModel.addedByOf(storage);
         Microcopy line = by == null ? HohenheimMicrocopy.BACKUP_TARGET.of("added_on")
-            : HohenheimMicrocopy.BACKUP_TARGET.of("added_by_on").withArg("person", HistoryText.principal(by, access));
+            : HohenheimMicrocopy.BACKUP_TARGET.of("added_by_on")
+                .withArg("person", HistoryText.actorName(by, access));
         return line.withArg("kind", kindWords).withArg("at", at);
     }
 

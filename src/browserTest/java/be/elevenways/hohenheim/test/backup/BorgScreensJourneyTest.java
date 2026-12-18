@@ -129,13 +129,20 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             waitForHydration();
             Locator borg = page.locator("[data-hh-borg-storage]");
             assertThat(page.locator("[data-cms-record-lead]").first().textContent().strip())
-                .as("step 1: what it is and who added it, beside the title").startsWith("Borg repository, added by ");
+                .as("step 1: what it is and who added it, by their name even to them, beside the title")
+                .startsWith("Borg repository, added by ").doesNotContain("added by you")
+                .containsPattern(" on \\d{4}-\\d{2}-\\d{2}$");
             assertThat(page.locator(".cms-record-head-actions").first().textContent())
                 .as("step 1: the heading's verbs").contains("Test", "Edit");
             assertThat(borg.locator("[data-hh-borg-repository]").textContent()).as("step 1: the repository")
                 .contains(world.path(), "Server's key", "Hohenheim's key",
                     "May add and remove backups", "Yes, before anything leaves the server", "1.4.5 on", "Checked",
                     ", nothing wrong", "Every backup is read back in full on the 1st of each month; last on ");
+            assertThat(borg.locator("[data-hh-borg-repository]").textContent())
+                .as("step 1: checked today or yesterday by name, at its time (FO144 3a)")
+                .containsPattern(RECENT + ", nothing wrong");
+            assertThat(borg.locator("[data-hh-borg-holds]").textContent()).as("step 1: the last backup, at its time")
+                .containsPattern(RECENT + ", bg2-app-");
             assertThat(borg.locator("[data-hh-borg-holds-line]").textContent()).as("step 1: what it holds")
                 .contains("for 2 backups of").contains("the same data is stored once");
             assertThat(borg.locator("[data-hh-borg-holds]").textContent()).as("step 1: its rule, its working files")
@@ -161,30 +168,51 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .as("step 2: the passphrase").isEqualTo(world.passphrase());
             assertThat(page.locator("[data-hh-borg-repository-key] pl-code").getAttribute("value"))
                 .as("step 2: the key").startsWith("BORG_KEY ");
-            assertThat(page.locator("[data-hh-borg-shown-to]").textContent()).as("step 2: to whom, and when, by its day"
-                    + " and time, which stays true past midnight").doesNotContain("today")
-                .matches("Shown to .+ on .*\\d{1,2} .*\\d{2}:\\d{2}, and recorded in Activity\\..*");
+            assertThat(page.locator("[data-hh-borg-shown-to]").textContent()).as("step 2: to whom, by their name even"
+                    + " to them, and when, by its day and time, which stays true past midnight").doesNotContain("today")
+                .matches("Shown to (?!you )\\S.* on .*\\d{1,2} .*\\d{2}:\\d{2}, and recorded in Activity\\..*");
             shoot("3b-key-shown");
             navigateToApp(storagePage);
             waitForHydration();
             assertThat(page.locator("[data-hh-borg-never-shown]").count()).as("step 2: shown now").isZero();
-            assertThat(page.locator("[data-hh-borg-last-shown]").textContent()).as("step 2: last shown")
-                .contains("Every showing is recorded in Activity.", "Last shown");
+            assertThat(page.locator("[data-hh-borg-last-shown]").textContent())
+                .as("step 2: last shown, to whom by name").contains("Every showing is recorded in Activity.",
+                    "Last shown").doesNotContain("to you");
             assertThat(page.content().replace(world.path(), "")).as("step 2: hidden again")
                 .doesNotContain(world.passphrase());
             shootAll("3a-storage");
 
-            // 3. The Storages list (1): the kind under the name, the address with what it keeps under it, its last
-            //    backup and what it holds.
+            // 3. The Storages list (1): the name opening the storage's page, the kind under it, the address whole with
+            //    what it keeps under it, its last backup and what it holds, Test and Edit in view.
             navigateToApp("/admin/" + HohenheimSlugs.STORAGES);
             waitForHydration();
-            String row = page.locator("pl-table-row").filter(new Locator.FilterOptions().setHasText(world.name()))
-                .textContent();
+            Locator storageRow = page.locator("pl-table-row")
+                .filter(new Locator.FilterOptions().setHasText(world.name()));
+            String row = storageRow.textContent();
+            assertThat(row).as("step 3: the last backup, today or yesterday by name at its time")
+                .containsPattern(RECENT)
+                .doesNotContain(" ago");
             assertThat(row).as("step 3: the row").contains("Borg repository", world.path(), "Keeps 7 daily",
                 "Holds ");
+            assertThat(storageRow.locator("a[href='" + storagePage + "']").count())
+                .as("step 3: the name opens its page")
+                .isPositive();
+            Locator where = storageRow.locator(
+                "pl-table-cell[data-column='where'] .cms-cell-composite > :first-child");
+            assertThat(where.evaluate("e => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight"))
+                .as("step 3: the address whole, never cut").isEqualTo(true);
+            assertThat(storageRow.locator("pl-table-cell[data-column='where'][data-code]").count())
+                .as("step 3: the address as typed").isEqualTo(1);
             assertThat(page.locator("pl-table-head").allTextContents().toString()).as("step 3: the heads")
                 .contains("Where", "Used by", "Last backup", "Room").doesNotContain("Room left");
             assertThat(page.content()).as("step 3: the lead").contains("Where addresses keep their files");
+            for (String verb : List.of("Test", "Edit")) {
+                Locator drawn = storageRow.locator("a, button").filter(new Locator.FilterOptions().setHasText(verb))
+                    .first();
+                assertThat(drawn.evaluate("e => { const r = e.getBoundingClientRect();"
+                    + " return r.width > 0 && r.right <= window.innerWidth; }"))
+                    .as("step 3: " + verb + " in view, beside the whole address").isEqualTo(true);
+            }
             shootAll("1-storages");
 
             // 3b. The form's Test (2a): under when it ran and that nothing was written, each thing it looked at,
@@ -251,6 +279,9 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             assertThat(keys).as("step 4: the newest on top").isSortedAccordingTo((a, b) -> b - a);
             assertThat(page.locator("pl-table-row:has([data-cms-row-menu-button])").first().textContent())
                 .as("step 4: the newest, a schedule's, made by Schedule").contains("Schedule");
+            assertThat(page.locator("pl-table-row:has([data-cms-row-menu-button])").first().textContent())
+                .as("step 4: the newest, today or yesterday by name at its time (FO144 4a)").containsPattern(RECENT)
+                .doesNotContain(" ago");
             // (2026-12-18) The older one the test made as the installation's own work, which no person asked for:
             // Made by says the system's own name, as the activity log names it, never an empty cell.
             assertThat(page.locator("pl-table-row:has([data-cms-row-menu-button])").nth(1).textContent())
@@ -401,9 +432,8 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 page.setExtraHTTPHeaders(Map.of());
             }
 
-            // 7. More backups than the tab's first page (4a's "Show the 9 older ones"): the link under the rows says
-            //    how many older ones the app's own list holds beside them, in the board's words. The section shows
-            //    its list's own first page: ChildList declares no size of a section's own.
+            // 7. More backups than the tab shows (4a: eight, then "Show the 9 older ones"): the link under the rows
+            //    says how many older ones the app's own list holds beside them, in the board's words.
             for (int n = 0; n < 30; n++) {
                 Row kept = Models.get(InstanceBackupModel.class).createEmptyRow();
                 kept.set(InstanceBackupModel.INSTANCE_ID, app);
@@ -421,7 +451,11 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[data-cms-child-all='" + HohenheimSlugs.INSTANCE_BACKUPS + "']").textContent()
                 .strip()).as("step 7: THE ASSERTION -- the rest counted, in the tab's own words")
                 .isEqualTo("Show the " + (total - shown) + " older ones");
-            assertThat(total - shown).as("step 7: some are not shown").isPositive();
+            assertThat(shown).as("step 7: the eight the board draws, not the list's own page").isEqualTo(8);
+            assertThat(page.locator("[data-cms-child-list='" + HohenheimSlugs.INSTANCE_BACKUPS + "']").first()
+                .locator("pl-table-row[data-row-key]").last().textContent())
+                .as("step 7: an older day as digits, year first, keeping its time (FO144 4a)")
+                .containsPattern("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}");
             shootAll("4c-no-answer-older");
 
             // 8. What a Borg storage cannot take (6). Its passphrase shown to nobody again, the recovery archive's pick
@@ -551,6 +585,15 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             assertThat(recoveryBorg.getAttribute("aria-disabled")).as("step 8a: off").isEqualTo("true");
             assertThat(recoveryBorg.textContent()).as("step 8a: its reason").contains(recoveryWords);
             shootOpen("6-recovery-pick", recovery.locator(".pl-select-field"));
+            // 8a'. The dumps' pick offers the same storage, a choice like any other.
+            Locator dumps = page.locator("pl-select[name='"
+                + recoveryName.replace("control_plane_backup_target", "backup_target") + "']").first();
+            dumps.locator(".pl-select-field").click();
+            Locator dumpsBorg = page.locator("[role='listbox'] div[role='option']:visible")
+                .filter(new Locator.FilterOptions().setHasText(world.name())).first();
+            dumpsBorg.waitFor();
+            assertThat(dumpsBorg.getAttribute("aria-disabled")).as("step 8a': a choice").isNotEqualTo("true");
+            shootOpen("6-dumps-pick", dumps.locator(".pl-select-field"));
 
             // 8b. Posted by hand or by the tool, it is refused and nothing is written. The page answers its refused
             //     rerender (422) with the archive's refusal drawn as the field's error, though the post carried no
@@ -593,6 +636,10 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             vmBorg.waitFor();
             assertThat(vmBorg.getAttribute("aria-disabled")).as("step 8d: off").isEqualTo("true");
             assertThat(vmBorg.textContent()).as("step 8d: its reason").contains(machineWords);
+            assertThat(vmBorg.locator(".pl-select-subtitle").evaluate("e => getComputedStyle(e).webkitLineClamp"))
+                .as("step 8d: the reason whole, never cut, on a phone too").isEqualTo("none");
+            assertThat(page.locator("text='Backups go to'").count()).as("step 8d: the pick's label, the board's")
+                .isPositive();
             shootOpen("6-app-pick", page.locator("pl-select[name='backup_target_id'] .pl-select-field"));
 
             // 8e. Posted by hand it is refused in those words; the app keeps no storage.
@@ -634,6 +681,9 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             System.out.println("BG6 CLEANUP: " + left.getMessage());
         }
     }
+
+    /** A moment of today or yesterday by name with its time, as FO144 draws a recent one ("today 04:12"). */
+    private static final String RECENT = "(Today|Yesterday) \\d{2}:\\d{2}";
 
     /** Relative to the gradle test worker's working directory, the project root. */
     private static final Path SHOTS = Path.of("build", "borg-screenshots");
@@ -684,6 +734,10 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             field.click();
         }
         options.first().waitFor();
+        // The list's open transition ends first: a shot taken during it catches the list half faded. A looping
+        // animation (a spinner) never ends and is no transition.
+        page.waitForFunction("() => document.getAnimations().every(a => a.playState !== 'running'"
+            + " || (a.effect && a.effect.getTiming().iterations === Infinity))");
         page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + ".png")));
     }
 

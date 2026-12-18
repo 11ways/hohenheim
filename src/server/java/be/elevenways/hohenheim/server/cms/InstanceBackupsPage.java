@@ -80,6 +80,9 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
      */
     static final String LAST_BACKUP_COLUMN = "last_backup";
 
+    /** The backups the tab shows before its link to the older ones (FO144 4a draws eight). */
+    static final int BACKUPS_SHOWN = 8;
+
     private final @NonNull ChildList<Row> sections;
 
     /** @param operator whether the tab is the operator's, which names the backup target in use and links to its choice */
@@ -99,8 +102,10 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
             // An empty section offers its making action instead of a dead end ("No backups yet" with Back up now).
             .parentActions(HohenheimSlugs.INSTANCE_BACKUPS, InstanceOperations.BACKUP.id())
             .parentActions(HohenheimSlugs.INSTANCE_SNAPSHOTS, InstanceOperations.SNAPSHOT.id())
-            // Newest first, the rest is older: its link says how many (FO144 4a, 4c, "Show the 13 older ones").
+            // Newest first, eight of them, the rest is older: its link says how many (FO144 4a, 4c, "Show the 13 older
+            // ones").
             .showAll(HohenheimSlugs.INSTANCE_BACKUPS, HohenheimMicrocopy.INSTANCE_BACKUP.of("backups_show_older"))
+            .pageSize(HohenheimSlugs.INSTANCE_BACKUPS, BACKUPS_SHOWN)
             .column(HohenheimSlugs.INSTANCE_BACKUPS, SubjectType.record(InstanceBackupModel.REF), failureColumn(),
                 (backup, request) -> WithheldFailure.of(request.conduit()).shown(backup.get(InstanceBackupModel.ERROR)))
             // A Borg repository's backups read as FO144 4a draws them, in the backups part's own columns

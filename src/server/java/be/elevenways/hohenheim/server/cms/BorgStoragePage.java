@@ -224,12 +224,14 @@ final class BorgStoragePage {
             ? by : null);
         Microcopy lastShown = lastAt == null ? null : lastBy == null
             ? words("borg_last_shown_at").withArg("at", lastAt)
-            : words("borg_last_shown").withArg("at", lastAt).withArg("person", HistoryText.principal(lastBy, access));
+            : words("borg_last_shown").withArg("at", lastAt)
+                .withArg("person", HistoryText.actorName(lastBy, access));
         return new BorgStorageView.Key(HohenheimSecrets.BORG_PASSPHRASE.ref(id, "settings."
                 + BorgStorageKind.PASSPHRASE.getName()),
             HohenheimSecrets.BORG_REPOSITORY_KEY.ref(id, "settings." + BorgStorageKind.REPOSITORY_KEY.getName()),
             HohenheimEndpoints.BORG_SHEET_DOWNLOAD.toUrl(Map.of(HohenheimEndpoints.BACKUP_TARGET_ID, id)),
-            BorgSheet.neverShown(storage), lastShown, HistoryText.principal(access.principal().reference(), access));
+            BorgSheet.neverShown(storage), lastShown,
+            access.text(HistoryText.actorName(access.principal().reference(), access)));
     }
 
     private static BorgStorageView.@NonNull User user(@NonNull String key, @NonNull String name, @NonNull String href,

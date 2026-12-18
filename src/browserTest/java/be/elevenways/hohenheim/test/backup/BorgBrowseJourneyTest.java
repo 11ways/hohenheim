@@ -181,8 +181,9 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
             waitForHydration();
             assertThat(page.locator("[data-hh-backup-folders]").textContent()).as("step 4: the folders")
                 .contains("data");
-            assertThat(page.locator("[data-hh-backup-file='sub'] [data-hh-backup-file-modified]").textContent())
-                .as("step 4: when it was modified").isNotBlank();
+            assertThat(page.locator("[data-hh-backup-file='sub'] [data-hh-backup-file-modified]").textContent()
+                .strip()).as("step 4: when it was modified, its day as digits year first and its time (FO144 4d)")
+                .matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}");
             assertThat(page.locator("[data-hh-backup-files-footer]").textContent()).as("step 4: the list's line")
                 .startsWith("data held ").contains(" in this backup. Read from " + world.name() + " at ");
             assertThat(page.url()).as("step 4: under the app's Backups tab").contains("/instances/" + app + "/")
