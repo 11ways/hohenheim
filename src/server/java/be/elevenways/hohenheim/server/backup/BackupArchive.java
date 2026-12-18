@@ -505,12 +505,11 @@ public final class BackupArchive {
         private @Nullable InputStream plain;
         private @Nullable ZipInputStream zip;
 
-        /** Opens the first read of the archive {@code checked} describes. */
+        /** A cursor over the archive {@code checked} describes; its first read opens at its first fill or judge. */
         public Cursor(@NonNull Checked checked, @NonNull Opener opener) throws IOException {
             this.checked = checked;
             this.opener = opener;
             this.recorded = recordedEntries(checked.manifest());
-            this.reopen();
         }
 
         private void reopen() throws IOException {
@@ -532,7 +531,7 @@ public final class BackupArchive {
                 throw new IOException("Backup archive entry " + entry + " is not one its manifest records; nothing"
                     + " was read from it");
             }
-            if (this.seen.contains(entry)) {
+            if (this.zip == null || this.seen.contains(entry)) {
                 this.reopen();
             }
             ZipInputStream read = Objects.requireNonNull(this.zip);
@@ -577,6 +576,9 @@ public final class BackupArchive {
          * @throws IOException naming what differs; the caller puts nothing filled in place
          */
         public void judge() throws IOException {
+            if (this.zip == null) {
+                this.reopen();
+            }
             ZipInputStream read = Objects.requireNonNull(this.zip);
             for (ZipEntry next = read.getNextEntry(); next != null; next = read.getNextEntry()) {
                 if (!this.passed(next.getName(), read)) {
@@ -596,12 +598,16 @@ public final class BackupArchive {
         }
 
         @Override
-        public void close() throws IOException {
+        public void close() {
             InputStream open = this.plain;
             this.plain = null;
             this.zip = null;
             if (open != null) {
-                open.close();
+                try {
+                    open.close();
+                } catch (IOException ignored) {
+                    // A read-only stream of a local copy: nothing it held is left to settle.
+                }
             }
         }
     }

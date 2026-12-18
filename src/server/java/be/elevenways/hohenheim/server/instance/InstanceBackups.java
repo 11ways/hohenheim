@@ -1584,8 +1584,13 @@ public final class InstanceBackups {
         try {
             // -- verification, before ANYTHING exists --------------------------
             try {
-                payload = target == null ? new RepositoryPayload(openRepository(backup))
-                    : new ArchivePayload(openVerified(backup, target, staging));
+                if (target == null) {
+                    payload = new RepositoryPayload(openRepository(backup));
+                } else {
+                    requirePinnedRoom(null, backup, 0L);
+                    payload = new StreamedArchivePayload(pinVerified(backup, target, staging,
+                        staging.resolve("kept")));
+                }
             } catch (IOException corrupt) {
                 throw this.prerequisite.apply(unreadableBackup(corrupt));
             }
@@ -2240,9 +2245,11 @@ public final class InstanceBackups {
     }
 
     private static @NonNull Violations unreadableBackup(@NonNull IOException failed) {
-        return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
+        Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
             .withArg("reason", failed instanceof BackupStorages.Failure storage
                 ? storage.words() : HohenheimMicrocopy.VIOLATIONS.of("backup_read_check")));
+        refused.initCause(failed);
+        return refused;
     }
 
     /**
@@ -2273,6 +2280,68 @@ public final class InstanceBackups {
                 + " sha256 (recorded " + recordedSha + ", retrieved " + actualSha
                 + "). The backup is corrupt and is refused whole -- nothing was"
                 + " restored from it");
+        }
+    }
+
+    /**
+     * Retrieves the backup's artifact ONCE into {@code staging}, encrypted as it is stored, checking all of it as it
+     * arrives as {@link #checkReadable} does; a restore then fills its folders from a second read of that copy
+     * (BackupArchive.Pinned#cursor), never from a plaintext archive or a folder's tar on a disk.
+     *
+     * AIDEV-NOTE: why a copy, kept encrypted: the second read hands each folder's tar to tar before the first GCM
+     * message's tag (up to 64 GiB) is verified, and that tar runs as root on the folder's host with nothing confining
+     * its writes to the fresh folder (ShellVolumeOperations.restore; install-host.sh's volume-write arm, whose
+     * confined form drops only CAP_MKNOD), so only GNU tar's own name checks would stand between a forged member and
+     * the host. Read from a copy only this server writes, the second read releases exactly the bytes the first one
+     * authenticated whole: a rewrite of the stored object between the reads never reaches tar. Its room is judged on
+     * staging first (requirePinnedRoom).
+     *
+     * @param keepDir where the entries a restore takes whole as files are kept (BackupArchive.verifyStream), null
+     *                for none
+     * @throws IOException naming why the backup cannot be trusted; nothing of it is left in staging
+     */
+    private static BackupArchive.@NonNull Pinned pinVerified(@NonNull Row backup, @NonNull StorageAdapter target,
+                                                            @NonNull Path staging, @Nullable Path keepDir)
+            throws IOException {
+        String key = backup.get(InstanceBackupModel.REMOTE_KEY);
+        Files.createDirectories(staging);
+        Path copy = staging.resolve("archive.hib");
+        boolean pinned = false;
+        try (InputStream stored = BackupStorages.open(target, key)) {
+            BackupArchive.Pinned verified = BackupArchive.pin(stored, key, BackupKeys.of(keyring()), copy, keepDir);
+            requireRecordedSha(backup, verified.sha256());
+            pinned = true;
+            return verified;
+        } finally {
+            if (!pinned) {
+                Files.deleteIfExists(copy);
+                if (keepDir != null) {
+                    FileTrees.deleteQuietly(keepDir);
+                }
+            }
+        }
+    }
+
+    /** @return the filler of folders from a pinned archive's second read, each entry given to {@code ownerUid} */
+    private static InstanceVolumes.@NonNull Filler streamedFiller(BackupArchive.@NonNull Cursor cursor,
+                                                                 @NonNull Map<String, String> entryOf,
+                                                                 @Nullable Integer ownerUid, boolean confined) {
+        return (name, hostPath, onArea) -> {
+            try {
+                cursor.fill(Objects.requireNonNull(entryOf.get(name), "an archive entry of each named folder"),
+                    entry -> onArea.restore(hostPath, entry, ownerUid, confined));
+            } catch (IOException unreadable) {
+                throw unreadableBackup(unreadable);
+            }
+        };
+    }
+
+    /** @throws Violations {@code backup_corrupt} when the second read is not the one the check passed */
+    private static void judged(BackupArchive.@NonNull Cursor cursor) {
+        try {
+            cursor.judge();
+        } catch (IOException differs) {
+            throw unreadableBackup(differs);
         }
     }
 
@@ -2669,8 +2738,9 @@ public final class InstanceBackups {
     /**
      * Puts an application's folders back as its backup holds them: its kept folders (a backup of this build carries
      * them as host volumes) and the folders it owns; its release, settings, databases and computers stay as they are.
-     * Checked as it streams, every folder judged doable and the room for each unpack judged on its area; then a fresh
-     * backup of the app, the archive verified and each kept folder unpacked beside it BEFORE the app stops; then the
+     * Retrieved once into an encrypted copy and checked as it arrives (pinVerified), every folder judged doable and
+     * the room for each unpack judged on its area; then a fresh backup of the app, each folder unpacked beside it from
+     * a second read of the copy and that read judged whole BEFORE the app stops; then the
      * kept folders put back as a whole (ApplicationFolderRestore.putBack: stopped, a rollback snapshot as the way
      * back, put back, started again) and the owned ones after them (SandboxFolders.restore).
      *
@@ -2694,16 +2764,33 @@ public final class InstanceBackups {
         Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
         try {
             BorgRestores.Opened repository = null;
+            BackupArchive.Pinned pinned = null;
             BackupManifest manifest;
+            List<Row> ownedRows = Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId));
+            Row serving = ApplicationReleases.ownedServing(instanceId);
+            if (serving == null) {
+                throw HohenheimViolations.instanceRefusal("instance_backup_failed", app,
+                    new IOException("Application has no serving release to capture"));
+            }
             if (target == null) {
                 repository = openRepository(backup);
                 manifest = repository.manifest();
             } else {
+                // -- ONE judgement of staging's room, then ONE read of the whole archive into an encrypted copy, checked
+                //    as it arrives, before anything stops (pinVerified says why a copy); a Borg backup stages nothing --
+                Long[] measured = new Long[1];
+                ApplicationReleases.inScopeUnchecked(instanceId, () -> {
+                    Resolved resolved = this.instances.resolve(serving.get(InstanceModel.ID));
+                    measured[0] = totalOf(measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved),
+                        null, Map.of(), ownedRows));
+                });
+                requirePinnedRoom(app, backup, measured[0]);
                 try {
-                    manifest = checkReadable(backup, target);
+                    pinned = pinVerified(backup, target, staging, null);
                 } catch (IOException corrupt) {
                     throw this.prerequisite.apply(unreadableBackup(corrupt));
                 }
+                manifest = pinned.checked().manifest();
             }
             if (!kind.equals(manifest.kind()) || (manifest.folders().isEmpty() && manifest.hostVolumes().isEmpty())) {
                 throw unsupportedInPlace(backupId, "its archive carries no folder of the " + kind);
@@ -2711,7 +2798,12 @@ public final class InstanceBackups {
             List<BackupManifest.HostVolumeEntry> chosen = chosenFolders(manifest, folder);
             // The folders the app owns go back with a whole restore, each fetched beside it first; one folder alone
             // leaves them standing.
-            List<BackupManifest.FolderEntry> owned = folder != null ? List.of() : manifest.folders();
+            List<BackupManifest.FolderEntry> owned = new ArrayList<>(folder != null ? List.of() : manifest.folders());
+            if (pinned != null) {
+                // Fetched in the order the archive holds them: its second read goes forward.
+                List<String> inArchive = pinned.checked().inOrder(BackupArchive.folderEntries(manifest));
+                owned.sort(Comparator.comparingInt(entry -> inArchive.indexOf(entry.name())));
+            }
             // Each kept folder lands where its declaration still mounts it, or the restore refuses before anything.
             Map<String, String> declared = InstanceVolumes.declaredPaths(instanceId);
             Map<String, Long> unpacked = new LinkedHashMap<>();
@@ -2731,24 +2823,6 @@ public final class InstanceBackups {
                 // ZFS refused by name before anything stops (its revert destroys the later snapshots).
                 InstanceVolumes.requireRestorableInPlace(app, serverName);
             }
-            List<Row> ownedRows = Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId));
-            Row serving = ApplicationReleases.ownedServing(instanceId);
-            if (serving == null) {
-                throw HohenheimViolations.instanceRefusal("instance_backup_failed", app,
-                    new IOException("Application has no serving release to capture"));
-            }
-            if (repository == null) {
-                // Its staging holds the archive and what it unpacks; a Borg backup stages nothing of its folders.
-                Long[] measured = new Long[1];
-                ApplicationReleases.inScopeUnchecked(instanceId, () -> {
-                    Resolved resolved = this.instances.resolve(serving.get(InstanceModel.ID));
-                    measured[0] = totalOf(measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved),
-                        null, Map.of(), ownedRows));
-                });
-                long folderBytes = owned.stream().mapToLong(entry -> entry.payload().size()).sum();
-                requireRestoreInPlaceRoom(app, backup, Math.addExact(folderBytes,
-                    unpacked.values().stream().mapToLong(Long::longValue).sum()), measured[0]);
-            }
             if (!owned.isEmpty()) {
                 SandboxFolders.requireRestorable(app, owned);
             }
@@ -2757,28 +2831,17 @@ public final class InstanceBackups {
             checked.run();
 
             int before = backupNow(instanceId, false);
-            Map<String, Path> tars = new LinkedHashMap<>();
-            Map<String, Path> keptTars = new LinkedHashMap<>();
-            if (repository == null) {
-                BackupArchive.Opened opened = openVerified(backup, target, staging);
-                try {
-                    if (!owned.isEmpty()) {
-                        tars.putAll(BackupArchive.extractFolders(opened, staging.resolve("folders")));
-                    }
-                    keptTars.putAll(BackupArchive.extractHostVolumes(opened, staging.resolve("host-volumes")));
-                    keptTars.keySet().retainAll(unpacked.keySet());
-                } finally {
-                    // The staging folder's cleanup below covers what this leaves; its room is the folders' now.
-                    FileTrees.deleteQuietly(opened.zip());
-                }
-            }
+            // The second read of the pinned copy, opened at its first fill; a Borg backup's folders come from Borg.
+            BackupArchive.Cursor cursor = pinned == null ? null : pinned.cursor(BackupKeys.of(keyring()));
+            Map<String, String> keptEntries = BackupArchive.hostVolumeEntries(manifest);
+            keptEntries.keySet().retainAll(unpacked.keySet());
             Row beforeRow = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(before),
                 "the backup taken just before");
             Row incus = owned.isEmpty() ? null : Computers.incusOf(app);
-            InstanceVolumes.Filler ownedFiller = repository != null && incus != null
-                ? BorgRestores.ownedFiller(repository, instanceId, HostModel.nameOf(incus.get(HostModel.ID)))
-                : (name, path, onArea) -> onArea.restore(path, Objects.requireNonNull(tars.get(name),
-                    "a tar of each owned folder"), null, true);
+            InstanceVolumes.Filler ownedFiller = cursor != null
+                ? streamedFiller(cursor, BackupArchive.folderEntries(manifest), null, true)
+                : incus != null ? BorgRestores.ownedFiller(repository, instanceId, HostModel.nameOf(incus.get(
+                    HostModel.ID))) : null;
             ApplicationFolderRestore.PutBack kept = null;
             List<SandboxFolders.PutBackFolders> put = new ArrayList<>(1);
             List<SandboxFolders.Swapped> swapped = new ArrayList<>();
@@ -2796,9 +2859,16 @@ public final class InstanceBackups {
                 try {
                     copies = repository != null ? InstanceVolumes.unpackBeside(instanceId, serverName,
                         unpacked.keySet(), BorgRestores.filler(repository, instanceId, serverName, null))
-                        : InstanceVolumes.unpackBeside(instanceId, serverName, keptTars);
+                        : InstanceVolumes.unpackBeside(instanceId, serverName,
+                        Objects.requireNonNull(pinned).checked().inOrder(keptEntries),
+                        streamedFiller(Objects.requireNonNull(cursor), keptEntries, null, false));
                     if (!owned.isEmpty()) {
                         ownedCopies.putAll(SandboxFolders.fetch(instanceId, owned, ownedFiller, stamp));
+                    }
+                    if (cursor != null) {
+                        // The whole second read judged BEFORE anything is put back: a failure removes every copy
+                        // fetched and leaves the app as it was.
+                        judged(cursor);
                     }
                 } catch (RuntimeException notFetched) {
                     // It removed what it made; nothing of the app changed.
@@ -2852,6 +2922,9 @@ public final class InstanceBackups {
                 }
             } finally {
                 SandboxFolders.dropCopies(instanceId, ownedCopies);
+                if (cursor != null) {
+                    cursor.close();
+                }
             }
             SandboxFolders.PutBackFolders folders = put.isEmpty() ? null : put.getFirst();
             History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
@@ -3135,6 +3208,59 @@ public final class InstanceBackups {
             } catch (IOException ignored) {
                 // staging cleanup covers it
             }
+        }
+    }
+
+    /**
+     * An archive checked as it was retrieved into staging, kept encrypted there: its program, daemon volumes and disks
+     * kept as files by that check, its kept folders filled from a second read of the copy.
+     */
+    private record StreamedArchivePayload(BackupArchive.@NonNull Pinned pinned) implements Payload {
+
+        @Override
+        public @NonNull BackupManifest manifest() {
+            return this.pinned.checked().manifest();
+        }
+
+        @Override
+        public boolean trusted() {
+            return true;
+        }
+
+        @Override
+        public @NonNull Map<String, Path> application(@NonNull Path directory) throws IOException {
+            return BackupArchive.takeApplication(this.pinned.checked(), directory);
+        }
+
+        /** The new app's folders are no one's yet: a throw here, a failed judgement too, takes the app back. */
+        @Override
+        public @NonNull Set<String> landFolders(int ownerId, @NonNull String serverName, @Nullable Integer ownerUid,
+                                                @NonNull Path directory) throws IOException {
+            Map<String, String> entries = BackupArchive.hostVolumeEntries(this.manifest());
+            if (entries.isEmpty()) {
+                return Set.of();
+            }
+            try (BackupArchive.Cursor cursor = this.pinned.cursor(BackupKeys.of(keyring()))) {
+                InstanceVolumes.fillAll(ownerId, serverName, this.pinned.checked().inOrder(entries), ownerUid,
+                    streamedFiller(cursor, entries, ownerUid, false));
+                judged(cursor);
+            }
+            return entries.keySet();
+        }
+
+        @Override
+        public @NonNull Map<String, Path> volumes(@NonNull Path directory) throws IOException {
+            return BackupArchive.takeVolumes(this.pinned.checked(), directory);
+        }
+
+        @Override
+        public @NonNull Map<String, Path> disks(@NonNull Path directory) throws IOException {
+            return BackupArchive.takeDisks(this.pinned.checked(), directory);
+        }
+
+        @Override
+        public void close() {
+            // Its copy and kept files lie in the restore's staging, which the restore removes.
         }
     }
 
@@ -4249,6 +4375,51 @@ public final class InstanceBackups {
      */
     private record Kept(@NonNull Identifier model, int id, @NonNull Identifier readModel, @Nullable Integer readId,
                         long bytes) {
+    }
+
+    /**
+     * The staging room a restore reading a pinned copy needs (pinVerified): the archive's encrypted copy, beside the
+     * fresh backup an in-place restore takes of the data first ({@link #backupRoom}, the reserve with it); a restore
+     * to a new app takes none, its data zero. What it takes whole as files is not known before the read and fails
+     * that read, before anything exists, when it does not fit.
+     */
+    public static long pinnedRestoreRoom(long archiveBytes, long dataBytes) {
+        return Math.addExact(archiveBytes, backupRoom(dataBytes));
+    }
+
+    /**
+     * Refuses a restore whose staging cannot hold its pinned copy ({@link #pinnedRestoreRoom}), before anything is
+     * retrieved or stops; a backup whose size is not on its row, or data the daemon could not count, leaves it to the
+     * read's own failure.
+     *
+     * @param instance the app restored in place, null for a restore to a new app
+     * @throws Violations {@code backup_restore_pinned_no_room} naming the folder, the sizes and what is free
+     */
+    private void requirePinnedRoom(@Nullable Row instance, @NonNull Row backup, @Nullable Long dataBytes) {
+        Long archive = backup.get(InstanceBackupModel.SIZE_BYTES);
+        if (archive == null || dataBytes == null) {
+            return;
+        }
+        Path root = stagingRoot();
+        long free;
+        try {
+            Files.createDirectories(root);
+            free = freeOn(root);
+        } catch (IOException unreadable) {
+            throw this.prerequisite.apply(unreadableBackup(unreadable));
+        }
+        long needed = pinnedRestoreRoom(archive, dataBytes);
+        if (needed > free) {
+            throw this.prerequisite.apply(noRoom(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_no_room")
+                .withArg("subject", instance == null ? HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_new")
+                    .withArg("backup", InstanceBackupModel.title(backup))
+                    : HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_in_place")
+                    .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME)))
+                    .withArg("backup", InstanceBackupModel.title(backup)).withArg("data", dataBytes))
+                .withArg("needed", needed).withArg("short", needed - free).withArg("archive", archive.longValue())
+                .withArg("reserve", DatabaseBackups.DUMP_FREE_RESERVE_BYTES).withArg("free", free)
+                .withArg("folder", root.toAbsolutePath().toString()), root));
+        }
     }
 
     /**
