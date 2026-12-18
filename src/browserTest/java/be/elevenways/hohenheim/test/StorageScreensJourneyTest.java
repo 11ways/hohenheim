@@ -109,8 +109,9 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
     @Test
     void theStorageScreensReadAsTheBoardDrawsThem() throws Exception {
         // The board's width (FO144 1), where nothing a reader needs may be cut, as an administrator's browser shows
-        // the panel: its sidebar open, the page taller than the window (a scrollbar).
-        page.setViewportSize(1280, 500);
+        // the panel at 1280 px: its sidebar open, the page taller than the window, its scrollbar taking 15 px (the
+        // test browser draws none, so its window is 15 px narrower). The list card is then 935 px wide.
+        page.setViewportSize(1265, 500);
         String tag = UUID.randomUUID().toString().substring(0, 6);
         Path folder = Files.createTempDirectory("hh-storage-screens");
         Row disk = storage("Backup disk " + tag, LocalFolderStorageKind.ID.toString(),
@@ -148,18 +149,26 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             Locator diskRow = page.locator("pl-table-row").filter(new Locator.FilterOptions()
                 .setHasText("Backup disk " + tag));
             assertThat(diskRow.textContent()).as("step 1: a record offers Test and Edit").contains("Test", "Edit");
-            // A table at the board's width with the panel's sidebar open, beside a long path and a short one and a
-            // storage used by the database dumps, databases and an app: Where takes two lines at most and what uses
-            // a storage two, nothing stacks the rows as cards.
+            // A table in the card a 1280 px window gives it beside the sidebar, beside a long path and a short one, a
+            // storage used by the database dumps, databases and an app, and a settings row: who added a storage, what
+            // uses it and its room take two lines at most, Where gives way, nothing stacks the rows as cards.
+            String widths = columnWidths();
+            shoot("storages-list");
+            assertThat(((Number) page.locator(".cms-list-card").first().evaluate("c => c.getBoundingClientRect()"
+                + ".width")).doubleValue()).as("step 1: the list card as wide as on the panel at 1280 px (" + widths
+                + ")").isBetween(930.0, 940.0);
             assertThat(page.locator(".cms-table-scroll").first().getAttribute("data-pl-fit-stack"))
-                .as("step 1: a table at 1280 px, never cards").isNull();
+                .as("step 1: a table in a 935 px card, never cards (" + widths + ")").isNull();
             assertThat(diskRow.locator("[data-column=used_by]").textContent()).as("step 1: what uses the disk")
                 .contains("Database dumps");
-            // The SFTP host is short: whole, on one line. The archive's folder is long: two lines broken at a
-            // separator, shortened in its middle (its start and its end kept), whole on its hover.
+            // The SFTP host stands whole on one line where its line holds it, else on two broken at a separator,
+            // never cut; the archive's folder is long: two lines, shortened in its middle (its start and its end
+            // kept), whole on its hover. Where holds a readable width beside its copy chip, never none.
             Map<String, Object> shortPath = pathCell("Storage box " + tag);
-            assertThat(shortPath).as("step 1: a short path, whole on one line").containsEntry("lines", "1")
-                .containsEntry("cut", false);
+            assertThat(Integer.parseInt((String) shortPath.get("box"))).as("step 1: Where's readable width ("
+                + widths + ")").isGreaterThanOrEqualTo(140);
+            assertThat(shortPath).as("step 1: the short path whole, on one line where it fits (" + widths + ")")
+                .containsEntry("lines", "true".equals(shortPath.get("fits")) ? "1" : "2").containsEntry("cut", false);
             assertThat((String) shortPath.get("text")).as("step 1: the short path whole")
                 .startsWith(SftpTestServer.HOST);
             Map<String, Object> longPath = pathCell("Archive " + tag);
@@ -170,6 +179,12 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             assertThat((String) longPath.get("head")).as("step 1: the path's start kept")
                 .startsWith(deep.toString().substring(0, 8));
             assertThat((String) longPath.get("tail")).as("step 1: the path's end kept").endsWith("/kept-ninety-days");
+            Map<?, ?> room = (Map<?, ?>) diskRow.locator("[data-column=room_left] .cms-cell-clamp")
+                .evaluate("c => ({text: c.textContent.trim(), title: c.closest('[title]').getAttribute('title'),"
+                    + " whole: c.scrollWidth <= c.clientWidth + 1 && c.scrollHeight <= c.clientHeight + 1})");
+            assertThat((String) room.get("text")).as("step 1: the disk's room in its column (" + widths + ")")
+                .contains(" left of ").isEqualTo(room.get("title"));
+            assertThat(room.get("whole")).as("step 1: the room whole, never cut (" + widths + ")").isEqualTo(true);
             for (String action : List.of("Test", "Edit")) {
                 assertThat(diskRow.locator(".cms-row-action-lane").getByText(action, new Locator.GetByTextOptions()
                     .setExact(true)).isVisible()).as("step 1: " + action + " stands in the row").isTrue();
@@ -178,8 +193,7 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
                 assertThat(page.locator("pl-table-head").allTextContents().toString()).as("step 1: " + head)
                     .contains(head);
             }
-            assertThat(cutCells()).as("step 1: no cell cut").isEmpty();
-            shoot("storages-list");
+            assertThat(cutCells()).as("step 1: no cell cut (" + widths + ")").isEmpty();
             // On a phone the rows stack as cards, the words kept; back at the board's width they are a table again.
             page.setViewportSize(390, 844);
             page.waitForSelector(".cms-table-scroll[data-pl-fit-stack]");
@@ -745,7 +759,9 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
         return (Map<String, Object>) page.locator("pl-table-row").filter(new Locator.FilterOptions()
             .setHasText(storage)).locator("[data-column=where] .cms-path").evaluate("p => {"
             + " const halves = [...p.children]; const tops = new Set(halves.map(h => h.offsetTop));"
+            + " const need = halves.reduce((sum, h) => sum + h.scrollWidth, 0);"
             + " return {lines: String(tops.size), cut: halves.some(h => h.scrollWidth > h.clientWidth + 1),"
+            + " box: String(Math.round(p.clientWidth)), fits: String(need <= p.clientWidth + 1),"
             + " head: halves[0].textContent, tail: halves.length > 1 ? halves[1].textContent : '',"
             + " text: p.textContent, title: p.closest('[title]').getAttribute('title')}; }");
     }
@@ -759,6 +775,13 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             + " return (s.textOverflow === 'ellipsis' && e.scrollWidth > e.clientWidth + 1)"
             + " || (s.webkitLineClamp !== 'none' && e.scrollHeight > e.clientHeight + 1); })"
             + ".map(e => e.closest('pl-table-cell').dataset.column + ': ' + e.textContent.trim())");
+    }
+
+    /** @return each list head's words and its drawn width, what a red step 1 says about the columns' budget */
+    private String columnWidths() {
+        return String.valueOf(page.evaluate("() => [...document.querySelectorAll('pl-table-header pl-table-head')]"
+            + ".map(h => (h.textContent.trim() || '-') + ' ' + Math.round(h.getBoundingClientRect().width))"
+            + ".join(', ')"));
     }
 
     private void shoot(String name) {

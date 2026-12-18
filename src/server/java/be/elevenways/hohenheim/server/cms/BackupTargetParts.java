@@ -555,8 +555,8 @@ public final class BackupTargetParts {
     static <T> @NonNull TableSpec<T> table(@NonNull Field<?, ?> name) {
         return TableSpec.<T>builder()
             // The kind under the name stands whole ("Folder on this server"), up to the 28 characters a second line
-            // counts. Where fills the room the others leave, at least a path's floor; what uses a storage takes two
-            // lines rather than pushing it (FO144 1).
+            // counts. Where fills the room the others leave, at least a path's floor; who added a storage, what uses
+            // it and its room take two lines rather than pushing it (FO144 1, a 935 px card beside the sidebar).
             .column(ColumnSpec.fromField(name).subtext(NAME_DETAIL_COLUMN).subtextCounts().build())
             .column(ColumnSpec.virtual(NAME_DETAIL_COLUMN, HohenheimMicrocopy.HOHENHEIM_FIELD.of("kind")).hidden()
                 .build())
@@ -567,7 +567,7 @@ public final class BackupTargetParts {
             .column(ColumnSpec.virtual(WHERE_DETAIL_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_where"))
                 .hidden().build())
             .column(ColumnSpec.virtual(ADDED_BY_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by"))
-                .subtext(ADDED_BY_DETAIL_COLUMN).figure().build())
+                .subtext(ADDED_BY_DETAIL_COLUMN).wraps().build())
             .column(ColumnSpec.virtual(ADDED_BY_DETAIL_COLUMN,
                 HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by")).hidden().build())
             .column(ColumnSpec.virtual(USED_BY_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_used_by"))
@@ -575,7 +575,7 @@ public final class BackupTargetParts {
             .column(ColumnSpec.virtual(LAST_BACKUP_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_last_backup"))
                 .dateTime().dateStyle(ColumnSpec.DateStyle.RECENT_AT).build())
             .column(ColumnSpec.virtual(ROOM_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_room_left"))
-                .figure().build())
+                .wraps().build())
             // Test and Edit side by side in a record's row, as drawn; never behind its menu. An empty cell stands
             // empty, as the board leaves a Room or Last backup nobody can say: never "None".
             .inlineRowActions(2)
