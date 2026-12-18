@@ -88,6 +88,9 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.edit.EditContext;
+import be.elevenways.zenit.common.edit.OptionJudge;
+import be.elevenways.zenit.common.edit.OptionRefusal;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -622,6 +625,71 @@ public final class InstanceBackups {
         }
     }
 
+    /**
+     * The rule a Borg repository refuses an app's backups by (FO144 6), as the judge of the storages the app's form
+     * offers: the capture's own facts, read once per form and only once a Borg storage is judged. Facts it could not
+     * read (the app's server not reached) leave a Borg storage unjudged, in the words of what failed.
+     *
+     * @return the judge, null for a form editing no app
+     */
+    public static @Nullable OptionJudge borgJudge(@NonNull EditContext context) {
+        if (!(context.record() instanceof Row app) || app.get(InstanceModel.ID) == null) {
+            return null;
+        }
+        InstanceBackups backups = new InstanceBackups();
+        Supplier<OptionRefusal> verdict = new Supplier<>() {
+            private boolean read;
+            private @Nullable OptionRefusal held;
+
+            @Override
+            public @Nullable OptionRefusal get() {
+                if (!this.read) {
+                    this.held = backups.borgVerdict(app);
+                    this.read = true;
+                }
+                return this.held;
+            }
+        };
+        return storage -> BorgBackups.isBorg(storage) ? verdict.get() : null;
+    }
+
+    /** @return why a Borg repository refuses the app's backups, as {@link #capture} would find it; null when none */
+    private @Nullable OptionRefusal borgVerdict(@NonNull Row app) {
+        int appId = app.get(InstanceModel.ID);
+        try {
+            boolean application = InstanceKinds.isReleaseManaged(app.get(InstanceModel.KIND));
+            Resolved resolved;
+            if (application) {
+                Row serving = ApplicationReleases.ownedServing(appId);
+                if (serving == null) {
+                    return OptionRefusal.unjudged(HohenheimMicrocopy.VIOLATIONS.of("borg_pick_no_release")
+                        .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))));
+                }
+                Resolved[] held = new Resolved[1];
+                ApplicationReleases.inScopeUnchecked(appId,
+                    () -> held[0] = this.instances.resolve(serving.get(InstanceModel.ID)));
+                resolved = held[0];
+            } else {
+                resolved = this.instances.resolve(appId);
+            }
+            boolean wholeMachine = resolved.runtime() instanceof NativeSnapshotSupport;
+            Microcopy refused = BorgBackups.captureRefusal(app, wholeMachine,
+                !captureVolumes(resolved, application, wholeMachine).isEmpty());
+            return refused == null ? null : OptionRefusal.refused(refused);
+        } catch (Violations | DomainRefusal unread) {
+            // AIDEV-NOTE: the words name the app alone: what failed is the server's, which an editor of the app may
+            // not read (its address, its errors), so it is never said here; the save checks the storage again.
+            return OptionRefusal.unjudged(HohenheimMicrocopy.VIOLATIONS.of("borg_pick_unjudged")
+                .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))));
+        }
+    }
+
+    /** @return the volumes a capture archives through the daemon: none for an application or a whole machine */
+    private static @NonNull Map<String, String> captureVolumes(@NonNull Resolved resolved, boolean application,
+                                                               boolean wholeMachine) {
+        return application || wholeMachine ? Map.of() : InstanceSnapshots.logicalVolumes(resolved);
+    }
+
     private int backupResolved(int instanceId, @Nullable Integer targetId,
                                @Nullable StorageAdapter target, Row owner, Resolved resolved,
                                boolean application, @NonNull Attempt attempt) {
@@ -634,8 +702,7 @@ public final class InstanceBackups {
             ? InstanceSnapshots.requireSupport(resolved) : null;
         // An application's kept folders are held at an instant and archived on its server as every host volume is
         // (below): the daemon reads none of them, so its stop lasts the instant, not the copy.
-        Map<String, String> volumes = application || nativeSupport != null ? Map.of()
-            : InstanceSnapshots.logicalVolumes(resolved);
+        Map<String, String> volumes = captureVolumes(resolved, application, nativeSupport != null);
         // Usable BEFORE the capture: a dead storage must not cost the workload downtime. A move stores nothing there;
         // a Borg repository was asked in its turn, and refuses here what is no folder it can hold.
         if (attempt.repository != null) {

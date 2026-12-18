@@ -1,9 +1,11 @@
 package be.elevenways.hohenheim.test.backup;
 
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceBackupOperations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgAddress;
@@ -14,15 +16,20 @@ import be.elevenways.hohenheim.server.backup.borg.BorgRuns;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -41,12 +48,17 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 import static be.elevenways.hohenheim.test.backup.BorgLiveMachine.millisSince;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -55,7 +67,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 /**
  * The Borg screens of board FO144 in a browser (BG4), over the real repository server of BorgRepositoryJourneyTest:
  * a storage's page, its key shown, the Storages list, an app's Backups tab and the same tab while the repository does
- * not answer, each written to build/borg-screenshots beside the board.
+ * not answer, and the picks that list it off where it cannot take what they choose (6), each written to
+ * build/borg-screenshots beside the board.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -71,8 +84,8 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
     /**
      * The screens of board FO144 in a browser over a real repository (BG4): the storage's page with what its read
      * found and its key panel before and after the press (3a to 3c), the Storages list's row (1), the app's Backups
-     * tab (4a) and the same tab while the repository does not answer (4c). Each screen is written to
-     * build/borg-screenshots, light and dark, desktop and phone, to compare with the board.
+     * tab (4a), the same tab while the repository does not answer (4c) and the picks listing it off (6). Each screen
+     * is written to build/borg-screenshots, light and dark, desktop and phone, to compare with the board.
      */
     @Test
     void theBorgScreensReadAsTheBoardDrawsThem() throws Exception {
@@ -403,14 +416,143 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .isEqualTo("Show the " + (total - shown) + " older ones");
             assertThat(total - shown).as("step 7: some are not shown").isPositive();
             shootAll("4c-no-answer-older");
+
+            // 8. What a Borg storage cannot take (6). Its passphrase shown to nobody again, the recovery archive's pick
+            //    lists it off with the archive's own refusal; a virtual machine's "Backups go to" lists it off with
+            //    the backup's own refusal. Chosen by a hand-posted form or by the tool, it is refused in the same
+            //    words; stored before the rule refused it, it stays shown with its reason and an unchanged save stands.
+            eighth(world, storageId);
             System.out.println("BG4 COST theBorgScreensReadAsTheBoardDrawsThem: " + millisSince(began) + " ms");
         } finally {
             BorgRepositoryJourneyTest.detach(world);
         }
     }
 
+    /** Step 8 (board FO144 screen 6): the recovery archive's pick and a virtual machine's backup pick. */
+    private void eighth(BorgRepositoryJourneyTest.@NonNull Attached world, int storageId) throws Exception {
+        Row borgRow = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(storageId));
+        Map<String, Object> kept = new LinkedHashMap<>(RawValues.map(borgRow.get(BackupTargetModel.REPOSITORY)));
+        kept.remove(BorgRepository.SHOWN_AT);
+        borgRow.set(BackupTargetModel.REPOSITORY, kept);
+        Models.get(BackupTargetModel.class).save(borgRow);
+        String recoveryBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET);
+        String recoveryWords = "Not for the recovery archive yet";
+        String machineWords = "is a virtual machine or a whole system";
+        FakeNativeDaemons.register();
+        // What an earlier run left (killed, or failed before this cleanup was whole) goes first: its virtual machine,
+        // live or trashed, and its server.
+        clearMachines("%");
+        Row vm = Models.get(InstanceModel.class).createEmptyRow();
+        try {
+            int vmHost = HostFixtures.admittedIncusHost("bg6-host-" + world.tag());
+            vm.set(InstanceModel.NAME, "win-build-" + world.tag());
+            vm.set(InstanceModel.KIND, FakeNativeDaemons.nativeKind().toString());
+            vm.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/image")));
+            vm.set(InstanceModel.HOST_ID, vmHost);
+            Models.get(InstanceModel.class).save(vm);
+            int vmId = vm.get(InstanceModel.ID);
+            // 8a. The recovery archive's pick: the Borg storage listed, off, the archive's refusal its line.
+            String settings = "/admin/settings?section=setting-backups-database";
+            navigateToApp(settings);
+            waitForHydration();
+            Locator recovery = page.locator("pl-select[name$='control_plane_backup_target']").first();
+            String recoveryName = Objects.requireNonNull(recovery.getAttribute("name"));
+            recovery.locator(".pl-select-field").click();
+            Locator recoveryBorg = page.locator("[role='listbox'] div[role='option']:visible")
+                .filter(new Locator.FilterOptions().setHasText(world.name())).first();
+            recoveryBorg.waitFor();
+            assertThat(recoveryBorg.getAttribute("aria-disabled")).as("step 8a: off").isEqualTo("true");
+            assertThat(recoveryBorg.textContent()).as("step 8a: its reason").contains(recoveryWords);
+            shootOpen("6-recovery-pick", recovery.locator(".pl-select-field"));
+
+            // 8b. Posted by hand or by the tool, it is refused and nothing is written. The page answers its refused
+            //     rerender (422) with the archive's refusal drawn as the field's error, though the post carried no
+            //     baseline (the card it names loads on demand); the tool says it in the rule's words.
+            HttpResponse<String> posted = adminPostForm("/admin/settings", recoveryName + "="
+                + URLEncoder.encode(world.name(), StandardCharsets.UTF_8));
+            assertThat(posted.statusCode()).as("step 8b: the hand-posted form is refused").isEqualTo(422);
+            assertThat(Pattern.compile(FIELD_ERROR + Pattern.quote(recoveryWords), Pattern.DOTALL).matcher(
+                rendered(posted.body())).find()).as("step 8b: the refusal is drawn as the field's error").isTrue();
+            McpHttpSession.Answer byTool = world.admin().call("settings_backups_set", Map.of(
+                "control_plane_backup_target", McpCalls.code(BackupTargetModel.MODEL_ID, storageId,
+                    TenantConduits.operator())));
+            assertThat(byTool.error()).as("step 8b: the tool refused: " + byTool.text()).isTrue();
+            assertThat(byTool.text()).as("step 8b: in the same words").contains(recoveryWords);
+            assertThat((Object) Zenit.SETTINGS_VALUES.getValue(
+                HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET)).as("step 8b: nothing written")
+                .isEqualTo(recoveryBefore);
+
+            // 8c. Stored before the rule refused it, it stays shown with its reason; a save leaving it stands.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, world.name());
+            navigateToApp(settings);
+            waitForHydration();
+            assertThat(page.locator("pl-select[name='" + recoveryName + "']").textContent())
+                .as("step 8c: the stored storage, with its reason").contains(world.name(), recoveryWords);
+            shootAt("6-recovery-stored-light", page.locator("pl-select[name='" + recoveryName + "']"));
+            HttpResponse<String> unchanged = adminPostForm("/admin/settings", recoveryName + "="
+                + URLEncoder.encode(world.name(), StandardCharsets.UTF_8));
+            assertThat(unchanged.statusCode()).as("step 8c: an unchanged save is not refused").isIn(302, 303);
+            assertThat((Object) Zenit.SETTINGS_VALUES.getValue(
+                HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET)).as("step 8c: and it stays")
+                .isEqualTo(world.name());
+
+            // 8d. A virtual machine's "Backups go to": the Borg storage off, the backup's own refusal its line.
+            String form = CmsRoutes.detail(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, vmId).toUrl();
+            navigateToApp(form);
+            waitForHydration();
+            page.locator("pl-select[name='backup_target_id'] .pl-select-field").click();
+            Locator vmBorg = page.locator("[role='listbox'] div[role='option']:visible")
+                .filter(new Locator.FilterOptions().setHasText(world.name())).first();
+            vmBorg.waitFor();
+            assertThat(vmBorg.getAttribute("aria-disabled")).as("step 8d: off").isEqualTo("true");
+            assertThat(vmBorg.textContent()).as("step 8d: its reason").contains(machineWords);
+            shootOpen("6-app-pick", page.locator("pl-select[name='backup_target_id'] .pl-select-field"));
+
+            // 8e. Posted by hand it is refused in those words; the app keeps no storage.
+            String submit = CmsRoutes.updateSubmit(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, vmId).toUrl();
+            HttpResponse<String> chosen = adminPostEdit(form, submit, "backup_target_id=" + storageId);
+            assertThat(Pattern.compile(FIELD_ERROR + Pattern.quote(machineWords), Pattern.DOTALL).matcher(
+                rendered(chosen.body())).find()).as("step 8e: the hand-posted form, refused in the rule's words as the "
+                + "field's error").isTrue();
+            assertThat((Object) Objects.requireNonNull(Models.get(InstanceModel.class).findById(vmId))
+                .get(InstanceModel.BACKUP_TARGET_ID)).as("step 8e: nothing written").isNull();
+
+            // 8f. Stored before, it stays shown with its reason under the picker; a save leaving it stands.
+            Row stored = Objects.requireNonNull(Models.get(InstanceModel.class).findById(vmId));
+            stored.set(InstanceModel.BACKUP_TARGET_ID, storageId);
+            Models.get(InstanceModel.class).save(stored);
+            navigateToApp(form);
+            waitForHydration();
+            assertThat(page.locator(".zf-chosen-refused").textContent()).as("step 8f: its reason under the picker")
+                .contains(machineWords);
+            shootAt("6-app-stored-light", page.locator(".zf-chosen-refused"));
+            HttpResponse<String> leaving = adminPostEdit(form, submit, "backup_target_id=" + storageId);
+            assertThat(leaving.statusCode()).as("step 8f: an unchanged save is not refused").isIn(302, 303);
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, recoveryBefore);
+            clearMachines(world.tag());
+        }
+    }
+
+    /** Removes step 8's virtual machine apps, trashed ones too (they keep their server), and then their servers. */
+    private static void clearMachines(@NonNull String tag) {
+        try {
+            HardDeletes.where(Models.get(InstanceModel.class), InstanceModel.NAME.like("win-build-" + tag));
+        } catch (RuntimeException left) {
+            System.out.println("BG6 CLEANUP: " + left.getMessage());
+        }
+        try {
+            Models.get(HostModel.class).find().where(HostModel.NAME.like("bg6-host-" + tag)).delete();
+        } catch (RuntimeException left) {
+            System.out.println("BG6 CLEANUP: " + left.getMessage());
+        }
+    }
+
     /** Relative to the gradle test worker's working directory, the project root. */
     private static final Path SHOTS = Path.of("build", "borg-screenshots");
+
+    /** A field error's opening and whatever it draws before the words that follow, within that one error. */
+    private static final String FIELD_ERROR = "<pl-field-error[^>]*>(?:(?!</pl-field-error>).)*?";
 
     private void shoot(@NonNull String name) {
         page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + ".png")).setFullPage(true));
@@ -425,5 +567,36 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
         page.setViewportSize(390, 844);
         shoot(name + "-phone");
         page.setViewportSize(1440, 900);
+    }
+
+    /** The viewport with {@code at} scrolled into it: a screen whose subject a full page would shrink away. */
+    private void shootAt(@NonNull String name, @NonNull Locator at) {
+        at.first().scrollIntoViewIfNeeded();
+        page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + ".png")));
+    }
+
+    /**
+     * A pick drawn open, light and dark at desktop width, then light at a phone's, each the viewport at the pick: a
+     * resize closes its list, so it is opened again after each; closed at the end.
+     */
+    private void shootOpen(@NonNull String name, @NonNull Locator field) {
+        shootOpenAs(name + "-light", field);
+        page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(ColorScheme.DARK));
+        shootOpenAs(name + "-dark", field);
+        page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(ColorScheme.LIGHT));
+        page.setViewportSize(390, 844);
+        shootOpenAs(name + "-phone", field);
+        page.keyboard().press("Escape");
+        page.setViewportSize(1440, 900);
+    }
+
+    private void shootOpenAs(@NonNull String name, @NonNull Locator field) {
+        Locator options = page.locator("[role='listbox'] div[role='option']:visible");
+        if (options.count() == 0) {
+            field.scrollIntoViewIfNeeded();
+            field.click();
+        }
+        options.first().waitFor();
+        page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + ".png")));
     }
 }

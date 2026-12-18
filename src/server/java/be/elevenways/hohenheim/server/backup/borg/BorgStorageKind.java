@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.backup.borg;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -12,6 +13,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.MicrocopyScope;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.FormSection;
+import be.elevenways.zenit.common.edit.OptionRefusal;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
@@ -139,6 +141,12 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
                     BorgKeys.passphraseTaken(BorgAddress.parse(address), passphrase);
                 }
             }
+        });
+        // Where the recovery archive goes is picked from every storage; a Borg one stays listed, off with its reason,
+        // while the rule that refuses it the archive refuses it (FO144 6), and a write newly naming it is refused so.
+        HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET.judgeOptions(context -> storage -> {
+            Microcopy refused = BorgDumps.recoveryRefusal(storage);
+            return refused == null ? null : OptionRefusal.refused(refused);
         });
     }
 

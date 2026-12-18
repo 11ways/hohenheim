@@ -3,11 +3,14 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.server.backup.borg.BorgRepository;
+import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.hohenheim.server.cms.HohenheimSettingsSections;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -17,6 +20,8 @@ import be.elevenways.zenit.cms.server.page.SettingsBackend;
 import be.elevenways.zenit.cms.server.page.SettingsOperations;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.common.setting.SettingGroup;
 import org.junit.jupiter.api.Test;
@@ -192,6 +197,41 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
             ControlPlaneBackups.Archive made = ControlPlaneBackups.backupNow();
             assertThat(folder.resolve(made.key())).as("step 9: the next archive lies on that storage").exists();
             cleanUp.push(() -> folder.resolve(made.key()).toFile().delete());
+
+            // 10. (FO144 6) A Borg repository whose passphrase nobody was shown takes no recovery archive: a tool
+            //     naming it is refused in the words the archive itself is refused in; one the archive already goes to
+            //     stays while the section's other settings are written; once shown, it is taken.
+            String borg = "mcp-settings-borg-" + tag;
+            int borgId = FixtureRows.record(BackupTargetModel.class, cleanUp, row -> {
+                row.set(BackupTargetModel.NAME, borg);
+                row.set(BackupTargetModel.KIND, BorgStorageKind.ID.toString());
+                row.set(BackupTargetModel.SETTINGS, Map.of());
+                row.set(BackupTargetModel.REPOSITORY, Map.of(BorgRepository.ID, "repository-" + tag));
+            });
+            String borgCode = McpCalls.code(BackupTargetModel.MODEL_ID, borgId, TenantConduits.operator());
+            // Popped before the storage goes: a storage the recovery archive still names is never removed.
+            cleanUp.push(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET,
+                recoveryBefore));
+            McpHttpSession.Answer neverShown = admin.call("settings_backups_set",
+                Map.of("control_plane_backup_target", borgCode));
+            assertThat(neverShown.error()).as("step 10: refused while never shown: " + neverShown.text()).isTrue();
+            assertThat(neverShown.text()).as("step 10: in the archive's own refusal")
+                .contains("Not for the recovery archive yet");
+            assertThat(ControlPlaneBackups.configuredDestinationName()).as("step 10: nothing written")
+                .isEqualTo(storage);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, borg);
+            McpHttpSession.Answer beside = admin.call("settings_backups_set", Map.of("backup_target", storage));
+            assertThat(beside.error()).as("step 10: the stored one is not newly refused: " + beside.text()).isFalse();
+            assertThat(ControlPlaneBackups.configuredDestinationName()).as("step 10: and stays").isEqualTo(borg);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, storage);
+            Row shown = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(borgId));
+            shown.set(BackupTargetModel.REPOSITORY, Map.of(BorgRepository.ID, "repository-" + tag,
+                BorgRepository.SHOWN_AT, Now.instant().toString()));
+            Models.get(BackupTargetModel.class).save(shown);
+            McpHttpSession.Answer taken = admin.call("settings_backups_set",
+                Map.of("control_plane_backup_target", borgCode));
+            assertThat(taken.error()).as("step 10: taken once shown: " + taken.text()).isFalse();
+            assertThat(ControlPlaneBackups.configuredDestinationName()).as("step 10: it goes there").isEqualTo(borg);
         } finally {
             admin.call("settings_https_set", nulls("lets_encrypt_email"));
             admin.call("settings_servers_set", nulls("host_memory_reserve_mb", "memory_overcommit_ratio"));
