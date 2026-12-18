@@ -174,13 +174,9 @@ class ZfsVolumeLiveTest {
         }
 
         @Override
-        public @NonNull Result runReading(@NonNull String script, @NonNull Path target, long maxBytes,
+        public @NonNull Result runReading(@NonNull String script, @NonNull OutputStream sink, long maxBytes,
                                           long timeoutSeconds) {
-            try (OutputStream sink = Files.newOutputStream(target)) {
-                return outcome(Subprocess.of(argv(script)).stdoutTo(sink), true);
-            } catch (IOException failed) {
-                return new Result(1, String.valueOf(failed.getMessage()));
-            }
+            return outcome(Subprocess.of(argv(script)).stdoutTo(sink), true);
         }
 
         @Override

@@ -290,10 +290,26 @@ public final class SharedFolders {
         if (folders.isEmpty()) {
             return List.of();
         }
-        Map<Integer, List<BackupManifest.FolderUse>> uses = keptUses(folders);
-        Map<Integer, Long> used = new HashMap<>();
         List<ArchivedFolder> archived = new ArrayList<>();
-        try (InstanceVolumes.Held held = new InstanceVolumes.Held()) {
+        try (HeldFolders held = holdOwned(folders)) {
+            for (InstanceVolumes.Held.Read read : held.held.read(directory, HeldFolders.PREFIX, maxBytes,
+                    SharedFolders::folderFailed)) {
+                archived.add(held.archived(read.row(), read.file(), read.size()));
+            }
+        }
+        return archived;
+    }
+
+    /**
+     * Holds every folder an app owns as {@link #archiveOwned} does, for a backup that reads each snapshot straight
+     * into its archive ({@link HeldFolders#streams}); the caller closes it once the archive is written.
+     *
+     * @throws Violations {@code instance_backup_folder_failed} naming the folder that could not be snapshotted; the
+     *                    snapshots taken before it are let go
+     */
+    public static @NonNull HeldFolders holdOwned(@NonNull List<Row> folders) {
+        HeldFolders held = new HeldFolders(keptUses(folders));
+        try {
             for (Row folder : folders) {
                 Row server = serverOf(folder);
                 try {
@@ -301,26 +317,57 @@ public final class SharedFolders {
                         throw new IllegalStateException("its server is gone");
                     }
                     StorageAreas.Area area = areaOf(folder, server);
-                    held.take(folder, pathOn(area, folder.get(SharedFolderModel.NAME)),
+                    held.held.take(folder, pathOn(area, folder.get(SharedFolderModel.NAME)),
                         StorageAreas.operations(server, area), "backup");
                 } catch (RuntimeException unheld) {
                     throw folderFailed(folder, unheld);
                 }
-                used.put(folder.get(SharedFolderModel.ID), usedBytes(folder));
+                held.used.put(folder.get(SharedFolderModel.ID), usedBytes(folder));
             }
-            for (InstanceVolumes.Held.Read read : held.read(directory, "folder-", maxBytes,
-                    SharedFolders::folderFailed)) {
-                Row folder = read.row();
-                Integer owner = folder.get(SharedFolderModel.OWNER_APP_ID);
-                String stored = folder.get(SharedFolderModel.NAME);
-                String own = owner == null ? null : ownName(owner, stored);
-                archived.add(new ArchivedFolder(own == null ? stored : own, limitOf(folder),
-                    folder.get(SharedFolderModel.GROUP_ID),
-                    uses.getOrDefault((Integer) folder.get(SharedFolderModel.ID), List.of()), read.file(),
-                    read.size(), used.get((Integer) folder.get(SharedFolderModel.ID))));
-            }
+        } catch (RuntimeException failed) {
+            held.close();
+            throw failed;
         }
-        return archived;
+        return held;
+    }
+
+    /** An app's folders held at one instant each for its backup, their snapshots let go on close. */
+    public static final class HeldFolders implements AutoCloseable {
+
+        /** What each folder's payload is named by, its position (from 1) and {@code .tar} following. */
+        static final String PREFIX = "folder-";
+
+        private final InstanceVolumes.Held held = new InstanceVolumes.Held();
+        private final Map<Integer, List<BackupManifest.FolderUse>> uses;
+        private final Map<Integer, Long> used = new HashMap<>();
+
+        private HeldFolders(@NonNull Map<Integer, List<BackupManifest.FolderUse>> uses) {
+            this.uses = uses;
+        }
+
+        /**
+         * @return each folder as a payload its archive reads from the folder's snapshot as it is written, each tar
+         *         bounded by {@code maxBytes}
+         */
+        public @NonNull List<InstanceVolumes.Held.Stream> streams(long maxBytes) {
+            return this.held.streams(PREFIX, maxBytes, SharedFolders::folderFailed);
+        }
+
+        /** @return the folder as its backup's manifest lists it, its payload {@code file} of {@code size} bytes */
+        public @NonNull ArchivedFolder archived(@NonNull Row folder, @NonNull Path file, long size) {
+            Integer owner = folder.get(SharedFolderModel.OWNER_APP_ID);
+            String stored = folder.get(SharedFolderModel.NAME);
+            String own = owner == null ? null : ownName(owner, stored);
+            Integer id = folder.get(SharedFolderModel.ID);
+            return new ArchivedFolder(own == null ? stored : own, limitOf(folder),
+                folder.get(SharedFolderModel.GROUP_ID), this.uses.getOrDefault(id, List.of()), file, size,
+                this.used.get(id));
+        }
+
+        @Override
+        public void close() {
+            this.held.close();
+        }
     }
 
     /**

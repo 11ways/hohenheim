@@ -26,6 +26,9 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
+import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.backup.BackupCipher;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
 import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
@@ -61,6 +64,7 @@ import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.testsupport.text.InOrder;
 import be.elevenways.zenit.auth.model.GrantModel;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
@@ -95,19 +99,25 @@ import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -116,6 +126,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 
 import static be.elevenways.hohenheim.test.MicrocopyText.say;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -326,25 +341,33 @@ class InstanceBackupsTest {
 
             // 4. A staging disk without the reserve refuses the backup in words naming the folder and both sizes,
             //    judged before anything stops; one with room bounds each capture by half of what is left past the
-            //    reserve (the tar, and the archive written encrypted as it goes, no plain zip beside them), never by
+            //    reserve when the archive is built there too (the tar, and the archive written encrypted as it goes, no
+            //    plain zip beside them), by all of it when the archive is written in place on its storage, never by
             //    backup_max_archive_mb (2026-11-29: a 4.6 GB world failed under its 1 GB default, no cause anywhere).
             Row app = Models.get(InstanceModel.class).findById(instanceId);
             Path staging = Path.of("/srv/staging");
-            Throwable noRoom = catchThrowable(() -> InstanceBackups.captureCap(app, staging, GIB, null));
+            Throwable noRoom = catchThrowable(() -> InstanceBackups.captureCap(app, staging, GIB, null, true));
             assertThat(violationKeys(noRoom)).as("step 4: refused by name, what is kept on that disk said in it")
                 .isEqualTo("instance_backup_no_room ");
             assertThat(((Violations) noRoom).all().getFirst().message().args().asMap())
                 .as("step 4: the folder, what is free and the reserve")
                 .containsEntry("folder", staging.toAbsolutePath().toString()).containsEntry("free", GIB)
                 .containsEntry("needed", 2 * GIB);
-            assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB, null)).as("step 4: room past the reserve")
-                .isEqualTo(9 * GIB);
+            assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB, null, true))
+                .as("step 4: room past the reserve, halved").isEqualTo(9 * GIB);
+            assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB, null, false))
+                .as("step 4: whole when the archive is written in place").isEqualTo(18 * GIB);
 
             // 4b. Data counted before the stop is judged whole there (2026-11-30: three backups stopped a 4.6 GB world
-            //     and wrote up to 3.8 GB before refusing): twice the data and the reserve, the figures in the words,
-            //     how much is short among them (R7's R2: the owner subtracted 5.5 from 10.6 himself), and one full stop
-            //     between them and the kept sentence the refusal carries, never ".;" (R7's R2).
-            Throwable tooBig = catchThrowable(() -> InstanceBackups.captureCap(app, staging, 20 * GIB, 10 * GIB));
+            //     and wrote up to 3.8 GB before refusing), by what lands on the staging disk at its fullest; the
+            //     figures in the words, how much is short among them (R7's R2: the owner subtracted 5.5 from 10.6
+            //     himself), and one full stop between them and the kept sentence the refusal carries, never ".;"
+            //     (R7's R2). Each row: what is captured into files, what folders are read straight into the archive,
+            //     whether the archive is built there, and what it needs (RA1, 2026-12-17: 8.3 GB of folders took 14 GB
+            //     there as tars and archive, and Jellyfin's 85 GB could not be backed up).
+            InstanceBackups.Counted volumesOnly = new InstanceBackups.Counted(10 * GIB, 0);
+            Throwable tooBig = catchThrowable(() -> InstanceBackups.captureCap(app, staging, 20 * GIB, volumesOnly,
+                true));
             assertThat(violationKeys(tooBig)).as("step 4b: refused by name, in one refusal")
                 .isEqualTo("instance_backup_no_room_for_data ");
             Microcopy tooBigWords = ((Violations) tooBig).all().getFirst().message();
@@ -356,7 +379,20 @@ class InstanceBackupsTest {
                     + " sentence")
                 .contains("20 GB is free there now: 2 GB short.", "(only they can change it). ")
                 .doesNotContain(".;", "..");
-            assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB, 9 * GIB)).as("step 4b: data that fits")
+            assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB, new InstanceBackups.Counted(9 * GIB, 0),
+                true)).as("step 4b: data that fits").isEqualTo(9 * GIB);
+            for (Object[] row : new Object[][] {
+                {"volumes staged, archive beside them", new InstanceBackups.Counted(10 * GIB, 0), true, 22 * GIB},
+                {"folders streamed, archive staged once", new InstanceBackups.Counted(0, 10 * GIB), true, 12 * GIB},
+                {"both, archive staged", new InstanceBackups.Counted(3 * GIB, 10 * GIB), true, 18 * GIB},
+                {"folders streamed in place: the reserve", new InstanceBackups.Counted(0, 85 * GIB), false, 2 * GIB},
+                {"volumes staged, archive in place", new InstanceBackups.Counted(3 * GIB, 85 * GIB), false,
+                    5 * GIB}}) {
+                assertThat(InstanceBackups.stagingRoom((InstanceBackups.Counted) row[1], (Boolean) row[2]))
+                    .as("step 4b: " + row[0]).isEqualTo((long) row[3]);
+            }
+            assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB, new InstanceBackups.Counted(0, 10 * GIB),
+                true)).as("step 4b: THE ASSERTION, 10 GB of folders fit on 20 GB once they are no tars")
                 .isEqualTo(9 * GIB);
 
             // 4c. An in-place restore's fullest moment, its phases each emptied before the next: R2's 2.8 GB archive
@@ -382,7 +418,7 @@ class InstanceBackupsTest {
                 keptCodes.addFirst(keptBackup(instanceId, beside, size));
             }
             Violations roomless = (Violations) catchThrowable(() -> InstanceBackups.captureCap(app, targetRoot, GIB,
-                null));
+                null, true));
             assertThat(roomless.all()).as("step 4d: one refusal").hasSize(1);
             Violation keptSaid = roomless.all().getFirst();
             String onScreen = say(keptSaid.message());
@@ -397,7 +433,7 @@ class InstanceBackupsTest {
                 .doesNotContain("Database backups lists");
             String seventh = keptBackup(instanceId, beside, GIB);
             Violations seventhRefused = (Violations) catchThrowable(() -> InstanceBackups.captureCap(app, targetRoot,
-                GIB, null));
+                GIB, null, true));
             assertThat(seventhRefused.all()).as("step 4d: a seventh, still one refusal").hasSize(1);
             String seventhSaid = say(seventhRefused.all().getFirst().message());
             assertThat(seventhSaid).as("step 4d: THE ASSERTION (R10 Q2), all seven named by their codes, none summed;"
@@ -578,9 +614,11 @@ class InstanceBackupsTest {
                     Throwable plain = catchThrowable(() -> backups.backupNow(instanceId, targetId, target));
                     assertThat(violationKeys(plain)).as("step 2b: a plain backup too")
                         .isEqualTo("instance_backup_no_room_for_data ");
+                    // (RA1) Its archive is written in place on its folder storage, so the staging disk holds the
+                    // volume's tar alone: the data once and the reserve, never twice the data.
                     assertThat(((Violations) plain).all().getFirst().message().args().asMap())
                         .as("step 2b: with what it needs").containsEntry("data", 1L << 50)
-                        .containsEntry("needed", (1L << 51) + 2 * GIB);
+                        .containsEntry("needed", (1L << 50) + 2 * GIB);
                 } finally {
                     counted.countedBytes = null;
                 }
@@ -1224,6 +1262,54 @@ class InstanceBackupsTest {
                     backups.restoreInPlace(liveBackup, () -> { });
                     assertThat(world).as("step 4: the restore brought the backup's contents back").hasContent("first");
                     assertThat(later).as("step 4: replaced, not merged").doesNotExist();
+
+                    // 4c. (RA1) A backup of folders reads them straight into its archive. To its folder storage the
+                    //     archive is written where it stays, under its key's partial name: while the folder is read the
+                    //     staging disk holds nothing of it and the storage one partial file; read back whole, its key
+                    //     alone. To a storage that takes only a finished file (the same folder, named by no record)
+                    //     the staging folder holds ONE file, the archive, never a tar beside it, and nothing after.
+                    Path stagingRoot = InstanceBackups.stagingRoot();
+                    List<List<String>> whileRead = new CopyOnWriteArrayList<>();
+                    FakeHostVolumes.whileArchiving = () -> whileRead.add(List.of(
+                        String.join(",", filesUnder(stagingRoot)), String.join(",", partialsUnder(targetRoot))));
+                    int streamed;
+                    try {
+                        write(world, "streamed");
+                        streamed = backups.backupNow(liveId, targetId, target);
+                        String inPlaceKey = Models.get(InstanceBackupModel.class).findById(streamed)
+                            .get(InstanceBackupModel.REMOTE_KEY);
+                        assertThat(whileRead).as("step 4c: THE ASSERTION, in place: nothing staged, one partial")
+                            .containsExactly(List.of("", inPlaceKey + BackupStorages.PARTIAL_SUFFIX));
+                        assertThat(List.of(Files.exists(targetRoot.resolve(inPlaceKey)), partialsUnder(targetRoot),
+                                filesUnder(stagingRoot)))
+                            .as("step 4c: then its key alone, nothing staged")
+                            .containsExactly(true, List.of(), List.of());
+                        whileRead.clear();
+                        Row sent = Models.get(InstanceBackupModel.class).findById(
+                            backups.backupNow(liveId, null, target));
+                        assertThat(whileRead).as("step 4c: THE ASSERTION, elsewhere: ONE staged file, the archive")
+                            .singleElement().satisfies(seen -> assertThat(seen.get(0) + "|" + seen.get(1))
+                                .matches("backup-" + liveId + "-[^/,]+/archive\\.hib\\|"));
+                        assertThat(filesUnder(stagingRoot)).as("step 4c: and nothing after").isEmpty();
+                        assertThat(readBack(targetRoot.resolve((String) sent.get(InstanceBackupModel.REMOTE_KEY))))
+                            .as("step 4c: it reads back whole as the hash its row keeps")
+                            .isEqualTo(sent.get(InstanceBackupModel.SHA256));
+                    } finally {
+                        FakeHostVolumes.whileArchiving = null;
+                    }
+                    // 4d. What was read straight in restores: the folder comes back as it was read; and the same
+                    //     archive rewritten with its manifest first, as every backup before RA1 wrote it, restores on
+                    //     this build too.
+                    write(world, "after");
+                    backups.restoreInPlace(streamed, () -> { });
+                    assertThat(world).as("step 4d: the streamed folder restored").hasContent("streamed");
+                    manifestFirst(streamed);
+                    write(world, "after");
+                    backups.restoreInPlace(streamed, () -> { });
+                    assertThat(world).as("step 4d: THE ASSERTION, an archive written the old way restored")
+                        .hasContent("streamed");
+                    // The folder holds what step 5's snapshot is to bring back.
+                    write(world, "first");
 
                     // 5. A snapshot of it holds it still the same way and keeps the folder's own snapshot, never a copy
                     //    of its files; its restore puts the volume back from it.
@@ -2163,6 +2249,15 @@ class InstanceBackupsTest {
         return Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId)).first();
     }
 
+    /** @return the archive read back whole ({@link BackupArchive#readBack}) under this lane's keyring */
+    private static String readBack(Path archive) {
+        try {
+            return BackupArchive.readBack(archive, BackupKeys.of(FieldEncryption.requireKeyring()));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     private static long backupCountOf(int instanceId) {
         return Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(instanceId))
             .count();
@@ -2173,6 +2268,62 @@ class InstanceBackupsTest {
         try {
             Files.createDirectories(file.getParent());
             Files.writeString(file, content);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** @return every file in a backup's staging folder below {@code root}, relative to it, in name order */
+    private static List<String> filesUnder(Path root) {
+        return relativeFiles(root, name -> name.startsWith("backup-"));
+    }
+
+    /** @return every partial object on the storage at {@code root}, relative to it, in name order */
+    private static List<String> partialsUnder(Path root) {
+        return relativeFiles(root, name -> name.endsWith(BackupStorages.PARTIAL_SUFFIX));
+    }
+
+    private static List<String> relativeFiles(Path root, java.util.function.Predicate<String> kept) {
+        try (Stream<Path> walk = Files.walk(root)) {
+            return walk.filter(Files::isRegularFile).map(file -> root.relativize(file).toString()).filter(kept)
+                .sorted().toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Rewrites a backup's archive with its manifest as the first entry, as every archive before RA1 was written, and
+     * records the hash it has then.
+     */
+    private static void manifestFirst(int backupId) {
+        Path archive = targetRoot.resolve((String) Models.get(InstanceBackupModel.class).findById(backupId)
+            .get(InstanceBackupModel.REMOTE_KEY));
+        BackupKeys keys = BackupKeys.of(FieldEncryption.requireKeyring());
+        try {
+            Path work = Files.createTempDirectory("hh-manifest-first");
+            BackupArchive.Opened opened = BackupArchive.openVerified(archive, work, keys);
+            Path rewritten = work.resolve("rewritten.hib");
+            BackupCipher.encryptWriting(BackupArchive.MAGIC, rewritten, keys, plain -> {
+                try (ZipFile zip = new ZipFile(opened.zip().toFile());
+                     ZipOutputStream out = new ZipOutputStream(plain)) {
+                    List<ZipEntry> entries = new ArrayList<>(Collections.list(zip.entries()));
+                    assertThat(entries.getLast().getName()).as("written now, its manifest is last")
+                        .isEqualTo(BackupArchive.MANIFEST_ENTRY);
+                    entries.sort(Comparator.comparing(entry -> !entry.getName().equals(BackupArchive.MANIFEST_ENTRY)));
+                    for (ZipEntry entry : entries) {
+                        out.putNextEntry(new ZipEntry(entry.getName()));
+                        try (InputStream in = zip.getInputStream(entry)) {
+                            in.transferTo(out);
+                        }
+                        out.closeEntry();
+                    }
+                }
+            });
+            Files.move(rewritten, archive, StandardCopyOption.REPLACE_EXISTING);
+            FileTrees.deleteQuietly(work);
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(backupId))
+                .assign(InstanceBackupModel.SHA256, BackupArchive.sha256Of(archive)).updateAll();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -2338,6 +2489,14 @@ class InstanceBackupsTest {
             try {
                 Files.createDirectories(targetRoot.resolve(deadKey).getParent());
                 Files.writeString(targetRoot.resolve(deadKey), "committed-mid-crash");
+                // (RA1) What a backup cut off in the middle leaves: its archive half written in place under the key's
+                // partial name, and an earlier process's staging folder; one this process stages now stays.
+                Files.writeString(targetRoot.resolve(deadKey + BackupStorages.PARTIAL_SUFFIX), "half an archive");
+                Path cut = Files.createDirectories(InstanceBackups.stagingRoot().resolve("backup-" + instanceId
+                    + "-cut"));
+                Files.writeString(cut.resolve("archive.hib"), "half an archive");
+                Files.setLastModifiedTime(cut, FileTime.from(beforeThisProcess));
+                Files.createDirectories(InstanceBackups.stagingRoot().resolve("backup-" + instanceId + "-live"));
             } catch (IOException impossible) {
                 throw new IllegalStateException(impossible);
             }
@@ -2359,6 +2518,13 @@ class InstanceBackupsTest {
                     + " ever restore from it")
                 .isEqualTo(Map.of("status", InstanceBackupModel.STATUS_FAILED,
                     "artifact", "false"));
+            assertThat(List.of(Files.exists(targetRoot.resolve(deadKey + BackupStorages.PARTIAL_SUFFIX)),
+                    Files.exists(InstanceBackups.stagingRoot().resolve("backup-" + instanceId + "-cut")),
+                    Files.exists(InstanceBackups.stagingRoot().resolve("backup-" + instanceId + "-live"))))
+                .as("step 2: THE ASSERTION (RA1), the cut-off archive's partial and its staging are gone, a live"
+                    + " staging folder stays")
+                .containsExactly(false, false, true);
+            FileTrees.deleteQuietly(InstanceBackups.stagingRoot().resolve("backup-" + instanceId + "-live"));
 
             Row orphanRow = Models.get(InstanceBackupModel.class).findById(orphan);
             assertThat(String.valueOf((Object) orphanRow.get(InstanceBackupModel.STATUS)))

@@ -833,7 +833,8 @@ public class HohenheimSettings {
          * AIDEV-NOTE: an administrator's setting, not the host's: a database's own storage (database_set
          * backup_target) already sends its dumps to any storage an administrator may pick, so the default for every
          * database is no more power than that, and an assistant sets it with settings_backups_set (found 2026-11-30:
-         * no tool could). The control-plane target below stays the host's: its archives carry the master keys.
+         * no tool could). The recovery archive's storage below asks the system tier: its archives carry the master
+         * keys.
          */
         public static final SettingDefinition<String> BACKUP_TARGET =
             GROUP.buildSetting("backup_target", String.class)
@@ -844,23 +845,32 @@ public class HohenheimSettings {
                 .build();
 
         /**
-         * The backup TARGET record (by name) control-plane recovery archives are uploaded to.
+         * The backup TARGET record (by name) control-plane recovery archives are uploaded to, read at each backup, so a
+         * change holds from the next one on.
          *
          * Required, with no default: a control-plane archive exists for the case where this
          * host is gone, and a local directory does not survive that. Unset means the nightly
          * task FAILS -- loudly, and visibly on the dashboard -- rather than writing an archive
          * to the same disk it is supposed to outlive.
+         *
+         * AIDEV-NOTE: it was host-only until 2026-12-18 (RA1: Gobelijn had no recovery archive anywhere and only a
+         * file on the server could say so). What that protected is who may send every secret where: the archive
+         * carries the master keys, so whoever names its storage, or can read the storage it names, reads every secret.
+         * That stays protected by WHO sets it, never by a file: the system tier (ADMIN_SYSTEM, which is never
+         * delegated) sets this, the passphrase switch and the passphrase alike, so a delegated administrator can
+         * neither point the archive at a storage of their own nor take its seal off; and by the passphrase, which
+         * seals it against whoever reads the storage.
          */
         public static final SettingDefinition<String> CONTROL_PLANE_BACKUP_TARGET =
             GROUP.buildSetting("control_plane_backup_target", String.class)
-                .hostOnly()
+                .writePermission(HohenheimSources.ADMIN_SYSTEM)
                 .description("Name of the backup target that receives control-plane recovery "
                     + "archives (database + field-encryption keyring). REQUIRED: pick a target "
                     + "in a different failure domain, because a local copy dies with the disk "
                     + "it was protecting against. The archive carries the MASTER KEYS IN THE "
-                    + "CLEAR and its manifest is unsigned -- whoever can read the destination "
-                    + "can decrypt every secret in the database, so treat it exactly like the "
-                    + "keyring file")
+                    + "CLEAR unless the passphrase below seals it, and its manifest is unsigned -- "
+                    + "whoever can read the destination of an unsealed archive can decrypt every "
+                    + "secret in the database, so treat it exactly like the keyring file")
                 // A pick over the backup targets the editor may read; a name no target carries is refused, and a
                 // stored name whose target is gone shows as invalid instead of blank.
                 .references(BackupTargetModel.MODEL_ID, BackupTargetModel.NAME)
@@ -872,6 +882,7 @@ public class HohenheimSettings {
          */
         public static final SettingDefinition<Boolean> CONTROL_PLANE_PASSPHRASE_ON =
             GROUP.buildSetting("control_plane_passphrase_on", Boolean.class)
+                .writePermission(HohenheimSources.ADMIN_SYSTEM)
                 .defaultValue(false)
                 .description("Seal the control-plane recovery archive with the passphrase below before it is"
                     + " uploaded; a restore then asks for it")
@@ -883,6 +894,7 @@ public class HohenheimSettings {
          */
         public static final SettingDefinition<String> CONTROL_PLANE_PASSPHRASE =
             GROUP.buildSetting("control_plane_passphrase", String.class)
+                .writePermission(HohenheimSources.ADMIN_SYSTEM)
                 .description("The passphrase the control-plane recovery archive is sealed with; never shown again")
                 .secret()
                 .build();

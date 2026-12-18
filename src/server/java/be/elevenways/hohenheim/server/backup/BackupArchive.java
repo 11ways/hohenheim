@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.backup;
 
+import be.elevenways.hohenheim.server.util.CountingOutputStream;
+import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.security.SecureTokens;
@@ -14,9 +16,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.DigestInputStream;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.List;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
@@ -63,14 +71,31 @@ public final class BackupArchive {
     /** A decrypt-and-verify result: the manifest plus the verified plaintext zip. */
     public record Opened(@NonNull BackupManifest manifest, @NonNull Path zip) {}
 
+    /** What writes one payload's bytes into its entry of an archive while the archive is written. */
+    @FunctionalInterface
+    public interface Source {
+
+        /** Writes the whole payload into {@code out}, the archive's own stream, which it never closes. */
+        void writeTo(@NonNull OutputStream out) throws IOException;
+    }
+
+    /** One payload read straight into an archive under {@code entry}, never staged in a file first. */
+    public record Streamed(@NonNull String entry, @NonNull Source source) {}
+
+    /** What a streamed payload turned out to be once written: what its manifest entry records of it. */
+    public record Written(@NonNull String sha256, long size) {}
+
+    /** Makes an archive's manifest once its streamed payloads are written, from what each was, by entry. */
+    @FunctionalInterface
+    public interface ManifestOf {
+
+        @NonNull BackupManifest of(@NonNull Map<String, Written> streamed) throws IOException;
+    }
+
     /**
      * Build and encrypt one archive. {@code volumeFiles} maps each manifest volume
      * entry's {@code file} name to its local tar; application and disk files are keyed with
      * {@link #APPLICATION_PREFIX} and {@link #DISK_PREFIX} so a volume cannot shadow them.
-     *
-     * AIDEV-NOTE: the zip is written straight into the cipher ({@link BackupCipher#encryptWriting}), so the staging
-     * disk holds the captured files and the encrypted archive, never a plain zip beside them as well: a backup needs
-     * room for its data twice, not three times (2026-11-30: a 4.6 GB world peaked at 9.0 GB of staging).
      *
      * @return the encrypted archive's size in bytes
      */
@@ -86,33 +111,98 @@ public final class BackupArchive {
                               @NonNull Map<String, Path> volumeFiles,
                               @NonNull Path outFile,
                               @NonNull BackupKeys keys) throws IOException {
+        return create(volumeFiles, List.of(), streamed -> manifest, outFile, keys);
+    }
+
+    /**
+     * Build and encrypt one archive of payloads read straight into it ({@code streamed}) and payloads staged in files
+     * ({@code volumeFiles}, keyed as {@link #create(BackupManifest, Map, Path, EncryptionKeyring)} keys them), its
+     * manifest made once the streamed ones are written.
+     *
+     * AIDEV-NOTE: the zip is written straight into the cipher ({@link BackupCipher#encryptWriting}), never a plain zip
+     * on a disk; a streamed payload (a backup's folders, read from their snapshots) lands on no disk at all but inside
+     * the archive, so a backup of folders needs room for the archive alone (2026-12-17: 8.3 GB of folders took 14 GB
+     * of staging as tars and archive).
+     *
+     * AIDEV-NOTE: the manifest is the LAST entry, since it records each payload's checksum and size, known for a
+     * streamed one only once it is written. Every reader of this format reads by entry name (ZipFile in
+     * {@link #openVerified}, every entry hashed before the manifest is judged in {@link #verifyStream}) since the
+     * format exists, so an archive written so opens on every earlier build as one with its manifest first did.
+     *
+     * @return the encrypted archive's size in bytes
+     * @throws IOException what writing a payload threw, or naming a payload the manifest records and nothing holds
+     *                     or one streamed that it does not record; {@code outFile} is removed then
+     */
+    public static long create(@NonNull Map<String, Path> volumeFiles, @NonNull List<Streamed> streamed,
+                              @NonNull ManifestOf manifestOf, @NonNull Path outFile,
+                              @NonNull BackupKeys keys) throws IOException {
         BackupCipher.encryptWriting(MAGIC, outFile, keys, plain -> {
             try (ZipOutputStream zip = new ZipOutputStream(plain)) {
+                Map<String, Written> made = new LinkedHashMap<>();
+                for (Streamed payload : streamed) {
+                    zip.putNextEntry(new ZipEntry(payload.entry()));
+                    made.put(payload.entry(), written(zip, payload.source()));
+                    zip.closeEntry();
+                }
+                BackupManifest manifest = manifestOf.of(made);
+                Set<String> recorded = new LinkedHashSet<>();
+                for (BackupManifest.VolumeEntry volume : manifest.volumes()) {
+                    recorded.add(VOLUME_PREFIX + volume.file());
+                    copy(zip, VOLUME_PREFIX + volume.file(), volumeFiles.get(volume.file()));
+                }
+                for (String entry : sidePayloads(manifest).keySet()) {
+                    recorded.add(entry);
+                    if (!made.containsKey(entry)) {
+                        copy(zip, entry, volumeFiles.get(entry));
+                    }
+                }
+                if (!recorded.containsAll(made.keySet())) {
+                    throw new IOException("The backup archive holds the payloads " + made.keySet() + " its manifest"
+                        + " does not all record: " + recorded);
+                }
                 zip.putNextEntry(new ZipEntry(MANIFEST_ENTRY));
                 zip.write(Zenit.DRY.stringify(manifest.toMap()).getBytes(StandardCharsets.UTF_8));
                 zip.closeEntry();
-                for (BackupManifest.VolumeEntry volume : manifest.volumes()) {
-                    Path tar = volumeFiles.get(volume.file());
-                    if (tar == null) {
-                        throw new IOException("No local payload for manifest volume file '"
-                            + volume.file() + "'");
-                    }
-                    zip.putNextEntry(new ZipEntry(VOLUME_PREFIX + volume.file()));
-                    Files.copy(tar, zip);
-                    zip.closeEntry();
-                }
-                for (Map.Entry<String, BackupManifest.PayloadEntry> payload : sidePayloads(manifest).entrySet()) {
-                    Path file = volumeFiles.get(payload.getKey());
-                    if (file == null) {
-                        throw new IOException("Backup payload " + payload.getKey() + " is missing");
-                    }
-                    zip.putNextEntry(new ZipEntry(payload.getKey()));
-                    Files.copy(file, zip);
-                    zip.closeEntry();
-                }
             }
         });
         return Files.size(outFile);
+    }
+
+    /** Copies one staged payload into its entry; @throws IOException naming the payload when no file holds it */
+    private static void copy(@NonNull ZipOutputStream zip, @NonNull String entry, @Nullable Path file)
+            throws IOException {
+        if (file == null) {
+            throw new IOException("Backup payload " + entry + " is missing");
+        }
+        zip.putNextEntry(new ZipEntry(entry));
+        Files.copy(file, zip);
+        zip.closeEntry();
+    }
+
+    /** @return what one streamed payload was, written into its entry of {@code zip}, which stays open */
+    private static @NonNull Written written(@NonNull ZipOutputStream zip, @NonNull Source source) throws IOException {
+        MessageDigest sha = DigestAlgorithm.SHA_256.digest();
+        CountingOutputStream counted = new CountingOutputStream(new DigestOutputStream(zip, sha));
+        source.writeTo(counted);
+        counted.flush();
+        return new Written(HexFormat.of().formatHex(sha.digest()), counted.count());
+    }
+
+    /**
+     * Reads an archive just written back whole, as a restore reads it, keeping nothing: its tag, its manifest and
+     * every payload's checksum ({@link #verifyStream}).
+     *
+     * @return the sha256 of the archive's bytes as they lie
+     * @throws IOException naming why the archive cannot be trusted
+     */
+    public static @NonNull String readBack(@NonNull Path archive, @NonNull BackupKeys keys) throws IOException {
+        MessageDigest sha = DigestAlgorithm.SHA_256.digest();
+        try (InputStream stored = new DigestInputStream(Files.newInputStream(archive), sha);
+             InputStream plain = BackupCipher.decrypting(MAGIC, stored, archive.toString(), keys)) {
+            verifyStream(plain);
+            stored.transferTo(OutputStream.nullOutputStream());
+        }
+        return HexFormat.of().formatHex(sha.digest());
     }
 
     /**
@@ -170,8 +260,9 @@ public final class BackupArchive {
      * then the stream drained to its end, where its tag is verified.
      *
      * AIDEV-NOTE: the check an in-place restore makes before it changes anything (R3: the backup was staged and
-     * unpacked twice, 5.35 GB on disk for a check). The zip is read entry by entry as written ({@link #create} puts
-     * the manifest first), so nothing of it lands on a disk; the restore itself still decrypts to a file.
+     * unpacked twice, 5.35 GB on disk for a check). The zip is read entry by entry as written, each payload hashed
+     * as it passes and judged once the manifest was read wherever it lies (first in an archive of before, last in one
+     * {@link #create} writes now), so nothing of it lands on a disk; the restore itself still decrypts to a file.
      *
      * @return the verified manifest
      * @throws IOException naming the corruption

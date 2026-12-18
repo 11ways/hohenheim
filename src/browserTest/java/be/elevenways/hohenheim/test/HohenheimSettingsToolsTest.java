@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.cms.HohenheimSettingsSections;
+import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -14,6 +16,7 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.cms.server.page.SettingsBackend;
 import be.elevenways.zenit.cms.server.page.SettingsOperations;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.common.setting.SettingGroup;
 import org.junit.jupiter.api.Test;
@@ -163,6 +166,32 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
                     HohenheimMicrocopy.DATABASE.of("back_up_no_target"))))
                 .as("step 8: the refusal's tool words").contains("settings_backups_set backup_target")
                 .doesNotContain("Settings, under Database");
+
+            // 9. (RA1) Where this Hohenheim's own recovery archive goes is the administrator's to set by tool, never a
+            //    file on the server only the host's operator edits; it holds from the next archive on, no restart,
+            //    and its read says where that storage lies against the database it holds, as an app's storage says
+            //    it of the app's data. The archive made then lies on it.
+            String recoveryBefore = ControlPlaneBackups.configuredDestinationName();
+            String backupPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_PATH);
+            cleanUp.push(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_PATH, backupPath));
+            cleanUp.push(() -> admin.call("settings_backups_set", recoveryBefore == null
+                ? nulls("control_plane_backup_target") : Map.of("control_plane_backup_target", recoveryBefore)));
+            McpHttpSession.Answer place = admin.call("settings_backups_set",
+                Map.of("control_plane_backup_target", storageCode));
+            assertThat(place.error()).as("step 9: THE ASSERTION, set by tool: " + place.text()).isFalse();
+            assertThat(place.text()).as("step 9: no restart asked").doesNotContain("restart");
+            assertThat(ControlPlaneBackups.configuredDestinationName()).as("step 9: in effect at once")
+                .isEqualTo(storage);
+            assertThat(line(admin.call("settings_read", Map.of("section", "backups")).text(),
+                    "control_plane_backup_target"))
+                .as("step 9: the read names it and where it lies, never the host's file")
+                .contains(storage).contains("The recovery archive goes to " + storage)
+                .doesNotContain("Only the host's operator");
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_PATH,
+                Files.createTempDirectory("hh-settings-recovery").toString());
+            ControlPlaneBackups.Archive made = ControlPlaneBackups.backupNow();
+            assertThat(folder.resolve(made.key())).as("step 9: the next archive lies on that storage").exists();
+            cleanUp.push(() -> folder.resolve(made.key()).toFile().delete());
         } finally {
             admin.call("settings_https_set", nulls("lets_encrypt_email"));
             admin.call("settings_servers_set", nulls("host_memory_reserve_mb", "memory_overcommit_ratio"));

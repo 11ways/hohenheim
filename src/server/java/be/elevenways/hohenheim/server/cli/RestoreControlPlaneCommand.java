@@ -86,12 +86,13 @@ public final class RestoreControlPlaneCommand implements OfflineCommand {
     }
 
     /**
-     * Restores the archive, asking for its passphrase when it is sealed.
+     * Restores the archive, asking for its passphrase when it is sealed: what the command does once the pool is
+     * closed, which its caller did.
      *
      * @throws OfflineCommandException in plain words for a sealed archive without a passphrase, or a wrong one
      */
-    private static RecoveryArchive.@NonNull Restored restore(@NonNull OfflineCommandContext context,
-                                                            @NonNull Path archive) {
+    public static RecoveryArchive.@NonNull Restored restore(@NonNull OfflineCommandContext context,
+                                                           @NonNull Path archive) {
         char[] passphrase = null;
         try {
             if (ControlPlaneBackups.isSealed(archive)) {

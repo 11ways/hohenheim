@@ -11075,11 +11075,11 @@
   ],
   "control_plane_backup_stale": [
     {
-      "text": "Control-plane backup is stale",
+      "text": "No recovery archive since it was due",
       "scope": "attention_title"
     },
     {
-      "text": "No control-plane backup completed in the last {$hours :integer} hours; the newest recovery archive no longer reflects this host.",
+      "text": "The newest recovery archive of this Hohenheim was made {$last :datetime}, and the one due since has not come: losing this server now loses everything changed after it. Its storage is chosen in the settings, under Backups; a failed run says why it failed.",
       "scope": "attention_detail"
     }
   ],
@@ -22705,8 +22705,8 @@
   "files_failed_out_of_memory": {"text": "The file operation stopped: the container Hohenheim ran it in was killed for lack of memory. Try it again; if it stops again, the host needs more free memory.", "scope": "violations"},
   "files_spool_no_room": {"text": "This archive is refused, nothing of it written: a .zip is spooled to Hohenheim's temporary folder ({$folder}) first, which has {$free :bytes} free while this one needs {$needed :bytes}. Repack it as .tar.gz, which unpacks from where it lies, or free room there.", "scope": "violations"},
   "instance_backup_no_room": {"text": "{$name} is not backed up and keeps running: its staging folder {$folder} has {$free :bytes} free, and a backup keeps {$needed :bytes} free there before it captures anything. Free room there, or ask the host's operator to point staging_path at a larger disk (only they can change it). {$kept}", "scope": "violations"},
-  "instance_backup_past_room": {"text": "{$name}'s data is larger than its staging folder {$folder} can hold while a backup is built (twice the data: what is captured, and its encrypted archive beside it; {$free :bytes} free there now). Free room there, or ask the host's operator to point staging_path at a larger disk (only they can change it).", "scope": "violations"},
-  "instance_backup_no_room_for_data": {"text": "{$name} is not backed up and keeps running: a backup of its {$data :bytes} needs {$needed :bytes} free in its staging folder {$folder} (what is captured, its encrypted archive beside it, and {$reserve :bytes} kept free), and {$free :bytes} is free there now: {$short :bytes} short. Free room there, or ask the host's operator to point staging_path at a larger disk (only they can change it). {$kept}", "scope": "violations"},
+  "instance_backup_past_room": {"text": "{$name}'s data is larger than its staging folder {$folder} can hold while a backup is built (what is captured there and its encrypted archive; {$free :bytes} free there now). Free room there, or ask the host's operator to point staging_path at a larger disk (only they can change it).", "scope": "violations"},
+  "instance_backup_no_room_for_data": {"text": "{$name} is not backed up and keeps running: a backup of its {$data :bytes} needs {$needed :bytes} free in its staging folder {$folder} (what is captured there, the encrypted archive built there when its storage is elsewhere, and {$reserve :bytes} kept free), and {$free :bytes} is free there now: {$short :bytes} short. Free room there, or ask the host's operator to point staging_path at a larger disk (only they can change it). {$kept}", "scope": "violations"},
   "backup_restore_in_place_no_room": {"text": "{$name} is not restored and keeps running: restoring {$backup} in place needs {$needed :bytes} free in the staging folder {$folder} at its fullest (a fresh backup of its {$data :bytes} first, then the {$archive :bytes} archive and the {$restored :bytes} it unpacks, each emptied before the next, and {$reserve :bytes} kept free), and {$free :bytes} is free there now: {$short :bytes} short. Free room there, ask the host's operator to point staging_path at a larger disk (only they can change it), or restore it to a new app. {$kept}", "scope": "violations"},
   "staging_kept": {"text": "On that disk this server keeps {$kept}, largest first; delete what is no longer needed, each by its code.", "scope": "violations"},
   "staging_kept_nothing": {"text": "Hohenheim keeps no backup or dump on that disk.", "scope": "violations"},
@@ -27723,5 +27723,9 @@
   "settings.hohenheim.backup.borg_cache_mb.label": "Borg cache",
   "settings.hohenheim.backup.borg_cache_mb.help": "The most Borg's cache of one repository may hold on one server; the daily check removes one that holds more, and Borg rebuilds it at its next run. 2 GB is about ten million files.",
   "borg_check_memory": {"text": "the kernel ended it for want of memory; the setting {$setting} gives it more", "scope": "backup_target"},
-  "borg_check_exit": {"text": "Borg ended with {$code} without checking: {$said}", "scope": "backup_target"}
+  "borg_check_exit": {"text": "Borg ended with {$code} without checking: {$said}", "scope": "backup_target"},
+  "control_plane_backup_stale_never": {"text": "No recovery archive of this Hohenheim was ever made, though it ran: losing this server now loses everything. Its storage is chosen in the settings, under Backups; a failed run says why it failed.", "scope": "attention_detail"},
+  "recovery_beside_same": {"text": "The recovery archive goes to {$storage}, on the same drives as this Hohenheim's database: a lost drive loses both.", "scope": "backup_target"},
+  "recovery_beside_other": {"text": "The recovery archive goes to {$storage}, on other drives than this Hohenheim's database.", "scope": "backup_target"},
+  "recovery_beside_unknown": {"text": "The recovery archive goes to {$storage}; whether those share drives with this Hohenheim's database is not known.", "scope": "backup_target"}
 }

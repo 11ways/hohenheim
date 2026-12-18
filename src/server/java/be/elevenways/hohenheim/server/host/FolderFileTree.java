@@ -10,6 +10,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -87,8 +88,11 @@ final class FolderFileTree implements InstanceFileSupport {
     @Override
     public long readFileTo(@NonNull String handle, @NonNull String path, @NonNull Path out, long maxBytes)
             throws IOException {
-        HostShell.Result read = this.shell.runReading(this.script(handle, "read", path), out, maxBytes,
-            HostShell.PAYLOAD_TIMEOUT_SECONDS);
+        HostShell.Result read;
+        try (OutputStream sink = Files.newOutputStream(out)) {
+            read = this.shell.runReading(this.script(handle, "read", path), sink, maxBytes,
+                HostShell.PAYLOAD_TIMEOUT_SECONDS);
+        }
         if (!read.ok()) {
             Files.deleteIfExists(out);
             throw this.failed(read, path);

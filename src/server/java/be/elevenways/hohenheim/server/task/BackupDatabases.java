@@ -10,14 +10,9 @@ import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.protoblast.common.registry.Identifier;
-import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduledTask;
 import be.elevenways.zenit.common.task.TaskContext;
-import be.elevenways.zenit.common.task.orm.SystemTaskModel;
-import be.elevenways.zenit.server.task.TaskSchedule;
-import be.elevenways.zenit.server.task.schedule.CronExpression;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -62,35 +57,13 @@ public class BackupDatabases extends ScheduledTask {
     }
 
     /**
-     * The nightly backup's next run after an instant: the earliest fire after it of the task's stored schedules (what
-     * the operator set), else of its declared ones, which a server without the databases role has none of; the
-     * schedules are read once, here.
+     * The nightly backup's next run after an instant ({@link TaskDue#nextRuns}); a server without the databases
+     * role declares no schedule of it.
      *
      * @return per instant, the first run after it; null when none is known to come
      */
     public static @NonNull Function<Instant, @Nullable Instant> nextRuns() {
-        List<Row> stored = Models.get(SystemTaskModel.MODEL_ID) == null ? List.of()
-            : Models.get(SystemTaskModel.class).find().where(SystemTaskModel.TYPE.eq(ID.toString())).all();
-        List<CronExpression> declared = new ArrayList<>();
-        if (stored.isEmpty()) {
-            for (ScheduleDeclaration schedule : new BackupDatabases().schedules()) {
-                declared.add(CronExpression.parse(schedule.cron()));
-            }
-        }
-        return after -> {
-            Instant due = null;
-            for (Row schedule : stored) {
-                due = earlier(due, TaskSchedule.nextFireOf(schedule, after));
-            }
-            for (CronExpression cron : declared) {
-                due = earlier(due, cron.nextFireAfter(after).orElse(null));
-            }
-            return due;
-        };
-    }
-
-    private static @Nullable Instant earlier(@Nullable Instant a, @Nullable Instant b) {
-        return a == null ? b : b == null || a.isBefore(b) ? a : b;
+        return TaskDue.nextRuns(new BackupDatabases());
     }
 
     @Override

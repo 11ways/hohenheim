@@ -308,14 +308,10 @@ class FolderSftpLiveTest {
         }
 
         @Override
-        public @NonNull Result runReading(@NonNull String script, @NonNull Path target, long maxBytes,
+        public @NonNull Result runReading(@NonNull String script, @NonNull OutputStream sink, long maxBytes,
                                           long timeoutSeconds) {
-            try (OutputStream sink = Files.newOutputStream(target)) {
-                return outcome(Subprocess.of(argv(script)).stdin(new byte[0]).stdoutTo(sink).stderrLimit(1 << 20),
-                    timeoutSeconds, true);
-            } catch (IOException failed) {
-                return new Result(1, String.valueOf(failed.getMessage()));
-            }
+            return outcome(Subprocess.of(argv(script)).stdin(new byte[0]).stdoutTo(sink).stderrLimit(1 << 20),
+                timeoutSeconds, true);
         }
 
         @Override

@@ -33,6 +33,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -1043,9 +1044,9 @@ public final class LiveIncusHost {
             }
 
             @Override
-            public HostShell.@NonNull Result runReading(@NonNull String script, @NonNull Path target, long maxBytes,
-                                                        long timeoutSeconds) {
-                return guestPayload(guest, asService(script), null, target, timeoutSeconds);
+            public HostShell.@NonNull Result runReading(@NonNull String script, @NonNull OutputStream sink,
+                                                        long maxBytes, long timeoutSeconds) {
+                return guestPayload(guest, asService(script), null, sink, timeoutSeconds);
             }
 
             @Override
@@ -1068,20 +1069,20 @@ public final class LiveIncusHost {
     }
 
     /**
-     * Runs a script in a guest as root with {@code in} as its stdin or its stdout written to {@code out}.
+     * Runs a script in a guest as root with {@code in} as its stdin or its stdout written to {@code out}, which stays
+     * open.
      *
      * @return the exit status and, when it failed, what it said
      */
-    private HostShell.Result guestPayload(String guest, String script, @Nullable Path in, @Nullable Path out,
+    private HostShell.Result guestPayload(String guest, String script, @Nullable Path in, @Nullable OutputStream out,
                                           long timeoutSeconds) {
         List<String> argv = List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", this.trustTarget,
             "incus", "exec", guest, "-T", "--", "sh", "-c", HostShell.quote(script));
-        try (var source = in == null ? null : Files.newInputStream(in);
-             var sink = out == null ? null : Files.newOutputStream(out)) {
+        try (var source = in == null ? null : Files.newInputStream(in)) {
             Subprocess process = Subprocess.of(argv).timeout(Duration.ofSeconds(timeoutSeconds + 30));
             process = source == null ? process.stdin(new byte[0]) : process.stdin(source);
-            if (sink != null) {
-                process = process.stdoutTo(sink);
+            if (out != null) {
+                process = process.stdoutTo(out);
             }
             ProcessOutcome outcome = process.runChecked();
             return new HostShell.Result(outcome.exitCode(), outcome.succeeded() ? "" : outcome.failureText());

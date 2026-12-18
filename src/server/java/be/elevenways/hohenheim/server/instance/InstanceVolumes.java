@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
@@ -1632,7 +1633,17 @@ public final class InstanceVolumes {
      * @param file    the tar of its contents, numeric owners kept
      */
     public record Archived(@NonNull String name, @NonNull String containerPath, @Nullable Long quotaBytes,
-                           boolean exclusive, boolean inPlace, boolean managed, @NonNull Path file, long size) {}
+                           boolean exclusive, boolean inPlace, boolean managed, @NonNull Path file, long size) {
+
+        /** @return the volume's contents as captured: its declaration from its row, its payload {@code file} */
+        public static @NonNull Archived of(@NonNull Row volume, @NonNull Path file, long size) {
+            return new Archived(volume.get(InstanceVolumeModel.NAME), volume.get(InstanceVolumeModel.CONTAINER_PATH),
+                volume.get(InstanceVolumeModel.QUOTA_BYTES),
+                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
+                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
+                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED)), file, size);
+        }
+    }
 
     /**
      * Capture every kept volume of an owner on its host into {@code directory}, files named by position so no
@@ -1699,6 +1710,9 @@ public final class InstanceVolumes {
         /** Each directory's copy, in the order they were held. */
         private final List<Copy> snapshots = new ArrayList<>();
 
+        /** What each declared volume's payload is named by, its position (from 1) and {@code .tar} following. */
+        static final String VOLUME_PREFIX = "host-volume-";
+
         Held() {
         }
 
@@ -1743,19 +1757,49 @@ public final class InstanceVolumes {
          */
         public @NonNull List<Archived> archive(@NonNull Path directory, long maxBytesPerVolume) {
             List<Archived> archived = new ArrayList<>();
-            for (Read read : this.read(directory, "host-volume-", maxBytesPerVolume, (volume, failed) -> failed)) {
-                Row volume = read.row();
-                archived.add(new Archived(volume.get(InstanceVolumeModel.NAME),
-                    volume.get(InstanceVolumeModel.CONTAINER_PATH), volume.get(InstanceVolumeModel.QUOTA_BYTES),
-                    Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
-                    Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
-                    Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED)), read.file(), read.size()));
+            for (Read read : this.read(directory, VOLUME_PREFIX, maxBytesPerVolume, (volume, failed) -> failed)) {
+                archived.add(Archived.of(read.row(), read.file(), read.size()));
             }
             return archived;
         }
 
+        /**
+         * @return each held volume as a payload its archive reads from the snapshot as it is written, named as
+         *         {@link #archive} names its tar, each bounded by {@code maxBytesPerVolume}
+         * @throws Violations from the archive's writing, naming the volume the host could not read
+         */
+        public @NonNull List<Stream> volumeStreams(long maxBytesPerVolume) {
+            return this.streams(VOLUME_PREFIX, maxBytesPerVolume, (volume, failed) -> failed);
+        }
+
         /** One held directory read: the row it was held for and the tar of its snapshot. */
         public record Read(@NonNull Row row, @NonNull Path file, long size) {
+        }
+
+        /** One held directory to be read straight into an archive: its row, its payload's file name, its reader. */
+        public record Stream(@NonNull Row row, @NonNull String file, BackupArchive.@NonNull Source source) {
+        }
+
+        /**
+         * @param prefix what each payload's name starts with, its position (from 1) and {@code .tar} following, as
+         *               {@link #read} names its tars
+         * @param failed what the archive's writing throws for the row whose snapshot the host could not read
+         * @return each snapshot as a payload read when its archive writes it, in the order they were held; a snapshot
+         *         is read only while this stays open
+         */
+        @NonNull List<Stream> streams(@NonNull String prefix, long maxBytesPerDirectory,
+                                      @NonNull BiFunction<Row, RuntimeException, RuntimeException> failed) {
+            List<Stream> streams = new ArrayList<>();
+            for (Copy held : this.snapshots) {
+                streams.add(new Stream(held.volume(), prefix + (streams.size() + 1) + ".tar", out -> {
+                    try {
+                        held.operations().archive(held.path(), out, maxBytesPerDirectory);
+                    } catch (RuntimeException unread) {
+                        throw failed.apply(held.volume(), unread);
+                    }
+                }));
+            }
+            return streams;
         }
 
         /**

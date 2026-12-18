@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
+import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.server.page.SettingsOperations;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
@@ -214,7 +216,20 @@ public enum HohenheimSettingsSections {
                 ? SettingsPage.frameworkGroup(key, label(), own[0])
                 : SettingsPage.frameworkSection(key, label(), own);
         }
-        return mount == null ? null : mount.withIcon(icon());
+        if (mount == null) {
+            return null;
+        }
+        mount = mount.withIcon(icon());
+        // The recovery archive's storage says, at the end of its row and in the section's read, why it takes no
+        // archive now, else whether it shares drives with the database it holds, as an app's storage says it.
+        return this == BACKUPS ? mount.withStatus(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET,
+            access -> recoveryPlace()) : mount;
+    }
+
+    /** @return why the recovery archive's storage takes no archive now, else where it lies; null with none chosen */
+    private static @Nullable Microcopy recoveryPlace() {
+        Microcopy refused = ControlPlaneBackups.destinationRefusal();
+        return refused != null ? refused : AreaStorages.besideRecovery();
     }
 
     /** @return the Abuse protection mount: the one choice as its part, the spam service's own settings under theirs */

@@ -12,6 +12,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -141,9 +142,9 @@ public final class SpeedStandIn {
                 }
 
                 @Override
-                public @NonNull Result runReading(@NonNull String script, @NonNull Path target, long maxBytes,
+                public @NonNull Result runReading(@NonNull String script, @NonNull OutputStream sink, long maxBytes,
                                                   long timeoutSeconds) {
-                    return shell.runReading(prefix + script, target, maxBytes, timeoutSeconds);
+                    return shell.runReading(prefix + script, sink, maxBytes, timeoutSeconds);
                 }
 
                 @Override

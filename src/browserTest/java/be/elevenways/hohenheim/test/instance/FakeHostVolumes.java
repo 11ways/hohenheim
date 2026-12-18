@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
+import be.elevenways.hohenheim.server.util.CountingOutputStream;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
@@ -77,6 +78,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
      * {@code revert <path>}, {@code quota <path> <bytes or none>} and {@code own <path> <uid>:<gid>}.
      */
     public static final List<String> SEEN = new CopyOnWriteArrayList<>();
+
+    /** Run as each snapshot starts to be read into its tar: what a test looks at while a backup reads a folder. */
+    public static volatile @Nullable Runnable whileArchiving;
 
     /**
      * Each fake host's ledger of shared folders' group numbers, as its helper keeps it ({@code volume-group}), by
@@ -568,11 +572,15 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         }
 
         @Override
-        public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
+        public long archive(@NonNull String snapshotPath, @NonNull OutputStream sink, long maxBytes) {
             SEEN.add("archive " + snapshotPath);
+            Runnable watch = whileArchiving;
+            if (watch != null) {
+                watch.run();
+            }
             Path directory = dir(snapshotPath);
-            try (OutputStream out = Files.newOutputStream(target); ZipOutputStream zip = new ZipOutputStream(out);
-                 Stream<Path> walk = Files.walk(directory)) {
+            CountingOutputStream counted = new CountingOutputStream(sink);
+            try (ZipOutputStream zip = new ZipOutputStream(counted); Stream<Path> walk = Files.walk(directory)) {
                 for (Path file : walk.filter(Files::isRegularFile).toList()) {
                     zip.putNextEntry(new ZipEntry(directory.relativize(file).toString()));
                     Files.copy(file, zip);
@@ -581,11 +589,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            try {
-                return Files.size(target);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
+            return counted.count();
         }
 
         /** The zip {@link #archive} wrote, read back as a listing: each file by its path, its size and content its own. */

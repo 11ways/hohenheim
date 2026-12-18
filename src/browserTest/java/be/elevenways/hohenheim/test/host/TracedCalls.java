@@ -11,6 +11,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -79,9 +80,9 @@ public final class TracedCalls {
             }
 
             @Override
-            public @NonNull Result runReading(@NonNull String script, @NonNull Path target, long maxBytes,
+            public @NonNull Result runReading(@NonNull String script, @NonNull OutputStream sink, long maxBytes,
                                               long timeoutSeconds) {
-                return shell.runReading(script, target, maxBytes, timeoutSeconds);
+                return shell.runReading(script, sink, maxBytes, timeoutSeconds);
             }
 
             @Override

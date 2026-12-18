@@ -12,6 +12,8 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
+import be.elevenways.hohenheim.server.cli.RestoreControlPlaneCommand;
+import be.elevenways.zenit.server.cli.OfflineCommandContext;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
@@ -185,7 +187,13 @@ class ControlPlaneBackupTest {
                 .as("step 5: a wrong one").hasMessage("The passphrase does not open this recovery archive."
                     + " Nothing was restored.");
             assertThat(Files.exists(keyringFile)).as("step 5: nothing replaced").isFalse();
-            RecoveryArchive.Restored restored = ControlPlaneBackups.restore(fetched, passphrase);
+            // The offline command restores it, the passphrase read from a file as a restore without a console does.
+            Path passphraseFile = workspace.resolve("passphrase.txt");
+            Files.writeString(passphraseFile, new String(passphrase) + "\n");
+            List<String> said = new ArrayList<>();
+            RecoveryArchive.Restored restored = RestoreControlPlaneCommand.restore(OfflineCommandContext.parse(
+                new String[] {RestoreControlPlaneCommand.FLAG, fetched.toString(),
+                    RestoreControlPlaneCommand.PASSPHRASE_FILE + "=" + passphraseFile}, said::add), fetched);
             assertThat(restored.manifest().activeKeyId())
                 .as("step 5: the restored archive names the key it was made under")
                 .isEqualTo(sealed.manifest().activeKeyId());

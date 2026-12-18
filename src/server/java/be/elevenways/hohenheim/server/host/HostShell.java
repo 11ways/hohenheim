@@ -69,14 +69,18 @@ public interface HostShell {
     long PAYLOAD_TIMEOUT_SECONDS = 3600;
 
     /**
-     * Run one snippet whose stdout IS a binary payload, written to {@code target}; the result's text is stderr.
+     * Run one snippet whose stdout IS a binary payload, written into {@code sink} as it arrives; the result's text is
+     * stderr.
      *
      * AIDEV-NOTE: a default that refuses, so a test's lambda shell (scripts and text only) stays a lambda; the
      * process shell is the one that streams.
      *
+     * AIDEV-NOTE: the sink is the caller's and is flushed, never closed: a payload streams into one entry of an
+     * archive being written (a backup's folders, InstanceBackups) as well as into a file its caller opened.
+     *
      * @param maxBytes cap on the payload, enforced while it arrives
      */
-    default @NonNull Result runReading(@NonNull String script, @NonNull Path target, long maxBytes,
+    default @NonNull Result runReading(@NonNull String script, @NonNull OutputStream sink, long maxBytes,
                                        long timeoutSeconds) {
         return new Result(1, "this shell cannot stream a payload");
     }
@@ -251,19 +255,16 @@ public interface HostShell {
         }
 
         @Override
-        public @NonNull Result runReading(@NonNull String script, @NonNull Path target, long maxBytes,
+        public @NonNull Result runReading(@NonNull String script, @NonNull OutputStream sink, long maxBytes,
                                           long timeoutSeconds) {
             List<String> argv = argvFor(script, null, 0);
             if (argv.isEmpty()) {
                 return new Result(1, "no ssh lane could be built for this host");
             }
-            try (OutputStream sink = new CappedSink(Files.newOutputStream(target), maxBytes)) {
-                return outcomeOf(argv, Subprocess.of(argv)
-                    .stdoutTo(sink)
-                    .stderrLimit(MAX_OUTPUT_CHARS), timeoutSeconds, true);
-            } catch (IOException failed) {
-                return new Result(1, String.valueOf(failed.getMessage()));
-            }
+            // The cap wraps the caller's sink without owning it: Subprocess flushes it at the end and closes nothing.
+            return outcomeOf(argv, Subprocess.of(argv)
+                .stdoutTo(new CappedSink(sink, maxBytes))
+                .stderrLimit(MAX_OUTPUT_CHARS), timeoutSeconds, true);
         }
 
         @Override

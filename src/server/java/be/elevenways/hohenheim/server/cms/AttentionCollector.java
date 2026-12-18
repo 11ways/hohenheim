@@ -24,6 +24,8 @@ import be.elevenways.hohenheim.server.sandbox.SandboxDoor;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.SshAuthWatcher;
 import be.elevenways.hohenheim.server.task.BackupControlPlane;
+import be.elevenways.hohenheim.server.task.CheckBackupsDue;
+import be.elevenways.hohenheim.server.task.TaskDue;
 import be.elevenways.hohenheim.server.task.VerifyWorkloadIsolation;
 import be.elevenways.hohenheim.server.traffic.AppDestinations;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
@@ -435,16 +437,22 @@ public final class AttentionCollector {
             .withFragment(CONTROL_PLANE_BACKUP_SECTION);
     }
 
-    /** The nightly task runs at 02:30; two missed nights is an alarm, not scheduling jitter. */
+    /**
+     * With no schedule known to make one (every schedule of the task switched off): two nights is an alarm.
+     *
+     * AIDEV-NOTE: the overdue ALERT, told once, is CheckBackupsDue's for apps and databases; the recovery archive is
+     * judged by its rule (due after the newest, its GRACE given) here, as the dashboard's attention: it has no record
+     * to keep a told-once mark on, and a lost recovery archive is attention until it is made again, not news once.
+     */
     private static final Duration CONTROL_PLANE_BACKUP_STALE_AFTER = Duration.ofHours(48);
 
     /**
-     * A configured destination is a CAPABILITY; this is the OBSERVATION: the newest
-     * COMPLETED {@code BackupControlPlane} run must be recent. The per-type failedTasks
-     * item says "the last run failed"; this one catches what that cannot -- a scheduler
-     * that stopped running the task at all, or a failure streak old enough that "last run
-     * failed" understates it. LIMITATION, stated: a brand-new install with no history row
-     * for the task yet stays silent until the first nightly run seeds one.
+     * A configured destination is a CAPABILITY; this is the OBSERVATION: a COMPLETED {@code BackupControlPlane} run
+     * by {@link CheckBackupsDue#GRACE} after the time its schedule was due after the newest one, as every backup is
+     * judged overdue. The per-type failedTasks item says "the last run failed"; this one catches what that cannot -- a
+     * scheduler that stopped running the task at all, or a failure streak old enough that "last run failed"
+     * understates it -- and leads to where its storage is chosen. LIMITATION, stated: a brand-new install with no
+     * history row for the task yet stays silent until the first nightly run seeds one.
      */
     public static void controlPlaneBackupFreshness(List<AttentionItem> items) {
         if (Models.get(SystemTaskHistoryModel.MODEL_ID) == null) {
@@ -462,15 +470,21 @@ public final class AttentionCollector {
             .first();
         Instant successAt = newestSuccess != null
             ? newestSuccess.get(SystemTaskHistoryModel.STARTED_AT) : null;
-        if (successAt == null
-                || successAt.isBefore(Now.instant().minus(CONTROL_PLANE_BACKUP_STALE_AFTER))) {
-            items.add(item(AttentionSeverity.ERROR, "box-archive",
-                HohenheimMicrocopy.ATTENTION_TITLE.of("control_plane_backup_stale"),
-                HohenheimMicrocopy.ATTENTION_DETAIL.of("control_plane_backup_stale")
-                    .withArg("hours", CONTROL_PLANE_BACKUP_STALE_AFTER.toHours()),
-                CmsRoutes.list(ADMIN, SettingsPage.DEFAULT_SLUG),
-                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_settings")));
+        Microcopy detail;
+        if (successAt == null) {
+            detail = HohenheimMicrocopy.ATTENTION_DETAIL.of("control_plane_backup_stale_never");
+        } else {
+            Instant due = TaskDue.nextRuns(new BackupControlPlane()).apply(successAt);
+            Instant late = due != null ? due.plus(CheckBackupsDue.GRACE)
+                : successAt.plus(CONTROL_PLANE_BACKUP_STALE_AFTER);
+            if (Now.instant().isBefore(late)) {
+                return;
+            }
+            detail = HohenheimMicrocopy.ATTENTION_DETAIL.of("control_plane_backup_stale").withArg("last", successAt);
         }
+        items.add(item(AttentionSeverity.ERROR, "box-archive",
+            HohenheimMicrocopy.ATTENTION_TITLE.of("control_plane_backup_stale"), detail, controlPlaneBackupTarget(),
+            HohenheimMicrocopy.ATTENTION_ACTION.of("act_choose_backup_target")));
     }
 
     /**

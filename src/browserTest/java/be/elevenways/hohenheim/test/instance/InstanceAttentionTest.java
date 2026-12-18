@@ -318,15 +318,21 @@ class InstanceAttentionTest {
                     + " newer rows of a chattier task cannot scroll it out of sight, and links its run")
                 .singleElement().asString().startsWith("task_failed warning /admin/task-runs/").endsWith("/open");
 
-            // 2. Freshness: a destination is configured but the newest COMPLETED backup
-            //    run is 3 days old -- the observation item fires.
+            // 2. Freshness: a destination is configured, and no run of it ever completed: the item says no archive was
+            //    ever made. Then the newest COMPLETED backup run is 3 days old, past the night its schedule (02:30)
+            //    was due after it and the grace: the observation item fires, leading to where its storage is chosen.
             Zenit.SETTINGS_VALUES.setValue(
                 HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, "attn-target");
+            List<AttentionItem> never = new ArrayList<>();
+            AttentionCollector.controlPlaneBackupFreshness(never);
+            assertThat(never).as("step 2: only a failed run: never made").singleElement()
+                .satisfies(item -> assertThat(item.detail().key()).isEqualTo("control_plane_backup_stale_never"));
             taskRun(nightly, TaskStatus.COMPLETED,
                 Now.instant().minus(3, java.time.temporal.ChronoUnit.DAYS));
             assertThat(raisedKeys(AttentionCollector::controlPlaneBackupFreshness))
                 .as("step 2: a stale newest success raises the freshness item")
-                .containsExactly("control_plane_backup_stale error /admin/settings");
+                .containsExactly("control_plane_backup_stale error"
+                    + " /admin/settings?section=setting-backups-database#setting-backups-database");
 
             // 3. A COMPLETED run within the window silences it.
             taskRun(nightly, TaskStatus.COMPLETED,

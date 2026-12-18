@@ -13,6 +13,9 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -278,15 +281,30 @@ public interface VolumeOperations {
                                    @Nullable String cursor, int mostEntries, int mostSeconds, @Nullable Instant since);
 
     /**
-     * Capture a snapshot's contents ({@link #snapshot}) as a tar at {@code target}, numeric owners and POSIX ACLs kept.
+     * Capture a snapshot's contents ({@link #snapshot}) as a tar into {@code sink}, numeric owners and POSIX ACLs kept:
+     * a backup streams it straight into its archive, so no tar of it lands on a disk.
      *
      * AIDEV-NOTE: never the live volume: a snapshot is the one point in time the whole volume is read at, so the
      * caller decides how its owner was held still for it (SnapshotPause) and reads it after the owner runs again.
      *
+     * @param sink     the caller's, flushed and never closed
      * @param maxBytes cap on the tar, enforced while it is written
      * @return the tar's size in bytes
      */
-    long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes);
+    long archive(@NonNull String snapshotPath, @NonNull OutputStream sink, long maxBytes);
+
+    /**
+     * {@link #archive(String, OutputStream, long)} into a file at {@code target}, which a move carries.
+     *
+     * @return the tar's size in bytes
+     */
+    default long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
+        try (OutputStream file = Files.newOutputStream(target)) {
+            return this.archive(snapshotPath, file, maxBytes);
+        } catch (IOException unwritable) {
+            throw new UncheckedIOException(unwritable);
+        }
+    }
 
     /**
      * Reads back an archive {@link #archive} wrote, entry by entry and file by file: what a move compares its two
@@ -463,7 +481,7 @@ public interface VolumeOperations {
             throw refuse();
         }
 
-        @Override public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
+        @Override public long archive(@NonNull String snapshotPath, @NonNull OutputStream sink, long maxBytes) {
             throw refuse();
         }
 

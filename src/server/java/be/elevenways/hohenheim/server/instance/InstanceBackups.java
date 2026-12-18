@@ -42,8 +42,10 @@ import be.elevenways.hohenheim.server.docker.ImageIds;
 import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.source.SiteSources;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.backup.BackupManifest.FileEntry;
 import be.elevenways.hohenheim.server.backup.BackupManifest.InstanceProfile;
@@ -116,6 +118,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -624,18 +627,32 @@ public final class InstanceBackups {
         // is all a backup of an app owning none pays (SharedFolderModel.findOwnedBy).
         List<Row> ownedFolders = Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId));
         String stamp = UtcStamp.now();
-        Path staging = stagingRoot().resolve("backup-" + instanceId + "-" + stamp);
-        // Judged BEFORE anything stops: a staging disk without room for the whole backup (its data counted while the
+        Path staging = stagingRoot().resolve(BACKUP_STAGING_PREFIX + instanceId + "-" + stamp);
+        // Where the archive is written: in place on a folder storage of this machine, where it stays, else as the one
+        // file staged for its send (an S3 or SFTP storage takes a finished file). A move and a Borg repository write
+        // none.
+        Path inPlace = attempt.move == null && attempt.repository == null ? inPlaceFolder(targetId) : null;
+        boolean archiveStaged = inPlace == null;
+        // Judged BEFORE anything stops: a staging disk without room for what lands on it (its data counted while the
         // workload still runs) must not cost the workload downtime, nor leave a row for a backup that wrote nothing.
         // A Borg repository reads the held copies where they lie: nothing is staged but the manifest and the program
-        // file, so neither the staging disk's room nor a cap is asked (design BG0 2c).
-        Long dataBytes = attempt.repository != null ? null
+        // file, so neither the staging disk's room nor a cap is asked (design BG0 2c); nor is it for a backup of
+        // folders alone written in place, which stages nothing.
+        Counted counted = attempt.repository != null ? null
             : measuredData(instanceId, resolved, support, nativeSupport, volumes, ownedFolders);
-        long cap = attempt.repository != null ? Long.MAX_VALUE : captureCap(owner, dataBytes);
+        boolean stages = archiveStaged || nativeSupport != null || !volumes.isEmpty() || application;
+        long cap = attempt.repository != null || !stages ? Long.MAX_VALUE
+            : captureCap(owner, counted, archiveStaged);
         // The storage's own room, judged as well before anything stops: a storage on a drive too small for the backup
-        // (a storage area's, say) costs the workload no downtime and leaves no row. A move stores nothing there.
+        // (a storage area's, say) costs the workload no downtime and leaves no row. A move stores nothing there. What
+        // it has past its reserve bounds each folder read into an archive written in place.
+        long streamCap = cap;
         if (attempt.move == null && attempt.repository == null) {
-            requireTargetRoom(owner, targetId, Objects.requireNonNull(target, "a backup's target"), dataBytes);
+            long room = requireTargetRoom(owner, targetId, Objects.requireNonNull(target, "a backup's target"),
+                counted == null ? null : counted.total());
+            if (inPlace != null) {
+                streamCap = room;
+            }
         }
         if (nativeSupport != null) {
             // The daemon's backups store holds each object of the export in turn: judged once, its warning told once.
@@ -681,6 +698,8 @@ public final class InstanceBackups {
         // them (RB1, 2026-12-17: they were read through the daemon while the app stood stopped, a minute of 2.9 GB),
         // read on the host's volume storage from the snapshots of one instant.
         List<InstanceVolumes.Archived> hostVolumes = new ArrayList<>();
+        // The volume lane's declared host volumes held for a backup, read straight into its archive; null otherwise.
+        InstanceVolumes.Held streamedVolumes = null;
         String serverName = HostModel.nameOf(resolved.serverId());
         // How the app was held still for its folders' snapshot, said by the backup's read; null when nothing was.
         SnapshotInstant.Taken taken;
@@ -829,11 +848,14 @@ public final class InstanceBackups {
             }
             taken = pause == null && !holds ? null : SnapshotInstant.Taken.of(owner, pause, cold,
                 stoppedAt == null ? null : Duration.between(stoppedAt, Now.instant()));
-            // The host volumes are read from their snapshots now that the app runs again: in a folder of their own,
-            // since a container volume's tar is named by its settings key.
+            // The host volumes are read from their snapshots now that the app runs again: straight into the archive
+            // below for a backup, held until it is written; into a folder of their own for a move, since a container
+            // volume's tar is named by its settings key.
             if (held[0] != null && attempt.begun != null) {
                 // A Borg repository reads the copies themselves, once the claim is let go: none is archived here.
                 attempt.held = held[0];
+            } else if (held[0] != null && attempt.move == null) {
+                streamedVolumes = held[0];
             } else if (held[0] != null) {
                 try (InstanceVolumes.Held snapshots = held[0]) {
                     hostVolumes.addAll(snapshots.archive(Files.createDirectories(staging.resolve("host-volumes")),
@@ -844,11 +866,14 @@ public final class InstanceBackups {
             }
             Set<String> capturedNames = new HashSet<>();
             hostVolumes.forEach(volume -> capturedNames.add(volume.name()));
-            if (attempt.held != null) {
-                attempt.held.copies().forEach(copy -> capturedNames.add(copy.getKey().get(InstanceVolumeModel.NAME)));
+            for (InstanceVolumes.Held whole : Arrays.asList(attempt.held, streamedVolumes)) {
+                if (whole != null) {
+                    whole.copies().forEach(copy -> capturedNames.add(copy.getKey().get(InstanceVolumeModel.NAME)));
+                }
             }
             if (application && !applicationVolumes(instanceId).keySet().equals(capturedNames)) {
                 release(attempt.held);
+                release(streamedVolumes);
                 throw captureFailed(attempt, instanceId, targetId, started, owner, staging,
                     new IOException("Application folder capture is incomplete"));
             }
@@ -857,12 +882,21 @@ public final class InstanceBackups {
             return handOverToRepository(attempt, instanceId, owner, imageHolder.get(0), applicationEntry,
                 applicationFiles, staging, started, taken);
         }
-        // The app's own folders, each read from a snapshot of its own now: no computer and not the app stops for them.
-        List<SharedFolders.ArchivedFolder> folders;
+        // The app's own folders, each held at an instant of its own now: no computer and not the app stops for them.
+        // A backup reads them straight into its archive; a move carries their tars.
+        List<SharedFolders.ArchivedFolder> folders = List.of();
+        SharedFolders.HeldFolders heldFolders = null;
         try {
-            folders = ownedFolders.isEmpty() ? List.of() : SharedFolders.archiveOwned(ownedFolders,
-                Files.createDirectories(staging.resolve("folders")), cap);
+            if (ownedFolders.isEmpty()) {
+                folders = List.of();
+            } else if (attempt.move == null) {
+                heldFolders = SharedFolders.holdOwned(ownedFolders);
+            } else {
+                folders = SharedFolders.archiveOwned(ownedFolders, Files.createDirectories(staging.resolve("folders")),
+                    cap);
+            }
         } catch (IOException | RuntimeException error) {
+            release(streamedVolumes);
             throw captureFailed(attempt, instanceId, targetId, started, owner, staging, error);
         }
         List<VolumeSnapshotSupport.CapturedVolume> captured = capturedHolder.get(0);
@@ -870,6 +904,8 @@ public final class InstanceBackups {
         try {
             requireWithinCap(owner, cap, captured, disks, hostVolumes, folders);
         } catch (Violations outgrown) {
+            release(streamedVolumes);
+            release(heldFolders);
             FileTrees.deleteQuietly(staging);
             failedRow(attempt, instanceId, targetId, started, null, stored(pastRoom(owner)));
             throw outgrown;
@@ -877,7 +913,8 @@ public final class InstanceBackups {
         if (attempt.move != null) {
             try {
                 attempt.move.write(buildManifest(owner, image, payload, captured, disks, hostVolumes,
-                    applicationEntry, folders), payloadFiles(applicationFiles, captured, disks, hostVolumes, folders));
+                    applicationEntry, folders, Map.of()),
+                    payloadFiles(applicationFiles, captured, disks, hostVolumes, folders));
             } catch (IOException error) {
                 throw HohenheimViolations.instanceRefusal("instance_backup_failed", resolved.row(), error);
             } finally {
@@ -885,44 +922,96 @@ public final class InstanceBackups {
             }
             return 0;
         }
+        List<InstanceVolumes.Held.Stream> volumeStreams = streamedVolumes == null ? List.of()
+            : streamedVolumes.volumeStreams(streamCap);
+        List<InstanceVolumes.Held.Stream> folderStreams = heldFolders == null ? List.of()
+            : heldFolders.streams(streamCap);
 
         // -- archive + upload phase (workload already back up) ------------------
         // AIDEV-NOTE: the controller token leads the object key because a backup TARGET is
         // shared infrastructure too: two controllers whose instance #1 backed up in the same
         // second would otherwise write the same object. Existing rows keep their stored key
         // (remote_key is data, not a derivation), so nothing already uploaded is orphaned.
-        attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_snapshot_taken")
-            .withArg("count", hostVolumes.size() + folders.size()).withArg("at", started));
         Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
-        backup.set(InstanceBackupModel.INSTANCE_ID, instanceId);
-        backup.set(InstanceBackupModel.TARGET_ID, targetId);
-        backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_UPLOADING);
-        backup.set(InstanceBackupModel.STARTED_AT, started);
-        Models.get(InstanceBackupModel.class).save(backup);
-        // AIDEV-NOTE: the row id is part of the object key, and the row is saved FIRST so
-        // it can be -- the snapshot lanes' fix applied to the third lane. The stamp
-        // resolves to the SECOND, so two backups of one instance inside the same second
-        // used to write the SAME object (target.store overwrites): two COMPLETE rows over
-        // one artifact, and retention deleting the older row removed the payload the
-        // SURVIVING row still pointed at. Same hazard, same fix, all three lanes.
-        String key = ControllerIdentity.token() + "/instance-" + instanceId + "/" + stamp
-            + "-" + backup.get(InstanceBackupModel.ID) + ".hib";
-        backup.set(InstanceBackupModel.REMOTE_KEY, key);
-        Models.get(InstanceBackupModel.class).saveWritten(backup);
+        String key;
         try {
-            BackupManifest manifest = buildManifest(owner, image, payload, captured, disks, hostVolumes,
-                applicationEntry, folders);
-            Map<String, Path> files = payloadFiles(applicationFiles, captured, disks, hostVolumes, folders);
-            Path archive = staging.resolve("archive.hib");
-            long size = BackupArchive.create(manifest, files, archive, keyring());
-            String localSha = BackupArchive.sha256Of(archive);
-            BackupStorages.store(Objects.requireNonNull(target, "a backup's target"), key, archive);
-            attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_sent").withArg("size", size));
-            // Verification observes TARGET state: the committed artifact, re-hashed
-            // by/at the target -- never the bytes still in local staging.
-            String storedSha = BackupStorages.storedSha256(target, key);
-            if (!storedSha.equals(localSha)) {
-                throw new IOException("Stored artifact does not match what was uploaded");
+            attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_snapshot_taken")
+                .withArg("count", hostVolumes.size() + volumeStreams.size() + folderStreams.size())
+                .withArg("at", started));
+            backup.set(InstanceBackupModel.INSTANCE_ID, instanceId);
+            backup.set(InstanceBackupModel.TARGET_ID, targetId);
+            backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_UPLOADING);
+            backup.set(InstanceBackupModel.STARTED_AT, started);
+            Models.get(InstanceBackupModel.class).save(backup);
+            // AIDEV-NOTE: the row id is part of the object key, and the row is saved FIRST so
+            // it can be -- the snapshot lanes' fix applied to the third lane. The stamp
+            // resolves to the SECOND, so two backups of one instance inside the same second
+            // used to write the SAME object (target.store overwrites): two COMPLETE rows over
+            // one artifact, and retention deleting the older row removed the payload the
+            // SURVIVING row still pointed at. Same hazard, same fix, all three lanes.
+            key = ControllerIdentity.token() + "/instance-" + instanceId + "/" + stamp
+                + "-" + backup.get(InstanceBackupModel.ID) + ".hib";
+            backup.set(InstanceBackupModel.REMOTE_KEY, key);
+            Models.get(InstanceBackupModel.class).saveWritten(backup);
+        } catch (RuntimeException unrecorded) {
+            // The held snapshots and the staging go with a backup that never got as far as its archive.
+            release(streamedVolumes);
+            release(heldFolders);
+            FileTrees.deleteQuietly(staging);
+            throw unrecorded;
+        }
+        StorageAdapter storage = Objects.requireNonNull(target, "a backup's target");
+        // AIDEV-NOTE: in place the archive is written on the storage under its key's partial name, which no list
+        // counts (BackupStorages.list) and every removal of the key removes with it (BackupStorages.delete, so the
+        // boot settle of an interrupted row too), and is renamed to its key only once it was read back whole.
+        // Elsewhere it is the ONE file staged for the send: no tar of a folder lies beside it.
+        Path archive = inPlace != null ? BackupStorages.partialFile(inPlace, key) : staging.resolve("archive.hib");
+        try {
+            Map<String, Path> files = payloadFiles(applicationFiles, captured, disks, hostVolumes, List.of());
+            List<BackupArchive.Streamed> streamed = new ArrayList<>();
+            volumeStreams.forEach(stream -> streamed.add(new BackupArchive.Streamed(
+                BackupArchive.HOST_VOLUME_PREFIX + stream.file(), stream.source())));
+            folderStreams.forEach(stream -> streamed.add(new BackupArchive.Streamed(
+                BackupArchive.FOLDER_PREFIX + stream.file(), stream.source())));
+            SharedFolders.HeldFolders folderHolds = heldFolders;
+            BackupManifest.ApplicationEntry carriedApplication = applicationEntry;
+            BackupManifest[] made = new BackupManifest[1];
+            Files.createDirectories(archive.getParent());
+            long size = BackupArchive.create(files, streamed, written -> {
+                List<InstanceVolumes.Archived> allVolumes = new ArrayList<>(hostVolumes);
+                for (InstanceVolumes.Held.Stream stream : volumeStreams) {
+                    allVolumes.add(InstanceVolumes.Archived.of(stream.row(), Path.of(stream.file()), Objects
+                        .requireNonNull(written.get(BackupArchive.HOST_VOLUME_PREFIX + stream.file())).size()));
+                }
+                List<SharedFolders.ArchivedFolder> allFolders = new ArrayList<>();
+                for (InstanceVolumes.Held.Stream stream : folderStreams) {
+                    allFolders.add(Objects.requireNonNull(folderHolds).archived(stream.row(), Path.of(stream.file()),
+                        Objects.requireNonNull(written.get(BackupArchive.FOLDER_PREFIX + stream.file())).size()));
+                }
+                made[0] = buildManifest(owner, image, payload, captured, disks, allVolumes, carriedApplication,
+                    allFolders, written);
+                return made[0];
+            }, archive, BackupKeys.of(keyring()));
+            BackupManifest manifest = made[0];
+            // Read whole: the snapshots are let go before the archive is sent or read back.
+            release(streamedVolumes);
+            release(heldFolders);
+            String storedSha;
+            if (inPlace != null) {
+                // Read back where it lies, as a restore reads it, before its key names it.
+                storedSha = BackupArchive.readBack(archive, BackupKeys.of(keyring()));
+                BackupStorages.commitPartial(storage, archive, key);
+                attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_sent").withArg("size", size));
+            } else {
+                String localSha = BackupArchive.sha256Of(archive);
+                BackupStorages.store(storage, key, archive);
+                attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_sent").withArg("size", size));
+                // Verification observes TARGET state: the committed artifact, re-hashed
+                // by/at the target -- never the bytes still in local staging.
+                storedSha = BackupStorages.storedSha256(storage, key);
+                if (!storedSha.equals(localSha)) {
+                    throw new IOException("Stored artifact does not match what was uploaded");
+                }
             }
             attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_found"));
             // AIDEV-NOTE: a NARROW write, never Models.save of the row held here. The row
@@ -960,7 +1049,10 @@ public final class InstanceBackups {
             // swallowed: a named refusal is rethrown UNCHANGED so its identity survives,
             // anything else becomes the instance_backup_failed refusal naming it.
             try {
-                BackupStorages.delete(target, key);
+                BackupStorages.delete(storage, key);
+                if (inPlace != null) {
+                    Files.deleteIfExists(archive);
+                }
             } catch (IOException | RuntimeException cleanupFailed) {
                 Blast.log("BACKUP: could not remove partial artifact", key);
             }
@@ -980,6 +1072,8 @@ public final class InstanceBackups {
             }
             throw HohenheimViolations.instanceRefusal("instance_backup_failed", resolved.row(), error);
         } finally {
+            release(streamedVolumes);
+            release(heldFolders);
             FileTrees.deleteQuietly(staging);
         }
         // The retention sweep follows the completed row above, once the claim is let go.
@@ -2238,7 +2332,7 @@ public final class InstanceBackups {
             } else {
                 // -- ONE check of the whole sum, before anything is read or stops ------
                 requireRestoreInPlaceRoom(resolved.row(), backup,
-                    measuredData(instanceId, resolved, support, machine, volumes, List.of()));
+                    totalOf(measuredData(instanceId, resolved, support, machine, volumes, List.of())));
                 // -- the check, BEFORE any live state changes: read as it streams, nothing of it is kept (R3: it was
                 //    staged and unpacked, 5.35 GB, only to be emptied again) --
                 try {
@@ -2500,8 +2594,8 @@ public final class InstanceBackups {
                 Long[] measured = new Long[1];
                 ApplicationReleases.inScopeUnchecked(instanceId, () -> {
                     Resolved resolved = this.instances.resolve(serving.get(InstanceModel.ID));
-                    measured[0] = measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved), null,
-                        Map.of(), ownedRows);
+                    measured[0] = totalOf(measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved),
+                        null, Map.of(), ownedRows));
                 });
                 long folderBytes = owned.stream().mapToLong(entry -> entry.payload().size()).sum();
                 requireRestoreInPlaceRoom(app, backup, Math.addExact(folderBytes,
@@ -2799,15 +2893,20 @@ public final class InstanceBackups {
         InstanceBackupModel.ERROR, InstanceBackupModel.CREATED_AT, InstanceBackupModel.UPDATED_AT, "BACKUP");
 
     /**
-     * Boot recovery: settle every backup row a killed controller left {@code uploading} ({@link UploadLedger}).
-     * Rows written by this process (the listener binds before this sweep runs) are live operations and are left
-     * alone; if this process is killed too, the next boot settles them.
+     * Boot recovery: settle every backup row a killed controller left {@code uploading} ({@link UploadLedger}), the
+     * archive it was writing in place on its storage removed with its key (BackupStorages.delete), and sweep the
+     * staging folders its backups left. Rows and folders written by this process (the listener binds before this
+     * sweep runs) are live operations and are left alone; if this process is killed too, the next boot settles them.
      */
     public static void recoverInterrupted() {
         LEDGER.settleInterrupted();
+        DatabaseBackups.sweepLeftovers(stagingRoot(), BACKUP_STAGING_PREFIX);
         // A Borg backup a stopped Hohenheim left goes on in its helper: followed again, never failed at boot.
         BorgBackups.settleInterrupted();
     }
+
+    /** What every backup's staging folder is named by, its app and stamp following. */
+    static final String BACKUP_STAGING_PREFIX = "backup-";
 
     /**
      * What a restore lands an app from: a verified archive file, or an archive in a Borg repository read where it
@@ -3114,6 +3213,10 @@ public final class InstanceBackups {
         }
     }
 
+    /**
+     * @param streamed what each payload read straight into the archive was, by its entry; every other payload is
+     *                 checksummed from its staged file
+     */
     private @NonNull BackupManifest buildManifest(
             @NonNull Row owner,
             @NonNull ImageIdentity image,
@@ -3122,7 +3225,8 @@ public final class InstanceBackups {
             @NonNull List<NativeSnapshotSupport.ExportedDisk> exportedDisks,
             @NonNull List<InstanceVolumes.Archived> archivedHostVolumes,
             BackupManifest.@Nullable ApplicationEntry application,
-            @NonNull List<SharedFolders.ArchivedFolder> archivedFolders) throws IOException {
+            @NonNull List<SharedFolders.ArchivedFolder> archivedFolders,
+            @NonNull Map<String, BackupArchive.Written> streamed) throws IOException {
         List<BackupManifest.VolumeEntry> volumes = new ArrayList<>();
         for (VolumeSnapshotSupport.CapturedVolume volume : captured) {
             volumes.add(new BackupManifest.VolumeEntry(volume.name(), volume.containerPath(),
@@ -3140,11 +3244,25 @@ public final class InstanceBackups {
                 new BackupManifest.VolumeDeclaration(volume.name(), volume.containerPath(), volume.quotaBytes(),
                     volume.exclusive(), volume.inPlace(), volume.managed(),
                     InstanceVolumes.carriedAreaOf(owner.get(InstanceModel.ID), volume.name())),
-                new BackupManifest.PayloadEntry(volume.file().getFileName().toString(),
-                    BackupArchive.sha256Of(volume.file()), volume.size())));
+                payloadEntry(BackupArchive.HOST_VOLUME_PREFIX, volume.file(), volume.size(), streamed)));
         }
-        return manifestOf(owner, image, payload, volumes, disks, hostVolumes, application,
-            folderEntries(archivedFolders));
+        List<BackupManifest.FolderEntry> folders = new ArrayList<>();
+        for (SharedFolders.ArchivedFolder folder : archivedFolders) {
+            folders.add(new BackupManifest.FolderEntry(folder.name(), folder.quotaBytes(), folder.group(),
+                folder.uses(), payloadEntry(BackupArchive.FOLDER_PREFIX, folder.file(), folder.size(), streamed),
+                folder.usedBytes()));
+        }
+        return manifestOf(owner, image, payload, volumes, disks, hostVolumes, application, folders);
+    }
+
+    /** @return a payload's manifest entry: as it was streamed under {@code prefix} and its name, else its file's */
+    private static BackupManifest.@NonNull PayloadEntry payloadEntry(
+            @NonNull String prefix, @NonNull Path file, long size,
+            @NonNull Map<String, BackupArchive.Written> streamed) throws IOException {
+        String name = file.getFileName().toString();
+        BackupArchive.Written written = streamed.get(prefix + name);
+        return written != null ? new BackupManifest.PayloadEntry(name, written.sha256(), written.size())
+            : new BackupManifest.PayloadEntry(name, BackupArchive.sha256Of(file), size);
     }
 
     /** @return the manifest of a capture whose payload entries are known, written by its storage's lane */
@@ -3293,18 +3411,6 @@ public final class InstanceBackups {
      */
     public static int manifestFormatOf(int appId) {
         return BackupManifest.writtenAs(!Models.get(SharedFolderModel.class).findOwnedBy(List.of(appId)).isEmpty());
-    }
-
-    /** @return each folder the app owns as its backup's manifest lists it, its tar checksummed */
-    private static @NonNull List<BackupManifest.FolderEntry> folderEntries(
-            @NonNull List<SharedFolders.ArchivedFolder> archived) throws IOException {
-        List<BackupManifest.FolderEntry> folders = new ArrayList<>();
-        for (SharedFolders.ArchivedFolder folder : archived) {
-            folders.add(new BackupManifest.FolderEntry(folder.name(), folder.quotaBytes(), folder.group(),
-                folder.uses(), new BackupManifest.PayloadEntry(folder.file().getFileName().toString(),
-                    BackupArchive.sha256Of(folder.file()), folder.size()), folder.usedBytes()));
-        }
-        return folders;
     }
 
     /**
@@ -3730,6 +3836,13 @@ public final class InstanceBackups {
         }
     }
 
+    /** Lets an app's held folders go, when there are any. */
+    private static void release(SharedFolders.@Nullable HeldFolders held) {
+        if (held != null) {
+            held.close();
+        }
+    }
+
     /**
      * Why a backup failed when the app its capture stopped did not start again, the reason the deploy vocabulary's
      * (DeployFailure), never the failure's own text.
@@ -3747,13 +3860,30 @@ public final class InstanceBackups {
     }
 
     /**
-     * How many copies of a captured volume its backup's staging folder holds at once: the volume's tar, and the
-     * archive it is written into encrypted as it goes (BackupArchive.create keeps no plain zip).
+     * How many copies of a captured volume its backup's staging folder holds at once when its archive is built there:
+     * the volume's tar, and the archive it is written into encrypted as it goes (BackupArchive.create keeps no plain
+     * zip). A folder read straight into its archive is one copy there; an archive written in place on its storage
+     * leaves only the tars on the staging disk.
      */
     private static final int STAGED_COPIES = 2;
 
     /**
-     * The most one volume capture of a backup may write: the room its staging disk has, the reserve kept free there
+     * What a backup will write, counted before anything stops.
+     *
+     * @param staged   what is captured into files on the staging disk first: a container's named volumes, a
+     *                 machine's export, its disks and its declared folders
+     * @param streamed the folders read from their snapshots straight into the archive, which no file holds first
+     */
+    public record Counted(long staged, long streamed) {
+
+        /** @return all of it, what its storage keeps */
+        public long total() {
+            return Math.addExact(this.staged, this.streamed);
+        }
+    }
+
+    /**
+     * The most one capture of a backup may write on the staging disk: the room it has, the reserve kept free there
      * aside, shared by the copies the archive is built through.
      *
      * AIDEV-NOTE: a capture streams to the staging disk (nothing of it sits in the heap), so it is that disk's room
@@ -3761,15 +3891,16 @@ public final class InstanceBackups {
      * game world many times that size backs up wherever its staging disk can hold it (found 2026-11-29 on Daystrom, a
      * 4.6 GB world refused by the 1 GB ceiling with no cause named).
      *
-     * @param dataBytes what the capture will write, counted before it ({@link #measuredData}); null when uncounted
+     * @param counted       what the capture will write, counted before it ({@link #measuredData}); null when uncounted
+     * @param archiveStaged whether the archive is built on the staging disk (a storage elsewhere) rather than in place
      * @throws Violations {@code instance_backup_no_room} or {@code instance_backup_no_room_for_data} before anything
      *                    stops
      */
-    private static long captureCap(@NonNull Row owner, @Nullable Long dataBytes) {
+    private static long captureCap(@NonNull Row owner, @Nullable Counted counted, boolean archiveStaged) {
         Path root = stagingRoot();
         try {
             Files.createDirectories(root);
-            return captureCap(owner, root, freeOn(root), dataBytes);
+            return captureCap(owner, root, freeOn(root), counted, archiveStaged);
         } catch (IOException unreadable) {
             throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, unreadable);
         }
@@ -3781,17 +3912,19 @@ public final class InstanceBackups {
     }
 
     /**
-     * The DECISION half of {@link #captureCap(Row, Long)}, reachable without a disk to measure.
+     * The DECISION half of {@link #captureCap(Row, Counted, boolean)}, reachable without a disk to measure.
      *
-     * @param freeBytes what the staging disk has free
-     * @param dataBytes what the capture will write as counted before it, null when the daemon could not count it
-     *                  (the capture's own bound then judges it as it goes)
+     * @param freeBytes     what the staging disk has free
+     * @param counted       what the capture will write as counted before it, null when the daemon could not count it
+     *                      (the capture's own bound then judges it as it goes)
+     * @param archiveStaged whether the archive is built on the staging disk too
      * @throws Violations {@code instance_backup_no_room} (no reserve) or {@code instance_backup_no_room_for_data}
      *                    (not the whole backup), naming the folder, what is free and what the backup needs
      */
-    public static long captureCap(@NonNull Row owner, @NonNull Path staging, long freeBytes, @Nullable Long dataBytes) {
+    public static long captureCap(@NonNull Row owner, @NonNull Path staging, long freeBytes, @Nullable Counted counted,
+                                  boolean archiveStaged) {
         long reserve = DatabaseBackups.DUMP_FREE_RESERVE_BYTES;
-        long cap = (freeBytes - reserve) / STAGED_COPIES;
+        long cap = (freeBytes - reserve) / (archiveStaged ? STAGED_COPIES : 1);
         String name = String.valueOf((Object) owner.get(InstanceModel.NAME));
         String folder = staging.toAbsolutePath().toString();
         if (cap <= 0) {
@@ -3799,18 +3932,40 @@ public final class InstanceBackups {
                 .withArg("name", name).withArg("free", freeBytes).withArg("needed", reserve)
                 .withArg("folder", folder), staging);
         }
-        if (dataBytes != null && backupRoom(dataBytes) > freeBytes) {
+        long needed = counted == null ? 0 : stagingRoom(counted, archiveStaged);
+        if (counted != null && needed > freeBytes) {
             throw noRoom(HohenheimMicrocopy.VIOLATIONS.of("instance_backup_no_room_for_data")
-                .withArg("name", name).withArg("data", dataBytes).withArg("needed", backupRoom(dataBytes))
-                .withArg("short", backupRoom(dataBytes) - freeBytes)
+                .withArg("name", name).withArg("data", counted.total()).withArg("needed", needed)
+                .withArg("short", needed - freeBytes)
                 .withArg("reserve", reserve).withArg("free", freeBytes).withArg("folder", folder), staging);
         }
         return cap;
     }
 
-    /** @return the staging room a backup of {@code dataBytes} needs at its fullest: its copies and the reserve */
+    /**
+     * @return the staging room a backup needs at its fullest: what it captures into files there, the archive built
+     *         there beside them when its storage is elsewhere (the files and the folders it reads straight in), and
+     *         the reserve
+     */
+    public static long stagingRoom(@NonNull Counted counted, boolean archiveStaged) {
+        long held = archiveStaged
+            ? Math.addExact(Math.multiplyExact(STAGED_COPIES, counted.staged()), counted.streamed())
+            : counted.staged();
+        return Math.addExact(held, DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+    }
+
+    /** @return the staging room a backup of {@code dataBytes} needs at its fullest when all of it is staged */
     public static long backupRoom(long dataBytes) {
-        return Math.addExact(Math.multiplyExact(STAGED_COPIES, dataBytes), DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+        return stagingRoom(new Counted(dataBytes, 0), true);
+    }
+
+    /**
+     * @return the folder of this machine a backup to the storage writes its archive in place in: a folder storage
+     *         (AreaStorages.folderOf), null for any other storage or none
+     */
+    private static @Nullable Path inPlaceFolder(@Nullable Integer targetId) {
+        Row storage = targetId == null ? null : Models.get(BackupTargetModel.class).findById(targetId);
+        return storage == null ? null : AreaStorages.folderOf(storage);
     }
 
     /**
@@ -3819,9 +3974,10 @@ public final class InstanceBackups {
      * cannot tell its room (an S3 store), or whose read of it failed right after its check passed, is judged by
      * nothing here: its own refusal of the put is the answer then, never a room taken for none.
      *
+     * @return what the storage has free past the reserve, {@link Long#MAX_VALUE} when it cannot tell
      * @throws Violations as {@link #judgeTargetRoom} refuses
      */
-    private static void requireTargetRoom(@NonNull Row owner, @Nullable Integer targetId,
+    private static long requireTargetRoom(@NonNull Row owner, @Nullable Integer targetId,
                                           @NonNull StorageAdapter target, @Nullable Long dataBytes) {
         Optional<Long> free;
         try {
@@ -3829,12 +3985,14 @@ public final class InstanceBackups {
         } catch (IOException unread) {
             Blast.log("BACKUP: the room of storage", BackupTargetModel.nameOf(targetId), "could not be read:",
                 unread.getMessage());
-            return;
+            return Long.MAX_VALUE;
         }
-        if (free.isPresent()) {
-            judgeTargetRoom(owner, Objects.requireNonNullElse(BackupTargetModel.nameOf(targetId), ""), free.get(),
-                dataBytes);
+        if (free.isEmpty()) {
+            return Long.MAX_VALUE;
         }
+        judgeTargetRoom(owner, Objects.requireNonNullElse(BackupTargetModel.nameOf(targetId), ""), free.get(),
+            dataBytes);
+        return free.get() - DatabaseBackups.DUMP_FREE_RESERVE_BYTES;
     }
 
     /**
@@ -4016,14 +4174,15 @@ public final class InstanceBackups {
     /**
      * What a capture of the instance will write, counted while it still runs: its volumes (a whole machine's export
      * and its data disks, as its daemon measures them), its host volumes (an application's kept folders among them),
-     * and the folders it owns.
+     * and the folders it owns; a machine's host volumes are captured into files beside its export, every other's
+     * read straight into the archive as its owned folders are.
      *
      * @param machine the native lane of a whole machine, null for the volume lane ({@code support})
      * @param folders the folders the app owns, each counted as its storage counts it
      * @return null when the daemon or the host could not count it (said in the log), so the capture's own bound
      *         judges it as it goes
      */
-    private static @Nullable Long measuredData(int instanceId, @NonNull Resolved resolved,
+    private static @Nullable Counted measuredData(int instanceId, @NonNull Resolved resolved,
                                                @Nullable VolumeSnapshotSupport support,
                                                @Nullable NativeSnapshotSupport machine,
                                                @NonNull Map<String, String> volumes, @NonNull List<Row> folders) {
@@ -4042,7 +4201,10 @@ public final class InstanceBackups {
                 }
                 owned += used;
             }
-            return data == null || host == null ? null : data + host + owned;
+            if (data == null || host == null) {
+                return null;
+            }
+            return machine != null ? new Counted(data + host, owned) : new Counted(data, host + owned);
         } catch (IOException | RuntimeException uncounted) {
             Blast.log("BACKUP: could not count the data of instance", instanceId, "before its capture");
             return null;
@@ -4081,10 +4243,15 @@ public final class InstanceBackups {
             .withArg("free", free).withArg("folder", root.toString());
     }
 
+    /** @return all a capture writes, null when it was not counted */
+    private static @Nullable Long totalOf(@Nullable Counted counted) {
+        return counted == null ? null : counted.total();
+    }
+
     /**
      * Refuses a backup whose captures together outgrew their share of the staging disk: each capture alone is bounded
-     * by {@link #captureCap(Row, Long)}, which several volumes may each reach, so their sum is judged before the
-     * encrypted archive is built beside them.
+     * by {@link #captureCap(Row, Counted, boolean)}, which several volumes may each reach, so their sum is judged
+     * before the encrypted archive is built beside them.
      *
      * @throws Violations {@code instance_backup_failed} in the {@code instance_backup_past_room} words
      */

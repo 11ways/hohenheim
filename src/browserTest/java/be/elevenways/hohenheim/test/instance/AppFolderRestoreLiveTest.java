@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -112,9 +113,9 @@ class AppFolderRestoreLiveTest {
             }
 
             @Override
-            public HostShell.@NonNull Result runReading(@NonNull String script, @NonNull Path target, long maxBytes,
-                                                        long timeoutSeconds) {
-                return service.runReading(script, target, maxBytes, timeoutSeconds);
+            public HostShell.@NonNull Result runReading(@NonNull String script, @NonNull OutputStream sink,
+                                                        long maxBytes, long timeoutSeconds) {
+                return service.runReading(script, sink, maxBytes, timeoutSeconds);
             }
 
             @Override

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageProblem;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.diagnostic.AtomicFiles;
+import be.elevenways.protoblast.server.io.ContainedPaths;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.storage.StorageKindInfo;
@@ -26,9 +27,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -49,8 +52,12 @@ import java.util.Optional;
  */
 public final class BackupStorages {
 
-    /** What an SSH target's interrupted upload left beside its key; such a name is never a committed backup. */
-    private static final String SSH_STAGING_SUFFIX = ".part";
+    /**
+     * What a key's object is written under until it is complete and read back: an archive a backup writes in place on
+     * a folder storage ({@link #partialFile}), and what an SSH target's interrupted upload left beside its key. Such a
+     * name is never a committed backup: no listing counts it, and every removal of its key removes it too.
+     */
+    public static final String PARTIAL_SUFFIX = ".part";
 
     private BackupStorages() {}
 
@@ -241,7 +248,7 @@ public final class BackupStorages {
         }
         List<String> committed = new ArrayList<>(keys.size());
         for (String key : keys) {
-            if (!key.endsWith(SSH_STAGING_SUFFIX) && !AtomicFiles.isStaged(Path.of(key))) {
+            if (!key.endsWith(PARTIAL_SUFFIX) && !AtomicFiles.isStaged(Path.of(key))) {
                 committed.add(key);
             }
         }
@@ -257,12 +264,47 @@ public final class BackupStorages {
     public static void delete(@NonNull StorageAdapter storage, @NonNull String key) throws IOException {
         try {
             storage.deleteIfExists(key);
+            storage.deleteIfExists(key + PARTIAL_SUFFIX);
             int slash = key.indexOf('/');
             if (slash > 0) {
                 storage.deleteFolder(key.substring(0, slash));
             }
         } catch (RuntimeException failed) {
             throw new Failure(unavailable());
+        }
+    }
+
+    /**
+     * @return the file a backup writes the object of {@code key} in, in place on a folder storage of this machine
+     *         kept in {@code folder} (AreaStorages.folderOf), under its partial name: the place the storage keeps that
+     *         name in ({@link ContainedPaths}, as the folder storage resolves every key)
+     * @throws IllegalArgumentException for a key that would leave the folder
+     */
+    public static @NonNull Path partialFile(@NonNull Path folder, @NonNull String key) {
+        Path file = ContainedPaths.resolve(folder, key + PARTIAL_SUFFIX);
+        if (file == null) {
+            throw new IllegalArgumentException("Storage key '" + key + "' resolves outside its folder");
+        }
+        return file;
+    }
+
+    /**
+     * Commits an object a backup wrote in place ({@link #partialFile}) under its key: its bytes forced to the disk,
+     * then renamed by the storage itself, so nothing is under the key until every byte landed.
+     *
+     * @throws IOException when the file cannot be forced or the storage fails the rename
+     */
+    public static void commitPartial(@NonNull StorageAdapter storage, @NonNull Path written, @NonNull String key)
+            throws IOException {
+        try (FileChannel channel = FileChannel.open(written, StandardOpenOption.WRITE)) {
+            channel.force(true);
+        }
+        try {
+            storage.move(key + PARTIAL_SUFFIX, key);
+        } catch (RuntimeException failed) {
+            Failure refused = new Failure(unavailable());
+            refused.initCause(failed);
+            throw refused;
         }
     }
 

@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.host.HostDrives;
@@ -428,6 +429,38 @@ public final class AreaStorages {
     }
 
     /**
+     * What the settings page and its read say of where this Hohenheim's own recovery archive goes against where its
+     * database lies, as {@link #besideData} says it of an app.
+     *
+     * @return the words, null while no storage is chosen or the chosen one is no folder of this machine
+     */
+    public static @Nullable Microcopy besideRecovery() {
+        String name = ControlPlaneBackups.configuredDestinationName();
+        Row storage = name == null ? null : Models.get(BackupTargetModel.class).find()
+            .where(BackupTargetModel.NAME.eq(name)).first();
+        Path folder = storage == null ? null : folderOf(storage);
+        if (folder == null) {
+            return null;
+        }
+        Row local = HostModel.localHostRow();
+        Beside beside;
+        try {
+            Path database = ControlPlaneBackups.databaseFile().toAbsolutePath().getParent();
+            StorageAreas.Area area = lyingOn(database, StorageAreas.of(local));
+            beside = besideOn(folder, local, List.of(area != null ? area.root() : database.toString()));
+        } catch (IllegalStateException noFile) {
+            // A database that is no file of this machine (another engine): where it lies is not known here.
+            beside = Beside.UNKNOWN;
+        }
+        String key = switch (beside) {
+            case SAME -> "recovery_beside_same";
+            case OTHER -> "recovery_beside_other";
+            case ELSEWHERE, UNKNOWN -> "recovery_beside_unknown";
+        };
+        return HohenheimMicrocopy.BACKUP_TARGET.of(key).withArg("storage", name);
+    }
+
+    /**
      * THE derivation of {@link #besideData} and {@link #besideDumps}.
      *
      * @param holder  the app or engine whose folders hold the data
@@ -442,34 +475,60 @@ public final class AreaStorages {
         String named = String.valueOf((Object) storage.get(BackupTargetModel.NAME));
         Integer hostId = holder.get(InstanceModel.HOST_ID);
         Row appServer = hostId == null ? null : HostModel.hostsByStoredId(List.of(hostId)).get(hostId);
-        if (appServer == null) {
-            return HohenheimMicrocopy.INSTANCE.of("backup_beside_unknown").withArg("storage", named);
+        List<String> places = new ArrayList<>();
+        if (appServer != null && HostShell.machineOf(appServer) == null) {
+            for (Row volume : volumes) {
+                places.add(StorageAreas.ofVolume(volume, appServer).root());
+            }
         }
-        if (HostShell.machineOf(appServer) != null) {
-            return HohenheimMicrocopy.INSTANCE.of("backup_beside_elsewhere").withArg("storage", named);
+        String key = switch (besideOn(folder, appServer, places)) {
+            case SAME -> "backup_beside_same";
+            case OTHER -> "backup_beside_other";
+            case ELSEWHERE -> "backup_beside_elsewhere";
+            case UNKNOWN -> "backup_beside_unknown";
+        };
+        return HohenheimMicrocopy.INSTANCE.of(key).withArg("storage", named);
+    }
+
+    /** Where a storage folder of this machine lies against the data whose copies it keeps. */
+    private enum Beside {
+        SAME, OTHER, ELSEWHERE, UNKNOWN
+    }
+
+    /**
+     * THE derivation of every "beside" sentence: by the storage area and the drives behind each place.
+     *
+     * @param dataServer the server the data lies on, null when it is not known
+     * @param places     the places on that server the data lies in: an area's root, or a folder under none
+     */
+    private static @NonNull Beside besideOn(@NonNull Path folder, @Nullable Row dataServer,
+                                            @NonNull List<String> places) {
+        if (dataServer == null) {
+            return Beside.UNKNOWN;
+        }
+        if (HostShell.machineOf(dataServer) != null) {
+            return Beside.ELSEWHERE;
         }
         Row local = HostModel.localHostRow();
         StorageAreas.Area storageArea = lyingOn(folder, StorageAreas.of(local));
         Set<String> storageDrives = drivesOf(local, folder.toString());
         boolean known = storageDrives != null;
-        for (Row volume : volumes) {
-            StorageAreas.Area dataArea = StorageAreas.ofVolume(volume, appServer);
-            if (storageArea != null && dataArea.root().equals(storageArea.root())) {
-                return HohenheimMicrocopy.INSTANCE.of("backup_beside_same").withArg("storage", named);
+        for (String place : places) {
+            if (storageArea != null && place.equals(storageArea.root())) {
+                return Beside.SAME;
             }
-            Set<String> dataDrives = drivesOf(appServer, dataArea.root());
+            Set<String> dataDrives = drivesOf(dataServer, place);
             if (dataDrives == null || storageDrives == null) {
                 known = false;
                 continue;
             }
             for (String drive : dataDrives) {
                 if (storageDrives.contains(drive)) {
-                    return HohenheimMicrocopy.INSTANCE.of("backup_beside_same").withArg("storage", named);
+                    return Beside.SAME;
                 }
             }
         }
-        return HohenheimMicrocopy.INSTANCE.of(known ? "backup_beside_other" : "backup_beside_unknown")
-            .withArg("storage", named);
+        return known ? Beside.OTHER : Beside.UNKNOWN;
     }
 
     /**

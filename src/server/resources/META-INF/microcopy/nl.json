@@ -11075,11 +11075,11 @@
   ],
   "control_plane_backup_stale": [
     {
-      "text": "Controlevlak-back-up is verouderd",
+      "text": "Geen herstelarchief sinds het verwacht werd",
       "scope": "attention_title"
     },
     {
-      "text": "Geen controlevlak-back-up voltooid in de laatste {$hours :integer} uur; het nieuwste herstelarchief weerspiegelt deze host niet meer.",
+      "text": "Het nieuwste herstelarchief van deze Hohenheim werd gemaakt op {$last :datetime}, en het archief dat sindsdien verwacht werd, kwam niet: gaat deze server nu verloren, dan gaat alles verloren wat daarna veranderde. De opslag ervoor kiest u in de instellingen, onder Back-ups; een mislukte uitvoering zegt waarom ze mislukte.",
       "scope": "attention_detail"
     }
   ],
@@ -22705,8 +22705,8 @@
   "files_failed_out_of_memory": {"text": "De bestandsbewerking is gestopt: de container waarin Hohenheim ze uitvoerde, werd gestopt wegens geheugentekort. Probeer het opnieuw; stopt het weer, dan heeft de host meer vrij geheugen nodig.", "scope": "violations"},
   "files_spool_no_room": {"text": "Dit archief wordt geweigerd, er is niets van geschreven: een .zip wordt eerst in de tijdelijke map van Hohenheim ({$folder}) gezet, die {$free :bytes} vrij heeft terwijl deze {$needed :bytes} nodig heeft. Pak het opnieuw in als .tar.gz, dat wordt uitgepakt waar het staat, of maak daar ruimte vrij.", "scope": "violations"},
   "instance_backup_no_room": {"text": "{$name} wordt niet geback-upt en blijft draaien: de werkmap {$folder} heeft {$free :bytes} vrij, en een back-up houdt daar {$needed :bytes} vrij voor ze iets vastlegt. Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen). {$kept}", "scope": "violations"},
-  "instance_backup_past_room": {"text": "De gegevens van {$name} zijn groter dan de werkmap {$folder} kan houden terwijl een back-up gemaakt wordt (tweemaal de gegevens: wat vastgelegd wordt, en het versleutelde archief ernaast; nu {$free :bytes} vrij). Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen).", "scope": "violations"},
-  "instance_backup_no_room_for_data": {"text": "{$name} wordt niet geback-upt en blijft draaien: een back-up van zijn {$data :bytes} heeft {$needed :bytes} vrij nodig in de werkmap {$folder} (wat vastgelegd wordt, het versleutelde archief ernaast, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij: {$short :bytes} te weinig. Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen). {$kept}", "scope": "violations"},
+  "instance_backup_past_room": {"text": "De gegevens van {$name} zijn groter dan de werkmap {$folder} kan houden terwijl een back-up gemaakt wordt (wat daar vastgelegd wordt en het versleutelde archief; nu {$free :bytes} vrij). Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen).", "scope": "violations"},
+  "instance_backup_no_room_for_data": {"text": "{$name} wordt niet geback-upt en blijft draaien: een back-up van zijn {$data :bytes} heeft {$needed :bytes} vrij nodig in de werkmap {$folder} (wat daar vastgelegd wordt, het versleutelde archief dat daar gemaakt wordt als de opslag elders is, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij: {$short :bytes} te weinig. Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen). {$kept}", "scope": "violations"},
   "backup_restore_in_place_no_room": {"text": "{$name} wordt niet hersteld en blijft draaien: {$backup} ter plaatse herstellen heeft op zijn volst {$needed :bytes} vrij nodig in de werkmap {$folder} (eerst een verse back-up van zijn {$data :bytes}, dan het archief van {$archive :bytes} en de {$restored :bytes} die het uitpakt, elk opgeruimd voor het volgende, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij: {$short :bytes} te weinig. Maak daar ruimte vrij, vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen), of herstel naar een nieuwe app. {$kept}", "scope": "violations"},
   "staging_kept": {"text": "Op die schijf houdt deze server {$kept}, grootste eerst; verwijder wat niet meer nodig is, elk met zijn code.", "scope": "violations"},
   "staging_kept_nothing": {"text": "Hohenheim houdt geen back-up of dump op die schijf.", "scope": "violations"},
@@ -27723,5 +27723,9 @@
   "settings.hohenheim.backup.borg_cache_mb.label": "Cache van Borg",
   "settings.hohenheim.backup.borg_cache_mb.help": "Het meeste dat de cache van Borg voor een repository op een server mag bevatten; de dagelijkse controle verwijdert er een die meer bevat, en Borg bouwt ze bij zijn volgende run opnieuw op. 2 GB is ongeveer tien miljoen bestanden.",
   "borg_check_memory": {"text": "de kernel beeindigde ze wegens geheugentekort; de instelling {$setting} geeft ze meer", "scope": "backup_target"},
-  "borg_check_exit": {"text": "Borg eindigde met {$code} zonder te controleren: {$said}", "scope": "backup_target"}
+  "borg_check_exit": {"text": "Borg eindigde met {$code} zonder te controleren: {$said}", "scope": "backup_target"},
+  "control_plane_backup_stale_never": {"text": "Van deze Hohenheim werd nog nooit een herstelarchief gemaakt, hoewel het al liep: gaat deze server nu verloren, dan gaat alles verloren. De opslag ervoor kiest u in de instellingen, onder Back-ups; een mislukte uitvoering zegt waarom ze mislukte.", "scope": "attention_detail"},
+  "recovery_beside_same": {"text": "Het herstelarchief gaat naar {$storage}, op dezelfde schijven als de database van deze Hohenheim: een verloren schijf verliest beide.", "scope": "backup_target"},
+  "recovery_beside_other": {"text": "Het herstelarchief gaat naar {$storage}, op andere schijven dan de database van deze Hohenheim.", "scope": "backup_target"},
+  "recovery_beside_unknown": {"text": "Het herstelarchief gaat naar {$storage}; of die schijven deelt met de database van deze Hohenheim, is niet gekend.", "scope": "backup_target"}
 }
