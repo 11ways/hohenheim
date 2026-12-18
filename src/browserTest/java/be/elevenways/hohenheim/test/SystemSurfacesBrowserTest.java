@@ -103,7 +103,9 @@ class SystemSurfacesBrowserTest extends HohenheimTestBase {
     private static void declareDifferences(SurfaceBaselines stored) {
         // Borg health events: a channel may subscribe to an overdue or on-time backup and a damaged or sound
         // repository.
+        // A record's case holds the entry's create form beside the record's own.
         for (String[] events : new String[][] {{ADMIN + "." + CHANNELS + ".operator", "CREATE events"},
+                {ADMIN + "." + CHANNELS + ".operator.channel", "CREATE events"},
                 {ADMIN + "." + CHANNELS + ".operator.channel", "EDIT events"}}) {
             for (String event : List.of("backup_overdue", "backup_on_time", "repository_damaged",
                     "repository_sound")) {
@@ -114,19 +116,21 @@ class SystemSurfacesBrowserTest extends HohenheimTestBase {
         // detail line, the last backup has its own column and Where its copy chip; the columns after them keep
         // their place.
         String targets = ADMIN + "." + TARGETS + ".operator";
-        stored.changedColumns(targets, List.of("name", "failure", "kind_words", "where", "where_detail", "added_by",
-                "added_by_detail", "used_by"), List.of(column("name", 0, true, "name_detail"),
-                column("name_detail", 1, false, ""), SurfaceFact.parse("column where at=2 shown=true hidden=false"
-                    + " sortable=false filterable=false copyable=true subtext=where_detail relation=false"),
-                column("where_detail", 3, false, ""), column("added_by", 4, true, "added_by_detail"),
-                column("added_by_detail", 5, false, ""), column("used_by", 6, true, ""),
-                column("last_backup", 7, true, "")),
-            "the storages list shows the name with its detail line and the last backup, no kind words or failure");
+        for (String list : List.of(targets, targets + ".target")) {
+            stored.changedColumns(list, List.of("name", "failure", "kind_words", "where", "where_detail", "added_by",
+                    "added_by_detail", "used_by"), List.of(column("name", 0, true, "name_detail"),
+                    column("name_detail", 1, false, ""), SurfaceFact.parse("column where at=2 shown=true hidden=false"
+                        + " sortable=false filterable=false copyable=true subtext=where_detail relation=false"),
+                    column("where_detail", 3, false, ""), column("added_by", 4, true, "added_by_detail"),
+                    column("added_by_detail", 5, false, ""), column("used_by", 6, true, ""),
+                    column("last_backup", 7, true, "")),
+                "the storages list shows the name with its detail line and the last backup, no kind words or failure");
+        }
         // Borg became a storage kind: the kind is chosen on cards, in the order local, S3, SFTP, Borg, and the Borg
         // settings form joins the others.
         String local = "zenit:storage_local_folder";
-        for (String[] form : new String[][] {{targets, "CREATE", ""}, {targets + ".target", "EDIT",
-                ",hohenheim:filesystem"}}) {
+        for (String[] form : new String[][] {{targets, "CREATE", ""}, {targets + ".target", "CREATE", ""},
+                {targets + ".target", "EDIT", ",hohenheim:filesystem"}}) {
             String view = form[1];
             stored.changedControl(form[0], kindControl(view, local + ",zenit:storage_sftp,zenit:storage_s3" + form[2],
                     "SEGMENTS"), kindControl(view, local + ",zenit:storage_s3,zenit:storage_sftp,hohenheim:borg"
