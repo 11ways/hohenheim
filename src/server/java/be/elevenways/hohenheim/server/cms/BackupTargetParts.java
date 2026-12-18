@@ -183,14 +183,19 @@ public final class BackupTargetParts {
 
     /**
      * The administrator's form: where the backups are kept is one choice, an area of this server or, left empty,
-     * every kind the registry holds with its settings (a folder typed among them).
+     * every kind the registry holds as a card with its description (FO144 2a) and its settings (a folder typed among
+     * them).
+     *
+     * AIDEV-NOTE: FO144 2a draws no area for a Borg repository, but the area cannot follow the kind: the settings'
+     * condition on an empty area would then carry the area's own condition on the kind (zenit's ancestor rule), and
+     * every other kind's settings would vanish.
      */
     private static final FormSpec ADMIN_FORM = FormSpec.builder()
         .createTitle(HohenheimMicrocopy.BACKUP_TARGET.of("add_storage"))
         .add(BackupTargetModel.NAME)
         .add(AREA_CHOICE)
         .add(Select.of(BackupTargetModel.KIND).options(FieldFormEntryDefaults.enumOptionSource(BackupTargetModel.KIND))
-            .presentation(Select.Presentation.SEGMENTS).build())
+            .presentation(Select.Presentation.CARDS).build())
         .add(Nested.of(BackupTargetModel.SETTINGS).schemaFrom(BackupTargetModel.KIND.getName()).unheaded().build())
         .add(BackupTargetModel.SHARED)
         .add(BackupTargetModel.PRIVATE_ADDRESSES_ALLOWED)

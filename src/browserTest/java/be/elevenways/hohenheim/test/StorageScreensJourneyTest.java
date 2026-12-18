@@ -314,7 +314,7 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             fill("name", "Backup disk " + tag);
             able.locator("button").click();
             waitForReactiveIdle();
-            assertThat(page.locator("pl-toggle-group[name='kind']").isVisible())
+            assertThat(page.locator("pl-choice-group[name='kind']").isVisible())
                 .as("step 8: no kind asked while an area holds the choice").isFalse();
             page.locator(".cms-form-actions pl-button[type='submit']").first().click();
             page.waitForSelector("text=exists already");
@@ -600,8 +600,8 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
     }
 
     private void chooseKind(String kind) {
-        // The kinds are segments of one band, as the board draws them.
-        page.locator("pl-toggle-group[name='kind'] pl-toggle-group-item[data-value='" + kind + "']").first().click();
+        // A card per kind, its description under its name, as FO144 2a draws them.
+        page.locator("pl-choice-group[name='kind'] pl-choice-card[data-value='" + kind + "'] button").first().click();
         waitForReactiveIdle();
         waitForReactiveIdle();
     }

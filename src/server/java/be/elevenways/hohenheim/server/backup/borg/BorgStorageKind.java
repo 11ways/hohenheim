@@ -12,6 +12,7 @@ import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.MicrocopyScope;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.edit.FormRow;
 import be.elevenways.zenit.common.edit.FormSection;
 import be.elevenways.zenit.common.edit.OptionRefusal;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -109,11 +110,13 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
 
     /** The newest backup of each of the last this many months stays. */
     public static final IntegerField KEEP_MONTHLY = SETTINGS.addField(IntegerField.builder().name("keep_monthly")
-        .label(COPY.of("borg_keep_monthly")).help(COPY.of("borg_keep_help")).defaultValue(3)
-        .validator(Range.of(0, 1200)).build());
+        .label(COPY.of("borg_keep_monthly")).defaultValue(3).validator(Range.of(0, 1200)).build());
 
     static {
         SETTINGS.addSection(FormSection.advanced(PRIVATE_KEY.getName(), REPOSITORY_KEY.getName()));
+        // FO144 2a: the three in one row, what they keep said once under it.
+        SETTINGS.addRow(FormRow.of(KEEP_DAILY.getName(), KEEP_WEEKLY.getName(), KEEP_MONTHLY.getName())
+            .noted(COPY.of("borg_keep_help")));
     }
 
     private static final StorageConfirmation<BorgStorageAdapter> CONFIRMATION = new StorageConfirmation<>(

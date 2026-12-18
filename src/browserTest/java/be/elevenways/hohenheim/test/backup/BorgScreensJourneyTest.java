@@ -422,6 +422,24 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             //    the backup's own refusal. Chosen by a hand-posted form or by the tool, it is refused in the same
             //    words; stored before the rule refused it, it stays shown with its reason and an unchanged save stands.
             eighth(world, storageId);
+
+            // 9. Adding a storage (2a): a card per kind with its description, the Borg repository's chosen; what it
+            //    keeps stands in one row with one sentence under it.
+            navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/new");
+            waitForHydration();
+            page.locator("pl-choice-group[name='kind'] pl-choice-card[data-value='" + BorgStorageKind.ID + "'] button")
+                .first().click();
+            page.waitForSelector("[name='settings.address']");
+            assertThat(page.locator("pl-choice-group[name='kind'] pl-choice-card").count())
+                .as("step 9: a card per kind").isEqualTo(4);
+            assertThat(page.locator("pl-choice-group[name='kind'] pl-choice-card[data-value='" + BorgStorageKind.ID
+                + "']").textContent()).as("step 9: the kind with its description").contains("Borg repository",
+                "For backups of apps and databases. Sends only what changed, encrypted before it leaves.");
+            assertThat(page.locator("pl-field-row:has([name='settings.keep_daily'])").first().textContent())
+                .as("step 9: daily, weekly and monthly in one row").contains("Daily", "Weekly", "Monthly");
+            assertThat(page.locator("[data-zf-row-note]").first().textContent())
+                .as("step 9: what they keep, said once under the row").contains("All three empty keeps everything.");
+            shootAll("2a-add");
             System.out.println("BG4 COST theBorgScreensReadAsTheBoardDrawsThem: " + millisSince(began) + " ms");
         } finally {
             BorgRepositoryJourneyTest.detach(world);
