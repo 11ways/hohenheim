@@ -1119,12 +1119,12 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(daemon.backupHolds(resolved.spec())).as("step 1: THE ASSERTION, no hold left").isEmpty();
             assertThat(Files.exists(holds) ? Files.list(holds).toList() : List.of()).as("step 1: no folder").isEmpty();
 
-            // 2. Its restore is refused before the repository is read, naming the way back by hand.
-            Throwable restored = catchThrowable(() -> BorgRestores.open(first));
-            assertThat(operator.text(HohenheimViolations.wordsOf(restored))).as("step 2: by hand")
-                .isEqualTo("This backup in " + world.name() + " holds a whole guest. Hohenheim does not restore a"
-                    + " guest from a Borg repository yet: restore it with Borg itself, using the address, the"
-                    + " passphrase and the commands on the storage's sheet (archive " + firstName + ").");
+            // 2. A system container's archive is read for its restore (BG8 wave 2a): its guest measured by Borg's own
+            //    list of guest/, every entry of it; BorgRestoreJourneyTest restores it as a new guest.
+            long listedUnderGuest = borg(path, passphrase, "list", "--short", BorgHelper.ARCHIVE_PREFIX + firstName,
+                "guest").output().lines().filter(line -> !line.isBlank()).count();
+            assertThat(BorgRestores.open(first).guestEntries()).as("step 2: measured as Borg lists it")
+                .isEqualTo(listedUnderGuest).isGreaterThan(2L);
 
             // 3. A row a dead process left sending, its helper gone and its guest still held, and a hold whose row is
             //    settled (COMPLETE): the next backup settles the row FAILED (not in the repository) and removes both

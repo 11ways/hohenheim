@@ -383,6 +383,29 @@ public final class IncusInstanceRuntime
             }
         }
 
+        Map<String, Object> definition = definitionOf(spec, config, source);
+        if (machine != null) {
+            createImported(definition, source, machine, Objects.requireNonNull(file), owner, spec.ownerLabels(),
+                progress);
+        } else {
+            createFetching(definition, spec, fetchesPin);
+        }
+        verifyIsolated(spec);
+        this.devices.verifyRootDiskDeclared(spec);
+        IncusGuestCards.Plan cards = this.judgeGuestCardsUndoing(spec.handle(), spec.networkCards());
+        if (cards != null) {
+            this.applyGuestCards(cards, this.unmanagedHeld(spec.handle(), spec.networkCards()),
+                OwnerLabels.instanceIdOf(owner));
+        }
+        if (machine != null && spec.importedNameServer() != null) {
+            this.writeImportedNameServer(spec.handle(), spec.importedNameServer());
+        }
+        return spec.handle();
+    }
+
+    /** @return the create body of {@code spec}: its name, type, source, config, network, root, folders and TPM */
+    private @NonNull Map<String, Object> definitionOf(@NonNull InstanceSpec spec, @NonNull Map<String, Object> config,
+                                                      @NonNull Map<String, Object> source) throws IOException {
         Map<String, Object> definition = new LinkedHashMap<>();
         definition.put("name", spec.handle());
         definition.put("type", this.type.apiType());
@@ -404,23 +427,14 @@ public final class IncusInstanceRuntime
         devices.putAll(IncusDefinitions.tpmDevices(spec));
         definition.put("devices", devices);
         definition.put("profiles", List.of("default"));
-        if (machine != null) {
-            createImported(definition, source, machine, Objects.requireNonNull(file), owner, spec.ownerLabels(),
-                progress);
-        } else {
-            createFetching(definition, spec, fetchesPin);
-        }
-        verifyIsolated(spec);
-        this.devices.verifyRootDiskDeclared(spec);
-        IncusGuestCards.Plan cards = this.judgeGuestCardsUndoing(spec.handle(), spec.networkCards());
-        if (cards != null) {
-            this.applyGuestCards(cards, this.unmanagedHeld(spec.handle(), spec.networkCards()),
-                OwnerLabels.instanceIdOf(owner));
-        }
-        if (machine != null && spec.importedNameServer() != null) {
-            this.writeImportedNameServer(spec.handle(), spec.importedNameServer());
-        }
-        return spec.handle();
+        return definition;
+    }
+
+    /** @return the create body of {@code spec} made empty: its managed config and devices, no image ({@code none}) */
+    @NonNull Map<String, Object> emptyDefinition(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, Object> config = new LinkedHashMap<>();
+        IncusDefinitions.applyManagedConfig(spec, this.type, config);
+        return definitionOf(spec, config, Map.of("type", "none"));
     }
 
     /**
@@ -1955,6 +1969,16 @@ public final class IncusInstanceRuntime
     public void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn,
                                    @NonNull Collection<String> devices) throws IOException {
         this.archive.replaceFromStandIn(spec, standIn, devices);
+    }
+
+    @Override
+    public void createEmpty(@NonNull InstanceSpec spec, @NonNull Made made) throws IOException {
+        this.archive.createEmpty(spec, made);
+    }
+
+    @Override
+    public @NonNull GuestFolder guestFolder(@NonNull InstanceSpec spec) throws IOException {
+        return this.archive.guestFolder(spec);
     }
 
     @Override

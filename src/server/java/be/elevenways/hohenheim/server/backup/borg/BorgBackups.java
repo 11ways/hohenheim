@@ -983,8 +983,21 @@ public final class BorgBackups {
             return HostModel.LOCAL_HOST_NAME;
         }
         Row server = Models.get(HostModel.class).findById(serverId);
-        if (server == null || !HostModel.isIncus(server)) {
+        if (server == null) {
             return HostModel.nameOf(serverId);
+        }
+        return helperServerOf(server, String.valueOf((Object) app.get(InstanceModel.NAME)));
+    }
+
+    /**
+     * {@link #serverOf}'s rule for a server record: itself, or for an Incus record the one Docker record of its machine.
+     *
+     * @param name the app the refusal names
+     * @throws Violations {@code borg_backup_no_docker} or {@code borg_backup_docker_ambiguous}
+     */
+    public static @NonNull String helperServerOf(@NonNull Row server, @NonNull String name) {
+        if (!HostModel.isIncus(server)) {
+            return String.valueOf((Object) server.get(HostModel.NAME));
         }
         int controllerId = HostModel.localHostId();
         List<Row> dockers = new ArrayList<>();
@@ -1002,7 +1015,7 @@ public final class BorgBackups {
         List<String> names = new ArrayList<>();
         dockers.forEach(record -> names.add(ServerPrograms.nameOf(record, controllerId)));
         throw Violations.ofForm(words(dockers.isEmpty() ? "borg_backup_no_docker" : "borg_backup_docker_ambiguous")
-            .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME)))
+            .withArg("name", name)
             .withArg("server", ServerPrograms.nameOf(server, controllerId))
             .withArg("servers", String.join(", ", names)));
     }

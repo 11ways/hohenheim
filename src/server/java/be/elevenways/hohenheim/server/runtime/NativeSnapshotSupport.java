@@ -223,6 +223,31 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
                             @NonNull Collection<String> devices) throws IOException;
 
     /**
+     * Make the workload under {@code spec} EMPTY and stopped, never started: its root disk on its pool at its size,
+     * its network and folders as a create gives them and its owner's labels, no image anywhere; what fills it is a
+     * restore's (a guest from a repository), and a deploy converges onto it after.
+     *
+     * AIDEV-NOTE: it lands only under a name nothing holds and notes it in {@code made} before it asks for it, as a
+     * landing does ({@link LandingSupport}); a failure removes nothing, the caller takes back what was noted.
+     *
+     * @throws IOException when the daemon refuses, naming a workload that already held the name
+     */
+    void createEmpty(@NonNull InstanceSpec spec, @NonNull Made made) throws IOException;
+
+    /**
+     * Where a guest's own files lie on its server and whether its daemon says it is stopped now, computed from its
+     * definition and its daemon's folder (IncusStores), never taken from a caller.
+     *
+     * @param folder  the guest's folder, holding its {@code rootfs}
+     * @param stopped whether the daemon answers that it is stopped
+     */
+    record GuestFolder(@NonNull String folder, boolean stopped) {
+    }
+
+    /** @return the guest's own folder and whether it is stopped; a VM's root is no folder and is refused */
+    @NonNull GuestFolder guestFolder(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
      * Copy the workload {@code source} runs, running or not, as a NEW stopped workload under {@code spec}: its
      * machine and data disks copied by the pool, attributed to {@code spec}, with its own MAC and address.
      *

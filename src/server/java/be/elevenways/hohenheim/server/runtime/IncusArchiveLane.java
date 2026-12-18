@@ -630,6 +630,44 @@ final class IncusArchiveLane {
         replaceFrom(spec, before, spec.asStandIn(standIn), devices);
     }
 
+    /**
+     * Make a system container EMPTY and stopped under {@code spec}, noted in {@code made} before it is asked for: a
+     * guest a repository's archive fills ({@link NativeSnapshotSupport#createEmpty}).
+     *
+     * AIDEV-NOTE: the same create body a deploy's create sends (IncusInstanceRuntime.emptyDefinition), its source
+     * {@code none}: the daemon makes the root volume at its size on its pool with an empty {@code rootfs}, and sets
+     * the idmap the guest will start under, which the restore compares with the archive's before it fills anything.
+     */
+    void createEmpty(@NonNull InstanceSpec spec, LandingSupport.@NonNull Made made) throws IOException {
+        if (this.type != IncusWorkloadType.CONTAINER) {
+            throw new IOException("REFUSED to make '" + spec.handle() + "' empty: only a system container is filled"
+                + " from a repository's archive");
+        }
+        this.runtime.ensureSharedObjects(false);
+        this.runtime.requirePlaceable(spec, List.of());
+        if (IncusClient.found(() -> this.incus.instance(spec.handle()))) {
+            throw new IOException("Instance '" + spec.handle() + "' already exists at the server and was left as it"
+                + " is; a restore lands only as a new one");
+        }
+        Map<String, Object> definition = this.runtime.emptyDefinition(spec);
+        making(() -> made.workload(spec.handle()), () -> made.notWorkload(spec.handle()),
+            () -> this.incus.createInstance(definition));
+        this.runtime.verifyIsolated(spec);
+    }
+
+    /** @return the guest's own folder on its server and whether its daemon says it is stopped now */
+    NativeSnapshotSupport.@NonNull GuestFolder guestFolder(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, Object> instance = this.incus.instance(spec.handle());
+        String pool = rootPoolOf(instance);
+        String driver = IncusPools.driverOf(this.incus, pool);
+        if (this.type != IncusWorkloadType.CONTAINER || !IncusPools.snapshotIsFolder(driver)) {
+            throw new IOException("'" + spec.handle() + "' lies in the storage pool " + pool + " (" + driver
+                + "), which keeps no system container as a folder a helper can fill");
+        }
+        return new NativeSnapshotSupport.GuestFolder(IncusStores.instanceFolder(this.runtime.serverName(), pool,
+            spec.handle(), false), "Stopped".equals(instance.get("status")));
+    }
+
     /** @throws IOException naming a data disk the stand-in carries that the workload no longer attaches */
     private void requireAttached(@NonNull InstanceSpec spec, @NonNull Map<String, Object> before,
                                  @NonNull Collection<String> devices) throws IOException {

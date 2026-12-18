@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.backup;
 
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
@@ -18,6 +19,9 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.docker.ContainerFolderRemoval;
+import be.elevenways.hohenheim.test.instance.FakeIncusSocket;
+import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Retry;
@@ -120,6 +124,109 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             assertThat(inApp(app, "cat /data/notes.txt")).as("step 2: the source untouched").isEqualTo("two");
         } finally {
             BorgRepositoryJourneyTest.detach(world);
+        }
+    }
+
+    /**
+     * A system container held whole comes back as a NEW guest (design BG8 2e, wave 2a): made empty, filled by a real
+     * helper from its archive and started, its files as they were held; a new guest whose ID mapping differs is
+     * refused in words and never started; a hostile guest section is refused with nothing made; in place is refused
+     * in words that name restore as new.
+     */
+    @Test
+    void aGuestComesBackAsANewGuestAndInPlaceIsRefusedInWords() throws Exception {
+        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "guestnew");
+        String guestName = "bg8-guest-" + world.tag();
+        int guest = BorgRepositoryJourneyTest.guestApp(guestName, world.storageId());
+        int incus = Objects.requireNonNull(Models.get(InstanceModel.class).findById(guest)).get(InstanceModel.HOST_ID);
+        String incusName = HostModel.nameOf(incus);
+        Map<String, FakeNativeDaemons.FakeWorkload> daemon = FakeNativeDaemons.daemonOf(incus);
+        AccessContext operator = TenantConduits.operator();
+        InstanceBackups backups = new InstanceBackups();
+        List<Integer> made = new ArrayList<>();
+        long began = System.nanoTime();
+        // The new guest's room is judged on its pool before anything is made: its server's Incus answers what is free.
+        FakeIncusSocket pools = FakeIncusSocket.start();
+        Row incusRow = Objects.requireNonNull(Models.get(HostModel.class).findById(incus));
+        incusRow.set(HostModel.MODE, HostModel.MODE_LOCAL);
+        incusRow.set(HostModel.INCUS_URL, pools.url());
+        Models.get(HostModel.class).save(incusRow);
+        try {
+            int backup = backups.backupNow(guest);
+
+            // 1. Restored as a new guest on its server: made empty, filled whole by the helper, started.
+            long restoring = System.nanoTime();
+            InstanceBackups.Restored restored = backups.restoreToNew(backup, guestName + "-new", incus);
+            made.add(restored.instanceId());
+            System.out.println("BG8 STEP 1: new guest in " + (System.nanoTime() - restoring) / 1_000_000 + " ms");
+            String handle = FakeNativeDaemons.handleOf(restored.instanceId());
+            Path folder = FakeNativeDaemons.GUEST_FOLDERS.resolve(incusName).resolve(handle);
+            Row landed = Objects.requireNonNull(Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.ID.eq(restored.instanceId())).first());
+            assertThat(List.of(String.valueOf((Object) landed.get(InstanceModel.STATUS)), daemon.get(handle).running,
+                    Files.readString(folder.resolve("rootfs/hostname")), Files.readString(folder.resolve("backup.yaml")),
+                    restored.notRestored()))
+                .as("step 1: THE ASSERTION, running, its files as held, the daemon's own file kept, nothing left out")
+                .containsExactly(InstanceModel.STATUS_RUNNING, true, guestName, "name: " + handle + "\n", List.of());
+
+            // 2. A new guest the daemon would start under another ID mapping: refused in words, nothing kept.
+            String shifted = "[{\"Isuid\":true,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":65536}]";
+            FakeNativeDaemons.EMPTY_IDMAP.set(shifted);
+            int workloads = daemon.size();
+            Throwable idmap = catchThrowable(() -> backups.restoreToNew(backup, guestName + "-idmap", incus));
+            assertThat(List.of(operator.text(StoredRefusalWords.wordsOf((Violations) idmap)), daemon.size(),
+                    String.valueOf(Models.get(InstanceModel.class).find().where(InstanceModel.NAME.eq(guestName
+                        + "-idmap")).first())))
+                .as("step 2: THE ASSERTION, refused in words, no guest and no record left")
+                .containsExactly(guestName + "-idmap was not filled and not started: the new guest would start under"
+                    + " the ID mapping " + shifted + ", its backup was taken under [], and its files' owners would be"
+                    + " shifted a second time at its first start.", workloads, "null");
+
+            // 3. A hostile guest section, in an archive of Hohenheim's name form no row made: refused, nothing made.
+            String archive = remoteKey(backup);
+            Map<String, Object> manifest = new LinkedHashMap<>(RawValues.map(new Dry().parse(
+                BorgRepositoryJourneyTest.borg(world.path(), world.passphrase(), "extract", "--stdout",
+                    BorgHelper.ARCHIVE_PREFIX + archive, BackupManifest.BORG_MANIFEST_PATH).output())));
+            Map<String, Object> hostileGuest = new LinkedHashMap<>(RawValues.map(manifest.get("guest")));
+            hostileGuest.put("pool", "../../etc");
+            manifest.put("guest", hostileGuest);
+            String hostile = "hohenheim-" + ControllerIdentity.token() + "-AP991001-20261201T000000Z-991001";
+            plant(BorgRepositoryJourneyTest.server(), world, hostile, new Dry().toJson(manifest));
+            BorgBackups.read(Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())));
+            Throwable refused = catchThrowable(() -> backups.restoreToNew(row(hostile).get(InstanceBackupModel.ID),
+                guestName + "-hostile", incus));
+            assertThat(List.of(refused instanceof Violations told ? told.all().getFirst().message().key()
+                    : String.valueOf(refused), daemon.size(), String.valueOf(Models.get(InstanceModel.class).find()
+                    .where(InstanceModel.NAME.eq(guestName + "-hostile")).first())))
+                .as("step 3: THE ASSERTION, refused, nothing made")
+                .containsExactly("borg_restore_manifest_refused", workloads, "null");
+
+            // 4. In place: refused before anything of the guest is stopped or copied, naming restore as new.
+            long rowsBefore = Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID
+                .eq(guest)).count();
+            Throwable inPlace = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
+            assertThat(List.of(operator.text(StoredRefusalWords.wordsOf((Violations) inPlace)),
+                    Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(guest))
+                        .count()))
+                .as("step 4: THE ASSERTION, refused in words, no fresh backup taken")
+                .containsExactly("This backup in " + world.name() + " holds " + guestName + " whole. Putting a guest"
+                    + " back in place from a Borg repository comes next; nothing was changed. Restore it as a new"
+                    + " guest, which works now.", rowsBefore);
+            System.out.println("BG8 COST aGuestComesBackAsANewGuestAndInPlaceIsRefusedInWords: "
+                + (System.nanoTime() - began) / 1_000_000 + " ms");
+        } finally {
+            try {
+                if (!made.isEmpty()) {
+                    Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.in(made))
+                        .delete();
+                    Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(made)).delete();
+                }
+                BorgRepositoryJourneyTest.removeGuest(guest);
+                ContainerFolderRemoval.remove(FakeNativeDaemons.GUEST_FOLDERS.resolve(incusName));
+                pools.close();
+            } finally {
+                BorgRepositoryJourneyTest.detach(world);
+            }
         }
     }
 

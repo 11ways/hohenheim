@@ -204,6 +204,63 @@ hohenheim-extract)
     echo "hohenheim-read-back: $found entries of $path are there"
     exit 0
     ;;
+hohenheim-guest)
+    # hohenheim-guest REPO::ARCHIVE ENTRIES: the archive's guest/ extracted into the folder of a stopped guest
+    # Hohenheim made empty, bound at /guest (its rootfs empty), owners kept by number, modes with their set-id bits,
+    # ACLs, extended attributes and file capabilities as archived (ContainerHardening.GUEST_FILLER). ENTRIES is what
+    # Hohenheim measured under guest/; Borg's list read here must say the same. Left out: guest/backup.yaml (the
+    # daemon keeps its own) and every device node, which no helper may make and a guest's /dev makes at its start,
+    # each named on standard output as "hohenheim-not-put-back: PATH". What it put back is counted against Borg's list
+    # less what was left out; "hohenheim-guest-counted: N" says all of it is there, and nothing else does.
+    if [ $# -ne 3 ]; then
+        echo "hohenheim-read-back: hohenheim-guest takes ARCHIVE ENTRIES" >&2
+        exit 2
+    fi
+    set -o pipefail
+    archive="$2"
+    measured="$3"
+    case "$measured" in
+        ''|*[!0-9]*)
+            echo "hohenheim-read-back: '$measured' is no count" >&2
+            exit 2
+            ;;
+    esac
+    cd /
+    if [ ! -d /guest ] || { [ -e /guest/rootfs ] && [ -n "$(ls -A /guest/rootfs)" ]; }; then
+        echo "hohenheim-read-back: /guest is not the folder of an empty guest" >&2
+        exit 2
+    fi
+    listed=/tmp/hohenheim-guest-listed
+    left=/tmp/hohenheim-guest-left
+    /usr/local/bin/borg list --lock-wait 600 --format '{type} {path}{NUL}' "$archive" guest > "$listed"
+    # A name with a line break could not be named in the list of what is left out: refused, never guessed at.
+    if [ "$(tr -cd '\n' < "$listed" | wc -c)" -ne 0 ]; then
+        echo "hohenheim-read-back: a name under guest/ holds a line break" >&2
+        exit 2
+    fi
+    total="$(tr -cd '\000' < "$listed" | wc -c)"
+    if [ "$total" -ne "$measured" ]; then
+        echo "hohenheim-read-back: Borg lists $total entries under guest/, $measured were measured" >&2
+        exit 2
+    fi
+    : > "$left"
+    tr '\000' '\n' < "$listed" | awk -v left="$left" '
+        { type = substr($0, 1, 1); path = substr($0, 3) }
+        path == "guest/backup.yaml" { print "pf:" path > left; next }
+        type == "c" || type == "b" { print "pf:" path > left; print "hohenheim-not-put-back: " path }'
+    status=0
+    /usr/local/bin/borg extract --lock-wait 600 --numeric-ids --sparse --exclude-from "$left" "$archive" guest \
+        || status=$?
+    [ "$status" -eq 0 ] || exit "$status"
+    expected=$((total - $(wc -l < "$left")))
+    found="$(find guest ! -path guest/backup.yaml -print0 | tr -cd '\000' | wc -c)"
+    if [ "$found" -ne "$expected" ]; then
+        echo "hohenheim-read-back: $found of $expected entries of guest are there" >&2
+        exit 2
+    fi
+    echo "hohenheim-guest-counted: $found"
+    exit 0
+    ;;
 hohenheim-list)
     # hohenheim-list REPO::ARCHIVE: the archive's list entry as JSON on one line, the line "hohenheim-list-begins",
     # then every item of the archive as "TYPE MODE SIZE ISOMTIME HEALTH PATH" ended by a NUL (BorgLists): the path is

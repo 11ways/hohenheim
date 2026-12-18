@@ -876,6 +876,18 @@ public final class IncusStores {
             + snapshot;
     }
 
+    /**
+     * Where an instance's own files lie on its daemon's machine, on a pool whose guests are folders
+     * ({@link IncusPools#snapshotIsFolder}): {@code containers/<guest>}, holding its {@code rootfs}.
+     *
+     * @throws IOException when no server record of that name exists
+     */
+    public static @NonNull String instanceFolder(@NonNull String serverName, @NonNull String pool,
+                                                 @NonNull String handle, boolean machine) throws IOException {
+        return poolFolder(daemonDirectoryOf(serverName), pool) + "/" + (machine ? "virtual-machines" : "containers")
+            + "/" + handle;
+    }
+
     private static @NonNull String daemonDirectoryOf(@NonNull String serverName) throws IOException {
         Row server = serverNamed(serverName);
         if (server == null) {

@@ -1922,8 +1922,9 @@ public final class InstanceBackups {
         // The data disks count at their declared size: that is what each restored volume claims on the host, on
         // the pool the copy lands on.
         checkRestore(() -> {
-            RestoreCapacity.require(serverId, GuestStoragePool.declaredIn(ports.settings()),
-                Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
+            // A guest held whole counts at what Borg lists of it: its root lands on the same pool.
+            RestoreCapacity.require(serverId, GuestStoragePool.declaredIn(ports.settings()), Math.addExact(
+                Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()), payload.guestBytes()));
             // Every payload a restore reads is sized: a tar by its file, a Borg archive's folders by Borg's own list.
             RestoreCapacity.requireVolumeStorageForNew(serverId, restoredKind, Objects.requireNonNull(
                 manifest.totalHostVolumeBytes(), "a restore's folders are sized"));
@@ -2157,7 +2158,7 @@ public final class InstanceBackups {
                 new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_RESTORING, false,
                     InstanceModel.STATUS_STOPPED, !holds,
                     InstanceMaintenanceWindow.Failure.HOLD_ERROR),
-                () -> restorePayload(profile, newId, manifest, resolved, credentials, payload, staging));
+                () -> restorePayload(profile, newId, manifest, resolved, credentials, payload, staging, notRestored));
         } catch (IOException error) {
             throw HohenheimViolations.instanceRefusal("instance_restore_failed", record, error);
         }
@@ -2583,6 +2584,12 @@ public final class InstanceBackups {
                 // -- read where it lies: its manifest and Borg's own sizes, nothing fetched yet --------------------
                 repository = openRepository(backup);
                 manifest = repository.manifest();
+                if (BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload())) {
+                    // Before the fresh backup: nothing of the guest is stopped or copied for a restore refused.
+                    throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_guest_in_place")
+                        .withArg("storage", repository.storage().get(BackupTargetModel.NAME))
+                        .withArg("name", resolved.row().get(InstanceModel.NAME)));
+                }
             } else {
                 // -- ONE judgement of staging's room, then ONE read of the whole archive, checked as it streams and
                 //    pinned for the second read (pinVerified says why), before anything stops; nothing of it is
@@ -3041,7 +3048,8 @@ public final class InstanceBackups {
                                        @NonNull Resolved resolved,
                                        @NonNull Map<Integer, Integer> credentials,
                                        @NonNull Payload payload,
-                                       @NonNull Path staging) throws IOException {
+                                       @NonNull Path staging,
+                                       @NonNull List<String> notRestored) throws IOException {
         // Count what the DATABASE now holds, before a single byte of payload moves: a
         // re-materialization that wrote less than the manifest declares must stop the
         // restore, never deploy a workload whose config files or variables silently did
@@ -3077,6 +3085,8 @@ public final class InstanceBackups {
             InstanceDevices.recordImportedDevices(newId,
                 nativeSupport.importBackup(spec, export, disks, manifest.mayCarryExtraNics(),
                     LandingJournal.noting(resolved.row())));
+        } else if (BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload())) {
+            landGuest(newId, manifest, resolved, payload, notRestored);
         } else {
             VolumeSnapshotSupport support = InstanceSnapshots.requireSupport(resolved);
             // Read once its image is here and its workload made (below): the volumes the image keeps are among them.
@@ -3105,6 +3115,51 @@ public final class InstanceBackups {
             Map<String, String> volumes = InstanceSnapshots.daemonRestoreTargets(resolved);
             Map<String, Path> tars = payload.volumes(staging.resolve("volumes"));
             support.restoreVolumes(spec, volumes, tars);
+        }
+    }
+
+    /**
+     * Lands a system container held whole in a Borg archive as the new record's guest: made EMPTY under its own
+     * handle, never started, its ID mapping compared with the archive's, then filled by a helper and counted back;
+     * the deploy after the window converges onto it and starts it, as after an import.
+     *
+     * AIDEV-NOTE: an ID mapping other than the one the guest was held under would shift every owner on disk a second
+     * time at its first start, so it is refused before anything is written into it. Each device node the archive
+     * holds is said in {@code notRestored}: no helper makes one, and a guest's {@code /dev} is made at its start.
+     */
+    private static void landGuest(int newId, @NonNull BackupManifest manifest, @NonNull Resolved resolved,
+                                  @NonNull Payload payload, @NonNull List<String> notRestored) throws IOException {
+        if (!(resolved.runtime() instanceof NativeSnapshotSupport nativeSupport)
+                || !(payload instanceof RepositoryPayload repository) || manifest.guest() == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
+                .withArg("payload", manifest.payload())
+                .withArg("kind", manifest.kind()));
+        }
+        // Its host ports claimed before it lands, as an import's: the proxies of its create forward the record's.
+        InstanceSpec spec = resolved.spec().withPreallocatedPorts(
+            PortPublications.reserve(newId, resolved.serverId(), resolved.spec().publications()));
+        nativeSupport.createEmpty(spec, LandingJournal.noting(resolved.row()));
+        NativeSnapshotSupport.GuestFacts facts = nativeSupport.guestFacts(spec);
+        if (facts.machine()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
+                .withArg("payload", manifest.payload())
+                .withArg("kind", manifest.kind()));
+        }
+        String held = manifest.guest().idmap();
+        if (!Objects.equals(facts.idmap(), held)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_idmap")
+                .withArg("name", resolved.row().get(InstanceModel.NAME))
+                .withArg("now", Objects.requireNonNullElse(facts.idmap(), "-"))
+                .withArg("then", Objects.requireNonNullElse(held, "-")));
+        }
+        NativeSnapshotSupport.GuestFolder folder = nativeSupport.guestFolder(spec);
+        if (!folder.stopped()) {
+            throw new IOException("The new guest '" + spec.handle() + "' is not stopped, so nothing is written into it");
+        }
+        for (String path : BorgRestores.fillGuest(repository.opened(), newId, BorgBackups.serverOf(resolved.row()),
+                spec.handle(), folder.folder())) {
+            notRestored.add("the device node " + path + " was not put back: no helper makes one, and a guest's /dev"
+                + " is made at its start");
         }
     }
 
@@ -3215,6 +3270,9 @@ public final class InstanceBackups {
         /** @return the daemon volumes' tars, none for a Borg archive (it carries folders alone) */
         @NonNull Map<String, Path> volumes(@NonNull Path directory) throws IOException;
 
+        /** @return the bytes a guest held whole takes, as Borg lists it; 0 for any other payload */
+        long guestBytes();
+
         /** @return a machine's data disks, none for a Borg archive */
         @NonNull Map<String, Path> disks(@NonNull Path directory) throws IOException;
 
@@ -3228,6 +3286,11 @@ public final class InstanceBackups {
         @Override
         public @NonNull BackupManifest manifest() {
             return this.opened.manifest();
+        }
+
+        @Override
+        public long guestBytes() {
+            return 0L;
         }
 
         @Override
@@ -3277,6 +3340,11 @@ public final class InstanceBackups {
         @Override
         public @NonNull BackupManifest manifest() {
             return this.pinned.checked().manifest();
+        }
+
+        @Override
+        public long guestBytes() {
+            return 0L;
         }
 
         @Override
@@ -3334,6 +3402,11 @@ public final class InstanceBackups {
         @Override
         public boolean trusted() {
             return !this.opened.found();
+        }
+
+        @Override
+        public long guestBytes() {
+            return this.opened.guestBytes();
         }
 
         @Override
@@ -3710,6 +3783,34 @@ public final class InstanceBackups {
             Resolved resolved = new InstanceService().resolve(instanceId);
             return resolved.runtime() instanceof NativeSnapshotSupport support && support.backupHoldOf(
                 resolved.spec(), NativeSnapshotSupport.backupHoldName(backupId)).folders().contains(source);
+        } catch (IOException | RuntimeException unjudged) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether a bind source is the folder of a guest a restore fills: the guest {@code handle} of the record, which
+     * must be that record's own and restoring, its folder recomputed from its daemon, which must say it is stopped
+     * ({@link NativeSnapshotSupport#guestFolder}), never taken from the caller.
+     *
+     * AIDEV-NOTE: the one permit for a WRITABLE bind outside the volume roots, asked by the bind guard
+     * (ContainerHardening.refuseEscapes) for a helper labelled with the guest it fills. Anything it cannot read
+     * answers false.
+     */
+    public static boolean isFillableGuestOf(@NonNull String source, int instanceId, @NonNull String handle) {
+        try {
+            Row stored = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId))
+                .first();
+            if (stored == null || !InstanceModel.STATUS_RESTORING.equals(stored.get(InstanceModel.STATUS))) {
+                return false;
+            }
+            Resolved resolved = new InstanceService().resolve(instanceId);
+            if (!handle.equals(resolved.spec().handle())
+                    || !(resolved.runtime() instanceof NativeSnapshotSupport support)) {
+                return false;
+            }
+            NativeSnapshotSupport.GuestFolder folder = support.guestFolder(resolved.spec());
+            return folder.stopped() && folder.folder().equals(source);
         } catch (IOException | RuntimeException unjudged) {
             return false;
         }

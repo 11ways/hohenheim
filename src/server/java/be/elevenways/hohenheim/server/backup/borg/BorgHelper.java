@@ -21,6 +21,7 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -246,11 +247,13 @@ public final class BorgHelper {
      * @param collect    path inside to the local file it is read into once the command ended well
      * @param limit      the most bytes one collected file may hold
      * @param cache      whether Borg's cache volume of the server and repository is bound
+     * @param fillsGuest the handle of the app's own guest whose folder it writes ({@link #fillingGuest}), null for
+     *                   any other helper
      */
     public record Launch(@Nullable Integer instanceId, @Nullable String holdLabel, @NonNull Map<String, String> binds,
                          @NonNull Map<String, Path> files, @Nullable Integer backupId,
                          @Nullable String workingDir, @NonNull Map<String, String> writes,
-                         @NonNull Map<String, Path> collect, long limit, boolean cache) {
+                         @NonNull Map<String, Path> collect, long limit, boolean cache, @Nullable String fillsGuest) {
 
         /** A helper of one command that reads nothing of an app. */
         public static final Launch PLAIN = new Launch(null, null, Map.of(), Map.of(), null, null);
@@ -258,18 +261,27 @@ public final class BorgHelper {
         /** A helper reading held copies and given files, with the cache. */
         public Launch(@Nullable Integer instanceId, @Nullable String holdLabel, @NonNull Map<String, String> binds,
                       @NonNull Map<String, Path> files, @Nullable Integer backupId, @Nullable String workingDir) {
-            this(instanceId, holdLabel, binds, files, backupId, workingDir, Map.of(), Map.of(), 0, true);
+            this(instanceId, holdLabel, binds, files, backupId, workingDir, Map.of(), Map.of(), 0, true, null);
         }
 
         /** @return a helper that only reads the repository, without the cache, collecting files up to a limit */
         public static @NonNull Launch reading(@NonNull Map<String, Path> collect, long limit) {
-            return new Launch(null, null, Map.of(), Map.of(), null, "/", Map.of(), collect, limit, false);
+            return new Launch(null, null, Map.of(), Map.of(), null, "/", Map.of(), collect, limit, false, null);
         }
 
         /** @return a helper writing one folder of an app, bound at {@code inside}, without the cache */
         public static @NonNull Launch writing(int instanceId, @NonNull String hostPath, @NonNull String inside) {
             return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", Map.of(hostPath, inside), Map.of(), 0,
-                false);
+                false, null);
+        }
+
+        /**
+         * @return a helper writing the app's own stopped guest {@code handle} whole, its folder bound at
+         *         {@code /guest}, without the cache, under {@link ContainerHardening#GUEST_FILLER}
+         */
+        public static @NonNull Launch fillingGuest(int instanceId, @NonNull String handle, @NonNull String folder) {
+            return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", Map.of(folder, "/guest"), Map.of(), 0,
+                false, handle);
         }
     }
 
@@ -484,18 +496,25 @@ public final class BorgHelper {
      * Ends and removes every helper on the server that writes a folder of the app ({@link #RESTORE_LABEL}): what a
      * settle of an interrupted restore does before it removes that folder.
      *
-     * @return whether none is left; false when the server's daemon could not be asked or one could not be removed
+     * @return whether none is left; false when the server's daemon could not be asked, one could not be removed, or no
+     *         one Docker of an Incus record's machine is known to run its helpers
      */
     public static boolean endRestores(@NonNull String serverName, int instanceId) {
-        // A server that declares the incus runtime addresses no Docker daemon, so no helper can run there: a fact
-        // of its row, never a daemon that did not answer.
+        // A guest on an Incus record has its helpers run by the Docker of its machine (BorgBackups.helperServerOf):
+        // that one is asked, never "none left" answered for a record that addresses no Docker.
         Row declared = Models.get(HostModel.class).findByName(serverName);
+        String helpers = serverName;
         if (declared != null && HostModel.isIncus(declared)) {
-            return true;
+            try {
+                helpers = BorgBackups.helperServerOf(declared, String.valueOf(instanceId));
+            } catch (Violations unknown) {
+                Blast.log("BORG: no Docker known to run the restore helpers of app", instanceId, "on", serverName);
+                return false;
+            }
         }
         try {
-            DockerClient docker = dockerOf(serverName);
-            WorkloadNetworkPolicy policy = WorkloadNetworkPolicy.forHost(serverName);
+            DockerClient docker = dockerOf(helpers);
+            WorkloadNetworkPolicy policy = WorkloadNetworkPolicy.forHost(helpers);
             boolean ended = true;
             for (Object entry : docker.listContainers(true)) {
                 if (!(entry instanceof Map<?, ?> summary) || !(summary.get("Labels") instanceof Map<?, ?> labels)
@@ -512,7 +531,7 @@ public final class BorgHelper {
                     Blast.log("BORG: could not stop restore helper", name, "-", stopped.getMessage());
                 }
                 remove(docker, policy, name);
-                ended &= !Boolean.TRUE.equals(exists(serverName, name));
+                ended &= !Boolean.TRUE.equals(exists(helpers, name));
             }
             return ended;
         } catch (IOException | RuntimeException unasked) {
@@ -567,9 +586,12 @@ public final class BorgHelper {
             if (!launch.writes().isEmpty() && launch.instanceId() != null) {
                 containerLabels.put(RESTORE_LABEL, String.valueOf(launch.instanceId()));
             }
+            if (launch.fillsGuest() != null) {
+                containerLabels.put(ContainerHardening.FILLS_GUEST, launch.fillsGuest());
+            }
             String cache = launch.cache() ? cacheVolume(docker, serverId, address) : null;
             docker.createContainer(name, spec(image, network, containerLabels, address, secrets, arguments, launch,
-                cache), ContainerHardening.SERVICE);
+                cache), launch.fillsGuest() != null ? ContainerHardening.GUEST_FILLER : ContainerHardening.SERVICE);
             docker.putArchiveEntries(name, "/", null, writer -> {
                 writer.addDirectory(SECRETS + "out", 0700, Now.instant().getEpochSecond());
                 file(writer, "ssh_key", withNewline(secrets.privateKey()));

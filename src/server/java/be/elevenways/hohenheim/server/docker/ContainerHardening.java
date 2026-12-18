@@ -206,6 +206,21 @@ public final class ContainerHardening {
         List.of("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "KILL"));
 
     /**
+     * The one helper that fills a guest from its backup (BorgRestores.fillGuest): what {@code borg extract
+     * --numeric-ids} needs to put a system back as it was archived, and nothing else.
+     *
+     * AIDEV-NOTE: derived from what the extract does to each entry, in its order. CHOWN gives an entry its owner by
+     * number; DAC_OVERRIDE writes into folders whose modes shut their owner out; FOWNER sets the modes, times and ACLs
+     * of entries no longer root's; FSETID keeps a set-group-id bit whose group the helper is not in (without it the
+     * kernel drops the bit silently and the mode differs); SETFCAP writes a file capability. Not SETUID, SETGID or
+     * KILL: the extract takes no other identity and signals nothing. Not MKNOD: device nodes are left out and named.
+     * Only a container labelled {@link #FILLS_GUEST} runs with it, and that label admits one writable bind alone, its
+     * guest's own folder while the guest is stopped ({@link #refuseEscapes}); no other container gets it.
+     */
+    public static final Profile GUEST_FILLER = new Profile("guest-filler",
+        List.of("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETFCAP"));
+
+    /**
      * THE closed set of capabilities a container workload's author (a stack service, a
      * Docker container app) may declare on top of {@link #SERVICE}, each with the reason it
      * is on the list.
@@ -472,6 +487,12 @@ public final class ContainerHardening {
     public static final String READS_HOLD = "hohenheim.reads-hold";
 
     /**
+     * The label naming the guest a helper fills by its handle ({@code BorgRestores.fillGuest}): its owner's own guest,
+     * whose folder, recomputed from the daemon and admitted only while that guest is stopped, is the bind it may write.
+     */
+    public static final String FILLS_GUEST = "hohenheim.fills-guest";
+
+    /**
      * The resource limits every managed container is stamped with: no core file, soft and hard alike.
      *
      * AIDEV-NOTE: Docker hands a container the daemon's own unlimited core limit, and on a host whose
@@ -579,7 +600,13 @@ public final class ContainerHardening {
         OwnerLabels.Owner owner = OwnerLabels.parse(labels instanceof Map<?, ?> map ? map : null);
         String readsHold = labels instanceof Map<?, ?> map && map.get(READS_HOLD) instanceof String held
             && !held.isBlank() ? held : null;
-        refuseEscapes(hostConfig, owner, readsHold);
+        String fillsGuest = labels instanceof Map<?, ?> map && map.get(FILLS_GUEST) instanceof String filled
+            && !filled.isBlank() ? filled : null;
+        if ((profile == GUEST_FILLER) != (fillsGuest != null)) {
+            throw new Refused("REFUSED to create container: only the helper filling a guest (labelled " + FILLS_GUEST
+                + ") runs with the guest filler's capabilities, and that helper runs with no other profile.");
+        }
+        refuseEscapes(hostConfig, owner, readsHold, fillsGuest);
         NetworkCard connection = requireMembership(hostConfig, profile, owner);
         requireOwnNetworkEndpoint(containerSpec, hostConfig, connection);
         Confinement confinement = profile.confinement();
@@ -758,8 +785,8 @@ public final class ContainerHardening {
      * a mount entry's own {@code Type}/{@code Source} members, because Go decodes those
      * structs the same way. Never compare a caller-supplied HostConfig key with equals().
      */
-    private static void refuseEscapes(Map<String, Object> hostConfig,
-                                      OwnerLabels.@Nullable Owner owner, @Nullable String readsHold) {
+    private static void refuseEscapes(Map<String, Object> hostConfig, OwnerLabels.@Nullable Owner owner,
+                                      @Nullable String readsHold, @Nullable String fillsGuest) {
         Map<String, Object> folded = caseFolded(hostConfig);
         for (Object rawKey : hostConfig.keySet()) {
             String key = String.valueOf(rawKey);
@@ -804,6 +831,11 @@ public final class ContainerHardening {
                 if (type instanceof String text && text.equalsIgnoreCase("bind")) {
                     Object source = foldedMount.get(fold("Source"));
                     Integer holder = OwnerLabels.instanceIdOf(owner);
+                    if (fillsGuest != null && holder != null && source instanceof String && InstanceBackups
+                            .isFillableGuestOf(trimmed(source), holder, fillsGuest)) {
+                        // Its own stopped guest's folder, recomputed from the daemon: the one place it writes.
+                        continue;
+                    }
                     if (readsHold != null && holder != null && source instanceof String && InstanceBackups
                             .isHeldGuestOf(trimmed(source), holder, readsHold)) {
                         // Its guest's own backup hold, recomputed from the guest's definition: read, never written.

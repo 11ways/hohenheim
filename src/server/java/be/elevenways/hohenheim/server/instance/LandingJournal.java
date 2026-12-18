@@ -54,12 +54,12 @@ final class LandingJournal {
 
     /**
      * @param payload the backup payload the landing restores ({@link BackupManifest#payload()})
-     * @return whether {@code runtime} lands that payload noting what it makes: a whole machine's import, or a volume
-     *         lane's create
+     * @return whether {@code runtime} lands that payload noting what it makes: a whole machine's import, a guest made
+     *         empty to be filled from a repository, or a volume lane's create
      */
     static boolean lands(@NonNull InstanceRuntime runtime, @NonNull String payload) {
-        return BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(payload) ? runtime instanceof NativeSnapshotSupport
-            : runtime instanceof LandingCreateSupport;
+        return BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(payload) || BackupManifest.PAYLOAD_BORG_GUEST.equals(payload)
+            ? runtime instanceof NativeSnapshotSupport : runtime instanceof LandingCreateSupport;
     }
 
     /** Ends the journal of a record that landed: from then on it is an ordinary app. */

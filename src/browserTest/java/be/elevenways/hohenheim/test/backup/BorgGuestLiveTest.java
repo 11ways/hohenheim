@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.backup.borg.BorgKeys;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -119,6 +120,7 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         BorgServer repositories = null;
         String storageName = "bg8 live " + tag;
         Integer guest = null;
+        Integer copy = null;
         // The repository's server answers on the machine's private address: this boot permits private networks.
         PrivateNetworkBootFixture networks = new PrivateNetworkBootFixture();
         PrivateNetworkBootFixture.declare(StorageKinds.PRIVATE_NETWORKS, true);
@@ -159,6 +161,18 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
             service.deploy(id);
             remote.exec(handle, "echo one > /root/one.txt && head -c " + BLOB_BYTES
                 + " /dev/urandom > /root/blob.bin && sync");
+            // What a restore must keep, written on the machine into the guest's own folder (its image has no ACL or
+            // capability tools): a set-group-id file of a group no helper is in, a set-group-id folder, an ACL and a
+            // file capability, each under owners the guest never gave.
+            InstanceService.Resolved resolved = service.resolve(id);
+            String root = IncusStores.instanceFolder(INCUS_HOST, ((NativeSnapshotSupport) resolved.runtime())
+                .guestFacts(resolved.spec()).pool(), handle, false) + "/rootfs";
+            remote.hostCommand("sh", "-c", HostShell.quote("set -e; cd " + HostShell.quote(root) + "/root"
+                + " && mkdir bg8 && echo sgid > bg8/sgid && chown 1234:4321 bg8/sgid && chmod 2755 bg8/sgid"
+                + " && mkdir bg8/shared && chown 1234:4321 bg8/shared && chmod 2775 bg8/shared"
+                + " && echo acl > bg8/acl.txt && chown 1001:1002 bg8/acl.txt && chmod 0640 bg8/acl.txt"
+                + " && setfacl -m u:2345:r bg8/acl.txt && cp /bin/true bg8/cap.bin && chown 1001:1002 bg8/cap.bin"
+                + " && setcap cap_net_bind_service+ep bg8/cap.bin && sync"));
             assertThat(BorgBackups.serverOf(row)).as("setup: its helper runs on the machine's one Docker")
                 .isEqualTo(DOCKER_HOST);
             System.out.println("BG8 LIVE guest " + handle + " deployed in " + millisSince(began) + " ms");
@@ -203,6 +217,32 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
                 second.get(InstanceBackupModel.REMOTE_KEY))).as("step 3: as it is now").isEqualTo("two");
             assertThat(snapshots(remote, handle)).as("step 3: no snapshot left").doesNotContain(
                 NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
+
+            // 4. The newer backup restored as a NEW guest on the same server: it starts, holding the file as it was,
+            //    and every owner, mode, set-id bit, ACL and file capability is the source's.
+            long restoring = System.nanoTime();
+            InstanceBackups.Restored restored = backups.restoreToNew(second.get(InstanceBackupModel.ID),
+                "bg8-live-" + tag + "-new", incus.get(HostModel.ID));
+            copy = restored.instanceId();
+            System.out.println("BG8 LIVE STEP 4 (" + millisSince(began) + " ms): restored as new in "
+                + millisSince(restoring) + " ms, not restored " + restored.notRestored());
+            String copyHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, copy);
+            String copyRoot = IncusStores.instanceFolder(INCUS_HOST, ((NativeSnapshotSupport) resolved.runtime())
+                .guestFacts(resolved.spec()).pool(), copyHandle, false) + "/rootfs";
+            assertThat(List.of(String.valueOf((Object) Objects.requireNonNull(Models.get(InstanceModel.class)
+                    .find().noCache().where(InstanceModel.ID.eq(copy)).first()).get(InstanceModel.STATUS)),
+                    remote.exec(copyHandle, "cat /root/one.txt").strip()))
+                .as("step 4: it starts, holding the file as it was backed up").containsExactly(
+                    InstanceModel.STATUS_RUNNING, "two");
+            String kept = "cd %s/root && stat -c '%%a %%u %%g %%n' bg8/* && getfacl -n -p -R bg8 && getcap -r bg8";
+            String source = remote.hostCommand("sh", "-c", HostShell.quote(String.format(kept,
+                HostShell.quote(root))));
+            String copied = remote.hostCommand("sh", "-c", HostShell.quote(String.format(kept,
+                HostShell.quote(copyRoot))));
+            System.out.println("BG8 LIVE STEP 4 source:\n" + source + "\nrestored:\n" + copied);
+            assertThat(copied).as("step 4: THE ASSERTION, owners, modes, set-id bits, ACL and capability as the source's")
+                .isEqualTo(source).contains("2755 1234 4321 bg8/sgid", "2775 1234 4321 bg8/shared",
+                    "user:2345:r--", "cap_net_bind_service=ep");
             System.out.println("BG8 COST aContainerIsSentWholeThenOnlyItsChangeAndAKilledRunLeavesNoSnapshot: "
                 + millisSince(began) + " ms");
         } finally {
@@ -212,6 +252,13 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
             if (storage != null) {
                 Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(
                     storage.get(BackupTargetModel.ID))).delete();
+            }
+            if (copy != null) {
+                try {
+                    service.destroyWithData(copy);
+                } catch (RuntimeException left) {
+                    System.out.println("=== cleanup: restored guest " + copy + " -> " + left.getMessage());
+                }
             }
             if (guest != null) {
                 try {

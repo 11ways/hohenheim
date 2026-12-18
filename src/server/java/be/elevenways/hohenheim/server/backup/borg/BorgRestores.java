@@ -77,6 +77,60 @@ public final class BorgRestores {
     private BorgRestores() {
     }
 
+    /** Where an archive holds a guest held whole: {@code guest/}, its {@code rootfs} below it. */
+    private static final String GUEST = "guest";
+
+    /** The largest root disk a guest's manifest may declare, in GiB. */
+    private static final int MOST_ROOT_GB = 1024 * 1024;
+
+    /** The longest ID mapping a guest's manifest may carry, in characters. */
+    private static final int MOST_IDMAP = 16 * 1024;
+
+    /**
+     * Names what a guest's section of a manifest may not say, which is untrusted input: anything but a system
+     * container on a plainly named pool, a data disk (a system container carries none: Hohenheim gives data disks to
+     * machines alone), a root disk larger than any, or an ID mapping that is no list of Incus's map entries.
+     *
+     * @return why it is refused, null when it says nothing refused
+     */
+    private static @Nullable String guestRefusal(@NonNull BackupManifest manifest) {
+        BackupManifest.GuestEntry guest = manifest.guest();
+        if (guest == null || !BackupManifest.GuestEntry.TYPE_CONTAINER.equals(guest.type())) {
+            return "it names no system container";
+        }
+        // The same plain-name form a folder an app owns has: what an Incus pool and driver are named.
+        if (!OWNED_NAME.matcher(guest.pool()).matches() || !OWNED_NAME.matcher(guest.poolDriver()).matches()) {
+            return "its guest's pool is not named plainly";
+        }
+        if (!guest.disks().isEmpty()) {
+            return "it names data disks of a system container, which Hohenheim never attaches to one";
+        }
+        if (guest.rootDiskGb() != null && guest.rootDiskGb() > MOST_ROOT_GB) {
+            return "its guest's root disk is larger than any guest's";
+        }
+        return guest.idmap() == null || isIdmap(guest.idmap()) ? null
+            : "its guest's ID mapping is not one Incus writes";
+    }
+
+    /** @return whether {@code text} is an ID mapping as Incus writes one: a JSON list of entries of flags and numbers */
+    private static boolean isIdmap(@NonNull String text) {
+        if (text.length() > MOST_IDMAP || !(parse(text) instanceof List<?> entries) || entries.size() > MOST_NAMED) {
+            return false;
+        }
+        for (Object entry : entries) {
+            if (!(entry instanceof Map<?, ?> fields) || fields.isEmpty() || fields.size() > 8) {
+                return false;
+            }
+            for (Map.Entry<?, ?> field : fields.entrySet()) {
+                if (!(field.getKey() instanceof String key) || !OWNED_NAME.matcher(key).matches()
+                        || !(field.getValue() instanceof Boolean || field.getValue() instanceof Number)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /**
      * One archive read for its restore.
      *
@@ -87,10 +141,12 @@ public final class BorgRestores {
      * @param bytes    per kept folder and program file, the bytes Borg lists for it
      * @param found    whether no row of this Hohenheim recorded making it
      * @param owned    per folder the app owns, the entries Borg lists under it
+     * @param guestEntries the entries Borg lists under {@code guest/} of a guest's archive, 0 for an app's
+     * @param guestBytes   the bytes Borg lists under {@code guest/}, 0 for an app's
      */
     public record Opened(@NonNull Row storage, @NonNull String archive, @NonNull BackupManifest manifest,
                          @NonNull Map<String, Long> entries, @NonNull Map<String, Long> bytes, boolean found,
-                         @NonNull Map<String, Long> owned) {
+                         @NonNull Map<String, Long> owned, long guestEntries, long guestBytes) {
     }
 
     /** @return whether the backup lies in a Borg repository */
@@ -115,15 +171,18 @@ public final class BorgRestores {
                 Microcopy.literal("its name is not one Hohenheim gives"));
         }
         BorgBackups.Repository repository = BorgBackups.repositoryOf(storage, HostModel.LOCAL_HOST_NAME);
-        if (BackupManifest.PAYLOAD_BORG_GUEST.equals(summary.get(BackupManifest.PAYLOAD_KEY))) {
-            throw plain(storageName, archive);
-        }
         BackupManifest manifest = readManifest(repository, archive);
-        if (BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload())) {
+        boolean guest = BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload());
+        // A system container comes back from its archive; a machine's disks are not read yet: said in words.
+        if (guest && manifest.guest() != null
+                && BackupManifest.GuestEntry.TYPE_MACHINE.equals(manifest.guest().type())) {
             throw plain(storageName, archive);
         }
         requireSafe(manifest, storageName, archive);
         List<String> paths = new ArrayList<>();
+        if (guest) {
+            paths.add(GUEST);
+        }
         manifest.hostVolumes().forEach(volume -> paths.add(DATA + volume.declaration().name()));
         manifest.folders().forEach(owned -> paths.add(SHARED + owned.name()));
         if (manifest.application() != null) {
@@ -204,7 +263,8 @@ public final class BorgRestores {
             manifest.volumes(), manifest.disks(), List.copyOf(sized), manifest.profile(), manifest.application(),
             List.copyOf(ownedSized), manifest.moved(), manifest.notKept(), manifest.guest());
         return new Opened(storage, archive, measuredManifest, folderEntries, folderBytes,
-            Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_FOUND)), ownedEntries);
+            Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_FOUND)), ownedEntries,
+            guest ? entries.get(GUEST) : 0L, guest ? bytes.get(GUEST) : 0L);
     }
 
     /**
@@ -271,11 +331,7 @@ public final class BorgRestores {
         return filler(opened, instanceId, serverName, null, SHARED, opened.owned());
     }
 
-    /**
-     * AIDEV-NOTE: Borg's warnings (exit 1, or 100 to 127 with modern codes) are no success for an extract: a file it
-     * could not write as archived is missing or different, so the folder is refused with every line Borg warned
-     * of, and what it wrote goes with the folder it was written into (InstanceVolumes.fillBeside).
-     */
+    /** @return the filler of {@code listed}'s folders, each extracted by {@link #extract} into its empty folder */
     private static InstanceVolumes.@NonNull Filler filler(@NonNull Opened opened, int instanceId,
                                                          @NonNull String serverName, @Nullable Integer ownerUid,
                                                          @NonNull String prefix, @NonNull Map<String, Long> listed) {
@@ -293,29 +349,89 @@ public final class BorgRestores {
             if (SHARED.equals(prefix)) {
                 arguments.add("confined");
             }
-            BorgHelper.Outcome extracted;
-            try {
-                extracted = BorgRuns.reading(repository.address(), () -> BorgHelper.run(serverName,
-                    repository.address(), repository.pinned(), repository.secrets(), arguments,
-                    BorgHelper.Launch.writing(instanceId, hostPath, "/" + prefix + name), EXTRACT_WAIT));
-            } catch (IOException notRun) {
-                throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", name)
-                    .withArg("storage", storageName).withArg("reason", Microcopy.literal(Objects.requireNonNullElse(
-                        repository.secrets().redact(notRun.getMessage()), ""))));
-            }
-            int exit = extracted.exitCode();
-            if (!extracted.stopped() && !extracted.killedForMemory() && (exit == 1 || exit >= 100 && exit <= 127)) {
-                throw Violations.ofForm(words("borg_restore_warned").withArg("folder", name)
-                    .withArg("storage", storageName).withArg("said", Microcopy.literal(warningsOf(extracted))));
-            }
-            if (exit != 0 || extracted.stopped() || extracted.killedForMemory()) {
-                String readBack = readBack(extracted.errors());
-                throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", name)
-                    .withArg("storage", storageName).withArg("reason", extracted.killedForMemory()
-                        ? words("borg_backup_memory").withArg("setting", BorgHelper.memorySetting())
-                        : readBack != null ? Microcopy.literal(readBack) : BorgBackups.failureWords(extracted)));
-            }
+            extract(repository, serverName, name, arguments, BorgHelper.Launch.writing(instanceId, hostPath,
+                "/" + prefix + name));
         };
+    }
+
+    /**
+     * Fills the app's own stopped guest made empty ({@code NativeSnapshotSupport.createEmpty}) from a guest's archive,
+     * by a helper of its own on the Docker that runs the app's helpers, each entry counted back against Borg's list.
+     *
+     * AIDEV-NOTE: the helper writes nowhere but the guest's folder, which the bind guard recomputes from the daemon
+     * and admits only while the guest is stopped (ContainerHardening.FILLS_GUEST), under the one profile that keeps
+     * owners, set-id bits, ACLs and file capabilities (GUEST_FILLER). A run that ended well without saying its count
+     * back is no success: it is refused, and the guest is never started from it.
+     *
+     * @param serverName the server whose Docker runs the app's helpers (BorgBackups.serverOf)
+     * @param handle     the guest's handle
+     * @param folder     the guest's own folder on that machine
+     * @return each path of the archive not put back (a device node), in Borg's order
+     * @throws Violations naming why it is not filled whole
+     */
+    public static @NonNull List<String> fillGuest(@NonNull Opened opened, int instanceId, @NonNull String serverName,
+                                                  @NonNull String handle, @NonNull String folder) {
+        BorgBackups.Repository repository = BorgBackups.repositoryOf(opened.storage(), serverName);
+        BorgHelper.Outcome filled = extract(repository, serverName, GUEST, List.of("hohenheim-guest",
+            BorgHelper.ARCHIVE_PREFIX + opened.archive(), String.valueOf(opened.guestEntries())),
+            BorgHelper.Launch.fillingGuest(instanceId, handle, folder));
+        if (lineOf(filled.output(), GUEST_COUNTED) == null) {
+            throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", GUEST)
+                .withArg("storage", repository.storage()).withArg("reason",
+                    Microcopy.literal("its count back could not be read, so it is not taken as whole")));
+        }
+        List<String> notPutBack = new ArrayList<>();
+        for (String line : filled.output().split("\n")) {
+            if (line.startsWith(NOT_PUT_BACK)) {
+                notPutBack.add(line.substring(NOT_PUT_BACK.length()));
+            }
+        }
+        return List.copyOf(notPutBack);
+    }
+
+    /** What the helper says before each path of a guest's archive it does not put back. */
+    private static final String NOT_PUT_BACK = "hohenheim-not-put-back: ";
+
+    /** What the helper says once every entry it put back of a guest was counted back. */
+    private static final String GUEST_COUNTED = "hohenheim-guest-counted: ";
+
+    /**
+     * Runs one extract of {@code name} by a writing helper, in the repository's queue of readers.
+     *
+     * AIDEV-NOTE: Borg's warnings (exit 1, or 100 to 127 with modern codes) are no success for an extract: a file it
+     * could not write as archived is missing or different, so the folder is refused with every line Borg warned
+     * of, and what it wrote goes with the folder it was written into (InstanceVolumes.fillBeside).
+     *
+     * @return the helper's outcome, which ended well
+     * @throws Violations naming the folder and why it is not fetched whole
+     */
+    private static BorgHelper.@NonNull Outcome extract(BorgBackups.@NonNull Repository repository,
+                                                       @NonNull String serverName, @NonNull String name,
+                                                       @NonNull List<String> arguments,
+                                                       BorgHelper.@NonNull Launch launch) {
+        String storageName = repository.storage();
+        BorgHelper.Outcome extracted;
+        try {
+            extracted = BorgRuns.reading(repository.address(), () -> BorgHelper.run(serverName,
+                repository.address(), repository.pinned(), repository.secrets(), arguments, launch, EXTRACT_WAIT));
+        } catch (IOException notRun) {
+            throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", name)
+                .withArg("storage", storageName).withArg("reason", Microcopy.literal(Objects.requireNonNullElse(
+                    repository.secrets().redact(notRun.getMessage()), ""))));
+        }
+        int exit = extracted.exitCode();
+        if (!extracted.stopped() && !extracted.killedForMemory() && (exit == 1 || exit >= 100 && exit <= 127)) {
+            throw Violations.ofForm(words("borg_restore_warned").withArg("folder", name)
+                .withArg("storage", storageName).withArg("said", Microcopy.literal(warningsOf(extracted))));
+        }
+        if (exit != 0 || extracted.stopped() || extracted.killedForMemory()) {
+            String readBack = readBack(extracted.errors());
+            throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", name)
+                .withArg("storage", storageName).withArg("reason", extracted.killedForMemory()
+                    ? words("borg_backup_memory").withArg("setting", BorgHelper.memorySetting())
+                    : readBack != null ? Microcopy.literal(readBack) : BorgBackups.failureWords(extracted)));
+        }
+        return extracted;
     }
 
     /** What the helper's script says a restore's rename was refused for ({@code hohenheim-refused: WHY PATH}). */
@@ -589,7 +705,7 @@ public final class BorgRestores {
     }
 
     /**
-     * @return the refusal of a restore of a guest held whole, naming the way back that holds until Hohenheim restores
+     * @return the refusal of a restore of a machine held whole, naming the way back that holds until Hohenheim restores
      *         one: Borg itself, with the storage's sheet
      */
     private static @NonNull Violations plain(@NonNull String storage, @NonNull String archive) {
@@ -603,8 +719,12 @@ public final class BorgRestores {
      */
     private static void requireSafe(@NonNull BackupManifest manifest, @NonNull String storage, @NonNull String archive) {
         String why = null;
-        if (!BackupManifest.PAYLOAD_BORG_ARCHIVE.equals(manifest.payload())) {
+        boolean guest = BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload());
+        String guestRefused = guest ? guestRefusal(manifest) : null;
+        if (!guest && !BackupManifest.PAYLOAD_BORG_ARCHIVE.equals(manifest.payload())) {
             why = "its payload is " + manifest.payload();
+        } else if (guestRefused != null) {
+            why = guestRefused;
         } else if (!manifest.volumes().isEmpty() || !manifest.disks().isEmpty()) {
             why = "it names daemon volumes or disks";
         } else if (manifest.hostVolumes().size() > MOST_NAMED || manifest.notKept().size() > MOST_NAMED

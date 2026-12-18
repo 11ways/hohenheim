@@ -113,6 +113,15 @@ public final class FakeNativeDaemons {
     public static final Path GUEST_HOLDS = Path.of("build", "fake-guest-holds").toAbsolutePath();
 
     /**
+     * Where the fake daemons keep a guest made empty to be filled ({@code createEmpty}): its own real folder, which a
+     * real helper fills as root, so the test that fills one removes it (ContainerFolderRemoval).
+     */
+    public static final Path GUEST_FOLDERS = Path.of("build", "fake-guest-folders").toAbsolutePath();
+
+    /** The idmap the next guest made empty is given instead of {@code []}, once: a test plants a different one. */
+    public static final AtomicReference<String> EMPTY_IDMAP = new AtomicReference<>();
+
+    /**
      * name -> link handles present; the daemons' LINK NETWORKS, keyed by HOST record
      * name. The fake volume runtime implements {@link LinkNetworkSupport} because the
      * real Docker driver does: without it, a missing pair gate in the migration lane
@@ -239,7 +248,7 @@ public final class FakeNativeDaemons {
     public static final class FakeWorkload {
         public final Map<String, String> data = new LinkedHashMap<>();
         final List<String> snapshots = new ArrayList<>();
-        boolean running;
+        public boolean running;
         boolean statusUnavailable;
         /** How many coming status reads go unanswered (UNREACHABLE) before the daemon answers again. */
         int unansweredStatusReads;
@@ -274,6 +283,8 @@ public final class FakeNativeDaemons {
         public String definedFor;
         /** What the daemon measures its export to write, as Incus reads its root disk's use; null for unread. */
         public Long exportBytes;
+        /** Its {@code volatile.last_state.idmap} as its daemon answers it. */
+        public String idmap = "[]";
     }
 
     /**
@@ -1114,7 +1125,7 @@ public final class FakeNativeDaemons {
         public @NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException {
             FakeWorkload workload = require(spec.handle());
             return new GuestFacts(workload.machine, workload.storagePool == null ? "default" : workload.storagePool,
-                workload.poolDriver, "[]", new LinkedHashMap<>(workload.diskPools));
+                workload.poolDriver, workload.idmap, new LinkedHashMap<>(workload.diskPools));
         }
 
         /** Holds the guest as a real folder holding its data as files under {@code rootfs}, which a helper binds. */
@@ -1170,6 +1181,39 @@ public final class FakeNativeDaemons {
             }
             workload.data.clear();
             workload.data.putAll(landed.data);
+        }
+
+        /** As the Incus lane: an empty stopped workload noted first, its folder holding Incus's file and an empty root. */
+        @Override
+        public void createEmpty(@NonNull InstanceSpec spec, @NonNull Made made) throws IOException {
+            if (this.daemon.containsKey(spec.handle())) {
+                throw new IOException("Instance '" + spec.handle() + "' already exists at the server and was left as"
+                    + " it is");
+            }
+            OwnerLabels.Owner owner = ownerOf(spec);
+            FakeWorkload workload = new FakeWorkload();
+            workload.ownerModel = owner.model();
+            workload.ownerId = owner.id();
+            workload.storagePool = spec.storagePool();
+            String idmap = EMPTY_IDMAP.getAndSet(null);
+            if (idmap != null) {
+                workload.idmap = idmap;
+            }
+            made.workload(spec.handle());
+            Path folder = Path.of(guestFolder(spec.handle()));
+            Files.createDirectories(folder.resolve("rootfs"));
+            Files.writeString(folder.resolve("backup.yaml"), "name: " + spec.handle() + "\n");
+            land(spec.handle(), workload);
+        }
+
+        @Override
+        public @NonNull GuestFolder guestFolder(@NonNull InstanceSpec spec) throws IOException {
+            return new GuestFolder(guestFolder(spec.handle()), !require(spec.handle()).running);
+        }
+
+        /** @return where the fake keeps the folder of the guest {@code handle} made empty */
+        private @NonNull String guestFolder(@NonNull String handle) {
+            return GUEST_FOLDERS.resolve(this.serverName).resolve(handle).toString();
         }
 
         /**
