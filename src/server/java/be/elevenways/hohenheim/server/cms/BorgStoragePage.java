@@ -181,9 +181,8 @@ final class BorgStoragePage {
 
         Object silentSince = repository.get(BorgRepository.SILENT_SINCE);
         Instant silent = BorgBackups.instantText(silentSince);
-        return new BorgStorageView(BackupTargetParts.added(storage, access),
-            silent == null ? null : words("borg_silent_since").withArg("since", silent), facts, holds, holdsLine,
-            held, users, HohenheimAccess.isAdmin(access) ? key(storage, repository, access) : null);
+        return new BorgStorageView(silent == null ? null : words("borg_silent_since").withArg("since", silent), facts,
+            holds, holdsLine, held, users, HohenheimAccess.isAdmin(access) ? key(storage, repository, access) : null);
     }
 
     /**
@@ -230,8 +229,7 @@ final class BorgStoragePage {
                 + BorgStorageKind.PASSPHRASE.getName()),
             HohenheimSecrets.BORG_REPOSITORY_KEY.ref(id, "settings." + BorgStorageKind.REPOSITORY_KEY.getName()),
             HohenheimEndpoints.BORG_SHEET_DOWNLOAD.toUrl(Map.of(HohenheimEndpoints.BACKUP_TARGET_ID, id)),
-            BorgSheet.neverShown(storage), lastShown, words("borg_shown_to").withArg("person",
-                HistoryText.principal(access.principal().reference(), access)));
+            BorgSheet.neverShown(storage), lastShown, HistoryText.principal(access.principal().reference(), access));
     }
 
     private static BorgStorageView.@NonNull User user(@NonNull String key, @NonNull String name, @NonNull String href,

@@ -1,12 +1,11 @@
-{# A Borg repository's page (board FO144 3a): who added it, then the Repository and Holds cards side by side, what
-   uses it, and to an administrator the Repository key panel, whose press shows the passphrase and the key (3b) and
-   which says while nobody has been shown the passphrase yet (3c). #}
+{# A Borg repository's page (board FO144 3a): the Repository and Holds cards side by side, what uses it, and to an
+   administrator the Repository key panel, whose press shows the passphrase and the key (3b) and which says while
+   nobody has been shown the passphrase yet (3c). Who added it stands beside the title (the form's lead). #}
 {% declare widget: WidgetInstance %}
 {% declare data: BorgStorageView = null %}
 
 {% if data %}
 <section class="widget hh-borg-storage" data-hh-borg-storage>
-    <p class="hh-borg-muted" data-hh-borg-added>{{ data.added }}</p>
     {% if data.silent != null %}
     <pl-alert variant="destructive" data-hh-borg-silent><pl-alert-description>{{ data.silent }}</pl-alert-description></pl-alert>
     {% /if %}
@@ -43,7 +42,8 @@
     <pl-card class="hh-borg-card" data-hh-borg-used-by>
         <h2>{{ t("card_used_by", scope: "backup_target") }}</h2>
         {% if data.users %}
-        <pl-table>
+        {#- A phone stacks each user as a card, every value under its head's name (plumage's stacked register). -#}
+        <pl-table stack="sm">
             <pl-table-header><pl-table-row>
                 <pl-table-head columnWidth="fill">{{ t("name", scope: "hohenheim_field") }}</pl-table-head>
                 <pl-table-head columnWidth="sm">{{ t("kind", scope: "hohenheim_field") }}</pl-table-head>
@@ -53,10 +53,10 @@
             <pl-table-body>
                 {% each data.users as user key user.key %}
                 <pl-table-row attr:data-hh-borg-user={% user.name %}>
-                    <pl-table-cell>{% if user.href != "" %}<a href={% user.href %}>{{ user.name }}</a>{% else %}{{ user.name }}{% /if %}</pl-table-cell>
-                    <pl-table-cell nowrap={% true %}>{{ user.kind }}</pl-table-cell>
-                    <pl-table-cell nowrap={% true %}>{{ user.keeps }}</pl-table-cell>
-                    <pl-table-cell nowrap={% true %}>{% if user.newest != null %}{{ user.newest }}{% /if %}</pl-table-cell>
+                    <pl-table-cell label={% t("name", scope: "hohenheim_field") %}>{% if user.href != "" %}<a href={% user.href %}>{{ user.name }}</a>{% else %}{{ user.name }}{% /if %}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %} label={% t("kind", scope: "hohenheim_field") %}>{{ user.kind }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %} label={% t("borg_keeps_here", scope: "backup_target") %}>{{ user.keeps }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %} label={% t("borg_newest", scope: "backup_target") %}>{% if user.newest != null %}{{ user.newest }}{% /if %}</pl-table-cell>
                 </pl-table-row>
                 {% /each %}
             </pl-table-body>

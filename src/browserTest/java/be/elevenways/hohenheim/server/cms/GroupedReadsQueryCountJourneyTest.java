@@ -31,6 +31,8 @@ import be.elevenways.hohenheim.test.PanelEntryViews;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.Panel;
@@ -63,6 +65,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.routing.UrlTarget;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.server.operation.OperationPipeline.Offer;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.operation.SubjectReadPath;
@@ -961,7 +964,8 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             assertThat(fortyListed.cells()).as("step 2: forty records listed").contains(PREFIX + "store39");
 
             // 3. Apps and their backups grow on the first storage, two then eight, each app with a backup kept there:
-            //    the Used by cell and the Storages list (its Used by and Last backup) read as often for eight.
+            //    the Used by cell, the Storages list (its Used by and Last backup) and a Borg repository's page's Used
+            //    by (FO144 3a: each app, its backups here and its newest) read as often for eight.
             backup(cleanup, app, storages.get(0));
             Row second = instance(cleanup, "store-app1");
             second.set(InstanceModel.BACKUP_TARGET_ID, storages.get(0).get(BackupTargetModel.ID));
@@ -969,6 +973,8 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             backup(cleanup, second, storages.get(0));
             Cells twoApps = cells(HohenheimSlugs.BACKUP_TARGETS, BackupTargetParts.USED_BY_COLUMN, storages, tables);
             Cells twoAppsListed = storagesList(listed);
+            String[] usedByTables = {"instances", "instance_backups", "database_dumps"};
+            Cells twoUsers = usedBy(storages.get(0), usedByTables);
             for (int i = 2; i < 8; i++) {
                 Row more = instance(cleanup, "store-app" + i);
                 more.set(InstanceModel.BACKUP_TARGET_ID, storages.get(0).get(BackupTargetModel.ID));
@@ -981,6 +987,10 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
                 .isEqualTo(twoApps.statements());
             assertThat(storagesList(listed).statements()).as("step 3: the Storages list reads eight apps' backups as"
                 + " it reads two").isEqualTo(twoAppsListed.statements());
+            Cells eightUsers = usedBy(storages.get(0), usedByTables);
+            assertThat(eightUsers.cells()).as("step 3: the page's Used by names the eight apps").hasSize(8);
+            assertThat(eightUsers.statements()).as("step 3: and reads them as it reads two")
+                .isEqualTo(twoUsers.statements());
 
             // 4. Last backup is the newest MADE: a backup made yesterday wins over an archive a read found today that
             //    was made the day before, written later than the backup and so the newer row.
@@ -990,6 +1000,25 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             assertThat(cells(HohenheimSlugs.BACKUP_TARGETS, BackupTargetParts.LAST_BACKUP_COLUMN,
                     storages.subList(0, 2)).cells()
                 .get(1)).as("step 4: the backup made last, not the row written last").isEqualTo(made);
+
+            // 5. The people who made backups grow, two then eight, each making one of the app's backups: the Backups
+            //    tab's Made by (FO144 4a) names each in one read of the accounts, however many there are.
+            List<Row> makes = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                makes.add(madeBy(cleanup, app, storages.get(1), person(cleanup, "maker" + i)));
+            }
+            Cells twoMakers = cells(HohenheimSlugs.INSTANCE_BACKUPS, BorgBackupsTab.MADE_BY_COLUMN, makes,
+                "auth_users");
+            assertThat(twoMakers.cells()).as("step 5: each backup names who made it")
+                .containsExactly(PREFIX + "maker0", PREFIX + "maker1");
+            for (int i = 2; i < 8; i++) {
+                makes.add(madeBy(cleanup, app, storages.get(1), person(cleanup, "maker" + i)));
+            }
+            Cells eightMakers = cells(HohenheimSlugs.INSTANCE_BACKUPS, BorgBackupsTab.MADE_BY_COLUMN, makes,
+                "auth_users");
+            assertThat(eightMakers.cells()).as("step 5: eight makers named").hasSize(8).contains(PREFIX + "maker7");
+            assertThat(eightMakers.statements()).as("step 5: THE ASSERTION -- eight people, the same reads")
+                .isEqualTo(twoMakers.statements());
         } finally {
             runAll(cleanup);
         }
@@ -1226,6 +1255,36 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             }
         }
         return new Cells(names, tableCounts(probe.preparedStatements(), tables));
+    }
+
+    /** Reads a Borg repository page's Used by of the storage as its page does, its users and each table's reads. */
+    private static Cells usedBy(Row storage, String... tables) {
+        AccessContext operator = TenantConduits.operator();
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
+        List<Object> users = new ArrayList<>();
+        try (DatasourceProbe.Armed ignored = probe.recordStatements()) {
+            probe.reset();
+            users.addAll(BorgStoragePage.view(storage, operator).users());
+        }
+        return new Cells(users, tableCounts(probe.preparedStatements(), tables));
+    }
+
+    /** A person who signs in, removed with the world. */
+    private static PrincipalRef person(List<Runnable> cleanup, String name) {
+        Row user = row(cleanup, Models.get(UserModel.class), Map.of(UserModel.EMAIL.getName(),
+            PREFIX + name + "@example.test", UserModel.DISPLAY_NAME.getName(), PREFIX + name,
+            UserModel.ENABLED.getName(), true, UserModel.CREATED_AT.getName(), Now.instant(),
+            UserModel.UPDATED_AT.getName(), Now.instant()));
+        return new UserPrincipal(user.get(UserModel.ID), PREFIX + name).reference();
+    }
+
+    /** A complete backup of the app kept on the storage that {@code by} asked for, removed with the world. */
+    private static Row madeBy(List<Runnable> cleanup, Row app, Row storage, PrincipalRef by) {
+        return row(cleanup, Models.get(InstanceBackupModel.class), Map.of(
+            InstanceBackupModel.INSTANCE_ID.getName(), app.get(InstanceModel.ID),
+            InstanceBackupModel.TARGET_ID.getName(), storage.get(BackupTargetModel.ID),
+            InstanceBackupModel.STATUS.getName(), InstanceBackupModel.STATUS_COMPLETE,
+            InstanceBackupModel.SUMMARY.getName(), Map.of(InstanceBackupModel.SUMMARY_MADE_BY, by.key())));
     }
 
     /** A complete backup of the app kept on the storage, removed with the world. */

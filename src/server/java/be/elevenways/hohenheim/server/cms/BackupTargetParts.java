@@ -29,6 +29,7 @@ import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.resource.RecordLead;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.ResourceForm;
 import be.elevenways.zenit.cms.common.resource.ResourceList;
@@ -515,7 +516,11 @@ public final class BackupTargetParts {
             .icon(Icon.of("box-archive"))
             .reads(ResourceReads.rows().pageBatch(BackupTargetParts::cells).mapValues(BackupTargetParts::readable))
             .list(list.build())
-            .form(ResourceForm.<Row>of(form).landingTab(RecordOverview.SLUG).savesAtFootOnly()
+            // FO144 3a: what it is and who added it beside the title, Edit in the heading beside Test. Delete stays the
+            // synthesized one, dead with its reason under More (its record-heading placement is zenit-cms's to offer).
+            .form(ResourceForm.<Row>of(form).landingTab(RecordOverview.SLUG).savesAtFootOnly().editInHeading()
+                .lead((storage, access) -> storage.get(BackupTargetModel.ID) == null ? null
+                    : new RecordLead(added(storage, access), null))
                 .notice((storage, access) -> noticeOf(storage)).build())
             .actions(List.of(PanelAction.<Row, TestOutcome>places(TEST, ActionPlacement.ROW,
                     (request, outcome) -> testWords(Objects.requireNonNull(outcome, "a test answers")))
@@ -538,7 +543,7 @@ public final class BackupTargetParts {
             .column(ColumnSpec.virtual(NAME_DETAIL_COLUMN, HohenheimMicrocopy.HOHENHEIM_FIELD.of("kind")).hidden()
                 .build())
             .column(ColumnSpec.virtual(WHERE_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_where"))
-                .subtext(WHERE_DETAIL_COLUMN).build())
+                .subtext(WHERE_DETAIL_COLUMN).fills().build())
             .column(ColumnSpec.virtual(WHERE_DETAIL_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_where"))
                 .hidden().build())
             .column(ColumnSpec.virtual(ADDED_BY_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by"))
@@ -1054,7 +1059,7 @@ public final class BackupTargetParts {
         if (host != null) {
             where.add(WidgetFact.of(access.text(HohenheimMicrocopy.BACKUP_TARGET.of("follows_host")), host));
         }
-        main.add(CardWidget.ofFacts(HohenheimMicrocopy.BACKUP_TARGET.of("card_where"), added(storage, access), where));
+        main.add(CardWidget.ofFacts(HohenheimMicrocopy.BACKUP_TARGET.of("card_where"), where));
         // One card per secret the storage holds, named by it as the board draws "Password": set, never shown.
         for (WidgetFact secret : secrets(storage, access)) {
             main.add(CardWidget.ofFacts(Microcopy.literal(secret.label()), List.of(WidgetFact.of(

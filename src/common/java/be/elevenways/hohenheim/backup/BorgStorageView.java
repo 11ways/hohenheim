@@ -12,7 +12,6 @@ import java.util.List;
  * A Borg repository's page (board FO144 3a to 3c): the repository, what it holds, what uses it and, to an
  * administrator, its key and passphrase behind a recorded press.
  *
- * @param added      "Borg repository, added by Mira Voss on 02-11-2026"
  * @param silent     that the repository has not answered since a time, null while it answers
  * @param repository the Repository card's facts, in the board's order
  * @param holds      what the repository stores, said as not read yet before its first whole read
@@ -24,9 +23,9 @@ import java.util.List;
  * @since 0.10.0
  */
 @HawkeyeClass
-public record BorgStorageView(@NonNull Microcopy added, @Nullable Microcopy silent, @NonNull List<Fact> repository,
-                              @NonNull Microcopy holds, @Nullable Microcopy holdsLine, @NonNull List<Fact> held,
-                              @NonNull List<User> users, @Nullable Key key) {
+public record BorgStorageView(@Nullable Microcopy silent, @NonNull List<Fact> repository, @NonNull Microcopy holds,
+                              @Nullable Microcopy holdsLine, @NonNull List<Fact> held, @NonNull List<User> users,
+                              @Nullable Key key) {
 
     /**
      * One fact of a card.
@@ -59,10 +58,10 @@ public record BorgStorageView(@NonNull Microcopy added, @Nullable Microcopy sile
      * @param sheet      the sheet's download, recorded as a showing of both
      * @param neverShown whether nobody has been shown the passphrase yet (3c)
      * @param lastShown  "Last shown 02-11-2026 21:08 to Mira Voss.", null before the first showing
-     * @param shownTo    what stands under the shown key: to whom, and that it is recorded
+     * @param reader     the reader as the line under the shown key names them, which adds when the press showed it
      */
     @HawkeyeClass
     public record Key(@NonNull SecretRef passphrase, @NonNull SecretRef key, @NonNull String sheet,
-                      boolean neverShown, @Nullable Microcopy lastShown, @NonNull Microcopy shownTo) {
+                      boolean neverShown, @Nullable Microcopy lastShown, @NonNull String reader) {
     }
 }

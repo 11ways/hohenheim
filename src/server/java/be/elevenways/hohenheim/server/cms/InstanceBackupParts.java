@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceBackupOperations;
 import be.elevenways.hohenheim.instance.InstanceBackupOperations.Restored;
 import be.elevenways.hohenheim.model.BackupTargetModel;
@@ -33,6 +34,7 @@ import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.ResourceParent;
+import be.elevenways.zenit.cms.common.resource.ResourceReads;
 import be.elevenways.zenit.cms.common.resource.ResourceTabs;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.common.conduit.Conduit;
@@ -318,7 +320,9 @@ public final class InstanceBackupParts {
                 .computed(borgData, (backup, request) -> backup.get(InstanceBackupModel.SIZE_BYTES))
                 .computed(borgAdded, (backup, request) -> BorgBackupsTab.added(backup))
                 .computed(borgMeanwhile, (backup, request) -> BorgBackupsTab.meanwhile(backup, request.access()))
-                .computed(borgMadeBy, (backup, request) -> BorgBackupsTab.madeBy(backup, request.access())), held));
+                .computed(borgMadeBy, (backup, request) -> BorgBackupsTab.madeBy(backup, request.access())), held))
+            // Made by names its people once per page, however many made the rows; the record's own read stays above.
+            .reads(ResourceReads.rows().title(LEDGER_LIST.title()).pageBatch(BorgBackupsTab::madeByCells));
     }
 
     /**
@@ -369,7 +373,7 @@ public final class InstanceBackupParts {
 
     /**
      * Restore in place: destructive, its confirmation naming the instance and the fresh backup taken first, and for an
-     * app's backup carrying its folders, that those alone are put back.
+     * app's backup carrying its folders, that those alone are put back; worded "Restore over" the app the backup names.
      */
     private static @NonNull PanelAction<Row> restoreInPlace() {
         Microcopy verb = HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place");
@@ -378,6 +382,7 @@ public final class InstanceBackupParts {
         return PanelAction.<Row, Integer>placesRun(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE,
                 ActionPlacement.ROW)
             .label(HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_over"))
+            .dynamicLabel(InstanceBackupParts::restoreOver)
             .icon(Icon.of("clock-rotate-left"))
             .style(ActionStyle.DESTRUCTIVE)
             .inlineInRow(false)
@@ -388,11 +393,22 @@ public final class InstanceBackupParts {
             .confirmation(confirm)
             .dynamicConfirmation(backup -> {
                 Microcopy app = InstanceBackups.restoreInPlaceWords(backup);
-                return confirm.withBody(app != null ? app : HohenheimMicrocopy.INSTANCE_BACKUP.of(
-                        InstanceBackupModel.foldersOf(backup).isEmpty() ? "restore_in_place_confirm"
-                            : "restore_in_place_confirm_folders")
-                    .withArg("at", InstanceBackupModel.title(backup)));
+                return ConfirmationSpec.verb(restoreOver(backup), app != null ? app
+                    : HohenheimMicrocopy.INSTANCE_BACKUP.of(InstanceBackupModel.foldersOf(backup).isEmpty()
+                        ? "restore_in_place_confirm" : "restore_in_place_confirm_folders")
+                    .withArg("at", InstanceBackupModel.title(backup)), ActionStyle.DESTRUCTIVE);
             })
             .build();
+    }
+
+    /**
+     * @return "Restore over MC Heliodor": the app by the name its backup recorded, read off the row so a page of rows
+     *         reads nothing more; "Restore over the app" for a backup that recorded none
+     */
+    private static @NonNull Microcopy restoreOver(@NonNull Row backup) {
+        Object name = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY)).get("name");
+        return name instanceof String app && !app.isBlank()
+            ? HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_over_app").withArg("app", app)
+            : HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_over");
     }
 }

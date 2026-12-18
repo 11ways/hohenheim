@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.resource.CellMapper;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -32,9 +33,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * An app's Backups tab while its backups go to a Borg repository (board FO144 4a, 4c): the backups' own columns
@@ -155,13 +158,43 @@ final class BorgBackupsTab {
 
     /** @return who asked for the backup: a person, or "Schedule" for a schedule's step; null when none or unknown */
     static @Nullable String madeBy(@NonNull Row backup, @NonNull AccessContext access) {
+        return madeBy(backup, HistoryText.principals(makers(List.of(backup)), access), access);
+    }
+
+    /**
+     * @return the page's Made by cells, every person named in one read however many people made its rows; null for
+     *         every other column, which the list answers as before
+     */
+    static @NonNull CellMapper<Row> madeByCells(@NonNull List<Row> backups, @NonNull AccessContext access) {
+        Map<PrincipalRef, String> names = HistoryText.principals(makers(backups), access);
+        return (backup, column) -> MADE_BY_COLUMN.equals(column.name())
+            ? CellMapper.Computed.orEmpty(madeBy(backup, names, access)) : null;
+    }
+
+    /** @return the people who asked for these backups, each once; a schedule's step names nobody */
+    private static @NonNull Set<PrincipalRef> makers(@NonNull List<Row> backups) {
+        Set<PrincipalRef> people = new LinkedHashSet<>();
+        for (Row backup : backups) {
+            Map<String, Object> summary = summary(backup);
+            PrincipalRef by = Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_MADE_BY_SCHEDULE)) ? null
+                : PrincipalRef.fromKey(summary.get(InstanceBackupModel.SUMMARY_MADE_BY) instanceof String key ? key
+                    : null);
+            if (by != null) {
+                people.add(by);
+            }
+        }
+        return people;
+    }
+
+    private static @Nullable String madeBy(@NonNull Row backup, @NonNull Map<PrincipalRef, String> names,
+                                           @NonNull AccessContext access) {
         Map<String, Object> summary = summary(backup);
         if (Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_MADE_BY_SCHEDULE))) {
             return access.text(words("borg_made_by_schedule"));
         }
         PrincipalRef by = PrincipalRef.fromKey(summary.get(InstanceBackupModel.SUMMARY_MADE_BY)
             instanceof String key ? key : null);
-        return by == null ? null : HistoryText.principal(by, access);
+        return by == null ? null : names.get(by);
     }
 
     /**

@@ -27664,7 +27664,7 @@
   "borg_showing_recorded": {"text": "Elke keer dat ze getoond worden, staat in Activiteit.", "scope": "backup_target"},
   "borg_last_shown": {"text": "Laatst getoond op {$at :datetime} aan {$person}.", "scope": "backup_target"},
   "borg_last_shown_at": {"text": "Laatst getoond op {$at :datetime}.", "scope": "backup_target"},
-  "borg_shown_to": {"text": "Getoond aan {$person}, en vastgelegd in Activiteit. Ze verdwijnen weer wanneer u deze pagina verlaat.", "scope": "backup_target"},
+  "borg_shown_to": {"text": "Getoond aan {$person} vandaag om {$at :time}, en vastgelegd in Activiteit. Ze verdwijnen weer wanneer u deze pagina verlaat.", "scope": "backup_target"},
   "borg_own_key_adds_only": {"text": "Mag alleen back-ups toevoegen", "scope": "backup_target"},
   "borg_own_key_adds_and_removes": {"text": "Mag back-ups toevoegen en verwijderen", "scope": "backup_target"},
   "borg_encrypted": {"text": "Versleuteld", "scope": "backup_target"},
@@ -27740,5 +27740,6 @@
   "borg_working_files_detail": {"text": "Het geheugen van Borg van wat het al verstuurde. Wordt met deze opslag verwijderd.", "scope": "backup_target"},
   "borg_made_by_schedule": {"text": "Planning", "scope": "instance_backup"},
   "tested_at": {"text": "Getest om {$at :time precision=second}.", "scope": "backup_target"},
-  "tested_at_nothing_written": {"text": "Getest om {$at :time precision=second}. Er is niets geschreven.", "scope": "backup_target"}
+  "tested_at_nothing_written": {"text": "Getest om {$at :time precision=second}. Er is niets geschreven.", "scope": "backup_target"},
+  "restore_over_app": {"text": "Over {$app} terugzetten", "scope": "instance_backup"}
 }

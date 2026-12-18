@@ -2,12 +2,15 @@
     /* A Borg repository's passphrase and key behind one press (board FO144 3b, 3c): while nobody has been shown the
        passphrase, the warning that says so; the press fetches both, each through core's reveal route, which asks its
        own gate and records it, so neither ever ships with the page. Shown, both stand as code to copy, with the
-       sheet's download and Hide; Hide drops them, and leaving the page does too. */
+       sheet's download and Hide, and the line saying to whom and, on the office's clock, when the press showed them;
+       Hide drops them, and leaving the page does too. */
     public required key: BorgStorageView.Key
 
     private passphrase: String = null
     private repositoryKey: String = null
     private failure: Microcopy = null
+    /* When this press showed them, on the office's wall clock (OfficeZone.now): the browser's moment of the answer. */
+    private shownAt: Object = null
     private failed: Boolean = false
 
     style {
@@ -57,6 +60,7 @@
         failure = null
         passphrase = first.value
         repositoryKey = second.value
+        shownAt = OfficeZone.now()
     }
 
     function hide() {
@@ -78,7 +82,7 @@
             <pl-button variant="secondary" href={% key.sheet %} data-hh-borg-sheet>{{ t("borg_download_sheet", scope: "backup_target") }}</pl-button>
             <pl-button type="button" variant="ghost" event:click={% hide() %} data-hh-borg-hide>{{ t("borg_hide", scope: "backup_target") }}</pl-button>
         </div>
-        <span class="hh-borg-key-muted" data-hh-borg-shown-to>{{ key.shownTo }}</span>
+        <span class="hh-borg-key-muted" data-hh-borg-shown-to>{{ t("borg_shown_to", scope: "backup_target", person: key.reader, at: shownAt{:}) }}</span>
         {% else %}
         {% if key.neverShown %}
         <pl-alert variant="warning" data-hh-borg-never-shown>

@@ -83,14 +83,19 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .containsEntry(BorgRepository.ARCHIVES, 2).doesNotContainKey(BorgRepository.SILENT_SINCE);
             System.out.println("BG4 COST setup: " + millisSince(began) + " ms");
 
-            // 1. The storage's page (3a, 3c): the repository's facts, what it holds, what keeps backups in it and
-            //    the key panel saying nobody was shown the passphrase; neither secret is in the page.
+            // 1. The storage's page (3a, 3c): what it is and who added it beside the title, Test and Edit in the
+            //    heading, the repository's facts, what it holds, what keeps backups in it and the key panel saying
+            //    nobody was shown the passphrase; neither secret is in the page.
             page.setViewportSize(1440, 900);
             String storagePage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.BACKUP_TARGETS, storageId,
                 RecordOverview.SLUG).toUrl();
             navigateToApp(storagePage);
             waitForHydration();
             Locator borg = page.locator("[data-hh-borg-storage]");
+            assertThat(page.locator("[data-cms-record-lead]").first().textContent().strip())
+                .as("step 1: what it is and who added it, beside the title").startsWith("Borg repository, added by ");
+            assertThat(page.locator(".cms-record-head-actions").first().textContent())
+                .as("step 1: the heading's verbs").contains("Test", "Edit");
             assertThat(borg.locator("[data-hh-borg-repository]").textContent()).as("step 1: the repository")
                 .contains(world.path(), "Server's key", "Hohenheim's key",
                     "May add and remove backups", "Yes, before anything leaves the server", "1.4.5 on", "Checked",
@@ -120,8 +125,8 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .as("step 2: the passphrase").isEqualTo(world.passphrase());
             assertThat(page.locator("[data-hh-borg-repository-key] pl-code").getAttribute("value"))
                 .as("step 2: the key").startsWith("BORG_KEY ");
-            assertThat(page.locator("[data-hh-borg-shown-to]").textContent()).as("step 2: to whom")
-                .startsWith("Shown to ").contains("recorded in Activity");
+            assertThat(page.locator("[data-hh-borg-shown-to]").textContent()).as("step 2: to whom, and when")
+                .matches("Shown to .+ today at \\d{2}:\\d{2}, and recorded in Activity\\..*");
             shoot("3b-key-shown");
             navigateToApp(storagePage);
             waitForHydration();
@@ -212,9 +217,19 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             restores.first().click();
             assertThat(page.locator("pl-dropdown-menu-item").allTextContents().toString())
                 .as("step 4: its menu, in the board's words")
-                .contains("Restore over the app", "Restore into a new app");
+                .contains("Restore over bg2-app-" + world.tag(), "Restore into a new app");
             page.keyboard().press("Escape");
             shootAll("4a-app-backups");
+
+            // 4b. Restore over the app opens its confirmation worded for the app the backup names, its button too.
+            restores.first().click();
+            page.locator("pl-dropdown-menu-item:has-text('Restore over')").first().click();
+            Locator dialog = page.locator("[role=alertdialog], [role=dialog]").last();
+            dialog.getByText("A fresh backup of the app is taken first").waitFor();
+            assertThat(dialog.textContent()).as("step 4b: the confirmation, worded for the app")
+                .contains("Restore over bg2-app-" + world.tag()).doesNotContain("Restore over the app");
+            shoot("4b-restore-over");
+            page.keyboard().press("Escape");
 
             // 5. The repository stops answering (4c): a read of it at a port nothing answers on fails, and the tab
             //    says since when, with the rows the repository held when it last answered. The storage keeps its
