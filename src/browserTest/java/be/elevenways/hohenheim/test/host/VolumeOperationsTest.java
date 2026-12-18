@@ -462,7 +462,7 @@ class VolumeOperationsTest {
         btrfs.restore(volume, Path.of("/tmp/volume.tar"), null, false);
         assertThat(shell.acted()).as("step 4: a volume's, as archived")
             .startsWith(probe.apply("volume-write") + "volume-write '" + volume + "' 'keep'; else ")
-            .contains("hohenheim_elevate tar --numeric-owner -C '" + volume + "' -xf -")
+            .contains("hohenheim_elevate tar --numeric-owner --acls -C '" + volume + "' -xf -")
             .doesNotContain("setpriv").doesNotContain(PrivilegedHelper.CONFINED);
         String folder = "/srv/data/shared/notes";
         String confined = "if [ -x " + helper + " ]; then if grep -qxF '    volume-write)' " + helper
