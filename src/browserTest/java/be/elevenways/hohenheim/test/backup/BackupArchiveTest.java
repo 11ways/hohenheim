@@ -9,14 +9,17 @@ import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.WorkspaceKind;
 import be.elevenways.hohenheim.source.GitSourceSchema;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -526,9 +531,9 @@ class BackupArchiveTest {
         //    a second leave under that IV is refused before a byte is written.
         BackupCipher.Repeatable repeatable = BackupCipher.repeatable(magic, BackupKeys.of(keyring));
         ByteArrayOutputStream measured = new ByteArrayOutputStream();
-        repeatable.measure(measured, "payload", plain -> plain.write(payload));
+        repeatable.measure(measured, plain -> plain.write(payload));
         ByteArrayOutputStream measuredAgain = new ByteArrayOutputStream();
-        repeatable.measure(measuredAgain, "payload", plain -> plain.write(payload));
+        repeatable.measure(measuredAgain, plain -> plain.write(payload));
         ByteArrayOutputStream left = new ByteArrayOutputStream();
         repeatable.leave(left, "payload", plain -> plain.write(payload));
         byte[] repeated = measured.toByteArray();
@@ -541,6 +546,107 @@ class BackupArchiveTest {
             .as("step 5: a second leave").isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("already left once");
         assertThat(again.size()).as("step 5: nothing written by it").isZero();
+    }
+
+    /**
+     * One AES-GCM key and IV cover about 64 GiB: an archive past that goes on in continuations sealed whole, where it
+     * was refused at 68.7 GB after 35 minutes until 2026-12-18 (Gobelijn's 85.7 GB Jellyfin folder). The cut is
+     * injected small, so the zip and the cipher between a streamed folder and its storage are proven past it with a
+     * few MiB; the production cut is the same code at {@link BackupCipher.Segments#STANDARD}.
+     */
+    @Test
+    void anArchivePastOneGcmMessageGoesOnInContinuationsAndACutOrSwapIsRefused() throws Exception {
+        EncryptionKeyring keyring = EncryptionKeyring.loadOrCreate(tmp.resolve("ring.keys"));
+        BackupKeys keys = BackupKeys.of(keyring);
+        byte[] magic = BackupArchive.MAGIC;
+        int first = 200_000;
+        int next = 64 * 1024 + 7;
+        BackupCipher.Segments segments = new BackupCipher.Segments(first, next);
+        int header = magic.length + 2 + keyring.activeKeyId().getBytes(StandardCharsets.UTF_8).length + 12;
+
+        // 1. A folder's tar in its zip entry (a random 64 KiB block repeated, which deflate cannot shrink) and the
+        //    manifest after it, through the cipher cut at `first`: the production reader verifies the payload's
+        //    sha256 and size as recorded, past the first message and across several continuations.
+        byte[] block = new byte[64 * 1024];
+        new Random(20261218L).nextBytes(block);
+        byte[] payload = new byte[3 * 1024 * 1024 + 5];
+        for (int at = 0; at < payload.length; at += block.length) {
+            System.arraycopy(block, 0, payload, at, Math.min(block.length, payload.length - at));
+        }
+        Path tar = tmp.resolve("data.tar");
+        Files.write(tar, payload);
+        BackupManifest manifest = manifest(BackupArchive.sha256Of(tar), payload.length);
+        Path archive = tmp.resolve("large.hib");
+        BackupCipher.encryptWriting(magic, archive, keys, segments, plain -> {
+            try (ZipOutputStream zip = new ZipOutputStream(plain)) {
+                zip.putNextEntry(new ZipEntry(BackupArchive.VOLUME_PREFIX + "data.tar"));
+                zip.write(payload);
+                zip.closeEntry();
+                zip.putNextEntry(new ZipEntry(BackupArchive.MANIFEST_ENTRY));
+                zip.write(Zenit.DRY.stringify(manifest.toMap()).getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        });
+        byte[] bytes = Files.readAllBytes(archive);
+        int firstEnd = header + first + 16;
+        int sealed = next + 16;
+        assertThat((bytes.length - firstEnd) / sealed).as("step 1: past the first message, in many continuations")
+            .isGreaterThan(40);
+        try (InputStream in = Files.newInputStream(archive)) {
+            assertThat(BackupArchive.verifyStream(BackupCipher.decrypting(magic, in, "large.hib", keys, segments))
+                .volumes().getFirst().size())
+                .as("step 1: the payload reads back whole, verified against its manifest").isEqualTo(payload.length);
+        }
+
+        // 2. Every cut or swap of whole messages, and a flipped byte, is refused: each continuation's IV and
+        //    additional data carry its index and whether it is the last.
+        int lastStart = firstEnd + (bytes.length - firstEnd - 1) / sealed * sealed;
+        Map<String, byte[]> damaged = new LinkedHashMap<>();
+        damaged.put("cut after the first message", Arrays.copyOf(bytes, firstEnd));
+        damaged.put("cut before the last continuation", Arrays.copyOf(bytes, lastStart));
+        byte[] dropped = new byte[bytes.length - sealed];
+        System.arraycopy(bytes, 0, dropped, 0, firstEnd);
+        System.arraycopy(bytes, firstEnd + sealed, dropped, firstEnd, bytes.length - firstEnd - sealed);
+        damaged.put("the first continuation dropped", dropped);
+        byte[] swapped = bytes.clone();
+        System.arraycopy(bytes, firstEnd + sealed, swapped, firstEnd, sealed);
+        System.arraycopy(bytes, firstEnd, swapped, firstEnd + sealed, sealed);
+        damaged.put("two continuations swapped", swapped);
+        byte[] flipped = bytes.clone();
+        flipped[firstEnd + sealed + 3] ^= 0x01;
+        damaged.put("a continuation's byte flipped", flipped);
+        for (Map.Entry<String, byte[]> damage : damaged.entrySet()) {
+            assertThat(catchThrowable(() -> drained(magic, damage.getValue(), keys, segments)))
+                .as("step 2: %s", damage.getKey()).isInstanceOf(IOException.class)
+                .hasMessageContaining("refused whole");
+        }
+        assertThat(catchThrowable(() -> drained(magic, Arrays.copyOf(bytes, firstEnd), keys, segments)))
+            .as("step 2: a cut after the first message is said to be one").hasMessageContaining("cut short");
+
+        // 3. A plaintext one byte under the cut is the one GCM message every earlier artifact is; one exactly at it
+        //    ends in an empty last continuation, so no cut after a whole first message reads as an ending.
+        byte[] under = Arrays.copyOf(payload, first - 1);
+        Path one = tmp.resolve("one.hib");
+        BackupCipher.encryptWriting(magic, one, keys, segments, plain -> plain.write(under));
+        byte[] oneBytes = Files.readAllBytes(one);
+        assertThat(oneBytes).as("step 3: under the cut, the JDK artifact")
+            .isEqualTo(jdkArtifact(magic, keyring, Arrays.copyOfRange(oneBytes, header - 12, header), under));
+        byte[] at = Arrays.copyOf(payload, first);
+        Path whole = tmp.resolve("whole.hib");
+        BackupCipher.encryptWriting(magic, whole, keys, segments, plain -> plain.write(at));
+        byte[] wholeBytes = Files.readAllBytes(whole);
+        assertThat(wholeBytes.length).as("step 3: at the cut, the first message and an empty last one")
+            .isEqualTo(firstEnd + 16);
+        assertThat(drained(magic, wholeBytes, keys, segments)).as("step 3: it reads back").isEqualTo(at);
+    }
+
+    /** @return the whole plaintext of {@code artifact}, read through the production reader cut at {@code segments} */
+    private static byte[] drained(byte[] magic, byte[] artifact, BackupKeys keys, BackupCipher.Segments segments)
+            throws IOException {
+        try (InputStream plain = BackupCipher.decrypting(magic, new ByteArrayInputStream(artifact), "artifact", keys,
+                segments)) {
+            return plain.readAllBytes();
+        }
     }
 
     /** The previous implementation's artifact: the header, then the JDK AES/GCM ciphertext and tag. */

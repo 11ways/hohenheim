@@ -278,7 +278,7 @@ final class MovedAddress {
             if (leaving) {
                 cipher.leave(out, source, plaintext);
             } else {
-                cipher.measure(out, source, plaintext);
+                cipher.measure(out, plaintext);
             }
         }, changed);
     }

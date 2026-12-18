@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.host;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.server.host.DiskSpace;
@@ -12,10 +13,15 @@ import be.elevenways.hohenheim.server.host.QuotaCount;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.host.XfsVolumeOperations;
 import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -782,6 +788,74 @@ class VolumeOperationsTest {
                 .as("step 4: and a picker narrowing on the tokens never offers it", backend)
                 .doesNotContain(backend.token());
         }
+    }
+
+    /**
+     * An archive streams a real shell's tar into its sink: a sink that refuses, and a payload past its cap, are said
+     * with their own reason after Subprocess's own line (2026-12-18: a folder backup on Gobelijn said "writing the
+     * stdout of sh failed" alone, its cause dropped).
+     */
+    @Test
+    void anArchiveWhoseSinkRefusesSaysTheSinksOwnReason(@TempDir Path folder) throws IOException {
+        Files.write(folder.resolve("payload.bin"), new byte[3 * 1024 * 1024]);
+        HostShell local = HostShell.local();
+        HostShell root = new HostShell() {
+            @Override
+            public boolean elevated() {
+                return true;
+            }
+
+            @Override
+            public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
+                return local.run(script, timeoutSeconds);
+            }
+
+            @Override
+            public @NonNull Result runReading(@NonNull String script, @NonNull OutputStream sink, long maxBytes,
+                                              long timeoutSeconds) {
+                return local.runReading(script, sink, maxBytes, timeoutSeconds);
+            }
+        };
+        VolumeOperations btrfs = VolumeOperations.forBackend(HostFixtures.btrfs(), root);
+        AccessContext operator = TenantConduits.operator();
+
+        // 1. A sink that refuses past its first MiB (a storage out of room): the volume, Subprocess's line, then the
+        //    sink's own reason.
+        OutputStream refusing = new OutputStream() {
+            private long written;
+
+            @Override
+            public void write(int value) throws IOException {
+                this.write(new byte[] {(byte) value}, 0, 1);
+            }
+
+            @Override
+            public void write(byte @NonNull [] bytes, int offset, int length) throws IOException {
+                this.written += length;
+                if (this.written > 1024 * 1024) {
+                    throw new IOException("No space left on device");
+                }
+            }
+        };
+        Throwable refused = catchThrowable(() -> btrfs.archive(folder.toString(), refusing, Long.MAX_VALUE));
+        assertThat(refused).as("step 1: refused in the volume's words").isInstanceOf(Violations.class)
+            .hasMessageContaining("volume_archive_failed");
+        assertThat(operator.text(((Violations) refused).all().getFirst().message()))
+            .as("step 1: the sink's own reason is said")
+            .isEqualTo("The contents of volume '" + folder + "' could not be captured on the "
+                + operator.text(HostFixtures.btrfs().label())
+                + " backend: writing the stdout of sh failed: No space left on device");
+
+        // 2. A payload past the cap it was given: the cap is said, with its bytes.
+        Throwable capped = catchThrowable(() -> btrfs.archive(folder.toString(), OutputStream.nullOutputStream(),
+            1024 * 1024));
+        assertThat(operator.text(((Violations) capped).all().getFirst().message()))
+            .as("step 2: the cap is said")
+            .endsWith(": writing the stdout of sh failed: the payload passed its cap of 1048576 bytes");
+
+        // 3. Uncapped into a sink that takes it all, the archive is the whole tar.
+        assertThat(btrfs.archive(folder.toString(), OutputStream.nullOutputStream(), Long.MAX_VALUE))
+            .as("step 3: the whole tar").isGreaterThan(3L * 1024 * 1024);
     }
 
     /** @return what a fake rescan prints, the filesystem counted after it where {@code counts} says it ends so */

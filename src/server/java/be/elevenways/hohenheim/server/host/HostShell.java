@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.SystemUsers;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.RunningProcess;
@@ -21,6 +22,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
@@ -360,15 +362,33 @@ public interface HostShell {
                     return new Result(1, "the host command timed out");
                 }
                 if (result.failure() != null) {
-                    return new Result(1, String.valueOf(result.failure().getMessage()));
+                    return new Result(1, reasonOf(result.failure()));
                 }
                 return new Result(result.exitCode(),
                     (stderrText ? result.stderr() : result.stdout()).text().trim());
             } catch (InterruptedIOException interrupted) {
                 return new Result(1, "the host command was interrupted");
             } catch (IOException failed) {
-                return new Result(1, String.valueOf(failed.getMessage()));
+                return new Result(1, reasonOf(failed));
             }
+        }
+
+        /**
+         * AIDEV-NOTE: a failed payload sink is wrapped by Subprocess as "writing the stdout of sh failed", its own
+         * refusal the cause: the words name each cause after it, or an operator reads no reason (2026-12-18: a 68.7
+         * GB backup's cipher bound reached Gobelijn's panel as that line alone).
+         *
+         * @return the messages of {@code failure} and its causes that carry one, outermost first, each once
+         */
+        static @NonNull String reasonOf(@NonNull Throwable failure) {
+            List<String> messages = new ArrayList<>();
+            AsyncFailures.forEachCause(failure, cause -> {
+                String message = cause.getMessage();
+                if (message != null && !messages.contains(message)) {
+                    messages.add(message);
+                }
+            });
+            return messages.isEmpty() ? failure.getClass().getSimpleName() : String.join(": ", messages);
         }
 
         private static @NonNull List<String> sshArgv(@NonNull Row server, @NonNull String script,

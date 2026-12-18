@@ -90,8 +90,7 @@ public sealed interface DumpForm {
         @Override
         public void encode(@NonNull OutputStream file, @NonNull String handle, BackupCipher.@NonNull Plaintext dump)
                 throws IOException {
-            BackupCipher.encryptDeflatedTo(DatabaseBackups.MAGIC_DEFLATED, file, "the dump of " + handle,
-                this.keys, dump);
+            BackupCipher.encryptDeflatedTo(DatabaseBackups.MAGIC_DEFLATED, file, this.keys, dump);
         }
     }
 
