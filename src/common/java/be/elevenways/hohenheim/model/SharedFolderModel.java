@@ -258,7 +258,9 @@ public class SharedFolderModel extends Model {
     public static final LongField USED_BYTES = SCHEMA.addField(LongField.builder().name("used_bytes")
         .nullable(true).byteSize(ByteUnit.BYTE).build());
 
-    public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes());
+    /** A measure's use and an access walk's progress are bookkeeping, no change of the folder. */
+    public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
+        .except(USED_BYTES, ACCESS_REPAIR, ACCESS_KEPT));
 
     static {
         AssistantNoun.declare(MODEL_ID, SharedFolderModel.class, "shared_folder");

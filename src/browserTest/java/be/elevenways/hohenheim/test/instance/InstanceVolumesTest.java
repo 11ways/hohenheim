@@ -28,6 +28,7 @@ import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
 import be.elevenways.hohenheim.test.MicrocopyText;
+import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.Zenit;
@@ -354,6 +355,10 @@ class InstanceVolumesTest {
             assertThat(volumes.findById(created.value()).get(InstanceVolumeModel.QUOTA_BYTES))
                 .as("step 5d: the stored limit stays").isEqualTo(128L * 1024L * 1024L);
 
+            int changesBeforeMeasures = RecordedChanges.of(volumes, created.value()).size();
+            assertThat(changesBeforeMeasures).as("step 5e: the volume's history records (its creation, its edits)")
+                .isPositive();
+
             // 5e. (R10 Q7) The disk sweep records what the folder holds by its backend's own accounting, so its read
             //     says its use against its limit instead of "not measured yet", and never measures a disk itself.
             //     Red on eb5e8894: nothing measured a folder, its read kept step 2's stored 17 bytes.
@@ -377,6 +382,12 @@ class InstanceVolumesTest {
             FileRoot.app(ownerId).measureAgain();
             assertThat((Long) volumes.findById(created.value()).get(InstanceVolumeModel.USED_BYTES))
                 .as("step 5f: THE ASSERTION, its use measured again").isZero();
+
+            // 5g. (2026-12-18) A measure is no change a person reads: neither the sweep (5e) nor the measure after a
+            //     delete (5f) records a history line, though both changed the stored use. Red before: every sweep
+            //     wrote "System changed <folder>" on the app's history, one line per folder every ten minutes.
+            assertThat(RecordedChanges.of(volumes, created.value())).as("step 5g: THE ASSERTION, no change recorded")
+                .hasSize(changesBeforeMeasures);
 
             // 6. A volume declared overwritten in place (no copy-on-write) on a btrfs host: its folder is made so
             //    before its first file, and its read and row say it.

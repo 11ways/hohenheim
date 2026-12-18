@@ -244,7 +244,12 @@ public class InstanceVolumeModel extends Model {
     @Override
     public Schema getSchema() { return SCHEMA; }
 
-    /** A volume's change is filed on its instance. */
+    /**
+     * A volume's change is filed on its instance. Its measured use is a fact the disk sweep reads, no change.
+     *
+     * AIDEV-NOTE: a set-based update records a change per row for every captured field it assigns (ChangeWriter),
+     * so a field the sweep writes every ten minutes must be excepted here or each folder makes a history line.
+     */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
-        .filedOn(InstanceModel.class, row -> row.get(INSTANCE_ID)));
+        .except(USED_BYTES, OBSERVED_AT).filedOn(InstanceModel.class, row -> row.get(INSTANCE_ID)));
 }
