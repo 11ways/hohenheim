@@ -233,12 +233,8 @@ class SpeedLiveTest extends HohenheimHttpTestBase {
             }
 
             @Override
-            public @NonNull Result runFeeding(@NonNull String script, @NonNull Path source, long timeoutSeconds) {
-                try (InputStream input = Files.newInputStream(source)) {
-                    return outcome(Subprocess.of(argv(script)).stdin(input).mergeStderr(), timeoutSeconds);
-                } catch (IOException failed) {
-                    return new Result(1, String.valueOf(failed.getMessage()));
-                }
+            public @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source, long timeoutSeconds) {
+                return outcome(Subprocess.of(argv(script)).stdin(source).mergeStderr(), timeoutSeconds);
             }
 
             @Override

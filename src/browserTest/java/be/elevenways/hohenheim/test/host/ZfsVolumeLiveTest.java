@@ -180,12 +180,8 @@ class ZfsVolumeLiveTest {
         }
 
         @Override
-        public @NonNull Result runFeeding(@NonNull String script, @NonNull Path source, long timeoutSeconds) {
-            try (InputStream input = Files.newInputStream(source)) {
-                return outcome(Subprocess.of(argv(script)).stdin(input).mergeStderr(), false);
-            } catch (IOException failed) {
-                return new Result(1, String.valueOf(failed.getMessage()));
-            }
+        public @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source, long timeoutSeconds) {
+            return outcome(Subprocess.of(argv(script)).stdin(source).mergeStderr(), false);
         }
 
         private static @NonNull List<String> argv(@NonNull String script) {

@@ -13,6 +13,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -323,7 +324,23 @@ public interface VolumeOperations {
      *                 helper alone, version {@link PrivilegedHelper#CONFINED_WRITE_SINCE} or later, with no device node
      *                 and no file keeping a set-id bit; false puts a declared volume's back as it was archived
      */
-    void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid, boolean confined);
+    default void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid,
+                         boolean confined) {
+        try (InputStream in = Files.newInputStream(source)) {
+            restore(hostPath, in, ownerUid, confined);
+        } catch (IOException unreadable) {
+            throw new UncheckedIOException(unreadable);
+        }
+    }
+
+    /**
+     * {@link #restore(String, Path, Integer, boolean)} of a tar read as it streams; the caller closes it.
+     *
+     * AIDEV-NOTE: the unpack may act on bytes before the stream's end proves them (a backup's first GCM message is
+     * released before its tag): only into a fresh folder nothing mounts, runs or serves until its caller judged the
+     * whole stream (InstanceBackups' pinned copy, BackupArchive.Cursor#judge).
+     */
+    void restore(@NonNull String hostPath, @NonNull InputStream source, @Nullable Integer ownerUid, boolean confined);
 
     /**
      * Measures the filesystem holding a path.
@@ -485,7 +502,7 @@ public interface VolumeOperations {
             throw refuse();
         }
 
-        @Override public void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid,
+        @Override public void restore(@NonNull String hostPath, @NonNull InputStream source, @Nullable Integer ownerUid,
                                       boolean confined) {
             throw refuse();
         }

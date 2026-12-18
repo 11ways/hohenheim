@@ -8,6 +8,7 @@ import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.Closeable;
 import java.io.FilterInputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
@@ -20,11 +21,15 @@ import java.nio.file.StandardOpenOption;
 import java.security.DigestInputStream;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.zip.ZipEntry;
@@ -45,6 +50,8 @@ import java.util.zip.ZipOutputStream;
  * decrypts to a staging file instead of handing out a CipherInputStream. The cipher (and
  * why it streams through BouncyCastle) lives in {@link BackupCipher}, shared with the
  * managed-database dumps; the format is unchanged, so every archive written before still opens.
+ * A restore that reads twice ({@link #verifyStream(InputStream, Path)}, then a {@link Cursor}) acts on the second
+ * read's bytes before its tag only into fresh folders nothing uses until {@link Cursor#judge} passed.
  */
 public final class BackupArchive {
 
@@ -295,7 +302,7 @@ public final class BackupArchive {
                         return null;
                     }
                     try (InputStream in = zip.getInputStream(entry)) {
-                        return hash(in);
+                        return hash(in, null);
                     }
                 });
             }
@@ -316,29 +323,301 @@ public final class BackupArchive {
      * AIDEV-NOTE: the check an in-place restore makes before it changes anything (R3: the backup was staged and
      * unpacked twice, 5.35 GB on disk for a check). The zip is read entry by entry as written, each payload hashed
      * as it passes and judged once the manifest was read wherever it lies (first in an archive of before, last in one
-     * {@link #create} writes now), so nothing of it lands on a disk; the restore itself still decrypts to a file.
+     * {@link #create} writes now), so nothing of it lands on a disk.
      *
      * @return the verified manifest
      * @throws IOException naming the corruption
      */
     public static @NonNull BackupManifest verifyStream(@NonNull InputStream plain) throws IOException {
+        return verifyStream(plain, null).manifest();
+    }
+
+    /**
+     * What a stream check found: the manifest, every entry in the order the archive holds it, and the entries a
+     * restore takes whole as files ({@link #keptAsFile}), by entry name.
+     *
+     * @param manifestSha the sha256 of the manifest's bytes, which a second read must find again
+     */
+    public record Checked(@NonNull BackupManifest manifest, @NonNull List<String> order, @NonNull String manifestSha,
+                          @NonNull Map<String, Path> kept) {
+
+        /** @return the names of {@code entryOf} in the order the archive holds their entries */
+        public @NonNull List<String> inOrder(@NonNull Map<String, String> entryOf) {
+            List<String> names = new ArrayList<>(entryOf.keySet());
+            names.sort((one, other) -> Integer.compare(this.order.indexOf(entryOf.get(one)),
+                this.order.indexOf(entryOf.get(other))));
+            return names;
+        }
+    }
+
+    /**
+     * {@link #verifyStream(InputStream)}, also writing each entry {@link #keptAsFile} into {@code keepDir} as it
+     * passes; those files stand only once the whole check passed, and a failed check removes them.
+     *
+     * AIDEV-NOTE: a kept file is named by its place in the archive, never by its entry name: the manifest naming the
+     * entries strictly may come last, and no entry name is ever made a path.
+     *
+     * @param keepDir where kept entries are written, null to keep none
+     * @throws IOException naming the corruption, or an entry the archive holds twice
+     */
+    public static @NonNull Checked verifyStream(@NonNull InputStream plain, @Nullable Path keepDir)
+            throws IOException {
         byte[] manifestBytes = null;
         Map<String, Hashed> hashed = new LinkedHashMap<>();
-        ZipInputStream zip = new ZipInputStream(plain);
-        for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
-            if (MANIFEST_ENTRY.equals(entry.getName())) {
-                manifestBytes = zip.readAllBytes();
-            } else {
-                hashed.put(entry.getName(), hash(zip));
+        List<String> order = new ArrayList<>();
+        Map<String, Path> kept = new LinkedHashMap<>();
+        boolean checked = false;
+        try {
+            ZipInputStream zip = new ZipInputStream(plain);
+            Set<String> seen = new LinkedHashSet<>();
+            for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                String name = entry.getName();
+                if (!seen.add(name)) {
+                    throw new IOException("Backup archive holds entry " + name + " twice; refused whole");
+                }
+                order.add(name);
+                if (MANIFEST_ENTRY.equals(name)) {
+                    manifestBytes = zip.readAllBytes();
+                } else if (keepDir != null && keptAsFile(name)) {
+                    Files.createDirectories(keepDir);
+                    Path file = keepDir.resolve("entry-" + order.size());
+                    kept.put(name, file);
+                    try (OutputStream out = Files.newOutputStream(file, StandardOpenOption.CREATE_NEW)) {
+                        hashed.put(name, hash(zip, out));
+                    }
+                } else {
+                    hashed.put(name, hash(zip, null));
+                }
+            }
+            plain.transferTo(OutputStream.nullOutputStream());
+            if (manifestBytes == null) {
+                throw new IOException("Backup archive has no " + MANIFEST_ENTRY + " entry");
+            }
+            BackupManifest manifest = manifestOf(manifestBytes);
+            requireRecorded(manifest, hashed::get);
+            checked = true;
+            return new Checked(manifest, List.copyOf(order), DigestAlgorithm.SHA_256.hex(manifestBytes),
+                Collections.unmodifiableMap(kept));
+        } finally {
+            if (!checked) {
+                for (Path file : kept.values()) {
+                    Files.deleteIfExists(file);
+                }
             }
         }
-        plain.transferTo(OutputStream.nullOutputStream());
-        if (manifestBytes == null) {
-            throw new IOException("Backup archive has no " + MANIFEST_ENTRY + " entry");
+    }
+
+    /** @return whether a restore takes the entry whole as a file before it lands anything: program, volumes, disks */
+    private static boolean keptAsFile(@NonNull String entry) {
+        return entry.startsWith(APPLICATION_PREFIX) || entry.startsWith(VOLUME_PREFIX) || entry.startsWith(DISK_PREFIX);
+    }
+
+    /** @return each kept folder's archive entry by the folder's name */
+    public static @NonNull Map<String, String> hostVolumeEntries(@NonNull BackupManifest manifest) {
+        Map<String, String> entries = new LinkedHashMap<>();
+        for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
+            entries.put(volume.declaration().name(), HOST_VOLUME_PREFIX + volume.payload().file());
         }
-        BackupManifest manifest = manifestOf(manifestBytes);
-        requireRecorded(manifest, hashed::get);
-        return manifest;
+        return entries;
+    }
+
+    /** @return each owned folder's archive entry by the folder's name */
+    public static @NonNull Map<String, String> folderEntries(@NonNull BackupManifest manifest) {
+        Map<String, String> entries = new LinkedHashMap<>();
+        for (BackupManifest.FolderEntry folder : manifest.folders()) {
+            entries.put(folder.name(), FOLDER_PREFIX + folder.payload().file());
+        }
+        return entries;
+    }
+
+    /**
+     * A stored archive written ENCRYPTED to a local copy as it was read once and checked whole on that read: every
+     * later read of it is of the copy, which no one but this server writes.
+     *
+     * @param sha256 the sha256 of the stored bytes, the copy's
+     */
+    public record Pinned(@NonNull Path copy, @NonNull Checked checked, @NonNull String sha256) {
+
+        /** @return a second read of the copy, for a restore to fill folders from */
+        public @NonNull Cursor cursor(@NonNull BackupKeys keys) throws IOException {
+            return new Cursor(this.checked, () -> {
+                InputStream file = Files.newInputStream(this.copy);
+                try {
+                    return BackupCipher.decrypting(MAGIC, file, this.copy.toString(), keys);
+                } catch (IOException | RuntimeException unopened) {
+                    file.close();
+                    throw unopened;
+                }
+            });
+        }
+    }
+
+    /**
+     * Reads a stored archive once, writing its bytes to {@code copy} as they stream and checking its plaintext on the
+     * way ({@link #verifyStream(InputStream, Path)}); {@code stored} stays its caller's to close.
+     *
+     * @param source what the archive is, named when it is cut short
+     * @throws IOException naming the corruption; the copy and the kept files are its caller's to remove
+     */
+    public static @NonNull Pinned pin(@NonNull InputStream stored, @NonNull String source, @NonNull BackupKeys keys,
+                                      @NonNull Path copy, @Nullable Path keepDir) throws IOException {
+        try (OutputStream out = Files.newOutputStream(copy, StandardOpenOption.CREATE_NEW)) {
+            Hashing read = new Hashing(stored, out);
+            Checked checked;
+            try (InputStream plain = BackupCipher.decrypting(MAGIC, read, source, keys)) {
+                checked = verifyStream(plain, keepDir);
+                read.transferTo(OutputStream.nullOutputStream());
+            }
+            return new Pinned(copy, checked, read.hashed().sha256());
+        }
+    }
+
+    /**
+     * The second read of an archive a {@link #verifyStream(InputStream, Path)} check passed: each folder's entry handed
+     * as it streams to whatever unpacks it, never written to a file here, then the whole read judged.
+     *
+     * AIDEV-NOTE: the bytes a sink is handed may precede their GCM tag (the first message's), so a sink writes only
+     * into a fresh folder nothing mounts, runs or serves, and its caller puts nothing in place before {@link #judge}
+     * passed: the tag, the manifest found again, every payload's checksum and the entries in the checked order.
+     * Only entries the manifest records reach a sink. An entry asked that the read already passed starts the read
+     * again from the archive's start (a forward read cannot go back); the read judged is the last one, whole.
+     */
+    public static final class Cursor implements Closeable {
+
+        /** Opens the archive's plaintext afresh, from its first byte. */
+        @FunctionalInterface
+        public interface Opener {
+            @NonNull InputStream open() throws IOException;
+        }
+
+        /** Takes one entry's bytes as they stream; what it leaves unread is read past. */
+        @FunctionalInterface
+        public interface Sink {
+            void take(@NonNull InputStream entry) throws IOException;
+        }
+
+        private final @NonNull Checked checked;
+        private final @NonNull Opener opener;
+        private final @NonNull Map<String, Hashed> recorded;
+        private final @NonNull Map<String, Hashed> hashed = new HashMap<>();
+        private final @NonNull List<String> seen = new ArrayList<>();
+        private @Nullable String manifestSha;
+        private @Nullable InputStream plain;
+        private @Nullable ZipInputStream zip;
+
+        /** Opens the first read of the archive {@code checked} describes. */
+        public Cursor(@NonNull Checked checked, @NonNull Opener opener) throws IOException {
+            this.checked = checked;
+            this.opener = opener;
+            this.recorded = recordedEntries(checked.manifest());
+            this.reopen();
+        }
+
+        private void reopen() throws IOException {
+            this.close();
+            this.seen.clear();
+            this.manifestSha = null;
+            this.plain = this.opener.open();
+            this.zip = new ZipInputStream(this.plain);
+        }
+
+        /**
+         * Hands the entry's bytes to {@code sink} as the read reaches them, hashing what passes.
+         *
+         * @throws IOException for an entry the manifest does not record (before any byte reaches the sink), one the
+         *                     read does not find, or what the read or the sink failed with
+         */
+        public void fill(@NonNull String entry, @NonNull Sink sink) throws IOException {
+            if (!this.recorded.containsKey(entry)) {
+                throw new IOException("Backup archive entry " + entry + " is not one its manifest records; nothing"
+                    + " was read from it");
+            }
+            if (this.seen.contains(entry)) {
+                this.reopen();
+            }
+            ZipInputStream read = Objects.requireNonNull(this.zip);
+            for (ZipEntry next = read.getNextEntry(); next != null; next = read.getNextEntry()) {
+                String name = next.getName();
+                if (this.passed(name, read)) {
+                    continue;
+                }
+                if (!name.equals(entry)) {
+                    this.hashed.put(name, hash(read, null));
+                    continue;
+                }
+                Hashing hashing = new Hashing(read, null);
+                sink.take(hashing);
+                hashing.transferTo(OutputStream.nullOutputStream());
+                Hashed found = hashing.hashed();
+                this.hashed.put(entry, found);
+                if (!found.equals(this.recorded.get(entry))) {
+                    // Said at once: the folder it filled is its caller's to remove, never to put in place.
+                    throw new IOException("Backup payload " + entry + " read again does not match its recorded"
+                        + " checksum; nothing was put back from it");
+                }
+                return;
+            }
+            throw new IOException("Backup archive ended before its entry " + entry + "; nothing was put back");
+        }
+
+        /** @return whether the entry was read past (any but the one asked: the caller compares), recording it */
+        private boolean passed(@NonNull String name, @NonNull ZipInputStream read) throws IOException {
+            this.seen.add(name);
+            if (MANIFEST_ENTRY.equals(name)) {
+                this.manifestSha = DigestAlgorithm.SHA_256.hex(read.readAllBytes());
+                return true;
+            }
+            return false;
+        }
+
+        /**
+         * Reads the rest of the archive and judges the whole read: its tag, the manifest the check read, every
+         * payload's recorded checksum and the entries in the order the check found them.
+         *
+         * @throws IOException naming what differs; the caller puts nothing filled in place
+         */
+        public void judge() throws IOException {
+            ZipInputStream read = Objects.requireNonNull(this.zip);
+            for (ZipEntry next = read.getNextEntry(); next != null; next = read.getNextEntry()) {
+                if (!this.passed(next.getName(), read)) {
+                    this.hashed.put(next.getName(), hash(read, null));
+                }
+            }
+            Objects.requireNonNull(this.plain).transferTo(OutputStream.nullOutputStream());
+            if (!this.seen.equals(this.checked.order())) {
+                throw new IOException("Backup archive read again holds the entries " + this.seen + ", not the "
+                    + this.checked.order() + " its check read; nothing was put back");
+            }
+            if (!this.checked.manifestSha().equals(this.manifestSha)) {
+                throw new IOException("Backup archive read again holds another manifest than its check read;"
+                    + " nothing was put back");
+            }
+            requireRecorded(this.checked.manifest(), this.hashed::get);
+        }
+
+        @Override
+        public void close() throws IOException {
+            InputStream open = this.plain;
+            this.plain = null;
+            this.zip = null;
+            if (open != null) {
+                open.close();
+            }
+        }
+    }
+
+    /** @return what the manifest records of each payload, by entry name; a size it does not record matches none */
+    private static @NonNull Map<String, Hashed> recordedEntries(@NonNull BackupManifest manifest)
+            throws IOException {
+        Map<String, Hashed> recorded = new LinkedHashMap<>();
+        for (BackupManifest.VolumeEntry volume : manifest.volumes()) {
+            recorded.put(VOLUME_PREFIX + volume.file(), new Hashed(volume.sha256(), volume.size()));
+        }
+        for (Map.Entry<String, BackupManifest.PayloadEntry> payload : sidePayloads(manifest).entrySet()) {
+            Long size = payload.getValue().size();
+            recorded.put(payload.getKey(), new Hashed(payload.getValue().sha256(), size == null ? -1 : size));
+        }
+        return recorded;
     }
 
     /** @throws IOException naming a manifest that does not parse */
@@ -513,6 +792,54 @@ public final class BackupArchive {
         return extractEntry(opened, MOVED_PREFIX + file, target);
     }
 
+    /** {@link #extractApplication} of the files a check kept: each moved where that writes it. */
+    public static @NonNull Map<String, Path> takeApplication(@NonNull Checked checked, @NonNull Path directory)
+            throws IOException {
+        BackupManifest.ApplicationEntry application = checked.manifest().application();
+        if (application == null) {
+            return Map.of();
+        }
+        Map<String, Path> files = new LinkedHashMap<>();
+        for (BackupManifest.PayloadEntry payload : List.of(application.artifact(), application.image())) {
+            files.put(payload.file(), take(checked, APPLICATION_PREFIX + payload.file(),
+                directory.resolve(payload.file())));
+        }
+        return files;
+    }
+
+    /** {@link #extractVolumes} of the files a check kept, keyed by logical volume name. */
+    public static @NonNull Map<String, Path> takeVolumes(@NonNull Checked checked, @NonNull Path directory)
+            throws IOException {
+        Map<String, Path> tars = new LinkedHashMap<>();
+        for (BackupManifest.VolumeEntry volume : checked.manifest().volumes()) {
+            tars.put(volume.name(), take(checked, VOLUME_PREFIX + volume.file(), directory.resolve(volume.name()
+                + ".tar")));
+        }
+        return tars;
+    }
+
+    /** {@link #extractDisks} of the files a check kept, keyed by device name. */
+    public static @NonNull Map<String, Path> takeDisks(@NonNull Checked checked, @NonNull Path directory)
+            throws IOException {
+        Map<String, Path> files = new LinkedHashMap<>();
+        for (BackupManifest.DiskEntry disk : checked.manifest().disks()) {
+            files.put(disk.device(), take(checked, DISK_PREFIX + disk.payload().file(),
+                directory.resolve(disk.payload().file())));
+        }
+        return files;
+    }
+
+    private static @NonNull Path take(@NonNull Checked checked, @NonNull String entryName, @NonNull Path target)
+            throws IOException {
+        Path kept = checked.kept().get(entryName);
+        if (kept == null) {
+            throw new IOException("Backup archive payload " + entryName + " was not kept by its check");
+        }
+        Files.createDirectories(target.getParent());
+        Files.move(kept, target);
+        return target;
+    }
+
     private static @NonNull Path extractEntry(@NonNull Opened opened, @NonNull String entryName,
                                               @NonNull Path target) throws IOException {
         Files.createDirectories(target.getParent());
@@ -535,33 +862,75 @@ public final class BackupArchive {
 
     private record Hashed(@NonNull String sha256, long size) {}
 
-    /** The sha256 and the byte count of what a payload actually streams, not its header; the stream is not closed. */
-    private static Hashed hash(@NonNull InputStream payload) throws IOException {
-        long[] size = new long[1];
-        String sha = SecureTokens.sha256Hex(new FilterInputStream(payload) {
-            @Override
-            public int read() throws IOException {
-                int read = super.read();
-                if (read >= 0) {
-                    size[0]++;
-                }
-                return read;
-            }
+    /**
+     * The sha256 and the byte count of what a payload actually streams, not its header; the stream is not closed.
+     *
+     * @param copy where each byte read is also written, null for none
+     */
+    private static Hashed hash(@NonNull InputStream payload, @Nullable OutputStream copy) throws IOException {
+        Hashing hashing = new Hashing(payload, copy);
+        hashing.transferTo(OutputStream.nullOutputStream());
+        return hashing.hashed();
+    }
 
-            @Override
-            public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
-                int read = super.read(buffer, offset, length);
-                if (read > 0) {
-                    size[0] += read;
-                }
-                return read;
-            }
+    /** A payload's bytes as they are read, hashed and counted; closing it leaves the payload open. */
+    private static final class Hashing extends FilterInputStream {
 
-            @Override
-            public void close() {
-                // The payload is its caller's to close: a zip stream's entry ends where its next one begins.
+        private final @NonNull MessageDigest sha = DigestAlgorithm.SHA_256.digest();
+        private final @Nullable OutputStream copy;
+        private long size;
+
+        Hashing(@NonNull InputStream payload, @Nullable OutputStream copy) {
+            super(payload);
+            this.copy = copy;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int read = super.read();
+            if (read >= 0) {
+                this.sha.update((byte) read);
+                this.size++;
+                if (this.copy != null) {
+                    this.copy.write(read);
+                }
             }
-        });
-        return new Hashed(sha, size[0]);
+            return read;
+        }
+
+        @Override
+        public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+            int read = super.read(buffer, offset, length);
+            if (read > 0) {
+                this.sha.update(buffer, offset, read);
+                this.size += read;
+                if (this.copy != null) {
+                    this.copy.write(buffer, offset, read);
+                }
+            }
+            return read;
+        }
+
+        @Override
+        public long skip(long count) throws IOException {
+            // Read, never skipped past: a skipped byte would be no byte hashed.
+            byte[] buffer = new byte[(int) Math.min(count, 8192)];
+            int read = count <= 0 ? 0 : this.read(buffer, 0, buffer.length);
+            return Math.max(read, 0);
+        }
+
+        @Override
+        public boolean markSupported() {
+            return false;
+        }
+
+        @Override
+        public void close() {
+            // The payload is its caller's to close: a zip stream's entry ends where its next one begins.
+        }
+
+        @NonNull Hashed hashed() {
+            return new Hashed(HexFormat.of().formatHex(this.sha.digest()), this.size);
+        }
     }
 }

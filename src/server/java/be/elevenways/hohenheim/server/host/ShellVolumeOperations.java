@@ -11,6 +11,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -224,7 +225,7 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
      * bits, as the volume it was read from held them.
      */
     @Override
-    public void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid,
+    public void restore(@NonNull String hostPath, @NonNull InputStream source, @Nullable Integer ownerUid,
                         boolean confined) {
         String owner = ownerUid != null ? String.valueOf(ownerUid) : "keep";
         String script;

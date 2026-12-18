@@ -33,6 +33,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -1050,7 +1051,7 @@ public final class LiveIncusHost {
             }
 
             @Override
-            public HostShell.@NonNull Result runFeeding(@NonNull String script, @NonNull Path source,
+            public HostShell.@NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source,
                                                         long timeoutSeconds) {
                 return guestPayload(guest, asService(script), source, null, timeoutSeconds);
             }
@@ -1074,13 +1075,13 @@ public final class LiveIncusHost {
      *
      * @return the exit status and, when it failed, what it said
      */
-    private HostShell.Result guestPayload(String guest, String script, @Nullable Path in, @Nullable OutputStream out,
-                                          long timeoutSeconds) {
+    private HostShell.Result guestPayload(String guest, String script, @Nullable InputStream in,
+                                          @Nullable OutputStream out, long timeoutSeconds) {
         List<String> argv = List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", this.trustTarget,
             "incus", "exec", guest, "-T", "--", "sh", "-c", HostShell.quote(script));
-        try (var source = in == null ? null : Files.newInputStream(in)) {
+        try {
             Subprocess process = Subprocess.of(argv).timeout(Duration.ofSeconds(timeoutSeconds + 30));
-            process = source == null ? process.stdin(new byte[0]) : process.stdin(source);
+            process = in == null ? process.stdin(new byte[0]) : process.stdin(in);
             if (out != null) {
                 process = process.stdoutTo(out);
             }

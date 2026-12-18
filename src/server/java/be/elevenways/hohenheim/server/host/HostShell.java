@@ -87,8 +87,21 @@ public interface HostShell {
         return new Result(1, "this shell cannot stream a payload");
     }
 
-    /** Run one snippet with {@code source} as its stdin; the result's text is stdout plus stderr. */
+    /** Run one snippet with the file {@code source} as its stdin; the result's text is stdout plus stderr. */
     default @NonNull Result runFeeding(@NonNull String script, @NonNull Path source, long timeoutSeconds) {
+        try (InputStream input = Files.newInputStream(source)) {
+            return runFeeding(script, input, timeoutSeconds);
+        } catch (IOException failed) {
+            return new Result(1, String.valueOf(failed.getMessage()));
+        }
+    }
+
+    /**
+     * Run one snippet with {@code source} as its stdin, read as the snippet reads it; the caller closes it.
+     *
+     * @return the result; its text is stdout plus stderr
+     */
+    default @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source, long timeoutSeconds) {
         return new Result(1, "this shell cannot stream a payload");
     }
 
@@ -270,19 +283,15 @@ public interface HostShell {
         }
 
         @Override
-        public @NonNull Result runFeeding(@NonNull String script, @NonNull Path source, long timeoutSeconds) {
+        public @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source, long timeoutSeconds) {
             List<String> argv = argvFor(script, null, 0);
             if (argv.isEmpty()) {
                 return new Result(1, "no ssh lane could be built for this host");
             }
-            try (InputStream input = Files.newInputStream(source)) {
-                return outcomeOf(argv, Subprocess.of(argv)
-                    .stdin(input)
-                    .mergeStderr()
-                    .collectStdout(MAX_OUTPUT_CHARS), timeoutSeconds, false);
-            } catch (IOException failed) {
-                return new Result(1, String.valueOf(failed.getMessage()));
-            }
+            return outcomeOf(argv, Subprocess.of(argv)
+                .stdin(source)
+                .mergeStderr()
+                .collectStdout(MAX_OUTPUT_CHARS), timeoutSeconds, false);
         }
 
         @Override

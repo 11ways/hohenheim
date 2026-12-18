@@ -315,13 +315,9 @@ class FolderSftpLiveTest {
         }
 
         @Override
-        public @NonNull Result runFeeding(@NonNull String script, @NonNull Path source, long timeoutSeconds) {
-            try (InputStream input = Files.newInputStream(source)) {
-                return outcome(Subprocess.of(argv(script)).stdin(input).mergeStderr().collectStdout(1 << 20),
-                    timeoutSeconds, false);
-            } catch (IOException failed) {
-                return new Result(1, String.valueOf(failed.getMessage()));
-            }
+        public @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source, long timeoutSeconds) {
+            return outcome(Subprocess.of(argv(script)).stdin(source).mergeStderr().collectStdout(1 << 20),
+                timeoutSeconds, false);
         }
 
         private Result outcome(@NonNull Subprocess process, long timeoutSeconds, boolean stderrText) {

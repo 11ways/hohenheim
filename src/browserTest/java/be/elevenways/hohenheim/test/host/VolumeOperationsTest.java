@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -91,7 +92,7 @@ class VolumeOperationsTest {
         }
 
         @Override
-        public @NonNull Result runFeeding(@NonNull String script, @NonNull Path source, long timeoutSeconds) {
+        public @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source, long timeoutSeconds) {
             return this.run(script, timeoutSeconds);
         }
 

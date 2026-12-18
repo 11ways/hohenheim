@@ -614,7 +614,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
          * first entry is written.
          */
         @Override
-        public void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid,
+        public void restore(@NonNull String hostPath, @NonNull InputStream source, @Nullable Integer ownerUid,
                             boolean confined) {
             Path directory = dir(hostPath);
             if (Files.isDirectory(directory)) {
@@ -630,7 +630,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             boolean fails = RESTORE_FAILS.removeIf(path -> hostPath.equals(path)
                 || hostPath.startsWith(path + "@unpack-"));
             int written = 0;
-            try (InputStream in = Files.newInputStream(source); ZipInputStream zip = new ZipInputStream(in)) {
+            try (ZipInputStream zip = new ZipInputStream(source)) {
                 for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                     if (fails && written > 0) {
                         throw new IllegalStateException("tar: ./dev/null: Cannot mknod: Operation not permitted");
