@@ -17,6 +17,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * @param removes     what the next backup removes, null when it removes nothing
  * @param silent      the alert's title while the repository does not answer, null while it answers
  * @param silentBody  the alert's words before the link to the storage's page, null while it answers
+ * @param retry       when a schedule backs the app up next ("Hohenheim tries again at ..."), null while it answers or
+ *                    no switched-on schedule of the app has a next run established
  * @param silentAfter the alert's words after that link, null while it answers
  * @param footer      what the list is and when it was read, null before the repository was read whole
  * @author Jelle De Loecker
@@ -25,6 +27,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 @HawkeyeClass
 public record BorgBackupsLead(@NonNull Microcopy before, @NonNull String storage, @NonNull String storageHref,
                               @NonNull Microcopy after, @Nullable Microcopy removes, @Nullable Microcopy silent,
-                              @Nullable Microcopy silentBody, @Nullable Microcopy silentAfter,
-                              @Nullable Microcopy footer) {
+                              @Nullable Microcopy silentBody, @Nullable Microcopy retry,
+                              @Nullable Microcopy silentAfter, @Nullable Microcopy footer) {
 }

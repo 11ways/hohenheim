@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.BackupLaneFixture;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -40,6 +41,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.SystemPrincipal;
+import be.elevenways.zenit.common.task.record.StepFailurePolicy;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -292,6 +294,15 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .doesNotContain("Failure");
             assertThat(page.locator("pl-button:has-text('Backups go to')").count())
                 .as("step 4: where they go is said once, in the lead").isZero();
+            // (2026-12-18) Back up now stands at the end of that sentence, primary, and the list draws no heading of its
+            // own above its rows ("App backups"): the sentence is its heading (FO144 4a).
+            assertThat(page.locator("[data-hh-borg-backups-actions] pl-button:has-text('Back up now')")
+                .getAttribute("variant")).as("step 4: THE ASSERTION, Back up now primary, on the sentence's line")
+                .isEqualTo("primary");
+            assertThat(page.locator("pl-button:has-text('Back up now')").count()).as("step 4: offered once")
+                .isEqualTo(1);
+            assertThat(page.locator("[data-cms-child-list-card] pl-card-title").allTextContents())
+                .as("step 4: no heading over the backups' card").doesNotContain("App backups");
             Locator restores = page.locator("[data-cms-row-menu-button] pl-button");
             assertThat(restores.allTextContents()).as("step 4: each backup's Restore, a button of its own")
                 .hasSize(2).allMatch(words -> words.strip().equals("Restore"));
@@ -412,11 +423,17 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .spelled());
             silent.set(BackupTargetModel.SETTINGS, silentSettings);
             assertThat(catchThrowable(() -> BorgBackups.read(silent))).as("step 5: no answer").isNotNull();
+            // A nightly schedule backs the app up: the alert says when it tries again, from that schedule's next run.
+            BackupLaneFixture.schedule(app, "screens nightly", StepFailurePolicy.ABORT, false);
             navigateToApp(tab);
             waitForHydration();
             assertThat(page.locator("[data-hh-borg-silent]").textContent()).as("step 5: the alert")
                 .contains(world.name() + " does not answer", address.host() + " has not answered since",
                     "is not stopped or held for it", "tries now.");
+            assertThat(page.locator("[data-hh-borg-silent]").textContent())
+                .as("step 5: THE ASSERTION, since when in the tab's own words, then when the schedule tries again")
+                .containsPattern("has not answered since (today|yesterday) \\d{2}:\\d{2}\\.")
+                .containsPattern("Hohenheim tries again [^.]*\\d{2}:\\d{2}\\. Test on");
             assertThat(page.locator("pl-button:has-text('Back up now')").first().getAttribute("disabled"))
                 .as("step 5: Back up now is off while the repository does not answer").isNotNull();
             assertThat(page.locator("[data-cms-row-menu-button]").count())

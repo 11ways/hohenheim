@@ -100,8 +100,10 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
             .hideWhen(HohenheimSlugs.INSTANCE_BACKUPS, (instance, access) -> !VolumeParts.mountsVolumes(instance),
                 InstanceBackupParts.HOST_VOLUMES_COLUMN)
             // An empty section offers its making action instead of a dead end ("No backups yet" with Back up now), the
-            // background run of InstanceActions' Back up now.
+            // background run of InstanceActions' Back up now; it is the tab's one loud button (FO144 4a), as primary on
+            // the Borg lead line as in the backups' card header, and plain in the app's band menu.
             .parentActions(HohenheimSlugs.INSTANCE_BACKUPS, InstanceOperations.BACK_UP_NOW.id())
+            .leadingParentAction(HohenheimSlugs.INSTANCE_BACKUPS, InstanceOperations.BACK_UP_NOW.id())
             .parentActions(HohenheimSlugs.INSTANCE_SNAPSHOTS, InstanceOperations.SNAPSHOT.id())
             // Newest first, eight of them, the rest is older: its link says how many (FO144 4a, 4c, "Show the 13 older
             // ones").

@@ -718,12 +718,10 @@
         }
     }
 
-    // An app's Backups tab over a Borg repository (FO144 4a): where they go and what it keeps, the next removal in
-    // muted words under it, a step above the card; the list's own line inside the card, under the rows.
+    // An app's Backups tab over a Borg repository (FO144 4a): where they go and what it keeps, the next removal as the
+    // head's muted lead under it, Back up now at its end (plumage's page header), a step above the card; the list's own
+    // line inside the card, under the rows.
     .hh-borg-backups-lead {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
         margin-block-end: var(--pl-space-md);
 
         > p {

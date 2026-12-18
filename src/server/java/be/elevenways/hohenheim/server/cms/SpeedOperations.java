@@ -215,8 +215,8 @@ public final class SpeedOperations {
 
             @Override
             public void passing(@NonNull Family family, int step, int steps) {
-                call.progress().reportProgressMessage(call.subjectAccess().text(HohenheimMicrocopy.SPEED
-                    .of("speed_pass").withArg("pass", step).withArg("passes", steps)));
+                call.reportProgressMessage(HohenheimMicrocopy.SPEED.of("speed_pass").withArg("pass", step)
+                    .withArg("passes", steps));
             }
 
             @Override

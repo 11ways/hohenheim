@@ -510,7 +510,7 @@ public final class AppMoves {
         private List<Map<String, Object>> connections = List.of();
         private @Nullable String stepSaid;
         private @Nullable Instant stepSince;
-        private @Nullable String lineShown;
+        private @Nullable Microcopy lineShown;
 
         private Run(OperationCall<Row, InstanceOperations.MoveToServerInput> call, InstanceService instances,
                     int appId, String server) {
@@ -782,9 +782,8 @@ public final class AppMoves {
          * Waits one ask's interval while the other server makes ready what the app lands on, the app running here, its
          * step saying what it makes.
          *
-         * AIDEV-NOTE: a run's live progress line is plain text (OperationCall), so it is the words in the installation's
-         * default content locale, as a stored reason is (HohenheimViolations.textOf); the step's line once done is the
-         * words themselves, read in each viewer's language.
+         * AIDEV-NOTE: the run's live progress line and the step's line once done are both the words themselves, read
+         * in each viewer's language (OperationCall.reportProgressMessage).
          *
          * @param doing what the other server makes now, as its answer's words line
          * @throws DomainRefusal when the run was asked to stop meanwhile, or its thread to end
@@ -792,9 +791,8 @@ public final class AppMoves {
         private void awaitPreparing(@NonNull String target, @Nullable String doing) {
             Microcopy words = StoredRefusalWords.read(doing);
             if (words != null) {
-                this.call.progress().reportProgressMessage(HohenheimViolations.textOf(
-                    HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_preparing").withArg("server", target)
-                        .withArg("doing", words)));
+                this.call.reportProgressMessage(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_preparing")
+                    .withArg("server", target).withArg("doing", words));
             }
             try {
                 Pace.sleep(PREPARING_ASK_EVERY, this.call::stopRequested);
@@ -1080,10 +1078,9 @@ public final class AppMoves {
                     : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landing_since").withArg("step", step)
                         .withArg("since", this.stepSince);
             }
-            String text = CmsSupport.resolvedTextOrDefault(line);
-            if (!text.equals(this.lineShown)) {
-                this.lineShown = text;
-                this.call.progress().reportProgressMessage(text);
+            if (!line.equals(this.lineShown)) {
+                this.lineShown = line;
+                this.call.reportProgressMessage(line);
             }
         }
 

@@ -12,6 +12,7 @@ import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleStepModel;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -68,6 +69,23 @@ public final class BackupSchedules {
             }
         }
         return backing;
+    }
+
+    /**
+     * @param after the moment a next run must come after: a schedule whose next run is past is overdue, which says
+     *              nothing of when it runs
+     * @return the soonest next run among the app's switched-on schedules that back it up, null when none has one
+     *         after {@code after}
+     */
+    public static @Nullable Instant nextOf(int appId, @NonNull Instant after) {
+        Instant soonest = null;
+        for (Row schedule : of(List.of(appId)).getOrDefault(appId, List.of())) {
+            Instant next = schedule.get(RecordScheduleModel.NEXT_FIRE_AT);
+            if (next != null && next.isAfter(after) && (soonest == null || next.isBefore(soonest))) {
+                soonest = next;
+            }
+        }
+        return soonest;
     }
 
     /**

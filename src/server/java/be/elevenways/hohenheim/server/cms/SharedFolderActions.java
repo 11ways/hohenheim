@@ -122,8 +122,7 @@ public final class SharedFolderActions {
                     new AccessRepairs.Progress() {
                         @Override
                         public void walked(AccessRepairs.@NonNull Tally tally) {
-                            call.progress().reportProgressMessage(call.subjectAccess().text(
-                                AccessRepairs.running(folder, tally)));
+                            call.reportProgressMessage(AccessRepairs.running(folder, tally));
                         }
 
                         @Override

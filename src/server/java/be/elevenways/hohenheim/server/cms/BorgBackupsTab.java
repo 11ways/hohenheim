@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.BackupSchedules;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.borg.BorgAddress;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
@@ -228,12 +229,15 @@ final class BorgBackupsTab {
         String hostName = host == null ? name : hostOf(host);
         String href = HohenheimAccess.isAdmin(access) ? CmsRoutes.subpage(panelSlug, HohenheimSlugs.BACKUP_TARGETS,
             storage.get(BackupTargetModel.ID), RecordOverview.SLUG).toUrl() : "";
+        // When it tries again is said only from a schedule's next run (FO144 4c): no schedule, no such sentence.
+        Instant next = silent == null ? null : BackupSchedules.nextOf(app, Now.instant());
         return new BorgBackupsLead(words("borg_backups_go_to"), name, href,
             words("borg_backups_keep").withArg("rule", BorgKeepWords.rule(BorgBackups.keepOf(settings), true)),
             removes,
             silent == null ? null : words("borg_silent_title").withArg("storage", name),
             silent == null ? null : words("borg_silent_body").withArg("host", hostName).withArg("since", silent)
                 .withArg("app", appName),
+            next == null ? null : words("borg_silent_retry").withArg("at", next),
             silent == null ? null : words("borg_silent_after"),
             footer);
     }

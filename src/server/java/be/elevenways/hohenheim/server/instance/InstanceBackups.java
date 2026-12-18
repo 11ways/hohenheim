@@ -4514,6 +4514,17 @@ public final class InstanceBackups {
     }
 
     /**
+     * Outcomes a backup run stored before 2026-12-18 names, which no run says any more.
+     *
+     * AIDEV-NOTE: a stored run reads its outcome by key ever after, so these keys keep their words in the catalog (en
+     * and nl) while such runs may be read. Spelled here so DeclaredMicrocopyKeysTest's scan fails a catalog that drops
+     * them; never remove one while a stored run may name it.
+     */
+    public static final List<Microcopy> STORED_OUTCOMES = List.of(
+        HohenheimMicrocopy.INSTANCE.of("back_up_app_now_done"),
+        HohenheimMicrocopy.INSTANCE.of("back_up_done"));
+
+    /**
      * What a finished backup run says it did (board FO144 5b): how long it took, whether the app ever stopped for it
      * as its record says (never claimed where the record does not establish it), and the backup's code.
      *
