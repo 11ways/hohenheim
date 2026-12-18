@@ -400,17 +400,22 @@ class InstanceBackupsTest {
                 true)).as("step 4b: THE ASSERTION, 10 GB of folders fit on 20 GB once they are no tars")
                 .isEqualTo(9 * GIB);
 
-            // 4c. An in-place restore's fullest moment, its phases each emptied before the next: R2's 2.8 GB archive
-            //     of a 4.6 GB world over 4.6 GB of data needs the fresh backup's two copies and the reserve, never the
-            //     five times the data the old order (the backup staged before the fresh one) held.
+            // 4c. A restore reading a pinned archive, at its fullest: R2's 2.8 GB archive of a 4.6 GB world over
+            //     4.6 GB of data. (2026-12-18) An app's folders restored in place read a copy of the archive kept
+            //     encrypted beside the fresh backup, never its plaintext or a folder's tar: the copy is added, never
+            //     doubled; a stored file of this server is read where it lies, no copy at all; the files a container
+            //     or machine takes whole are written once the fresh backup emptied staging, so the larger counts.
             long archive = 2_806_694_254L;
             long world = 4_630_000_000L;
-            assertThat(InstanceBackups.restoreInPlaceRoom(archive, world, world)).as("step 4c: the whole sum")
-                .isEqualTo(2 * world + 2 * GIB);
-            // 4c2. (2026-12-18) An app's folders restored in place read a copy of the archive kept encrypted beside the
-            //      fresh backup, never its plaintext or a folder's tar: the copy is added, never doubled.
-            assertThat(InstanceBackups.pinnedRestoreRoom(archive, world)).as("step 4c2: THE ASSERTION, the copy beside"
-                + " the fresh backup").isEqualTo(archive + 2 * world + 2 * GIB);
+            for (Object[] row : new Object[][] {
+                {"app folders, copied", archive, 0L, world, archive + 2 * world + 2 * GIB},
+                {"app folders, read where it lies", 0L, 0L, world, 2 * world + 2 * GIB},
+                {"a machine's 30 GB of files, read where it lies", 0L, 30 * GIB, world, 32 * GIB},
+                {"a machine's 30 GB of files, copied", archive, 30 * GIB, world, archive + 32 * GIB},
+                {"a new app's kept files, copied", archive, world, 0L, archive + world + 2 * GIB}}) {
+                assertThat(InstanceBackups.pinnedRestoreRoom((Long) row[1], (Long) row[2], (Long) row[3]))
+                    .as("step 4c: THE ASSERTION, %s", row[0]).isEqualTo((long) row[4]);
+            }
 
             // 4d. The refusal names what this server keeps on that staging disk (the backups and dumps its records
             //     store in a folder there), largest first, each by its code and size, and how to delete them: each by
@@ -619,7 +624,7 @@ class InstanceBackupsTest {
                     OperationRun roomless = restoreRun(inPlaceRequest(backup, TenantConduits.operator()), "step 2b");
                     assertThat(roomless.status()).as("step 2b: refused").isEqualTo(OperationRunStatus.REFUSED);
                     assertThat(roomless.outcome()).as("step 2b: naming the whole sum").isNotNull()
-                        .extracting(Microcopy::key).isEqualTo("backup_restore_in_place_no_room");
+                        .extracting(Microcopy::key).isEqualTo("backup_restore_pinned_no_room");
                     Throwable plain = catchThrowable(() -> backups.backupNow(instanceId, targetId, target));
                     assertThat(violationKeys(plain)).as("step 2b: a plain backup too")
                         .isEqualTo("instance_backup_no_room_for_data ");
@@ -706,12 +711,21 @@ class InstanceBackupsTest {
                 assertThat(OperationPipeline.offer(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE,
                         TenantConduits.operator(), nativeBackup))
                     .as("step 5: offered").isNotInstanceOf(OperationPipeline.Offer.Hidden.class);
-                // The restore records its way back on the app before it keeps it, held restoring by then.
+                // The restore records its way back on the app before it keeps it, held restoring by then. (2026-12-18)
+                // By then its export stands in staging as a file taken from the second read, and no copy of the
+                // archive: its storage is a folder of this server, read where it lies.
                 String[] recorded = new String[2];
+                List<String> staged = new ArrayList<>();
                 FakeNativeDaemons.DURING_WAY_BACK.set(() -> {
                     Row during = freshRow(nativeId);
                     recorded[0] = during.get(InstanceModel.RESTORE_WAY_BACK);
                     recorded[1] = during.get(InstanceModel.STATUS);
+                    try (Stream<Path> files = Files.walk(InstanceBackups.stagingRoot())) {
+                        files.filter(Files::isRegularFile).map(file -> file.getFileName().toString())
+                            .forEach(staged::add);
+                    } catch (IOException unread) {
+                        staged.add(String.valueOf(unread));
+                    }
                 });
                 OperationRun machineRun = restoreRun(inPlaceRequest(nativeBackup, TenantConduits.operator()),
                     "step 5");
@@ -728,6 +742,8 @@ class InstanceBackupsTest {
                         String.valueOf((Object) freshRow(nativeId).get(InstanceModel.RESTORE_WAY_BACK))))
                     .as("step 5: its way back recorded on the app before it was kept, cleared once it stood")
                     .containsExactly(true, InstanceModel.STATUS_RESTORING, "null");
+                assertThat(staged).as("step 5: THE ASSERTION, staging held its export taken whole and no archive")
+                    .containsExactly("instance.tar");
 
                 // 6. (round 2) Hohenheim dies in the middle of an in-place restore of the machine, at each point a
                 //    process death can leave it: stopped with nothing kept yet; the way back kept; the root replaced;
@@ -1043,6 +1059,27 @@ class InstanceBackupsTest {
                     FakeNativeDaemons.daemonOf(volumeHost).remove(handle[0]);
                     FakeNativeDaemons.volumesOf(volumeHost).remove(holds[0]);
                 }
+
+                // 9. (2026-12-18) A staging folder this server cannot make: a restore to a new app, which writes the
+                //    files it takes whole there while it reads, is refused before anything exists in words naming
+                //    staging, never as a damaged backup, and no record stays.
+                String priorStaging = InstanceBackups.stagingRoot().toString();
+                Path blocker = fakeFile("staging-blocker", "a file, no folder");
+                long appsBeforeUnwritable = Models.get(InstanceModel.class).find().count();
+                Throwable unwritable;
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STAGING_PATH,
+                    blocker.resolve("staging").toString());
+                try {
+                    unwritable = catchThrowable(() -> backups.restoreToNew(backup.get(InstanceBackupModel.ID),
+                        "in-place-unwritable", volumeHost));
+                } finally {
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STAGING_PATH, priorStaging);
+                }
+                assertThat(List.of(violationKeys(unwritable), String.valueOf(((Violations) unwritable).all().getFirst()
+                        .message().args().get("reason")).contains("staging-blocker"),
+                        Models.get(InstanceModel.class).find().count()))
+                    .as("step 9: THE ASSERTION, refused naming staging, no record (%s)", unwritable)
+                    .containsExactly("backup_restore_staging_unwritable ", true, appsBeforeUnwritable);
             } finally {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                 service.destroy(nativeId);

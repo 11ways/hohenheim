@@ -16,6 +16,8 @@ import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -493,25 +495,41 @@ public final class BackupArchive {
     }
 
     /**
-     * A stored archive written ENCRYPTED to a local copy as it was read once and checked whole on that read: every
-     * later read of it is of the copy, which no one but this server writes.
+     * A stored archive read once and checked whole on that read, held so every later read is of the same bytes: an
+     * ENCRYPTED copy this server wrote as it read ({@link #pin}), or the stored file itself held open where it lies
+     * ({@link #pinInPlace}).
      *
+     * @param stored opens the encrypted bytes afresh, from their first byte
      * @param sha256 the sha256 of the stored bytes, the copy's
+     * @param source what the archive is, named when a read of it is cut short
+     * @param held   what holds the stored bytes until the restore ends, null for a copy
      */
-    public record Pinned(@NonNull Path copy, @NonNull Checked checked, @NonNull String sha256,
-                         BackupCipher.@NonNull Segments segments) {
+    public record Pinned(Cursor.@NonNull Opener stored, @NonNull Checked checked, @NonNull String sha256,
+                         BackupCipher.@NonNull Segments segments, @NonNull String source,
+                         @Nullable Closeable held) implements Closeable {
 
-        /** @return a second read of the copy, for a restore to fill folders from */
+        /** @return a second read of the pinned bytes, for a restore to fill folders and take files from */
         public @NonNull Cursor cursor(@NonNull BackupKeys keys) throws IOException {
             return new Cursor(this.checked, () -> {
-                InputStream file = Files.newInputStream(this.copy);
+                InputStream file = this.stored.open();
                 try {
-                    return BackupCipher.decrypting(MAGIC, file, this.copy.toString(), keys, this.segments);
+                    return BackupCipher.decrypting(MAGIC, file, this.source, keys, this.segments);
                 } catch (IOException | RuntimeException unopened) {
                     file.close();
                     throw unopened;
                 }
             });
+        }
+
+        @Override
+        public void close() {
+            if (this.held != null) {
+                try {
+                    this.held.close();
+                } catch (IOException ignored) {
+                    // A read-only handle: nothing it held is left to settle.
+                }
+            }
         }
     }
 
@@ -533,14 +551,83 @@ public final class BackupArchive {
                                       @Nullable Path keepDir) throws IOException {
         try (OutputStream out = writing(copy)) {
             Hashing read = new Hashing(stored, out);
-            Checked checked;
-            try (InputStream plain = BackupCipher.decrypting(MAGIC, read, source, keys, segments)) {
-                checked = verifyStream(plain, keepDir);
-                read.transferTo(OutputStream.nullOutputStream());
-            }
-            return new Pinned(copy, checked, read.hashed().sha256(), segments);
+            Checked checked = checkedOnce(read, source, keys, segments, keepDir);
+            return new Pinned(() -> Files.newInputStream(copy), checked, read.hashed().sha256(), segments,
+                copy.toString(), null);
         }
     }
+
+    /**
+     * {@link #pin}, of an archive that is already a file of this server: no copy, the file opened once and held open
+     * until the pinned archive is closed, both reads made through that one handle.
+     *
+     * AIDEV-NOTE: the handle is what makes the second read the first one's bytes: a storage replaces a file by
+     * renaming another over it (zenit's AtomicFiles) and deletes it by unlinking, and neither changes what an open
+     * handle reads. Only a write INTO the file would, which nothing of this server does to a stored archive.
+     *
+     * @throws IOException naming the corruption; the kept files are its caller's to remove, the handle is closed
+     */
+    public static @NonNull Pinned pinInPlace(@NonNull Path file, @NonNull String source, @NonNull BackupKeys keys,
+                                             BackupCipher.@NonNull Segments segments, @Nullable Path keepDir)
+            throws IOException {
+        FileChannel channel = FileChannel.open(file, StandardOpenOption.READ);
+        boolean pinned = false;
+        try {
+            Hashing read = new Hashing(new ChannelReading(channel), null);
+            Checked checked = checkedOnce(read, source, keys, segments, keepDir);
+            Pinned held = new Pinned(() -> new ChannelReading(channel), checked, read.hashed().sha256(), segments,
+                source, channel);
+            pinned = true;
+            return held;
+        } finally {
+            if (!pinned) {
+                channel.close();
+            }
+        }
+    }
+
+    /** @return the check of the archive {@code read} streams, read to its last byte */
+    private static @NonNull Checked checkedOnce(@NonNull Hashing read, @NonNull String source,
+                                                @NonNull BackupKeys keys, BackupCipher.@NonNull Segments segments,
+                                                @Nullable Path keepDir) throws IOException {
+        Checked checked;
+        try (InputStream plain = BackupCipher.decrypting(MAGIC, read, source, keys, segments)) {
+            checked = verifyStream(plain, keepDir);
+            read.transferTo(OutputStream.nullOutputStream());
+        }
+        return checked;
+    }
+
+    /** A file's bytes from its first one, read through a handle it shares; closing it leaves the handle open. */
+    private static final class ChannelReading extends InputStream {
+
+        private final @NonNull FileChannel channel;
+        private long position;
+
+        ChannelReading(@NonNull FileChannel channel) {
+            this.channel = channel;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            int read = this.read(one, 0, 1);
+            return read < 0 ? -1 : one[0] & 0xff;
+        }
+
+        @Override
+        public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+            if (length == 0) {
+                return 0;
+            }
+            int read = this.channel.read(ByteBuffer.wrap(buffer, offset, length), this.position);
+            if (read > 0) {
+                this.position += read;
+            }
+            return read;
+        }
+    }
+
 
     /**
      * The second read of an archive a {@link #verifyStream(InputStream, Path)} check passed: each folder's entry handed
@@ -554,7 +641,7 @@ public final class BackupArchive {
      */
     public static final class Cursor implements Closeable {
 
-        /** Opens the archive's plaintext afresh, from its first byte. */
+        /** Opens a stream afresh, from its first byte. */
         @FunctionalInterface
         public interface Opener {
             @NonNull InputStream open() throws IOException;
@@ -665,6 +752,45 @@ public final class BackupArchive {
                     + " nothing was put back");
             }
             requireRecorded(this.checked.manifest(), this.hashed::get);
+        }
+
+        /**
+         * {@link #takeVolumes} from this read: each daemon volume's tar (a machine's export among them) written to
+         * {@code directory} as it streams, keyed by logical volume name; a file stands judged only once
+         * {@link #judge} passed.
+         */
+        public @NonNull Map<String, Path> volumes(@NonNull Path directory) throws IOException {
+            Map<String, Path> tars = new LinkedHashMap<>();
+            for (BackupManifest.VolumeEntry volume : this.checked.manifest().volumes()) {
+                tars.put(volume.name(), this.written(VOLUME_PREFIX + volume.file(),
+                    directory.resolve(volume.name() + ".tar")));
+            }
+            return tars;
+        }
+
+        /** {@link #takeDisks} from this read, as {@link #volumes} writes them. */
+        public @NonNull Map<String, Path> disks(@NonNull Path directory) throws IOException {
+            Map<String, Path> files = new LinkedHashMap<>();
+            for (BackupManifest.DiskEntry disk : this.checked.manifest().disks()) {
+                files.put(disk.device(), this.written(DISK_PREFIX + disk.payload().file(),
+                    directory.resolve(disk.payload().file())));
+            }
+            return files;
+        }
+
+        /** @throws NotWritten when this server cannot write the file, never said as a damaged backup */
+        private @NonNull Path written(@NonNull String entry, @NonNull Path file) throws IOException {
+            try {
+                Files.createDirectories(file.getParent());
+            } catch (IOException failed) {
+                throw new NotWritten(file.getParent(), failed);
+            }
+            this.fill(entry, payload -> {
+                try (OutputStream out = writing(file)) {
+                    payload.transferTo(out);
+                }
+            });
+            return file;
         }
 
         @Override

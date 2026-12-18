@@ -696,7 +696,7 @@ class BackupArchiveTest {
         rewritten[payload.length / 2] ^= 0x01;
         Path other = tmp.resolve("rewritten.hib");
         sealedArchive(other, keys, segments, rewritten, manifest.toMap());
-        Files.copy(other, pinned.copy(), StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(other, staging.resolve("archive.hib"), StandardCopyOption.REPLACE_EXISTING);
         try (BackupArchive.Cursor cursor = pinned.cursor(keys)) {
             List<String> reached = new ArrayList<>();
             assertThat(catchThrowable(() -> cursor.fill(BackupArchive.VOLUME_PREFIX + "other.tar",
@@ -708,6 +708,29 @@ class BackupArchiveTest {
                 .hasMessageContaining("read again does not match its recorded checksum");
             assertThat(reached).as("step 5: only a recorded entry reached its sink").containsExactly("data");
         }
+
+        // 6. (2026-12-18) An archive that is already a file of this server is pinned where it lies: no copy, both
+        //    reads through one handle held open, so a storage renaming another file over it between the reads (as
+        //    its writes do) never reaches the second read. Its volume's tar is taken whole as a file from that read.
+        Path elsewhere = Files.createDirectories(tmp.resolve("in-place-staging"));
+        Path lying = Files.copy(archive, tmp.resolve("lying.hib"));
+        List<Object> inPlace = new ArrayList<>();
+        try (BackupArchive.Pinned held = BackupArchive.pinInPlace(lying, "lying.hib", keys, segments, null)) {
+            inPlace.add(held.sha256().equals(BackupArchive.sha256Of(archive)));
+            Files.move(other, lying, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            try (BackupArchive.Cursor cursor = held.cursor(keys)) {
+                Map<String, Path> taken = cursor.volumes(elsewhere.resolve("volumes"));
+                cursor.judge();
+                inPlace.add(Arrays.equals(Files.readAllBytes(taken.get("data")), payload));
+            }
+        }
+        try (Stream<Path> files = Files.walk(elsewhere)) {
+            inPlace.add(files.filter(Files::isRegularFile).map(file -> elsewhere.relativize(file).toString())
+                .toList());
+        }
+        assertThat(inPlace).as("step 6: THE ASSERTION, the bytes its check read, read again after a file was renamed"
+                + " over it, and only the tar taken beside it")
+            .isEqualTo(List.of(true, true, List.of("volumes/data.tar")));
     }
 
     /** @return the whole plaintext of {@code artifact}, read through the production reader cut at {@code segments} */

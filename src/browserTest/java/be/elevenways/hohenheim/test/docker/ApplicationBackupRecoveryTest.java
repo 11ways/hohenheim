@@ -558,7 +558,25 @@ class ApplicationBackupRecoveryTest {
                         .as("step 7h: the confirmation names the kept folder, the one not kept and no database")
                         .contains("its kept folders settings are put back").contains("(cache)")
                         .contains("databases (it uses none).");
-                    InstanceBackups.InPlace keptBack = backups.restoreInPlace(withFolders, () -> { });
+                    // (2026-12-18) Its storage is a folder of this server: read where it lies, twice, so while each
+                    // folder fills, staging holds no byte of the archive, no copy, no plaintext and no tar.
+                    List<String> stagedWhileFilling = new ArrayList<>();
+                    FakeHostVolumes.DURING_RESTORE.set(hostPath -> {
+                        stagedWhileFilling.add("a folder fills");
+                        try (Stream<Path> files = Files.walk(tmp.resolve("staging"))) {
+                            files.filter(Files::isRegularFile).forEach(file -> stagedWhileFilling.add(file.toString()));
+                        } catch (IOException unwalked) {
+                            stagedWhileFilling.add(String.valueOf(unwalked));
+                        }
+                    });
+                    InstanceBackups.InPlace keptBack;
+                    try {
+                        keptBack = backups.restoreInPlace(withFolders, () -> { });
+                    } finally {
+                        FakeHostVolumes.DURING_RESTORE.set(null);
+                    }
+                    assertThat(stagedWhileFilling).as("step 7h: THE ASSERTION, staging empty while its folders fill")
+                        .isNotEmpty().containsOnly("a folder fills");
                     Row again = ownedNamed(appId, "notes");
                     Row logsAgain = ownedNamed(appId, "logs");
                     assertThat(List.of(again.get(SharedFolderModel.NAME), again.get(SharedFolderModel.QUOTA_BYTES),
@@ -586,9 +604,9 @@ class ApplicationBackupRecoveryTest {
 
                     // 7i. (2026-12-18) Its stored archive damaged three ways, a row each: cut in the middle, one byte
                     //     flipped in the middle, a manifest naming one folder more than the archive holds. Each is
-                    //     refused while it is read into its encrypted copy, before the backup taken first and before
-                    //     anything stops: the folders, the backups and staging as they were, the refusal saying the
-                    //     backup is corrupt and its cause what was wrong.
+                    //     refused on its first read, where it lies, before the backup taken first and before anything
+                    //     stops: the folders, the backups and staging as they were, the refusal saying the backup is
+                    //     corrupt and its cause what was wrong.
                     Path artifact = tmp.resolve("folder-target").resolve(String.valueOf((Object) Models.get(
                         InstanceBackupModel.class).findById(withFolders).get(InstanceBackupModel.REMOTE_KEY)));
                     byte[] stored = Files.readAllBytes(artifact);

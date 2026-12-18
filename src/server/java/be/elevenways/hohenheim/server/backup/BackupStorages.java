@@ -233,6 +233,20 @@ public final class BackupStorages {
     }
 
     /**
+     * @return the file the key is on this server, for a storage keeping its objects in a folder here
+     *         (StorageAdapter#localPath); empty for any other
+     * @throws IOException when the key is absent or the storage fails
+     */
+    public static @NonNull Optional<Path> localFile(@NonNull StorageAdapter storage, @NonNull String key)
+            throws IOException {
+        try {
+            return storage.localPath(key);
+        } catch (RuntimeException failed) {
+            throw new Failure(unavailable());
+        }
+    }
+
+    /**
      * Every committed key under a prefix, in no defined order; the staged names an interrupted upload of the old
      * folder and SSH targets left are not keys and never listed, so retention never counts them.
      *

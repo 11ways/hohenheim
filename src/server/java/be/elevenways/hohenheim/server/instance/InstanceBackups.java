@@ -75,7 +75,6 @@ import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
-import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.Tar;
@@ -122,8 +121,6 @@ import java.io.InputStream;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.DigestInputStream;
-import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -132,7 +129,6 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1587,7 +1583,7 @@ public final class InstanceBackups {
                 if (target == null) {
                     payload = new RepositoryPayload(openRepository(backup));
                 } else {
-                    requirePinnedRoom(null, backup, 0L);
+                    requirePinnedRoom(null, backup, target, 0L, 0L, false);
                     payload = new StreamedArchivePayload(pinVerified(backup, target, staging,
                         staging.resolve("kept")));
                 }
@@ -2216,34 +2212,6 @@ public final class InstanceBackups {
         return true;
     }
 
-    /**
-     * Retrieve the backup's artifact into {@code staging} and open it, refusing an artifact whose sha256 differs from
-     * the recorded one or that does not authenticate.
-     *
-     * AIDEV-NOTE: the retrieved artifact is removed once its verified plaintext stands beside it, so a restore's
-     * staging holds the plaintext and what it unpacks, never the encrypted copy as well
-     * ({@link #restoreInPlaceRoom}).
-     *
-     * @throws IOException naming why the backup cannot be trusted; nothing was restored from it
-     */
-    private static BackupArchive.@NonNull Opened openVerified(@NonNull Row backup, @NonNull StorageAdapter target,
-                                                              @NonNull Path staging) throws IOException {
-        Path archive = staging.resolve("archive.hib");
-        Files.createDirectories(staging);
-        try {
-            BackupStorages.retrieve(target, backup.get(InstanceBackupModel.REMOTE_KEY), archive);
-            requireRecordedSha(backup, BackupArchive.sha256Of(archive));
-            return BackupArchive.openVerified(archive, staging, keyring());
-        } finally {
-            try {
-                Files.deleteIfExists(archive);
-            } catch (IOException stuck) {
-                // The staging folder's own cleanup removes it; the verdict above stands.
-                Blast.log("BACKUP: could not remove the retrieved archive", archive);
-            }
-        }
-    }
-
     /** @return the refusal of a backup that could not be read whole: its own fault, or this server's staging's */
     private static @NonNull Violations unreadableBackup(@NonNull IOException failed) {
         Violations refused = failed instanceof BackupArchive.NotWritten unwritten
@@ -2254,26 +2222,6 @@ public final class InstanceBackups {
                 ? storage.words() : HohenheimMicrocopy.VIOLATIONS.of("backup_read_check")));
         refused.initCause(failed);
         return refused;
-    }
-
-    /**
-     * Reads the backup's artifact from its target as it streams, checking all of it as {@link #openVerified} does
-     * (its sha256, its tag, its manifest and every payload's checksum) and keeping nothing: no staging is written.
-     *
-     * @return the verified manifest
-     * @throws IOException naming why the backup cannot be trusted
-     */
-    private static @NonNull BackupManifest checkReadable(@NonNull Row backup, @NonNull StorageAdapter target)
-            throws IOException {
-        String key = backup.get(InstanceBackupModel.REMOTE_KEY);
-        MessageDigest sha = DigestAlgorithm.SHA_256.digest();
-        BackupManifest manifest;
-        try (InputStream stored = new DigestInputStream(BackupStorages.open(target, key), sha);
-             InputStream plain = BackupCipher.decrypting(BackupArchive.MAGIC, stored, key, keyring())) {
-            manifest = BackupArchive.verifyStream(plain);
-        }
-        requireRecordedSha(backup, HexFormat.of().formatHex(sha.digest()));
-        return manifest;
     }
 
     /** @throws IOException when the artifact read is not the one the backup recorded */
@@ -2288,42 +2236,67 @@ public final class InstanceBackups {
     }
 
     /**
-     * Retrieves the backup's artifact ONCE into {@code staging}, encrypted as it is stored, checking all of it as it
-     * arrives as {@link #checkReadable} does; a restore then fills its folders from a second read of that copy
-     * (BackupArchive.Pinned#cursor), never from a plaintext archive or a folder's tar on a disk.
+     * Reads the backup's artifact ONCE, checking all of it as it streams (its sha256, its tag, its manifest and every
+     * payload's checksum), and holds it for a second read: a stored file of this server held open where it lies
+     * (BackupArchive.pinInPlace), any other copied ENCRYPTED into {@code staging} as it arrives. A restore then fills
+     * its folders and takes its files from that second read (BackupArchive.Pinned#cursor), never from a plaintext
+     * archive or a folder's tar on a disk.
      *
-     * AIDEV-NOTE: why a copy, kept encrypted: the second read hands each folder's tar to tar before the first GCM
-     * message's tag (up to 64 GiB) is verified, and that tar runs as root on the folder's host with nothing confining
-     * its writes to the fresh folder (ShellVolumeOperations.restore; install-host.sh's volume-write arm, whose
-     * confined form drops only CAP_MKNOD), so only GNU tar's own name checks would stand between a forged member and
-     * the host. Read from a copy only this server writes, the second read releases exactly the bytes the first one
-     * authenticated whole: a rewrite of the stored object between the reads never reaches tar. Its room is judged on
-     * staging first (requirePinnedRoom).
+     * AIDEV-NOTE: why pinned: the second read hands each folder's tar to tar before the first GCM message's tag (up
+     * to 64 GiB) is verified, and that tar runs as root on the folder's host with nothing confining its writes to the
+     * fresh folder (ShellVolumeOperations.restore; install-host.sh's volume-write arm, whose confined form drops only
+     * CAP_MKNOD), so only GNU tar's own name checks would stand between a forged member and the host. Read from a
+     * copy only this server writes, or from one handle on the stored file (a storage replaces a file by renaming
+     * another over it, which an open handle never sees), the second read releases exactly the bytes the first one
+     * authenticated whole. Staging's room is judged first (requirePinnedRoom).
      *
      * @param keepDir where the entries a restore takes whole as files are kept (BackupArchive.verifyStream), null
      *                for none
-     * @throws IOException naming why the backup cannot be trusted; nothing of it is left in staging
+     * @return the pinned archive, its caller's to close
+     * @throws IOException naming why the backup cannot be trusted, or a BackupArchive.NotWritten for a staging this
+     *                     server cannot write; nothing of it is left in staging
      */
     private static BackupArchive.@NonNull Pinned pinVerified(@NonNull Row backup, @NonNull StorageAdapter target,
                                                             @NonNull Path staging, @Nullable Path keepDir)
             throws IOException {
         String key = backup.get(InstanceBackupModel.REMOTE_KEY);
-        Files.createDirectories(staging);
-        Path copy = staging.resolve("archive.hib");
+        Optional<Path> lies = BackupStorages.localFile(target, key);
+        Path copy = pinnedCopyIn(staging);
+        BackupArchive.Pinned verified = null;
         boolean pinned = false;
-        try (InputStream stored = BackupStorages.open(target, key)) {
-            BackupArchive.Pinned verified = BackupArchive.pin(stored, key, BackupKeys.of(keyring()), copy, keepDir);
+        try {
+            if (lies.isPresent()) {
+                verified = BackupArchive.pinInPlace(lies.get(), key, BackupKeys.of(keyring()),
+                    BackupCipher.Segments.STANDARD, keepDir);
+            } else {
+                try {
+                    Files.createDirectories(staging);
+                } catch (IOException failed) {
+                    throw new BackupArchive.NotWritten(staging, failed);
+                }
+                try (InputStream stored = BackupStorages.open(target, key)) {
+                    verified = BackupArchive.pin(stored, key, BackupKeys.of(keyring()), copy, keepDir);
+                }
+            }
             requireRecordedSha(backup, verified.sha256());
             pinned = true;
             return verified;
         } finally {
             if (!pinned) {
+                if (verified != null) {
+                    verified.close();
+                }
                 FileTrees.deleteQuietly(copy);
                 if (keepDir != null) {
                     FileTrees.deleteQuietly(keepDir);
                 }
             }
         }
+    }
+
+    /** @return where {@link #pinVerified} copies an archive that is no file of this server */
+    private static @NonNull Path pinnedCopyIn(@NonNull Path staging) {
+        return staging.resolve("archive.hib");
     }
 
     /** @return the filler of folders from a pinned archive's second read, each entry given to {@code ownerUid} */
@@ -2517,7 +2490,9 @@ public final class InstanceBackups {
      * BorgRestores.filler) after the fresh backup and while the app runs; only once every one stands fetched and
      * read back are they put back as a snapshot's copies are (InstanceSnapshots.replaceVolumes' host snapshots), so a
      * failed or killed fetch, a full disk or a restart before then leaves the app as it was, and the boot settle ends
-     * the fetch and removes what it made (InstanceVolumes.removeUnpacked).
+     * the fetch and removes what it made (InstanceVolumes.removeUnpacked). An archive's folders are fetched the same
+     * way from a second read of the pinned archive (pinVerified), its daemon volumes' tars and a machine's export and
+     * disks written to staging from that same read, and nothing is put back before that read was judged whole.
      *
      * @param target the storage the archive is read from, null for a Borg repository
      * @param folder the one kept folder put back, null for all
@@ -2541,26 +2516,33 @@ public final class InstanceBackups {
         // Refused before the fresh backup where its folders' storage cannot put one back keeping its other snapshots.
         InstanceVolumes.requireRestorableInPlace(resolved.row(), serverName);
         Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
+        BackupArchive.Pinned pinned = null;
         try {
             VolumeSnapshotSupport support = machine == null ? InstanceSnapshots.requireSupport(resolved) : null;
             Map<String, String> volumes = machine == null ? InstanceSnapshots.logicalVolumes(resolved) : Map.of();
             BorgRestores.Opened repository = null;
             BackupManifest manifest;
+            Long dataBytes = null;
             if (target == null) {
                 // -- read where it lies: its manifest and Borg's own sizes, nothing fetched yet --------------------
                 repository = openRepository(backup);
                 manifest = repository.manifest();
             } else {
-                // -- ONE check of the whole sum, before anything is read or stops ------
-                requireRestoreInPlaceRoom(resolved.row(), backup,
-                    totalOf(measuredData(instanceId, resolved, support, machine, volumes, List.of())));
-                // -- the check, BEFORE any live state changes: read as it streams, nothing of it is kept (R3: it was
-                //    staged and unpacked, 5.35 GB, only to be emptied again) --
+                // -- ONE judgement of staging's room, then ONE read of the whole archive, checked as it streams and
+                //    pinned for the second read (pinVerified says why), before anything stops; nothing of it is
+                //    unpacked or kept as a file yet --
+                dataBytes = totalOf(measuredData(instanceId, resolved, support, machine, volumes, List.of()));
+                Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
+                // Its data disks' sizes are not on its row: judged once the read named them, below.
+                Long knownFiles = summary.isEmpty() ? null : folder != null && machine == null ? 0L
+                    : summary.get("volume_bytes") instanceof Number volumeBytes ? volumeBytes.longValue() : 0L;
+                requirePinnedRoom(resolved.row(), backup, target, knownFiles, dataBytes, false);
                 try {
-                    manifest = checkReadable(backup, target);
+                    pinned = pinVerified(backup, target, staging, null);
                 } catch (IOException corrupt) {
                     throw this.prerequisite.apply(unreadableBackup(corrupt));
                 }
+                manifest = pinned.checked().manifest();
             }
             boolean export = BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(manifest.payload());
             if (!kind.equals(manifest.kind()) || export != (machine != null)) {
@@ -2600,17 +2582,17 @@ public final class InstanceBackups {
                 }
                 unpacked.put(volume.declaration().name(), volume.payload().size());
             }
-            if (repository != null) {
-                // Fetched beside each folder on its own area: Borg's own sizes against each area's free room.
-                InstanceVolumes.requireRoomBeside(instanceId, serverName, unpacked,
-                    DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
-            } else {
-                long hostBytes = chosen.stream().mapToLong(volume -> volume.payload().size()).sum();
-                checkRestore(() -> {
-                    RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
-                        folder != null ? 0 : Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
-                    RestoreCapacity.requireVolumeStorage(resolved.serverId(), instanceId, hostBytes);
-                });
+            // Fetched beside each folder on its own area, from Borg or the pinned archive: each against its area's room.
+            InstanceVolumes.requireRoomBeside(instanceId, serverName, unpacked, DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+            if (repository == null) {
+                long daemonBytes = Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes());
+                checkRestore(() -> RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
+                    folder != null ? 0 : daemonBytes));
+                // The files it takes whole (daemon volumes' tars, a machine's export and disks), now the read named
+                // each: judged on staging beside the copy it holds, before the fresh backup stops anything.
+                long files = Math.addExact(folder != null ? 0 : manifest.totalVolumeBytes(),
+                    machine != null ? manifest.totalDiskBytes() : 0);
+                requirePinnedRoom(resolved.row(), backup, target, files, dataBytes, true);
             }
             InstanceSnapshots.requirePresent(resolved.liveStatus(), resolved);
             checked.run();
@@ -2621,47 +2603,57 @@ public final class InstanceBackups {
                 return replaceFromRepository(repository, instanceId, serverName, support, volumes, unpacked.keySet(),
                     before, backupId);
             }
-            Map<String, Path> tars;
-            Map<String, Path> hostTars;
-            Map<String, Path> disks = Map.of();
-            BackupArchive.Opened opened = openVerified(backup, target, staging);
-            try {
-                tars = folder != null ? Map.of() : BackupArchive.extractVolumes(opened, staging.resolve("volumes"));
-                hostTars = new LinkedHashMap<>(BackupArchive.extractHostVolumes(opened,
-                    staging.resolve("host-volumes")));
-                hostTars.keySet().retainAll(unpacked.keySet());
-                if (machine != null) {
-                    disks = BackupArchive.extractDisks(opened, staging.resolve("disks"));
-                }
-            } finally {
-                try {
-                    Files.deleteIfExists(opened.zip());
-                } catch (IOException stuck) {
-                    // The staging folder's cleanup below covers it; the verdict stands.
-                    Blast.log("BACKUP: could not remove the opened archive", opened.zip());
-                }
-            }
+            BackupArchive.Pinned read = Objects.requireNonNull(pinned);
+            Map<String, String> keptEntries = BackupArchive.hostVolumeEntries(manifest);
+            keptEntries.keySet().retainAll(unpacked.keySet());
             // Read BEFORE resolve derives the environment (InstanceDatabaseLinks.credentialGenerations says why); the
             // backup's cold capture redeployed the workload, so it is resolved again.
             Map<Integer, Integer> credentials = InstanceDatabaseLinks.credentialGenerations(instanceId);
             Resolved current = this.instances.resolve(instanceId);
             InstanceStatus live = current.liveStatus();
             InstanceSnapshots.requirePresent(live, current);
+            Map<String, Path> tars;
+            Map<String, Path> disks;
+            Path machineExport;
+            Map<String, String> copies = Map.of();
+            // Recorded BEFORE anything is fetched, so each folder fetched beside the app's and its copy is a line of
+            // its journal before it exists and a restart removes them (replaceFromRepository).
+            InstanceSnapshots.beginRestore(instanceId, null, before, live.running());
+            try (BackupArchive.Cursor cursor = read.cursor(BackupKeys.of(keyring()))) {
+                // The second read goes forward as the archive holds them: the folders first, then the files; the
+                // whole read judged BEFORE anything is put back, so a failure leaves the app as it was.
+                copies = InstanceVolumes.unpackBeside(instanceId, serverName, read.checked().inOrder(keptEntries),
+                    streamedFiller(cursor, keptEntries, null, false));
+                tars = folder != null ? Map.of() : cursor.volumes(staging.resolve("volumes"));
+                disks = machine != null ? cursor.disks(staging.resolve("disks")) : Map.of();
+                judged(cursor);
+                machineExport = machine != null ? exportOf(tars) : null;
+            } catch (IOException | RuntimeException notFetched) {
+                // It removed what it made; nothing of the app changed.
+                InstanceVolumes.deleteSnapshots(serverName, copies.values());
+                endFailedFetch(instanceId, serverName);
+                throw notFetched instanceof IOException unreadable ? unreadableBackup(unreadable)
+                    : (RuntimeException) notFetched;
+            }
+            // Read whole and judged: its copy goes before the swap stages the way back beside the files.
+            read.close();
+            FileTrees.deleteQuietly(pinnedCopyIn(staging));
             if (machine != null) {
-                InstanceSnapshots.replaceMachine(this.instances, current, machine, exportOf(tars), disks,
-                    manifest.mayCarryExtraNics(), hostTars, live.running(), before);
+                InstanceSnapshots.replaceMachine(this.instances, current, machine, Objects.requireNonNull(machineExport),
+                    disks, manifest.mayCarryExtraNics(), copies, live.running(), before);
             } else {
-                InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, tars, hostTars, Map.of(),
-                    credentials, live.running(), before);
+                InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, tars, Map.of(), copies,
+                    credentials, live.running(), before, true);
             }
             History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored backup", backupId, "in place onto instance", instanceId,
                 "after backup", before);
             return new InPlace(before, live.running(), null, List.of(), null);
-        } catch (IOException unreadable) {
-            throw unreadableBackup(unreadable);
         } finally {
+            if (pinned != null) {
+                pinned.close();
+            }
             FileTrees.deleteQuietly(staging);
         }
     }
@@ -2766,9 +2758,9 @@ public final class InstanceBackups {
         }
         String serverName = HostModel.nameOf(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
         Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
+        BackupArchive.Pinned pinned = null;
         try {
             BorgRestores.Opened repository = null;
-            BackupArchive.Pinned pinned = null;
             BackupManifest manifest;
             List<Row> ownedRows = Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId));
             Row serving = ApplicationReleases.ownedServing(instanceId);
@@ -2788,7 +2780,7 @@ public final class InstanceBackups {
                     measured[0] = totalOf(measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved),
                         null, Map.of(), ownedRows));
                 });
-                requirePinnedRoom(app, backup, measured[0]);
+                requirePinnedRoom(app, backup, target, 0L, measured[0], false);
                 try {
                     pinned = pinVerified(backup, target, staging, null);
                 } catch (IOException corrupt) {
@@ -2943,6 +2935,9 @@ public final class InstanceBackups {
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
+            if (pinned != null) {
+                pinned.close();
+            }
             FileTrees.deleteQuietly(staging);
         }
     }
@@ -3264,7 +3259,9 @@ public final class InstanceBackups {
 
         @Override
         public void close() {
-            // Its copy and kept files lie in the restore's staging, which the restore removes.
+            // Its copy and kept files lie in the restore's staging, which the restore removes; a stored file held
+            // where it lies is let go.
+            this.pinned.close();
         }
     }
 
@@ -4382,38 +4379,51 @@ public final class InstanceBackups {
     }
 
     /**
-     * The staging room a restore reading a pinned copy needs (pinVerified): the archive's encrypted copy, beside the
-     * fresh backup an in-place restore takes of the data first ({@link #backupRoom}, the reserve with it); a restore
-     * to a new app takes none, its data zero. What it takes whole as files is not known before the read and fails
-     * that read, before anything exists, when it does not fit.
+     * The staging room a restore reading a pinned archive needs at its fullest (pinVerified): the encrypted copy for
+     * its whole span (none for a stored file of this server, read where it lies), beside the larger of the files it
+     * takes whole (daemon volumes' tars, a machine's export and disks) and the fresh backup an in-place restore takes
+     * of the data first ({@link #backupRoom}), which empties staging before those files are written; the reserve
+     * beside them. A restore to a new app takes no fresh backup: its data is zero.
      */
-    public static long pinnedRestoreRoom(long archiveBytes, long dataBytes) {
-        return Math.addExact(archiveBytes, backupRoom(dataBytes));
+    public static long pinnedRestoreRoom(long copyBytes, long fileBytes, long dataBytes) {
+        return Math.addExact(copyBytes, Math.max(Math.addExact(fileBytes, DatabaseBackups.DUMP_FREE_RESERVE_BYTES),
+            backupRoom(dataBytes)));
     }
 
     /**
-     * Refuses a restore whose staging cannot hold its pinned copy ({@link #pinnedRestoreRoom}), before anything is
-     * retrieved or stops; a backup whose size is not on its row, or data the daemon could not count, leaves it to the
-     * read's own failure.
+     * Refuses a restore whose staging cannot hold what it writes there ({@link #pinnedRestoreRoom}), before anything
+     * stops; a backup whose size is not on its row, files or data not known, leave it to the writes' own failure
+     * (BackupArchive.NotWritten).
      *
      * @param instance the app restored in place, null for a restore to a new app
+     * @param files    the bytes it takes whole as files, null when not known
+     * @param read     whether the archive was read already: its copy then lies in staging, counted as free before it
      * @throws Violations {@code backup_restore_pinned_no_room} naming the folder, the sizes and what is free
      */
-    private void requirePinnedRoom(@Nullable Row instance, @NonNull Row backup, @Nullable Long dataBytes) {
+    private void requirePinnedRoom(@Nullable Row instance, @NonNull Row backup, @NonNull StorageAdapter target,
+                                   @Nullable Long files, @Nullable Long dataBytes, boolean read) {
         Long archive = backup.get(InstanceBackupModel.SIZE_BYTES);
-        if (archive == null || dataBytes == null) {
+        if (archive == null || files == null || dataBytes == null) {
+            return;
+        }
+        long copy;
+        try {
+            copy = BackupStorages.localFile(target, backup.get(InstanceBackupModel.REMOTE_KEY)).isPresent() ? 0
+                : archive;
+        } catch (IOException unread) {
+            // The read's own failure names it, before anything changed.
             return;
         }
         Path root = stagingRoot();
         long free;
         try {
             Files.createDirectories(root);
-            free = freeOn(root);
+            free = Math.addExact(freeOn(root), read ? copy : 0);
         } catch (IOException unreadable) {
             // Its room unknown: the read's own failure says so, before anything changed (BackupArchive.NotWritten).
             return;
         }
-        long needed = pinnedRestoreRoom(archive, dataBytes);
+        long needed = pinnedRestoreRoom(copy, files, dataBytes);
         if (needed > free) {
             throw this.prerequisite.apply(noRoom(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_no_room")
                 .withArg("subject", instance == null ? HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_new")
@@ -4421,70 +4431,11 @@ public final class InstanceBackups {
                     : HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_in_place")
                     .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME)))
                     .withArg("backup", InstanceBackupModel.title(backup)).withArg("data", dataBytes))
-                .withArg("needed", needed).withArg("short", needed - free).withArg("archive", archive.longValue())
-                .withArg("reserve", DatabaseBackups.DUMP_FREE_RESERVE_BYTES).withArg("free", free)
-                .withArg("folder", root.toAbsolutePath().toString()), root));
-        }
-    }
-
-    /**
-     * The staging room an in-place restore needs at its fullest, its phases each emptying the folder before the next:
-     * the backup retrieved and its plaintext verified (twice its archive), the fresh backup of the data the instance
-     * holds now ({@link #backupRoom}), then the backup's plaintext and the volumes it unpacks; the reserve beside the
-     * largest.
-     */
-    public static long restoreInPlaceRoom(long archiveBytes, long restoredBytes, long dataBytes) {
-        long verified = Math.multiplyExact(2, archiveBytes);
-        long unpacked = Math.addExact(archiveBytes, restoredBytes);
-        long fresh = backupRoom(dataBytes) - DatabaseBackups.DUMP_FREE_RESERVE_BYTES;
-        return Math.addExact(Math.max(verified, Math.max(fresh, unpacked)), DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
-    }
-
-    /**
-     * Refuses an in-place restore its staging disk cannot hold at its fullest ({@link #restoreInPlaceRoom}), before
-     * anything is retrieved or stops; a backup whose size or volume bytes are not on its row, or data the daemon
-     * could not count, leaves each phase to its own check.
-     *
-     * @throws Violations {@code backup_restore_in_place_no_room} naming the folder, the sizes and what is free
-     */
-    private void requireRestoreInPlaceRoom(@NonNull Row instance, @NonNull Row backup,
-                                           @Nullable Long dataBytes) {
-        Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
-        // Its daemon volumes and its folders together: a backup of either carries only its own key (toSummary).
-        Object volumes = summary.get("volume_bytes");
-        Object folders = summary.get(InstanceBackupModel.SUMMARY_FOLDER_BYTES);
-        long held = Math.addExact(volumes instanceof Number volumeBytes ? volumeBytes.longValue() : 0,
-            folders instanceof Number folderBytes ? folderBytes.longValue() : 0);
-        // An older backup carrying folders kept no folder bytes: what they hold is unknown, never zero.
-        boolean foldersUnknown = folders == null && (!InstanceBackupModel.hostVolumesOf(backup).isEmpty()
-            || !InstanceBackupModel.foldersOf(backup).isEmpty());
-        Long restored = summary.isEmpty() || foldersUnknown ? null : held;
-        requireRestoreInPlaceRoom(instance, backup, restored, dataBytes);
-    }
-
-    /** {@link #requireRestoreInPlaceRoom(Row, Row, Long)} of a restore unpacking {@code restoredBytes}. */
-    private void requireRestoreInPlaceRoom(@NonNull Row instance, @NonNull Row backup,
-                                           @Nullable Long restoredBytes, @Nullable Long dataBytes) {
-        Long archive = backup.get(InstanceBackupModel.SIZE_BYTES);
-        if (archive == null || restoredBytes == null || dataBytes == null) {
-            return;
-        }
-        Path root = stagingRoot();
-        long free;
-        try {
-            Files.createDirectories(root);
-            free = freeOn(root);
-        } catch (IOException unreadable) {
-            throw HohenheimViolations.instanceRefusal("instance_backup_failed", instance, unreadable);
-        }
-        long needed = restoreInPlaceRoom(archive, restoredBytes.longValue(), dataBytes);
-        if (needed > free) {
-            throw this.prerequisite.apply(noRoom(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_in_place_no_room")
-                .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME)))
-                .withArg("backup", InstanceBackupModel.title(backup)).withArg("needed", needed)
-                .withArg("short", needed - free)
-                .withArg("data", dataBytes).withArg("archive", archive.longValue())
-                .withArg("restored", restoredBytes.longValue())
+                .withArg("copy", copy == 0 ? Microcopy.literal("")
+                    : HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_copy").withArg("archive", copy))
+                .withArg("files", files == 0 ? Microcopy.literal("")
+                    : HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_files").withArg("files", files))
+                .withArg("needed", needed).withArg("short", needed - free)
                 .withArg("reserve", DatabaseBackups.DUMP_FREE_RESERVE_BYTES).withArg("free", free)
                 .withArg("folder", root.toAbsolutePath().toString()), root));
         }

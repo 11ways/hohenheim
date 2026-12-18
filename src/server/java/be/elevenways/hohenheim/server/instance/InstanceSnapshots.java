@@ -574,21 +574,24 @@ public final class InstanceSnapshots {
 
     /**
      * Replace a whole machine's content and the data disks named in {@code disks} with a backup's export, and its
-     * host volumes named in {@code hostTars}: the in-place restore of a backup of the native lane
-     * ({@link #replaceInPlace}), the machine keeping its record, handle, MAC and address.
+     * host volumes with the copies unpacked beside them in the restore the caller recorded ({@link #beginRestore},
+     * InstanceVolumes.unpackBeside): the in-place restore of a backup of the native lane ({@link #replaceInPlace}),
+     * the machine keeping its record, handle, MAC and address.
      *
      * @param export       the backup's whole-machine export
      * @param disks        the backup's data disks by device name
+     * @param unpacked     each host volume put back by the copy unpacked beside it; they keep their journal lines and
+     *                     are removed before the restore's record ends
      * @param backupBefore the backup taken of the machine just before, named when its way back cannot be put back
      * @throws Violations {@code instance_restore_undone} naming why, the app as it was
      */
     static void replaceMachine(@NonNull InstanceService instances, @NonNull Resolved resolved,
                                @NonNull NativeSnapshotSupport support, @NonNull Path export,
                                @NonNull Map<String, Path> disks, boolean extraNics,
-                               @NonNull Map<String, Path> hostTars, boolean wasRunning, int backupBefore) {
+                               @NonNull Map<String, String> unpacked, boolean wasRunning, int backupBefore) {
         replaceInPlace(instances, resolved, new MachineContent(support, export, disks, extraNics,
-            "hib-restore-" + UtcStamp.now(), resolved.row().get(InstanceModel.ID)), hostTars, Map.of(), wasRunning,
-            backupBefore, false);
+            "hib-restore-" + UtcStamp.now(), resolved.row().get(InstanceModel.ID)), Map.of(), unpacked, wasRunning,
+            backupBefore, true);
     }
 
     /**

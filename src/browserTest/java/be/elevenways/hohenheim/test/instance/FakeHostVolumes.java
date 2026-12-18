@@ -115,6 +115,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** Run with the folder's path at the start of each revert, before anything of it changes: a failure or a death. */
     public static final AtomicReference<Consumer<String>> DURING_REVERT = new AtomicReference<>();
 
+    /** Run with the folder's path at the start of each restore into it, before any byte lands: a test noting staging. */
+    public static final AtomicReference<Consumer<String>> DURING_RESTORE = new AtomicReference<>();
+
     /** The folder paths whose copies the fake host cannot list, as a place this controller may not look into. */
     public static final Set<String> COPIES_UNREAD = ConcurrentHashMap.newKeySet();
 
@@ -616,6 +619,10 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         @Override
         public void restore(@NonNull String hostPath, @NonNull InputStream source, @Nullable Integer ownerUid,
                             boolean confined) {
+            Consumer<String> during = DURING_RESTORE.get();
+            if (during != null) {
+                during.accept(hostPath);
+            }
             Path directory = dir(hostPath);
             if (Files.isDirectory(directory)) {
                 try (Stream<Path> standing = Files.list(directory)) {
