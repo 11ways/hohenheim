@@ -80,13 +80,11 @@
                         <pl-table-cell breakAnywhere={% true %}>{% if item.directory %}<a href={% item.openHref %} class="font-mono">{{ item.name }}/</a>{% else %}<span class="font-mono">{{ item.name }}</span>{% /if %}</pl-table-cell>
                         <pl-table-cell nowrap={% true %} class="hh-backup-files-number" data-hh-backup-file-size>{{ item.size }}</pl-table-cell>
                         <pl-table-cell nowrap={% true %} class="hh-backup-files-number" data-hh-backup-file-modified>{{ item.modified }}</pl-table-cell>
-                        <pl-table-cell endAction={% true %}>
+                        {#- A plain cell in its own column, as the Backups tab's row menu: an endAction cell is drawn
+                            only while its row is hovered, and a keyboard or a touch screen never hovers. -#}
+                        <pl-table-cell>
                             <pl-dropdown-menu>
-                                <pl-dropdown-menu-trigger>
-                                    <pl-button variant={% ButtonVariant.QUIET %} size="xs" iconOnly={% true %} aria-label={{ item.menuLabel }} data-hh-backup-file-menu>
-                                        <pl-icon name="ellipsis"></pl-icon>
-                                    </pl-button>
-                                </pl-dropdown-menu-trigger>
+                                {% render "zenitcms:action/menu-trigger" var:subject=item.name %}
                                 <pl-dropdown-menu-content align="end">
                                     {% if item.openHref != "" %}<pl-dropdown-menu-item href={% item.openHref %} label={{ t("borg_files_open", scope: "instance_files") }}></pl-dropdown-menu-item>{% /if %}
                                     {% if item.downloadHref != "" %}<pl-dropdown-menu-item href={% item.downloadHref %} label={{ item.downloadLabel }} data-hh-backup-file-download></pl-dropdown-menu-item>{% /if %}

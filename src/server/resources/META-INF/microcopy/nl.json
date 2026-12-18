@@ -26845,7 +26845,6 @@
   "borg_files_folders": {"text": "De mappen van de back-up", "scope": "instance_files"},
   "borg_files_modified_head": {"text": "Gewijzigd", "scope": "instance_files"},
   "borg_files_modified": {"text": "{$at :datetime}", "scope": "instance_files"},
-  "borg_files_actions_for": {"text": "Acties voor {$name}", "scope": "instance_files"},
   "borg_files_open": {"text": "Openen", "scope": "instance_files"},
   "borg_files_download": {"text": "Downloaden", "scope": "instance_files"},
   "borg_files_download_archive": {"text": "Downloaden als archief", "scope": "instance_files"},

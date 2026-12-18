@@ -171,6 +171,13 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
                 .contains("/" + HohenheimSlugs.Tab.BACKUP_FILES + "?backup=" + backupId);
             assertThat(page.locator("[data-hh-backup-files-trail]").textContent()).as("step 4: the trail and lead")
                 .contains("Backups / ").contains("as they were then. Nothing here can be changed.");
+            page.mouse().move(0, 0);
+            assertThat(((Number) page.locator("[data-hh-backup-file='sub'] pl-dropdown-menu-trigger pl-button")
+                    .evaluate("button => { let o = 1; for (let e = button; e && e.tagName !== 'PL-TABLE-ROW';"
+                        + " e = e.parentElement) { o *= Number(getComputedStyle(e).opacity); } return o; }"))
+                    .doubleValue())
+                .as("step 4: THE ASSERTION, the row's menu is drawn with nothing hovering it (focusable means drawn)")
+                .isEqualTo(1.0);
             shootAll("4d-browse");
 
             // 5. A file downloaded byte for byte, its length said first; a directory as a tar of exactly its entries.
@@ -231,7 +238,7 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
             // 7. Restore this here: a fresh backup first, sub as it was backed up, the present one kept aside.
             navigateToApp(files(backupId, "/data/data"));
             waitForHydration();
-            page.locator("[data-hh-backup-file='sub'] [data-hh-backup-file-menu]").click();
+            page.locator("[data-hh-backup-file='sub'] pl-dropdown-menu-trigger pl-button").click();
             page.locator("button.cms-menu-action:visible:has-text('Restore this here')").click();
             page.locator("[data-cms-confirm-ok]").waitFor();
             assertThat(page.content()).as("step 7: the dialog says the fresh backup first and the kept name")

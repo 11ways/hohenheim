@@ -26845,7 +26845,6 @@
   "borg_files_folders": {"text": "The backup's folders", "scope": "instance_files"},
   "borg_files_modified_head": {"text": "Modified", "scope": "instance_files"},
   "borg_files_modified": {"text": "{$at :datetime}", "scope": "instance_files"},
-  "borg_files_actions_for": {"text": "Actions for {$name}", "scope": "instance_files"},
   "borg_files_open": {"text": "Open", "scope": "instance_files"},
   "borg_files_download": {"text": "Download", "scope": "instance_files"},
   "borg_files_download_archive": {"text": "Download as an archive", "scope": "instance_files"},

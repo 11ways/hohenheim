@@ -48,13 +48,11 @@ public record BackupFilesView(@NonNull List<Folder> folders, @NonNull String pat
      * @param downloadLabel Download, or Download as an archive for a directory
      * @param here          Restore this here, null when this reader is not offered it
      * @param copy          Restore as a copy, null when this reader is not offered it
-     * @param menuLabel     the row menu's name, "Actions for world"
      */
     @HawkeyeClass
     public record Item(@NonNull String name, boolean directory, @NonNull String size, @NonNull Microcopy modified,
                        @NonNull String openHref, @NonNull String downloadHref, @NonNull Microcopy downloadLabel,
-                       @Nullable InvokeActionState here, @Nullable InvokeActionState copy,
-                       @NonNull Microcopy menuLabel) {
+                       @Nullable InvokeActionState here, @Nullable InvokeActionState copy) {
     }
 
     /**
