@@ -155,6 +155,8 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             deleteFace.focus();
             assertThat(delete.locator(".reason").textContent()).as("step 1: why, what uses it")
                 .startsWith("In use by").contains("Choose another storage");
+            assertThat(delete.getAttribute("variant")).as("step 1: a neutral button, no danger tone (FO144 3a)")
+                .isEqualTo("secondary");
             assertThat(page.locator(".cms-record-head-actions").first().textContent().indexOf("Edit"))
                 .as("step 1: after Edit").isLessThan(page.locator(".cms-record-head-actions").first().textContent()
                     .lastIndexOf("Delete"));

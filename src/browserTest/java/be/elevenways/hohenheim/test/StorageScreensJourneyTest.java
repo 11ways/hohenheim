@@ -239,6 +239,9 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
                 .doesNotContain(SftpTestServer.PASSWORD);
             assertThat(page.locator("pl-usage-bar").count())
                 .as("step 2: the room as a usage bar").isPositive();
+            assertThat(page.locator(".cms-record-head-actions pl-button[data-action-id='"
+                + BackupTargetParts.DELETE.id() + "']").getAttribute("variant"))
+                .as("step 2: nothing uses it, so its Delete stands in its danger tone").isEqualTo("destructive");
             shoot("storage-page");
 
             // 3. Adding a storage: the kind's own form; the S3 one filled for the Garage test server and Tested in its
