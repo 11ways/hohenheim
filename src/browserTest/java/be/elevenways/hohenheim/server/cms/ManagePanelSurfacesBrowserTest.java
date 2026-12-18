@@ -60,7 +60,8 @@ import static be.elevenways.hohenheim.HohenheimSlugs.MANAGE;
  * with the complete control, confirmation and destination facts, still before the move; re-pinned on 2026-11-26 for
  * the Files tab an own-files site offers and the static kind's own_files and storage settings, and on 2026-11-27 for
  * the Private paths a site's Sharing section lists and the settings a site's manager changes on /manage, nothing
- * else); what landed after it is declared, never stored ({@link #declareAdditions}); a failing
+ * else; the release kind's recorded facts struck from it on 2026-12-18 when they left the template forms); what
+ * landed after it is declared, never stored ({@link #declareAdditions}); a failing
  * comparison is a changed /manage or /admin surface, never a file to refresh. A twin table entry states one
  * deliberate tenant difference; an unlisted difference fails closed.
  *
@@ -339,7 +340,9 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
      * image origin the guest-option, pool, import and capability waves gave the machine kinds' template forms.
      * Changed controls no addition declares are edited in place in the stored set: the stack service kind's
      * capabilities (chips over the allow-list, CapabilitiesField), every boolean drawn as a switch since zenit-forms
-     * made that the default, the kind choice that gained the VPN's way in, and that kind's own controls. The test kind
+     * made that the default, the kind choice that gained the VPN's way in, and that kind's own controls. A control that
+     * left a form is struck from the stored set in place, its later siblings one position up: the release kind's
+     * recorded facts (built_image_id, image_ref, source_fingerprint) are its read, in no form. The test kind
      * FakeDeviceDaemon.Kind once leaked into the kind choice here; it is package-private again, so no declaration
      * covers it and a leak fails this test.
      */
