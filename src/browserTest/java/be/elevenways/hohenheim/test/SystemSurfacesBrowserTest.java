@@ -12,6 +12,7 @@ import be.elevenways.zenit.cms.test.support.PanelSurfaces;
 import be.elevenways.zenit.cms.test.support.PlacedOperationMoves;
 import be.elevenways.zenit.cms.test.support.SurfaceBaselines;
 import be.elevenways.zenit.cms.test.support.SurfaceCase;
+import be.elevenways.zenit.cms.test.support.SurfaceFact;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -33,7 +34,8 @@ import static be.elevenways.hohenheim.HohenheimSlugs.ADMIN;
  *
  * AIDEV-NOTE: the stored set ({@code /panel-surfaces/system.txt}) is the behaviour captured on the legacy
  * NotificationChannelResource, BackupTargetResource and BanResource, now their *Parts. A failing comparison is a
- * changed surface, never a file to refresh; an accepted difference is declared as a move.
+ * changed surface, never a file to refresh; an accepted difference is declared with the landing that made it
+ * ({@link #declareDifferences}).
  *
  * @author Jelle De Loecker
  * @since  0.9.0
@@ -80,6 +82,7 @@ class SystemSurfacesBrowserTest extends HohenheimTestBase {
         SurfaceBaselines stored = SurfaceBaselines.load(SystemSurfacesBrowserTest.class, "/panel-surfaces/system.txt")
             .placedOperations(PlacedOperationMoves.of(NotificationChannelParts.TEST.id(), BackupTargetParts.TEST.id(),
                 BanParts.LIFT.id()));
+        declareDifferences(stored);
 
         // 1. Each entry for the operator, record-less and on its records; a tenant is refused the panel.
         for (String entry : List.of(CHANNELS, TARGETS, BANS)) {
@@ -94,6 +97,75 @@ class SystemSurfacesBrowserTest extends HohenheimTestBase {
 
         // 2. Every stored case matched exactly.
         stored.finish();
+    }
+
+    /** The differences later landings made to the stored entries, each declared with the landing that made it. */
+    private static void declareDifferences(SurfaceBaselines stored) {
+        // Borg health events: a channel may subscribe to an overdue or on-time backup and a damaged or sound
+        // repository.
+        for (String[] events : new String[][] {{ADMIN + "." + CHANNELS + ".operator", "CREATE events"},
+                {ADMIN + "." + CHANNELS + ".operator.channel", "EDIT events"}}) {
+            for (String event : List.of("backup_overdue", "backup_on_time", "repository_damaged",
+                    "repository_sound")) {
+                stored.addedOption(events[0], events[1], event);
+            }
+        }
+        // The storages list redesign: the kind words and the failure line left the name, which now carries its
+        // detail line, and the last backup has its own column; the columns after them keep their place.
+        String targets = ADMIN + "." + TARGETS + ".operator";
+        stored.changedColumns(targets, List.of("name", "failure", "kind_words", "where", "where_detail", "added_by",
+                "added_by_detail", "used_by"), List.of(column("name", 0, true, "name_detail"),
+                column("name_detail", 1, false, ""), column("where", 2, true, "where_detail"),
+                column("where_detail", 3, false, ""), column("added_by", 4, true, "added_by_detail"),
+                column("added_by_detail", 5, false, ""), column("used_by", 6, true, ""),
+                column("last_backup", 7, true, "")),
+            "the storages list shows the name with its detail line and the last backup, no kind words or failure");
+        // Borg became a storage kind: the kind is chosen on cards, in the order local, S3, SFTP, Borg, and the Borg
+        // settings form joins the others.
+        String local = "zenit:storage_local_folder";
+        for (String[] form : new String[][] {{targets, "CREATE", ""}, {targets + ".target", "EDIT",
+                ",hohenheim:filesystem"}}) {
+            String view = form[1];
+            stored.changedControl(form[0], kindControl(view, local + ",zenit:storage_sftp,zenit:storage_s3" + form[2],
+                    "SEGMENTS"), kindControl(view, local + ",zenit:storage_s3,zenit:storage_sftp,hohenheim:borg"
+                    + form[2], "CARDS"))
+                .changedControl(form[0], settingsControl(view, local + "%252Czenit:storage_sftp%252Czenit:storage_s3"),
+                    settingsControl(view, local + "%252Czenit:storage_s3%252Czenit:storage_sftp%252Chohenheim:borg"));
+            String borg = view + "%20settings[hohenheim:borg]/settings.";
+            List<String> borgControls = List.of(
+                "address kind=zenitforms:control/string input=text required=true readonly=false",
+                "host_key kind=zenitforms:form/carried input= required=false readonly=false",
+                "own_public_key kind=zenitforms:form/computed input=text required=false readonly=true",
+                "private_key kind=zenitforms:control/text input=secret required=false readonly=false",
+                "append_only kind=zenitforms:control/boolean input=toggle required=false readonly=false",
+                "passphrase kind=zenitforms:control/string input=secret required=false readonly=false",
+                "repository_key kind=zenitforms:control/text input=secret required=false readonly=false",
+                "keep_daily kind=zenitforms:control/number input=number required=false readonly=false",
+                "keep_weekly kind=zenitforms:control/number input=number required=false readonly=false",
+                "keep_monthly kind=zenitforms:control/number input=number required=false readonly=false");
+            for (int at = 0; at < borgControls.size(); at++) {
+                String control = borgControls.get(at);
+                int space = control.indexOf(' ');
+                stored.addedControl(form[0], SurfaceFact.parse("control " + borg + control.substring(0, space)
+                    + " at=" + at + control.substring(space) + " options= binding="));
+            }
+        }
+    }
+
+    private static SurfaceFact column(String name, int at, boolean shown, String subtext) {
+        return SurfaceFact.parse("column " + name + " at=" + at + " shown=" + shown + " hidden=" + !shown
+            + " sortable=false filterable=false copyable=false subtext=" + subtext + " relation=false");
+    }
+
+    private static SurfaceFact kindControl(String view, String options, String presentation) {
+        return SurfaceFact.parse("control " + view + "%20kind at=1 kind=zenitforms:form/select input=select"
+            + " required=false readonly=false options=" + options + " binding=searchable:false,clearable:true,"
+            + "presentation:" + presentation);
+    }
+
+    private static SurfaceFact settingsControl(String view, String variants) {
+        return SurfaceFact.parse("control " + view + "%20settings at=2 kind=zenitforms:form/schema-nested input=text"
+            + " required=false readonly=false options= binding=schema:kind,sibling:kind,variants:" + variants);
     }
 
     /** A capture with every generated fixture id declared at the bindings a destination carries it. */
