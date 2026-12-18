@@ -100,6 +100,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -111,6 +114,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -152,7 +156,22 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     private static @Nullable SshKeyPair testKey;
     private static @Nullable String hostKey;
 
-    /** Every folder an attach made under this machine's temporary folder: none may be left once a class ends. */
+    /**
+     * Where every world's folders lie: the lane's own build folder, beside the screenshots, never the warm host's
+     * temporary folder.
+     *
+     * AIDEV-NOTE: a world's helper containers write entries as root (an extract's data/many, a restore's
+     * data/sub-before-...). A run killed at its ceiling never detaches, and in the warm host's temporary folder those
+     * entries ended every later host start of the lane (EACCES, no test ran, 2026-12-18). Here they lie where the next
+     * attach finds them: each world is a folder beside its lock file, held by its process while attached, and an attach
+     * first removes every world whose lock nobody holds (ContainerFolderRemoval), so a killed run costs nothing.
+     */
+    static final Path WORLDS = Path.of("build", "bg2-worlds").toAbsolutePath();
+
+    /** The lock files of the worlds this process holds, by world folder. */
+    private static final Map<Path, FileChannel> HELD = new ConcurrentHashMap<>();
+
+    /** Every folder an attach made (a world, the fake host's): none may be left once a class ends. */
     private static final List<Path> MADE = new CopyOnWriteArrayList<>();
 
     @AfterAll
@@ -167,7 +186,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             netns = null;
             List<Path> left = MADE.stream().filter(Files::exists).toList();
             MADE.clear();
-            assertThat(left).as("at the end: no folder an attach made (bg2-volumes*, fake-host-volumes*) is left")
+            assertThat(left).as("at the end: no folder an attach made (bg2-world-*, fake-host-volumes*) is left")
                 .isEmpty();
         }
     }
@@ -1224,8 +1243,8 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         String path = BorgServer.ALLOWED + "/" + kind + "-" + tag;
         String passphrase = kind + "-" + tag;
         String name = "bg2 " + kind + " " + tag;
-        Path root = Files.createTempDirectory("bg2-volumes");
-        MADE.add(root);
+        Path root = Files.createDirectory(newWorld().resolve("volumes"));
+        MADE.add(root.getParent());
         Path fakeRoot = null;
         String savedRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
         PrivateNetworkBootFixture networks = null;
@@ -1307,13 +1326,87 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedRoot);
         FakeHostVolumes.uninstall();
         FakeHostVolumes.realPaths = false;
-        for (Path folder : fakeRoot == null ? List.of(root) : List.of(root, fakeRoot)) {
+        try {
+            ContainerFolderRemoval.remove(root.getParent());
+        } catch (IOException | RuntimeException left) {
+            System.out.println("BG2 CLEANUP: " + root.getParent() + " " + left.getMessage());
+        }
+        letGo(root.getParent());
+        if (fakeRoot != null) {
             try {
-                ContainerFolderRemoval.remove(folder);
+                ContainerFolderRemoval.remove(fakeRoot);
             } catch (IOException | RuntimeException left) {
-                System.out.println("BG2 CLEANUP: " + folder + " " + left.getMessage());
+                System.out.println("BG2 CLEANUP: " + fakeRoot + " " + left.getMessage());
             }
         }
+    }
+
+    /**
+     * A new world's folder, its lock taken before the folder exists, so no other run's attach ever takes it for one a
+     * killed run left; every world nobody holds is removed first.
+     */
+    static @NonNull Path newWorld() throws IOException {
+        clearAbandonedWorlds();
+        Files.createDirectories(WORLDS);
+        Path world = WORLDS.resolve("bg2-world-" + ProcessHandle.current().pid() + "-" + UUID.randomUUID());
+        FileChannel lock = FileChannel.open(lockOf(world), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        lock.lock();
+        HELD.put(world, lock);
+        return Files.createDirectory(world);
+    }
+
+    /**
+     * Removes every world whose lock no process holds (its run ended without detaching), whoever owns what is in it.
+     *
+     * @return the worlds removed
+     */
+    static @NonNull List<Path> clearAbandonedWorlds() throws IOException {
+        List<Path> removed = new ArrayList<>();
+        if (!Files.isDirectory(WORLDS)) {
+            return removed;
+        }
+        List<Path> worlds;
+        try (var listed = Files.list(WORLDS)) {
+            worlds = listed.filter(Files::isDirectory).toList();
+        }
+        for (Path world : worlds) {
+            if (HELD.containsKey(world)) {
+                continue;
+            }
+            Path lockFile = lockOf(world);
+            if (Files.exists(lockFile)) {
+                try (FileChannel lock = FileChannel.open(lockFile, StandardOpenOption.WRITE)) {
+                    if (lock.tryLock() == null) {
+                        continue;
+                    }
+                    ContainerFolderRemoval.remove(world);
+                } catch (OverlappingFileLockException ownedHere) {
+                    continue;
+                }
+            } else {
+                ContainerFolderRemoval.remove(world);
+            }
+            Files.deleteIfExists(lockFile);
+            removed.add(world);
+        }
+        return removed;
+    }
+
+    /** Gives back this process's hold of a world and removes its lock file. */
+    private static void letGo(@NonNull Path world) {
+        FileChannel lock = HELD.remove(world);
+        try {
+            if (lock != null) {
+                lock.close();
+            }
+            Files.deleteIfExists(lockOf(world));
+        } catch (IOException left) {
+            System.out.println("BG2 CLEANUP: " + world + " " + left.getMessage());
+        }
+    }
+
+    private static @NonNull Path lockOf(@NonNull Path world) {
+        return world.resolveSibling(world.getFileName() + ".lock");
     }
 
     /** A backup's run as a test reads it: each step's line, and a stop asked once Borg said how far it read. */

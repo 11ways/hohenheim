@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.instance.BackupPathRestores;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
@@ -101,7 +102,24 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
     @Test
     void aBackupIsBrowsedDownloadedAndPutBackPathByPath() throws Exception {
         long began = System.nanoTime();
+        // 0. (2026-12-18) A run killed at its ceiling left its world, as it does: a folder whose lock nobody holds any
+        //    more, holding entries a helper container wrote as root. The attach clears it before it builds its own,
+        //    so a killed run costs the lane nothing. Red before: the entries stayed in the warm host's temporary
+        //    folder and every later run of the lane ran no test (EACCES at the host's start).
+        Path killed = BorgRepositoryJourneyTest.WORLDS.resolve("bg2-world-killed-" + UUID.randomUUID());
+        Path killedLock = killed.resolveSibling(killed.getFileName() + ".lock");
+        Files.createDirectories(killed);
+        Files.writeString(killedLock, "");
+        HostShell.Result planted = HostShell.local().run("docker run --rm --network none -v "
+            + HostShell.quote(killed + ":/w") + " alpine:latest sh -c 'mkdir -p /w/volumes/data/many"
+            + " && echo 1 > /w/volumes/data/many/f1.txt'", 120);
+        assertThat(planted.ok()).as("step 0 anchor: planted, " + planted.text()).isTrue();
+        assertThat(Files.isWritable(killed.resolve("volumes/data/many"))).as("step 0 anchor: root's, not ours")
+            .isFalse();
         BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "browse");
+        assertThat(List.of(Files.exists(killed), Files.exists(killedLock)))
+            .as("step 0: THE ASSERTION, the killed run's world is gone before this one was built")
+            .containsExactly(false, false);
         InstanceBackups backups = new InstanceBackups();
         int app = world.app();
         try {
