@@ -523,6 +523,8 @@ public final class ManagePanel extends Panel {
         // use); the /manage records keep their owned scope (TenantScopes.MANAGED_STORAGES).
         RecordSourceRegistry.INSTANCE.override(RecordSource.of(BackupTargetModel.REF)
             .search(BackupTargetModel.NAME)
+            // Each storage's line under its name in a pick is its kind (board FO144 screen 6).
+            .subtitle(BackupTargetParts::kindLine)
             .scopedBy(TenantScopes.USABLE_STORAGES)
             .referencePolicy()
             .build());

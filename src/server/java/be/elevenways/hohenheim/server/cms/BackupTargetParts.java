@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.dry.BlastDrySerializers;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
@@ -1073,6 +1074,20 @@ public final class BackupTargetParts {
             : HohenheimMicrocopy.BACKUP_TARGET.of("added_by_on")
                 .withArg("person", HistoryText.actorName(by, access));
         return line.withArg("kind", kindWords).withArg("at", at);
+    }
+
+    /**
+     * @return the storage's kind in its reader's words ("Borg repository"), the line a pick draws under its name; null
+     *         for a kind this build does not know
+     */
+    static @Nullable String kindLine(@NonNull Row storage, @Nullable LocaleChain chain,
+                                     @Nullable AccessContext reader) {
+        StorageKindInfo kind = StorageKindRegistry.REGISTRY.get(HohenheimStorages.kindOf(storage));
+        if (kind == null) {
+            return null;
+        }
+        return reader != null ? reader.text(kind.getLabel())
+            : chain == null ? null : kind.getLabel().resolve(chain, null);
     }
 
     /** @return whether no customer owns the storage; an owner that cannot be read is never taken for the operator */

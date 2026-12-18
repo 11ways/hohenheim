@@ -1082,7 +1082,7 @@ class InstanceBackupsTest {
                     .anySatisfy(option -> {
                         assertThat(option.value()).isEqualTo(String.valueOf(hostId));
                         assertThat(option.disabled()).isTrue();
-                        assertThat(option.description().key()).isEqualTo("host_contact_lapsed");
+                        assertThat(option.disabledReason().key()).isEqualTo("host_contact_lapsed");
                     });
                 assertThat(options).as("step 1: the spare host is offered")
                     .anySatisfy(option -> {

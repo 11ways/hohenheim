@@ -717,7 +717,8 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             vm.set(InstanceModel.HOST_ID, vmHost);
             Models.get(InstanceModel.class).save(vm);
             int vmId = vm.get(InstanceModel.ID);
-            // 8a. The recovery archive's pick: the Borg storage listed, off, the archive's refusal its line.
+            // 8a. The recovery archive's pick: the Borg storage listed, off, its kind its line and the archive's
+            //     refusal under it (the settings pick names the storage by name: its line is the source's all the same).
             String settings = "/admin/settings?section=setting-backups-database";
             navigateToApp(settings);
             waitForHydration();
@@ -729,8 +730,12 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             recoveryBorg.waitFor();
             assertThat(recoveryBorg.getAttribute("aria-disabled")).as("step 8a: off").isEqualTo("true");
             assertThat(recoveryBorg.textContent()).as("step 8a: its reason").contains(recoveryWords);
+            assertThat(recoveryBorg.locator(".pl-select-subtitle:not(.pl-select-item-reason)").textContent())
+                .as("step 8a: its kind, the line under its name").isEqualTo("Borg repository");
+            assertThat(recoveryBorg.locator(".pl-select-item-reason").textContent())
+                .as("step 8a: the refusal its own line under the kind").contains(recoveryWords);
             shootOpen("6-recovery-pick", recovery.locator(".pl-select-field"));
-            // 8a'. The dumps' pick offers the same storage, a choice like any other.
+            // 8a'. The dumps' pick offers the same storage, a choice like any other, its kind its line.
             Locator dumps = page.locator("pl-select[name='"
                 + recoveryName.replace("control_plane_backup_target", "backup_target") + "']").first();
             dumps.locator(".pl-select-field").click();
@@ -738,6 +743,7 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .filter(new Locator.FilterOptions().setHasText(world.name())).first();
             dumpsBorg.waitFor();
             assertThat(dumpsBorg.getAttribute("aria-disabled")).as("step 8a': a choice").isNotEqualTo("true");
+            assertThat(dumpsBorg.textContent()).as("step 8a': its kind under its name").contains("Borg repository");
             shootOpen("6-dumps-pick", dumps.locator(".pl-select-field"));
 
             // 8b. Posted by hand or by the tool, it is refused and nothing is written. The page answers its refused
@@ -771,7 +777,8 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET)).as("step 8c: and it stays")
                 .isEqualTo(world.name());
 
-            // 8d. A virtual machine's "Backups go to": the Borg storage off, the backup's own refusal its line.
+            // 8d. A virtual machine's "Backups go to": the Borg storage off, its kind its line, the backup's own
+            //     refusal under it.
             String form = CmsRoutes.detail(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, vmId).toUrl();
             navigateToApp(form);
             waitForHydration();
@@ -781,7 +788,8 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             vmBorg.waitFor();
             assertThat(vmBorg.getAttribute("aria-disabled")).as("step 8d: off").isEqualTo("true");
             assertThat(vmBorg.textContent()).as("step 8d: its reason").contains(machineWords);
-            assertThat(vmBorg.locator(".pl-select-subtitle").evaluate("e => getComputedStyle(e).webkitLineClamp"))
+            assertThat(vmBorg.textContent()).as("step 8d: its kind").contains("Borg repository");
+            assertThat(vmBorg.locator(".pl-select-item-reason").evaluate("e => getComputedStyle(e).webkitLineClamp"))
                 .as("step 8d: the reason whole, never cut, on a phone too").isEqualTo("none");
             assertThat(page.locator("text='Backups go to'").count()).as("step 8d: the pick's label, the board's")
                 .isPositive();

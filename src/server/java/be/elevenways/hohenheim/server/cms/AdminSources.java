@@ -75,10 +75,12 @@ public final class AdminSources {
 
         // Backup targets, for the instance form's target pick: BackupTargetParts is a panel resource, whose one
         // source is panel-qualified, so the model's own source is this one, creatable through the admin entry's
-        // own create form exactly as the derived default was. Absent with the instance role.
+        // own create form exactly as the derived default was. Absent with the instance role. Each storage's line is
+        // its kind (board FO144 screen 6), as ManagePanel's reference source says it.
         if (panel.entryBySlug(HohenheimSlugs.BACKUP_TARGETS) instanceof PanelResource<?> targets) {
             RecordSourceRegistry.INSTANCE.register(complete(RecordSource.of(BackupTargetModel.REF)
-                .search(BackupTargetModel.NAME), BackupTargetModel.class, panel, targets));
+                .search(BackupTargetModel.NAME).subtitle(BackupTargetParts::kindLine), BackupTargetModel.class,
+                panel, targets));
         }
 
         // Hosts, for the record pickers and list relations that name a host. The instance form's host pick is a

@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.test.PanelEntryViews;
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.auth.model.UserPrincipal;
@@ -54,6 +55,7 @@ import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.conduit.ConduitAttributes;
 import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.edit.EditContext;
+import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -66,6 +68,7 @@ import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.routing.UrlTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.PrincipalRef;
+import be.elevenways.zenit.common.setting.SettingReference;
 import be.elevenways.zenit.server.operation.OperationPipeline.Offer;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.operation.SubjectReadPath;
@@ -947,6 +950,9 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             Cells twoListed = storagesList(listed);
             assertThat(twoListed.cells()).as("step 1: the Storages list holds both records")
                 .contains(PREFIX + "store0", PREFIX + "store1");
+            Cells twoPicked = dumpsPick(listed);
+            assertThat(twoPicked.cells()).as("step 1: the dumps' pick says each storage's kind under its name")
+                .contains(PREFIX + "store0: Folder on this server", PREFIX + "store1: Folder on this server");
 
             // 2. Forty storages: the same reads, for the cells and for the deletes.
             for (int i = 2; i < 40; i++) {
@@ -962,6 +968,8 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             assertThat(fortyListed.statements()).as("step 2: the Storages list reads forty as it reads two")
                 .isEqualTo(twoListed.statements());
             assertThat(fortyListed.cells()).as("step 2: forty records listed").contains(PREFIX + "store39");
+            assertThat(dumpsPick(listed).statements()).as("step 2: the dumps' pick reads forty as it reads two")
+                .isEqualTo(twoPicked.statements());
 
             // 3. Apps and their backups grow on the first storage, two then eight, each app with a backup kept there:
             //    the Used by cell, the Storages list (its Used by and Last backup) and a Borg repository's page's Used
@@ -1255,6 +1263,27 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             }
         }
         return new Cells(names, tableCounts(probe.preparedStatements(), tables));
+    }
+
+    /**
+     * Reads the options of the setting naming the dumps' storage as its settings pick offers them, each its name and
+     * the line under it, and each table's reads.
+     */
+    private static Cells dumpsPick(String... tables) {
+        AccessContext operator = TenantConduits.operator();
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
+        List<Object> options = new ArrayList<>();
+        try (DatasourceProbe.Armed ignored = probe.recordStatements()) {
+            probe.reset();
+            SettingReference reference = Objects.requireNonNull(
+                HohenheimSettings.Database.BACKUP_TARGET.getReference(), "the dumps' setting names a storage");
+            for (FieldOption<String> option : reference.options(operator,
+                    HohenheimSettings.Database.BACKUP_TARGET.optionJudge(EditContext.of(operator)))) {
+                options.add(option.value() + ": " + (option.description() == null ? ""
+                    : operator.text(option.description())));
+            }
+        }
+        return new Cells(options, tableCounts(probe.preparedStatements(), tables));
     }
 
     /** Reads a Borg repository page's Used by of the storage as its page does, its users and each table's reads. */
