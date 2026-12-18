@@ -281,12 +281,23 @@ class ExclusiveVolumeReleaseDrainTest {
                     .as("step 2: its words name the choice: not kept, or an area that snapshots")
                     .contains("kept false").contains(VolumeBackends.volumeRoot());
 
-                // 3. A kept folder never becomes not kept: its backups were promised.
+                // 3. A kept folder becomes not kept only once confirmed: unconfirmed it is refused in words saying what
+                //    the copies taken before keep; confirmed it is not kept, and made kept again it is as it was.
                 Throwable unkept = catchThrowable(() -> InstanceVolumes.declareOnHost(applicationId, "data", "/data",
                     null, true, null, null, null, null, false));
                 assertThat(List.of(((Violations) unkept).all().getFirst().message().key(),
                         InstanceVolumes.kept(InstanceVolumes.declaredFor(applicationId).getFirst())))
-                    .as("step 3: refused, data still kept").containsExactly("volume_kept_fixed", true);
+                    .as("step 3: refused unconfirmed, data still kept").containsExactly("volume_kept_confirm", true);
+                assertThat(MicrocopyText.say(((Violations) unkept).all().getFirst().message()))
+                    .as("step 3: its words say what stays and how to confirm")
+                    .contains("taken before keep the files they hold until they are deleted")
+                    .contains("confirm_not_kept true");
+                Row dropped = InstanceVolumes.declareOnHost(applicationId, "data", "/data", null, true, null, null,
+                    null, null, false, true);
+                Row keptAgain = InstanceVolumes.declareOnHost(applicationId, "data", "/data", null, true, null, null,
+                    null, null, true);
+                assertThat(List.of(InstanceVolumes.kept(dropped), InstanceVolumes.kept(keptAgain)))
+                    .as("step 3: confirmed it is not kept, then kept again").containsExactly(false, true);
 
                 // 4. v1 serves; v2's swap snapshots the kept folder only and its log names the one left out.
                 ApplicationReleases.converge(applicationId, Map.of());

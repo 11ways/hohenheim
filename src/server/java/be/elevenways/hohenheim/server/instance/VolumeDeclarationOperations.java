@@ -61,7 +61,8 @@ public final class VolumeDeclarationOperations {
             Row volume = InstanceVolumes.declareOnHost(owner, Objects.requireNonNull(input.name()),
                 Objects.requireNonNull(input.container_path()), VolumeOperations.quotaBytes(input.size_limit_mb()),
                 Boolean.TRUE.equals(input.exclusive()), input.in_place(), null,
-                InstanceVolumes.Owner.declared(input.owner_uid(), input.owner_gid()), input.area(), input.kept());
+                InstanceVolumes.Owner.declared(input.owner_uid(), input.owner_gid()), input.area(), input.kept(),
+                input.confirm_not_kept());
             History.event(Models.get(InstanceModel.class), owner, Change.fact(HohenheimActivityAction.VOLUME_DECLARED,
                 Map.of(HohenheimActivityAction.VOLUME_KEY, input.name())));
             return volume.get(InstanceVolumeModel.ID);
@@ -90,7 +91,8 @@ public final class VolumeDeclarationOperations {
                 InstanceVolumes.declareOnHost(owner, name, Objects.requireNonNull(input.container_path()),
                     VolumeOperations.quotaBytes(input.size_limit_mb()), Boolean.TRUE.equals(input.exclusive()),
                     input.in_place(), call.expectedVersion(),
-                    InstanceVolumes.Owner.declared(input.owner_uid(), input.owner_gid()), input.area(), input.kept());
+                    InstanceVolumes.Owner.declared(input.owner_uid(), input.owner_gid()), input.area(), input.kept(),
+                    input.confirm_not_kept());
                 History.event(Models.get(InstanceModel.class), owner, Change.fact(
                     HohenheimActivityAction.VOLUME_REDECLARED, Map.of(HohenheimActivityAction.VOLUME_KEY, name)));
                 return null;
@@ -197,7 +199,7 @@ public final class VolumeDeclarationOperations {
             VolumeOperations.quotaMegabytes(row.get(InstanceVolumeModel.QUOTA_BYTES)),
             row.get(InstanceVolumeModel.EXCLUSIVE), row.get(InstanceVolumeModel.IN_PLACE),
             row.get(InstanceVolumeModel.OWNER_UID), row.get(InstanceVolumeModel.OWNER_GID), null,
-            InstanceVolumes.kept(row));
+            InstanceVolumes.kept(row), false);
     }
 
     /**

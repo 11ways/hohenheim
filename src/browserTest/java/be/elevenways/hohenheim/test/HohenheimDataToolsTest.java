@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
@@ -24,6 +25,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
@@ -31,6 +33,7 @@ import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -481,6 +484,21 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 row.set(BackupTargetModel.SETTINGS, Map.of("folder", systemFolder.toString()));
             });
             Integer chosenBefore = Models.get(InstanceModel.class).findById(appId).get(InstanceModel.BACKUP_TARGET_ID);
+            //     Only what a backup holds can be lost with it: with no schedule and no complete backup of it (step
+            //     5g's, if it ended, counted as failed), the storage beside its data is judged by nothing; one complete
+            //     backup kept and the storage's drives are judged against its kept folder.
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(appId))
+                .assign(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED).bypassBehaviours().updateAll();
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                .assign(InstanceModel.BACKUP_TARGET_ID, systemStorage).updateAll();
+            assertThat(admin.call("read", Map.of("codes", List.of(appCode))).text())
+                .as("step 6d: in no backup, nothing is said beside its data").doesNotContain("backups beside data");
+            record(InstanceBackupModel.class, cleanUp, row -> {
+                row.set(InstanceBackupModel.INSTANCE_ID, appId);
+                row.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+                row.set(InstanceBackupModel.STARTED_AT, Now.instant());
+                row.set(InstanceBackupModel.FINISHED_AT, Now.instant());
+            });
             for (Map.Entry<Integer, String> chosen : Map.of(
                     (Integer) areaStorage.get(BackupTargetModel.ID), PREFIX + "area-" + tag
                         + ", on other drives than its data.",
@@ -492,6 +510,29 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                     .as("step 6d: the read says where its backups go against the data they hold")
                     .contains("backups beside data: Its backups go to " + chosen.getValue());
             }
+            // 6e. (SM2) The kept folder made not kept through volume_set: refused unconfirmed in words saying what the
+            //     backups taken before keep, nothing changed; confirmed it is not kept, and with no kept folder left
+            //     its backups are judged beside nothing.
+            Row keptFolder = Models.get(InstanceVolumeModel.class).find()
+                .where(InstanceVolumeModel.INSTANCE_ID.eq(appId)).where(InstanceVolumeModel.NAME.eq("b2keep")).first();
+            String keptCode = McpCalls.code(InstanceVolumeModel.MODEL_ID, keptFolder.get(InstanceVolumeModel.ID),
+                operator);
+            McpHttpSession.Answer unconfirmed = admin.call("volume_set",
+                Map.<String, Object>of("code", keptCode, "kept", false));
+            assertThat(List.of(unconfirmed.error(), unconfirmed.text().contains("confirm_not_kept true"),
+                    unconfirmed.text().contains("backups taken before keep the files they hold"),
+                    InstanceVolumes.kept(Models.get(InstanceVolumeModel.class).findById(
+                        keptFolder.get(InstanceVolumeModel.ID)))))
+                .as("step 6e: refused unconfirmed, its words say what stays, still kept: " + unconfirmed.text())
+                .containsExactly(true, true, true, true);
+            McpHttpSession.Answer confirmed = admin.call("volume_set",
+                Map.<String, Object>of("code", keptCode, "kept", false, "confirm_not_kept", true));
+            assertThat(confirmed.error()).as("step 6e: " + confirmed.text()).isFalse();
+            assertThat(List.of(InstanceVolumes.kept(Models.get(InstanceVolumeModel.class).findById(
+                    keptFolder.get(InstanceVolumeModel.ID))),
+                    admin.call("read", Map.of("codes", List.of(appCode))).text().contains("backups beside data")))
+                .as("step 6e: confirmed not kept, and no kept folder is judged beside its backups")
+                .containsExactly(false, false);
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
                 .assign(InstanceModel.BACKUP_TARGET_ID, chosenBefore).updateAll();
 

@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
@@ -401,14 +402,29 @@ public final class AreaStorages {
      * drives, on other drives, on another machine, or not known; derived from the drives behind each place, never a
      * second vocabulary of protection.
      *
+     * AIDEV-NOTE: only what a backup holds can be lost with it: an app no schedule backs up and of which no complete
+     * backup is kept holds no folder in any backup, so nothing is judged (Gobelijn's Jellyfin, 2026-12-18, read "on
+     * the same drives" with no backup at all).
+     *
      * @return the words, null for an app with no storage, no kept folder (a backup holds no other, InstanceVolumes),
-     *         or a storage that is no folder of this machine (where it lies is that storage's own to know)
+     *         no backup taken or scheduled, or a storage that is no folder of this machine (where it lies is that
+     *         storage's own to know)
      */
     public static @Nullable Microcopy besideData(@NonNull Row app) {
-        InstanceBackups.Target target = InstanceBackups.targetOf(app);
         Integer appId = app.get(InstanceModel.ID);
-        return appId == null ? null : beside(target == null ? null
+        if (appId == null || !inABackup(appId)) {
+            return null;
+        }
+        InstanceBackups.Target target = InstanceBackups.targetOf(app);
+        return beside(target == null ? null
             : Models.get(BackupTargetModel.class).findById(target.id()), app, InstanceVolumes.keptFor(appId));
+    }
+
+    /** @return whether a schedule backs the app up or a complete backup of it is kept */
+    private static boolean inABackup(int appId) {
+        return !BackupSchedules.of(List.of(appId)).isEmpty() || Models.get(InstanceBackupModel.class).find()
+            .where(InstanceBackupModel.INSTANCE_ID.eq(appId))
+            .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE)).count() > 0;
     }
 
     /**

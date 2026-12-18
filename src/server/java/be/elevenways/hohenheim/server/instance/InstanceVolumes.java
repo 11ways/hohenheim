@@ -369,7 +369,7 @@ public final class InstanceVolumes {
 
     /**
      * Marks the declared folder kept or not as the declaration it was made from carries it (a backup, a copy's source,
-     * a move); a folder an operator declares takes the fact through {@link #declareOnHost} and its one direction.
+     * a move); a folder an operator declares takes the fact through {@link #declareOnHost} and its confirmation.
      */
     public static void markKept(@NonNull Row volume, boolean kept) {
         if (kept(volume) != kept) {
@@ -379,16 +379,25 @@ public final class InstanceVolumes {
     }
 
     /**
-     * @param asked the fact a declaration asks, null to keep the stored one
-     * @return whether the declaration keeps the folder's files: the stored fact changed only from not kept to kept, else
-     *         the one asked, else kept
-     * @throws Violations {@code volume_kept_fixed} for a kept folder asked not to be kept
+     * Whether a declaration keeps the folder's files.
+     *
+     * AIDEV-NOTE: a kept folder made not kept loses nothing already kept: the snapshots, release copies and backups
+     * taken so far hold its files until they are deleted; only the acts after it leave the folder out. So it is the
+     * person's to choose, once told (SM2, 2026-12-18; V1 had made it one way only).
+     *
+     * @param asked   the fact a declaration asks, null to keep the stored one
+     * @param dropped whether the caller confirmed that a kept folder becomes not kept
+     * @return the fact asked, else the stored one, else kept
+     * @throws Violations {@code volume_kept_confirm} for a kept folder asked not to be kept without that confirmation,
+     *                    saying what the snapshots and backups taken so far keep
      */
-    private static boolean keptOf(@NonNull String name, @Nullable Row stored, @Nullable Boolean asked) {
+    private static boolean keptOf(@NonNull String name, @Nullable Row stored, @Nullable Boolean asked,
+                                  boolean dropped) {
         boolean held = stored == null || stored.get(InstanceVolumeModel.ID) == null || kept(stored);
-        if (stored != null && stored.get(InstanceVolumeModel.ID) != null && held && Boolean.FALSE.equals(asked)) {
+        if (stored != null && stored.get(InstanceVolumeModel.ID) != null && held && Boolean.FALSE.equals(asked)
+                && !dropped) {
             throw Violations.ofField(InstanceVolumeModel.KEPT.getName(), false,
-                HohenheimMicrocopy.VIOLATIONS.of("volume_kept_fixed").withArg("name", name));
+                HohenheimMicrocopy.VIOLATIONS.of("volume_kept_confirm").withArg("name", name));
         }
         return asked != null ? asked : held;
     }
@@ -549,7 +558,7 @@ public final class InstanceVolumes {
                                              @Nullable Long quotaBytes, boolean exclusive,
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, false,
-            null, null, null);
+            null, null, null, false);
     }
 
     /**
@@ -586,25 +595,38 @@ public final class InstanceVolumes {
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
                                              @Nullable Owner owner, @Nullable String area) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, true,
-            owner, area, null);
+            owner, area, null, false);
     }
 
     /**
      * {@link #declareOnHost(int, String, String, Long, boolean, Boolean, Long, Owner, String)} saying whether its files
-     * are kept ({@link InstanceVolumeModel#KEPT}).
+     * are kept ({@link InstanceVolumeModel#KEPT}); a kept folder asked not to be kept is refused unconfirmed.
+     */
+    public static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
+                                             @Nullable Long quotaBytes, boolean exclusive,
+                                             @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
+                                             @Nullable Owner owner, @Nullable String area, @Nullable Boolean kept) {
+        return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, owner,
+            area, kept, false);
+    }
+
+    /**
+     * {@link #declareOnHost(int, String, String, Long, boolean, Boolean, Long, Owner, String, Boolean)} with whether
+     * the caller confirmed that a kept folder becomes not kept.
      *
-     * @param kept whether its files are kept; null keeps the stored fact (a new volume: kept). A folder not kept may
-     *             become kept, never the other way.
-     * @throws Violations {@code volume_kept_fixed} for a kept folder asked not to be kept, {@code
+     * @param kept         whether its files are kept; null keeps the stored fact (a new volume: kept)
+     * @param keptDropped  whether the caller confirmed that a kept folder asked not to be kept becomes so
+     * @throws Violations {@code volume_kept_confirm} for a kept folder asked not to be kept unconfirmed, {@code
      *                    volume_kept_needs_snapshots} ({@link #requireKeepable}) for a folder made, or made kept, on an
      *                    area its owner's releases cannot snapshot, before anything is made or changed
      */
     public static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
                                              @Nullable Long quotaBytes, boolean exclusive,
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
-                                             @Nullable Owner owner, @Nullable String area, @Nullable Boolean kept) {
+                                             @Nullable Owner owner, @Nullable String area, @Nullable Boolean kept,
+                                             boolean keptDropped) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, true,
-            owner, area, kept);
+            owner, area, kept, keptDropped);
     }
 
     /**
@@ -615,7 +637,7 @@ public final class InstanceVolumes {
                                               @Nullable Long quotaBytes, boolean exclusive,
                                               @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
                                               boolean ownerGiven, @Nullable Owner asked, @Nullable String areaAsked,
-                                              @Nullable Boolean keptAsked) {
+                                              @Nullable Boolean keptAsked, boolean keptDropped) {
         requirePlainName(name);
         Row ownerRow = Models.get(InstanceModel.class).findById(instanceId);
         String serverName = HostModel.canonicalNameOf(ownerRow == null ? null : ownerRow.get(InstanceModel.HOST_ID));
@@ -634,7 +656,7 @@ public final class InstanceVolumes {
         Owner had = stored == null ? null : Owner.of(stored);
         Owner owner = ownerGiven ? asked : had;
         boolean marked = inPlaceOf(name, stored, inPlace);
-        boolean keeps = keptOf(name, stored, keptAsked);
+        boolean keeps = keptOf(name, stored, keptAsked, keptDropped);
         Row server = requireHost(serverName);
         // A new folder goes on the area asked, else where its owner's kind asks; a declared one stays on its area,
         // which only the move (FolderAreaMoves) changes.

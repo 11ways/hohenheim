@@ -46,6 +46,16 @@ public final class VolumeOperations {
     public static final StringField PLACED_ON = StringField.builder("area")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area"))
         .help(HohenheimMicrocopy.HELP.of("volume_area")).build();
+    /**
+     * Consent to a kept folder becoming not kept: without it such a change is refused in words saying what the
+     * snapshots and backups taken so far keep, before anything changes; a folder made anew reads nothing of it.
+     *
+     * AIDEV-NOTE: on the create form too, as an operation's record and its create both name its form's fields (boot
+     * checks); PanelRecordWrites keeps it off volume_set's create.
+     */
+    public static final BooleanField NOT_KEPT_CONFIRMED = BooleanField.builder("confirm_not_kept")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("confirm_not_kept"))
+        .help(HohenheimMicrocopy.HELP.of("confirm_not_kept")).build();
 
     /**
      * The volume's owner is its fixed parent (VolumeParts): named on every view, written from the create's parent,
@@ -56,28 +66,29 @@ public final class VolumeOperations {
         .add(InstanceVolumeModel.NAME).add(InstanceVolumeModel.CONTAINER_PATH)
         .add(QUOTA_MB).add(InstanceVolumeModel.EXCLUSIVE).add(InstanceVolumeModel.IN_PLACE)
         .add(InstanceVolumeModel.OWNER_UID).add(InstanceVolumeModel.OWNER_GID).add(PLACED_ON)
-        .add(InstanceVolumeModel.KEPT).build();
+        .add(InstanceVolumeModel.KEPT).add(NOT_KEPT_CONFIRMED).build();
 
     /**
      * @param in_place  whether its files are overwritten in place; fixed once the volume is declared
      * @param owner_uid the user number its folder itself is given to, null to leave it as made
      * @param owner_gid the group number beside it, null for the user's own number
      * @param area      the storage area a new volume's folder is made on, by name or mount point; null for its place
-     * @param kept      whether its files are kept; null keeps the stored fact (a new volume: kept), which only ever
-     *                  changes from not kept to kept
+     * @param kept      whether its files are kept; null keeps the stored fact (a new volume: kept)
+     * @param confirm_not_kept whether the caller confirmed that a kept folder asked not to be kept becomes so
      */
     public record Declaration(@Nullable Integer instance_id, @Nullable String name,
                               @Nullable String container_path, @Nullable Integer size_limit_mb,
                               @Nullable Boolean exclusive, @Nullable Boolean in_place,
                               @Nullable Integer owner_uid, @Nullable Integer owner_gid, @Nullable String area,
-                              @Nullable Boolean kept) {}
+                              @Nullable Boolean kept, boolean confirm_not_kept) {}
 
     private static final OperationInput<Declaration> INPUT = OperationInput.of(FORM, Declaration.class,
         values -> new Declaration(values.get(InstanceVolumeModel.INSTANCE_ID), values.get(InstanceVolumeModel.NAME),
             values.get(InstanceVolumeModel.CONTAINER_PATH), values.get(QUOTA_MB),
             values.get(InstanceVolumeModel.EXCLUSIVE), values.get(InstanceVolumeModel.IN_PLACE),
             values.get(InstanceVolumeModel.OWNER_UID), values.get(InstanceVolumeModel.OWNER_GID),
-            values.get(PLACED_ON), values.get(InstanceVolumeModel.KEPT)));
+            values.get(PLACED_ON), values.get(InstanceVolumeModel.KEPT),
+            Boolean.TRUE.equals(values.get(NOT_KEPT_CONFIRMED))));
     private static final SubjectType<Row> SUBJECT = SubjectType.record(InstanceVolumeModel.REF);
     public static final Operation<Void, Declaration, Integer> CREATE =
             Operation.declare(HohenheimIds.id("declare_volume"))

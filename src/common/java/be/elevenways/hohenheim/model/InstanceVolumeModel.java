@@ -141,8 +141,9 @@ public class InstanceVolumeModel extends Model {
      * download, a cache), which is in no release snapshot, no app snapshot and no backup, and which a roll back or a
      * restore leaves holding what it holds; a backup, a move or a copy carries its declaration and none of its files.
      *
-     * AIDEV-NOTE: said when the folder is made and changed only from not kept to kept, which takes nothing away; the
-     * other way would end the backups of files an operator was promised are kept (InstanceVolumes.declareOnHost).
+     * AIDEV-NOTE: said when the folder is made; from not kept to kept takes nothing away, and from kept to not kept
+     * ends the backups of files an operator was promised are kept, so it asks the operator's confirmation, which is
+     * told that the copies taken before keep their files (InstanceVolumes.declareOnHost, SM2 2026-12-18).
      * Every act that keeps a folder's files asks InstanceVolumes.kept, never this column.
      */
     public static final BooleanField KEPT = SCHEMA.addField(BooleanField.builder("kept").defaultValue(true)
