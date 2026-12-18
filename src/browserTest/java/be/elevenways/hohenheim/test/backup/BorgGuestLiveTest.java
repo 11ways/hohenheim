@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.backup;
 
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -22,8 +23,11 @@ import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.hohenheim.test.live.LiveLane;
+import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
@@ -118,6 +122,12 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         // The repository's server answers on the machine's private address: this boot permits private networks.
         PrivateNetworkBootFixture networks = new PrivateNetworkBootFixture();
         PrivateNetworkBootFixture.declare(StorageKinds.PRIVATE_NETWORKS, true);
+        // Every helper's network and the Borg image's build sandbox are enforced in their host's kernel: the test
+        // server's own as root over ssh, this controller's in a private netns (its nft would ask sudo for a password).
+        PrivateNetns netns = PrivateNetns.installEnforcingOnController();
+        LiveLane.require(LiveLane.Need.NETNS, netns != null, "no private netns: a helper here would run unprotected");
+        Boolean nftables = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NFTABLES_ENABLED);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, true);
         try {
             repositories = BorgServer.start(docker, DOCKER_HOST, "bg8-sshd-" + tag, machine);
             String path = BorgServer.ALLOWED + "/bg8-" + tag;
@@ -157,9 +167,10 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
             Racers.Running<Integer> killed = BorgLiveMachine.background(APP.database(), "the backup killed",
                 () -> backups.backupNow(id));
             AtomicReference<String> helper = new AtomicReference<>();
+            // Started, not only made: a helper is made before its secrets go in, and a stop then is a no-op.
             Poll.until("step 1: its helper sends", Duration.ofMinutes(4), () -> {
                 helper.set(sendingHelper(id));
-                return helper.get() != null && Boolean.TRUE.equals(BorgHelper.running(DOCKER_HOST, helper.get()));
+                return helper.get() != null && started(docker, helper.get());
             });
             docker.stopContainer(helper.get(), 0);
             Racers.Outcome<Integer> outcome = killed.await(Duration.ofMinutes(3));
@@ -195,6 +206,13 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
             System.out.println("BG8 COST aContainerIsSentWholeThenOnlyItsChangeAndAKilledRunLeavesNoSnapshot: "
                 + millisSince(began) + " ms");
         } finally {
+            // Its rows go first: one a failed step left sending would refuse the guest's delete.
+            Row storage = Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(storageName))
+                .first();
+            if (storage != null) {
+                Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(
+                    storage.get(BackupTargetModel.ID))).delete();
+            }
             if (guest != null) {
                 try {
                     service.destroyWithData(guest);
@@ -202,19 +220,23 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
                     System.out.println("=== cleanup: guest " + guest + " -> " + left.getMessage());
                 }
             }
-            Row storage = Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(storageName))
-                .first();
             if (storage != null) {
-                Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(
-                    storage.get(BackupTargetModel.ID))).delete();
                 Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(storageName)).delete();
             }
+            // The repository's cache its helpers kept, on the test server's Docker and on this controller's.
+            removeCaches(docker, dockerServer.get(HostModel.ID));
+            removeCaches(new HostService().clientFor(HostModel.LOCAL_HOST_NAME), HostModel.localHostId());
             try {
                 if (repositories != null) {
                     repositories.close();
                 }
             } finally {
-                networks.close();
+                try {
+                    networks.close();
+                } finally {
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, nftables);
+                    PrivateNetns.uninstall(netns);
+                }
             }
         }
     }
@@ -227,6 +249,32 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         Object helper = sending == null ? null : RawValues.map(RawValues.map(sending.get(
             InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_RUN)).get("helper");
         return helper instanceof String handle ? handle : null;
+    }
+
+    /** Removes the Borg cache volumes this controller's helpers kept on one server's Docker (BorgHelper's caches). */
+    private static void removeCaches(@NonNull DockerClient docker, int serverId) {
+        String prefix = ControllerScope.scoped("borg-cache-" + serverId + "-");
+        try {
+            for (Object volume : docker.listVolumes()) {
+                if (volume instanceof Map<?, ?> listed && listed.get("Name") instanceof String name
+                        && name.startsWith(prefix)) {
+                    docker.removeVolume(name, false);
+                    System.out.println("=== cleanup: Borg's cache " + name + " removed");
+                }
+            }
+        } catch (IOException left) {
+            System.out.println("=== cleanup: Borg's caches on server " + serverId + " -> " + left.getMessage());
+        }
+    }
+
+    /** @return whether the container runs now; made and not started yet, ended or absent are no */
+    private static boolean started(@NonNull DockerClient docker, @NonNull String name) {
+        try {
+            return docker.inspectContainer(name).get("State") instanceof Map<?, ?> state
+                && "running".equals(String.valueOf(state.get("Status")));
+        } catch (IOException unread) {
+            return false;
+        }
     }
 
     /** @return the guest's newest backup row */
