@@ -60,8 +60,8 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
 
     /** Each cluster's members, in the order its tabs show them. */
     private static final Map<String, List<String>> EXPECTED_CLUSTERS = Map.of(
-        // The linked Hohenheim servers first, then this server's hosts.
-        HohenheimSlugs.Cluster.CLUSTER, List.of(HohenheimSlugs.SERVERS, HohenheimSlugs.HOSTS),
+        // The linked Hohenheim servers first, then this server's hosts, then how fast every machine is (0b2b23ee6).
+        HohenheimSlugs.Cluster.CLUSTER, List.of(HohenheimSlugs.SERVERS, HohenheimSlugs.HOSTS, HohenheimSlugs.SPEED),
         HohenheimSlugs.Cluster.DOMAIN_NAMES, List.of("domains", "certificates", "dns-zones", "released-claims"),
         // Roles stay a member (their pages stand under Access) but no tab: zenit-auth's People list reaches them. Abuse
         // protection is a tab only while a spam service is set (SpamServiceUseJourneyTest), never here.
@@ -87,8 +87,9 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
         "environments", "environment-variables", "reconcile-findings", "dns-peers",
         // Access: the People list's Roles card and Role column.
         "roles",
-        // Settings: the Notifications and Backups sections list them; a storage record stands under Storages.
-        "notifications", HohenheimSlugs.STORAGES, "backup-targets",
+        // Settings: the Notifications and Backups sections list them; the storage records' own address opens the
+        // Storages list (step 4).
+        "notifications", HohenheimSlugs.STORAGES,
         // Traffic: the Traffic page's Activity tab, the live picture.
         HohenheimSlugs.TRAFFIC_ACTIVITY,
         // Databases: its toolbar and its Database servers card (board FO135 Database-Servers).
@@ -181,6 +182,13 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
                 .as("step 4: /admin/" + slug + " opens Settings, Abuse protection")
                 .contains("/admin/settings").contains(SettingsPage.partAnchor("spamservice"));
         }
+        // The storage records' own address opens the one Storages list, which lists them (StorageScreensJourneyTest).
+        HttpResponse<String> storages = adminGet("/admin/" + HohenheimSlugs.BACKUP_TARGETS);
+        assertThat(storages.statusCode()).as("step 4: /admin/" + HohenheimSlugs.BACKUP_TARGETS + " opens elsewhere")
+            .isEqualTo(302);
+        assertThat(storages.headers().firstValue("Location").orElse(""))
+            .as("step 4: the storage records' address opens the Storages list")
+            .endsWith("/admin/" + HohenheimSlugs.STORAGES);
 
         // 5. And each demoted peer is REACHABLE BY CLICKING, not only by typing: the Apps list's toolbar links what
         //    an app is made of; the abuse-protection front door links every spamservice sub-surface while a spam

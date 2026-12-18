@@ -216,6 +216,16 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
                     .contains(head);
             }
             assertThat(cutCells()).as("step 1: no cell cut (" + widths + ")").isEmpty();
+            // The records' own address, where a person lands from what leads to the storage records (a deleted
+            // storage's return, the Borg sheet's): it opens this one list, so the storage the database dumps, the
+            // databases and an app use draws Test, then Edit, in its row there too, never Edit behind its menu.
+            navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS);
+            waitForHydration();
+            String landed = diskRow.locator(".cms-row-action-lane").textContent();
+            assertThat(landed).as("step 1: at /admin/" + HohenheimSlugs.BACKUP_TARGETS + " the dumps' storage draws"
+                + " Test and Edit in its row").contains("Test", "Edit");
+            assertThat(page.url()).as("step 1: the records' address opens the one Storages list")
+                .contains("/admin/" + HohenheimSlugs.STORAGES);
             // On a phone the rows stack as cards, the words kept; back at the board's width they are a table again.
             page.setViewportSize(390, 844);
             page.waitForSelector(".cms-table-scroll[data-pl-fit-stack]");

@@ -28,6 +28,7 @@ import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.CheckedRefusal;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
 import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
@@ -66,6 +67,7 @@ import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.routing.RouteScope;
+import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.storage.StorageKindInfo;
 import be.elevenways.zenit.common.storage.StorageKindRegistry;
@@ -112,6 +114,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * The storages' parts (board FO128): the storage records an administrator reads on the Storages list
@@ -451,6 +454,7 @@ public final class BackupTargetParts {
         return base(HohenheimIds.id("backup_target"), ADMIN_FORM, TRY)
             .showInNav(false)
             .standsUnder(HohenheimSlugs.STORAGES)
+            .opensInstead(opensStorages(HohenheimSlugs.ADMIN))
             .writes(ResourceMutations.rows().createAroundOutside(BackupTargetSaves::around)
                 .updateAround(BackupTargetSaves::around).delete(DELETE)
                 // The area chosen becomes the kind and the folder before the save's own check judges them; what can
@@ -488,6 +492,7 @@ public final class BackupTargetParts {
                 TenantScopes.MANAGED_STORAGES,
                 ResourceTabs.<Row>of(List.of(overview())).withContributions())
             .standsUnder(HohenheimSlugs.STORAGES)
+            .opensInstead(opensStorages(HohenheimSlugs.MANAGE))
             .writes(ResourceMutations.rows().createAroundOutside(BackupTargetSaves::around)
                 .updateAround(BackupTargetSaves::around).delete(DELETE)
                 .beforeSave(save -> judgeBeforeSave(save.row(), save.isCreate()
@@ -500,6 +505,16 @@ public final class BackupTargetParts {
                 })
                 .build())
             .build();
+    }
+
+    /**
+     * The records' own address opens the panel's one Storages list ({@link StorageListParts}), which lists these
+     * records: a second list here would draw them without the settings' storages and with Edit behind each row's
+     * menu (a list's synthesized Edit never stands in its row), where the Storages list draws Test, then Edit.
+     * AIDEV-NOTE: the Storages list opens for every reader the records' list admits (neither declares listOpens).
+     */
+    private static @NonNull Function<AccessContext, @Nullable RouteTarget> opensStorages(@NonNull String panelSlug) {
+        return access -> CmsRoutes.list(panelSlug, HohenheimSlugs.STORAGES);
     }
 
     /** The parts both twins share: identity, the list as drawn and its page read, the form and the test. */
