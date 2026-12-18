@@ -128,8 +128,9 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .as("step 2: the passphrase").isEqualTo(world.passphrase());
             assertThat(page.locator("[data-hh-borg-repository-key] pl-code").getAttribute("value"))
                 .as("step 2: the key").startsWith("BORG_KEY ");
-            assertThat(page.locator("[data-hh-borg-shown-to]").textContent()).as("step 2: to whom, and when")
-                .matches("Shown to .+ today at \\d{2}:\\d{2}, and recorded in Activity\\..*");
+            assertThat(page.locator("[data-hh-borg-shown-to]").textContent()).as("step 2: to whom, and when, by its day"
+                    + " and time, which stays true past midnight").doesNotContain("today")
+                .matches("Shown to .+ on .*\\d{1,2} .*\\d{2}:\\d{2}, and recorded in Activity\\..*");
             shoot("3b-key-shown");
             navigateToApp(storagePage);
             waitForHydration();

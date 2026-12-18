@@ -27737,7 +27737,7 @@
   "borg_showing_recorded": {"text": "Every showing is recorded in Activity.", "scope": "backup_target"},
   "borg_last_shown": {"text": "Last shown {$at :datetime} to {$person}.", "scope": "backup_target"},
   "borg_last_shown_at": {"text": "Last shown {$at :datetime}.", "scope": "backup_target"},
-  "borg_shown_to": {"text": "Shown to {$person} today at {$at :time}, and recorded in Activity. It hides again when you leave this page.", "scope": "backup_target"},
+  "borg_shown_to": {"text": "Shown to {$person} on {$at :datetime}, and recorded in Activity. It hides again when you leave this page.", "scope": "backup_target"},
   "borg_own_key_adds_only": {"text": "May add backups only", "scope": "backup_target"},
   "borg_own_key_adds_and_removes": {"text": "May add and remove backups", "scope": "backup_target"},
   "borg_encrypted": {"text": "Encrypted", "scope": "backup_target"},

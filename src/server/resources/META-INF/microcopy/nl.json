@@ -27737,7 +27737,7 @@
   "borg_showing_recorded": {"text": "Elke keer dat ze getoond worden, staat in Activiteit.", "scope": "backup_target"},
   "borg_last_shown": {"text": "Laatst getoond op {$at :datetime} aan {$person}.", "scope": "backup_target"},
   "borg_last_shown_at": {"text": "Laatst getoond op {$at :datetime}.", "scope": "backup_target"},
-  "borg_shown_to": {"text": "Getoond aan {$person} vandaag om {$at :time}, en vastgelegd in Activiteit. Ze verdwijnen weer wanneer u deze pagina verlaat.", "scope": "backup_target"},
+  "borg_shown_to": {"text": "Getoond aan {$person} op {$at :datetime}, en vastgelegd in Activiteit. Ze verdwijnen weer wanneer u deze pagina verlaat.", "scope": "backup_target"},
   "borg_own_key_adds_only": {"text": "Mag alleen back-ups toevoegen", "scope": "backup_target"},
   "borg_own_key_adds_and_removes": {"text": "Mag back-ups toevoegen en verwijderen", "scope": "backup_target"},
   "borg_encrypted": {"text": "Versleuteld", "scope": "backup_target"},
