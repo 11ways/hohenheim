@@ -132,9 +132,11 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
         // FO144 2a: a key of one's own and the passphrase each wait behind a link, folded until used.
         SETTINGS.addSection(FormSection.behindLink("own_key", COPY.of("borg_own_key_link"), PRIVATE_KEY.getName())
             .describe(COPY.of("borg_own_key_note")));
+        // The repository key belongs to a repository that already holds backups (one Borg keeps in keyfile mode; a
+        // repository Hohenheim creates is repokey), so it waits behind the passphrase's link with it: no Advanced card.
         SETTINGS.addSection(FormSection.behindLink("passphrase", COPY.of("borg_passphrase_link"),
-            PASSPHRASE.getName()).titled(COPY.of("borg_passphrase")).describe(COPY.of("borg_passphrase_lead")));
-        SETTINGS.addSection(FormSection.advanced(REPOSITORY_KEY.getName()));
+            PASSPHRASE.getName(), REPOSITORY_KEY.getName()).titled(COPY.of("borg_passphrase"))
+            .describe(COPY.of("borg_passphrase_lead")));
         // FO144 2a: the three in one row under one heading, a sentence under it saying the numbers entered.
         SETTINGS.addRow(FormRow.of(KEEP_DAILY.getName(), KEEP_WEEKLY.getName(), KEEP_MONTHLY.getName())
             .labelled(COPY.of("borg_keep_label"))

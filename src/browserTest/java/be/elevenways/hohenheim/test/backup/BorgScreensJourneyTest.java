@@ -561,6 +561,12 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             assertThat(keepNote.textContent().strip()).as("step 9: a cleared week left out, the other two joined")
                 .isEqualTo("The newest backup of each of the last 7 days and 3 months stays. All three empty keeps"
                     + " everything.");
+            daily.fill("0");
+            daily.blur();
+            page.waitForFunction("() => document.querySelector(\"[data-zf-row-group] [data-zf-row-note]\")"
+                + ".textContent.includes('last 3 months stays')");
+            assertThat(keepNote.textContent().strip()).as("step 9: a typed 0 keeps nothing, as a cleared field")
+                .isEqualTo("The newest backup of each of the last 3 months stays. All three empty keeps everything.");
             daily.fill("");
             daily.blur();
             monthly.fill("");
@@ -600,6 +606,10 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                     "false");
             Locator ownKeyField = page.locator("pl-field[data-path='settings.private_key']");
             assertThat(ownKeyField.isVisible()).as("step 9: no field for a key of one's own until asked").isFalse();
+            assertThat(ownKey.evaluate("e => { const s = e.querySelector('.zf-link-description').getBoundingClientRect();"
+                + " const l = e.querySelector('pl-collapsible-trigger button').getBoundingClientRect();"
+                + " return l.left > s.left && Math.abs(l.bottom - s.bottom) < 4; }"))
+                .as("step 9: the link follows the sentence on its line").isEqualTo(true);
             Locator passphrase = page.locator(".zf-form-link[data-section='passphrase']");
             Locator passphraseLink = passphrase.locator("pl-collapsible-trigger button");
             assertThat(List.of(passphrase.locator("[data-zf-link-heading]").textContent().strip(),
@@ -608,6 +618,10 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                     "The repository already holds backups: enter its passphrase", "false");
             Locator passphraseField = page.locator("pl-field[data-path='settings.passphrase']");
             assertThat(passphraseField.isVisible()).as("step 9: no passphrase field until asked").isFalse();
+            assertThat(passphrase.locator("pl-field[data-path='settings.repository_key']").count())
+                .as("step 9: the repository key waits behind the passphrase's link").isEqualTo(1);
+            assertThat(page.locator("pl-card.zf-form-section:has([name='settings.repository_key'])").count())
+                .as("step 9: no Advanced card").isZero();
             assertThat(HohenheimMicrocopy.BACKUP_TARGET.copy().of("borg_keep_help").withArg("keep_daily", 7)
                 .withArg("keep_weekly", 4)
                 .withArg("keep_monthly", 3).resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver()))
