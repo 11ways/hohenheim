@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.dry.BlastDrySerializers;
@@ -206,11 +207,25 @@ public final class BackupTargetParts {
         .build();
 
     /** The add and edit form's Test on the administrator's page: the save's own check, saving nothing. */
-    public static final Operation<Void, OperationInput.Values, String> TRY = tryOn("try_backup_target", ADMIN_FORM);
+    public static final Operation<Void, OperationInput.Values, Tried> TRY = tryOn("try_backup_target", ADMIN_FORM);
 
     /** The same Test on a customer's page, over their form. */
-    public static final Operation<Void, OperationInput.Values, String> TRY_MANAGED =
+    public static final Operation<Void, OperationInput.Values, Tried> TRY_MANAGED =
         tryOn("try_managed_backup_target", MANAGE_FORM);
+
+    /**
+     * What a form's Test found (FO144 2a, 2b): for a kind whose check names its steps, those steps, the failed one
+     * last; for any other, where it wrote its small file, a failure being refused in words instead.
+     *
+     * @param where        where the Test wrote and read back, null for a check naming its steps
+     * @param steps        what the check found, in its order; empty for a kind naming none
+     * @param wroteNothing whether the check wrote nothing (a Borg repository's reads with no lock and writes nothing)
+     */
+    public record Tried(@Nullable String where, @NonNull List<StorageCheck.Step> steps, boolean wroteNothing) {
+        public Tried {
+            steps = List.copyOf(steps);
+        }
+    }
 
     /** Runs the storage's check against its real destination, and reads its room. */
     public static final Operation<Row, Void, TestOutcome> TEST =
@@ -361,13 +376,18 @@ public final class BackupTargetParts {
                 StorageReadings.forget(String.valueOf((Object) call.subject().get(BackupTargetModel.NAME)));
                 return 1;
             });
-        for (Operation<Void, OperationInput.Values, String> trying : List.of(TRY, TRY_MANAGED)) {
+        for (Operation<Void, OperationInput.Values, Tried> trying : List.of(TRY, TRY_MANAGED)) {
             OperationHandlers.attach(trying).handle(call -> {
                 OperationInput.Values values = Objects.requireNonNull(call.input(), "a Test takes the form");
                 Row row = Models.get(BackupTargetModel.class).createEmptyRow();
                 row.set(BackupTargetModel.NAME, values.get(BackupTargetModel.NAME));
                 row.set(BackupTargetModel.KIND, values.get(BackupTargetModel.KIND));
                 row.set(BackupTargetModel.SETTINGS, revealed(RawValues.map(values.get(SETTINGS))));
+                // The operator's switch letting it reach a private address is part of what is tested: without it a
+                // storage on a private network was refused at Test whatever the form said.
+                if (trying == TRY && Boolean.TRUE.equals(values.get(BackupTargetModel.PRIVATE_ADDRESSES_ALLOWED))) {
+                    row.set(BackupTargetModel.PRIVATE_ADDRESSES_ALLOWED, true);
+                }
                 // An area chosen on the operator's form: the folder its save makes there, made by its Test too, so
                 // the Test checks the very folder the save writes to (an S3 Test writes a small file there likewise).
                 Object area = trying == TRY ? values.get(AreaStorages.AREA) : null;
@@ -379,7 +399,13 @@ public final class BackupTargetParts {
                     HohenheimStorages.ownerOfCreator(call.access()));
                 AccessContext access = Objects.requireNonNull(call.access(), "a Test has its caller");
                 BackupTargetSaves.requirePrepared(declaration, access);
-                refuseUnfit(declaration, StorageKinds.trial(declaration));
+                StorageTrial trial = StorageKinds.trial(declaration);
+                // A check naming its steps answers them, the failed one included: the form lists what it looked at.
+                // A server key still to confirm is asked first, as the save asks it.
+                if (trial.question() == null && !trial.check().steps().isEmpty()) {
+                    return new Tried(null, trial.check().steps(), BorgStorageKind.ID.equals(declaration.kind()));
+                }
+                refuseUnfit(declaration, trial);
                 List<StorageFact> listed = new ArrayList<>();
                 for (StorageFact fact : StorageKinds.facts(declaration)) {
                     if (fact.listed() != null) {
@@ -387,8 +413,8 @@ public final class BackupTargetParts {
                     }
                 }
                 String detail = place(listed, access, false);
-                return detail != null ? detail : Objects.requireNonNullElse(place(listed, access, true),
-                    declaration.name());
+                return new Tried(detail != null ? detail : Objects.requireNonNullElse(place(listed, access, true),
+                    declaration.name()), List.of(), false);
             });
         }
     }
@@ -472,7 +498,7 @@ public final class BackupTargetParts {
     /** The parts both twins share: identity, the list as drawn and its page read, the form and the test. */
     private static PanelResource.@NonNull Builder<Row> base(@NonNull Identifier id, @NonNull FormSpec form,
                                                            @NonNull Operation<Void, OperationInput.Values,
-                                                               String> trying) {
+                                                               Tried> trying) {
         TableSpec<Row> table = table(TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(BackupTargetModel.NAME).subtext(NAME_DETAIL_COLUMN).build()));
         ResourceList.Builder<Row> list = ResourceList.rows(table).chrome(ListChrome.MINIMAL)
@@ -496,11 +522,8 @@ public final class BackupTargetParts {
                 .label(HohenheimMicrocopy.BACKUP_TARGET.of("test_connection"))
                 .icon(Icon.of("plug-circle-check"))
                 .build(),
-                PanelAction.<Row, String>places(trying, ActionPlacement.FORM,
-                    (request, where) -> CmsActionResult.successToast(HohenheimMicrocopy.BACKUP_TARGET.of("try_ok")
-                        .withArg("where", Objects.requireNonNull(where, "a Test says where"))
-                        .withArg("at", Now.instant()))
-                        .withTitle(HohenheimMicrocopy.BACKUP_TARGET.of("try_ok_title")))
+                PanelAction.<Row, Tried>places(trying, ActionPlacement.FORM,
+                    (request, tried) -> triedWords(Objects.requireNonNull(tried, "a Test answers")))
                 .label(HohenheimMicrocopy.BACKUP_TARGET.of("test_connection"))
                 .build()));
     }
@@ -531,8 +554,34 @@ public final class BackupTargetParts {
             .build();
     }
 
+    /**
+     * @return a form Test's answer: a check naming its steps lists them under when it ran (FO144 2a, 2b), worked
+     *         unless one failed; any other says where it wrote, read back and removed its small file
+     */
+    private static CmsActionResult.@NonNull Toast triedWords(@NonNull Tried tried) {
+        if (tried.steps().isEmpty()) {
+            return CmsActionResult.successToast(HohenheimMicrocopy.BACKUP_TARGET.of("try_ok")
+                    .withArg("where", Objects.requireNonNull(tried.where(), "a Test naming no steps says where"))
+                    .withArg("at", Now.instant()))
+                .withTitle(HohenheimMicrocopy.BACKUP_TARGET.of("try_ok_title"));
+        }
+        Microcopy title = HohenheimMicrocopy.BACKUP_TARGET.of(tried.wroteNothing() ? "tested_at_nothing_written"
+            : "tested_at").withArg("at", Now.instant());
+        List<CmsActionResult.Toast.Check> checks = new ArrayList<>(tried.steps().size());
+        StorageCheck.Step failed = null;
+        for (StorageCheck.Step step : tried.steps()) {
+            checks.add(new CmsActionResult.Toast.Check(step.words(), step.detail(), step.passed()));
+            if (!step.passed() && failed == null) {
+                failed = step;
+            }
+        }
+        // A flashed toast reads its message alone: the title when all held, else the check that did not.
+        return (failed == null ? CmsActionResult.successToast(title) : CmsActionResult.errorToast(failed.words()))
+            .withTitle(title).withChecks(checks);
+    }
+
     /** @return the Test of a storage's form as it stands, over {@code form}: the save's check, writing nothing */
-    private static @NonNull Operation<Void, OperationInput.Values, String> tryOn(@NonNull String name,
+    private static @NonNull Operation<Void, OperationInput.Values, Tried> tryOn(@NonNull String name,
                                                                                   @NonNull FormSpec form) {
         return Operation.declare(HohenheimIds.id(name))
             // Both twins' Tests are one deed in the history: a storage's settings tried before a save.
@@ -546,7 +595,7 @@ public final class BackupTargetParts {
             // The form foot's Test of settings not saved yet; an assistant's backup_target_set runs this same trial
             // before it saves and refuses a failing storage with why, and test code=BT.. tests a saved one.
             .notForAssistants("backup_target_set runs this trial before it saves; test tests a saved storage")
-            .result(String.class)
+            .result(Tried.class)
             .register();
     }
 
@@ -819,14 +868,21 @@ public final class BackupTargetParts {
         if (keys.isEmpty()) {
             return last;
         }
-        Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.STATUS.eq(
-                InstanceBackupModel.STATUS_COMPLETE)).orderBy(InstanceBackupModel.CREATED_AT, SortOrder.DESC)
-            .firstOfEach(InstanceBackupModel.TARGET_ID, keys).forEach((target, backup) -> {
-                Instant at = InstanceBackupModel.madeAt(backup);
-                if (at != null) {
-                    last.merge(target, at, (one, other) -> one.isAfter(other) ? one : other);
-                }
-            });
+        // The newest by when it was MADE (InstanceBackupModel.madeAt): a backup that kept its start by that start, one
+        // written before backups kept it by its row's time, each read apart so neither engine's order of nulls
+        // decides; an archive a read found is written later than it was made and never wins on its row's time.
+        for (boolean kept : List.of(true, false)) {
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.STATUS.eq(
+                    InstanceBackupModel.STATUS_COMPLETE))
+                .where(kept ? InstanceBackupModel.STARTED_AT.isNotNull() : InstanceBackupModel.STARTED_AT.isNull())
+                .orderBy(kept ? InstanceBackupModel.STARTED_AT : InstanceBackupModel.CREATED_AT, SortOrder.DESC)
+                .firstOfEach(InstanceBackupModel.TARGET_ID, keys).forEach((target, backup) -> {
+                    Instant at = InstanceBackupModel.madeAt(backup);
+                    if (at != null) {
+                        last.merge(target, at, (one, other) -> one.isAfter(other) ? one : other);
+                    }
+                });
+        }
         Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.STATUS.eq(BackupStatus.COMPLETE.key()))
             .orderBy(DatabaseDumpModel.CREATED_AT, SortOrder.DESC)
             .firstOfEach(DatabaseDumpModel.TARGET_ID, keys).forEach((target, dump) -> {

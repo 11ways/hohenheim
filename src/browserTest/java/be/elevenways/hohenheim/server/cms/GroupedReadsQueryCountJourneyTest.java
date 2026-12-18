@@ -30,6 +30,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.test.PanelEntryViews;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.Panel;
@@ -67,10 +68,14 @@ import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.operation.SubjectReadPath;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.EndpointConduit;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -976,6 +981,15 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
                 .isEqualTo(twoApps.statements());
             assertThat(storagesList(listed).statements()).as("step 3: the Storages list reads eight apps' backups as"
                 + " it reads two").isEqualTo(twoAppsListed.statements());
+
+            // 4. Last backup is the newest MADE: a backup made yesterday wins over an archive a read found today that
+            //    was made the day before, written later than the backup and so the newer row.
+            Instant made = Now.instant().minus(Duration.ofDays(1)).truncatedTo(ChronoUnit.SECONDS);
+            backup(cleanup, app, storages.get(1), made, made.plus(Duration.ofMinutes(5)));
+            backup(cleanup, app, storages.get(1), made.minus(Duration.ofDays(1)), Now.instant());
+            assertThat(cells(HohenheimSlugs.BACKUP_TARGETS, BackupTargetParts.LAST_BACKUP_COLUMN,
+                    storages.subList(0, 2)).cells()
+                .get(1)).as("step 4: the backup made last, not the row written last").isEqualTo(made);
         } finally {
             runAll(cleanup);
         }
@@ -1216,10 +1230,22 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
 
     /** A complete backup of the app kept on the storage, removed with the world. */
     private static void backup(List<Runnable> cleanup, Row app, Row storage) {
+        backup(cleanup, app, storage, null, null);
+    }
+
+    /** A complete backup of the app kept on the storage, made at {@code started} and written at {@code written}. */
+    private static void backup(List<Runnable> cleanup, Row app, Row storage, @Nullable Instant started,
+                               @Nullable Instant written) {
         Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
         backup.set(InstanceBackupModel.INSTANCE_ID, app.get(InstanceModel.ID));
         backup.set(InstanceBackupModel.TARGET_ID, storage.get(BackupTargetModel.ID));
         backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+        if (started != null) {
+            backup.set(InstanceBackupModel.STARTED_AT, started);
+        }
+        if (written != null) {
+            backup.set(InstanceBackupModel.CREATED_AT, written);
+        }
         Models.get(InstanceBackupModel.class).save(backup);
         int id = backup.get(InstanceBackupModel.ID);
         cleanup.add(() -> HardDeletes.byId(Models.get(InstanceBackupModel.class), id));

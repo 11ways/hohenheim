@@ -145,6 +145,43 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             assertThat(page.content()).as("step 3: the lead").contains("Where addresses keep their files");
             shootAll("1-storages");
 
+            // 3b. The form's Test (2a): under when it ran and that nothing was written, each thing it looked at,
+            //     marked as it held; the same Test at a port nothing answers on (2b) stops at the first, said why.
+            BorgAddress stored = BorgAddress.parse(String.valueOf(BorgStorageKind.textOf(RawValues.map(
+                Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(storageId))
+                    .get(BackupTargetModel.SETTINGS)).get("address"))));
+            page.locator("pl-table-row").filter(new Locator.FilterOptions().setHasText(world.name()))
+                .locator("a, button").filter(new Locator.FilterOptions().setHasText("Edit")).first().click();
+            // The row's Edit opens the storage's edit page, kept to come back to in Dutch.
+            page.waitForURL(url -> !url.endsWith("/" + HohenheimSlugs.STORAGES));
+            waitForHydration();
+            String editPage = page.url();
+            page.locator("[data-cms-form-foot-action]").first().click();
+            page.waitForSelector("[data-cms-form-foot-checks]");
+            assertThat(page.locator("[data-cms-form-foot-checks-title]").textContent()).as("step 3b: when, nothing")
+                .startsWith("Tested at ").endsWith(". Nothing was written.");
+            List<String> checks = page.locator("[data-cms-form-foot-check] pl-list-item-title").allTextContents()
+                .stream().map(String::strip).toList();
+            assertThat(checks.subList(0, 4)).as("step 3b: each check in its words").containsExactly(
+                "Reached " + stored.host() + " on port " + stored.port(), "The server showed the key you confirmed",
+                "Signed in with Hohenheim's key", "Borg 1 answered");
+            assertThat(checks.get(4)).as("step 3b: the storage's own repository, by the id it holds").startsWith(
+                "Its repository answers, encrypted");
+            assertThat(page.locator("[data-cms-form-foot-check][data-held]").count()).as("step 3b: every one held")
+                .isEqualTo(5);
+            shootAll("2a-test");
+            Locator addressInput = page.locator("[name='settings.address'] input:not([type='hidden']),"
+                + " input[name='settings.address']").first();
+            addressInput.fill(new BorgAddress(stored.user(), stored.host(), 9, stored.path()).spelled());
+            page.locator("[data-cms-form-foot-action]").first().click();
+            page.waitForSelector("[data-cms-form-foot-result][data-refused] [data-cms-form-foot-checks]");
+            assertThat(page.locator("[data-cms-form-foot-check] pl-list-item-title").allTextContents().stream()
+                .map(String::strip).toList()).as("step 3b: the refusal, on the check that failed, nothing after it")
+                .containsExactly(stored.host() + " did not answer on port 9");
+            assertThat(page.locator("[data-cms-form-foot-check]:not([data-held]) pl-list-item-meta").textContent()
+                .strip()).as("step 3b: and why").isEqualTo("Hohenheim waits up to 10s. Nothing else was tried.");
+            shoot("2b-no-answer");
+
             // 4. The app's Backups tab (4a): where they go and what it keeps, then the backups in their columns,
             //    each made by the operator, and the list's own line.
             String tab = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, app,
@@ -198,14 +235,38 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                     "is not stopped or held for it", "tries now.");
             assertThat(page.locator("pl-button:has-text('Back up now')").first().getAttribute("disabled"))
                 .as("step 5: Back up now is off while the repository does not answer").isNotNull();
-            page.locator("[data-cms-row-menu-button] pl-button").first().click();
-            assertThat(page.locator("pl-dropdown-menu-item[disabled]").allTextContents().toString())
-                .as("step 5: and both its restores with it").contains("Restore over the app", "Restore into a new app");
-            page.keyboard().press("Escape");
+            assertThat(page.locator("[data-cms-row-menu-button]").count())
+                .as("step 5: no row offers Restore: a button whose every choice is off is not drawn").isZero();
             assertThat(page.locator("[data-hh-borg-list-footer]").textContent()).as("step 5: the list's line")
                 .startsWith("What the repository held when it last answered, ")
                 .endsWith("Restoring needs the repository.");
             shootAll("4c-no-answer");
+
+            // 6. In Dutch: the storage's page, the Storages list, the form's Test and the app's Backups tab in the
+            //    reader's words.
+            page.setExtraHTTPHeaders(Map.of("Accept-Language", "nl"));
+            try {
+                navigateToApp(storagePage);
+                waitForHydration();
+                shoot("3a-storage-nl");
+                navigateToApp("/admin/" + HohenheimSlugs.STORAGES);
+                waitForHydration();
+                shoot("1-storages-nl");
+                page.navigate(editPage);
+                waitForHydration();
+                page.locator("[data-cms-form-foot-action]").first().click();
+                page.waitForSelector("[data-cms-form-foot-checks]");
+                assertThat(page.locator("[data-cms-form-foot-checks-title]").textContent())
+                    .as("step 6: the Test's title in Dutch").startsWith("Getest om ");
+                shoot("2a-test-nl");
+                navigateToApp(tab);
+                waitForHydration();
+                assertThat(page.locator("[data-hh-borg-silent]").textContent()).as("step 6: the alert in Dutch")
+                    .contains(world.name());
+                shoot("4c-no-answer-nl");
+            } finally {
+                page.setExtraHTTPHeaders(Map.of());
+            }
             System.out.println("BG4 COST theBorgScreensReadAsTheBoardDrawsThem: " + millisSince(began) + " ms");
         } finally {
             BorgRepositoryJourneyTest.detach(world);
