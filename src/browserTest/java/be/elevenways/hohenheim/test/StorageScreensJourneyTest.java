@@ -343,6 +343,36 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             assertThat(RawValues.map(pinned.get(BackupTargetModel.SETTINGS)))
                 .as("step 4: the key pinned, the typed password kept")
                 .containsEntry("host_key", server.hostKey()).containsKey("password");
+
+            // 4b. An SFTP server's host and a private key typed, then the page left: back on the add form, its notice
+            //     says the typing came back, with the kind and the host; the private key is in no stored draft and its
+            //     box is empty. "Start empty" leaves the form as it opens for the steps after.
+            navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/new");
+            waitForHydration();
+            chooseKind(SftpStorageKind.ID.toString());
+            page.waitForSelector("pl-input[name='settings.host']");
+            fill("settings.host", "draft.example");
+            page.locator("pl-toggle-group[name='settings.sign_in'] pl-toggle-group-item[data-value='"
+                + SftpStorageKind.SIGN_IN_KEY + "']").click();
+            page.waitForSelector("[name='settings.private_key'] textarea");
+            page.locator("[name='settings.private_key'] textarea").fill("draft-private-key");
+            waitForReactiveIdle();
+            String stored = "() => Object.values(localStorage).join('\\n')";
+            assertThat((String) page.evaluate(stored)).as("step 4b: the draft holds the host, never the key")
+                .contains("draft.example").doesNotContain("draft-private-key");
+            navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/new");
+            waitForHydration();
+            page.waitForSelector("[data-zf-draft-restored]");
+            waitForReactiveIdle();
+            assertThat(page.locator("pl-input[name='settings.host'] input").inputValue())
+                .as("step 4b: the host comes back with its kind").isEqualTo("draft.example");
+            assertThat((String) page.evaluate(stored)).as("step 4b: no stored draft holds the key")
+                .doesNotContain("draft-private-key");
+            Locator key = page.locator("[name='settings.private_key'] textarea");
+            assertThat(key.count() == 0 || key.inputValue().isEmpty()).as("step 4b: the key does not come back")
+                .isTrue();
+            page.locator("[data-zf-start-empty]").click();
+            waitForReactiveIdle();
         }
 
         // 5. A customer's list: their own storages, "You" as who added them, never the operator's own, and the ones
