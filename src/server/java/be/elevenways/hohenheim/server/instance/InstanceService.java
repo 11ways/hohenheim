@@ -752,7 +752,9 @@ public final class InstanceService {
                     made = true;
                 } else {
                     // A workload resumed after its capture, made otherwise than declared since: made anew as RENEW
-                    // makes it.
+                    // makes it, its log saying what differed (SM2: a remake on Gobelijn left no word of why).
+                    Blast.log("INSTANCE: the container of instance", instanceId,
+                        "was made otherwise than it is declared now; made anew after its capture:", otherwise);
                     prepareHost(resolved, instanceId, restoreVolumes == null);
                     handle = createPrepared(resolved, instanceId, spec);
                     made = true;
@@ -866,9 +868,16 @@ public final class InstanceService {
         try {
             live = resolved.liveStatus();
         } catch (RuntimeException unanswered) {
+            Blast.log("INSTANCE: the container of instance", resolved.row().get(InstanceModel.ID),
+                "is made anew after its capture: its daemon did not say its state -", unanswered.getMessage());
             return null;
         }
-        return live.state() == ContainerState.STOPPED ? live : null;
+        if (live.state() != ContainerState.STOPPED) {
+            Blast.log("INSTANCE: the container of instance", resolved.row().get(InstanceModel.ID),
+                "is made anew after its capture: it reads", live.state(), "where stopped was expected");
+            return null;
+        }
+        return live;
     }
 
     /**
