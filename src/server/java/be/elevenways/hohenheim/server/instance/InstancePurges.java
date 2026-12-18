@@ -228,8 +228,19 @@ public final class InstancePurges {
      * @throws Violations naming the app
      */
     static void requireNotSending(@NonNull Row app) {
+        requireNotSending(app, "borg_backup_sending_now");
+    }
+
+    /**
+     * {@link #requireNotSending(Row)} for another change a sending backup's hold forbids: a data disk added or taken
+     * away, whose snapshot the hold made or the backup's release removes by the guest's definition.
+     *
+     * @param words the refusal's key, naming the app as {@code name}
+     * @throws Violations naming the app
+     */
+    static void requireNotSending(@NonNull Row app, @NonNull String words) {
         if (BorgBackups.sending(app.get(InstanceModel.ID))) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_backup_sending_now")
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(words)
                 .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))));
         }
     }

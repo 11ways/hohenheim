@@ -27650,6 +27650,7 @@
   "borg_backup_failed_exit": {"text": "Borg ended with code {$code}: {$said}", "scope": "violations"},
   "borg_backup_sending_now": {"text": "A backup of {$name} is being sent to a Borg repository. Delete it once that backup has ended.", "scope": "violations"},
   "borg_backup_sending_move": {"text": "A backup of {$name} is being sent to a Borg repository. Move it once that backup has ended.", "scope": "violations"},
+  "borg_backup_sending_disks": {"text": "A backup of {$name} is being sent to a Borg repository. Add or remove its disks once that backup has ended.", "scope": "violations"},
   "borg_restore_unread": {"text": "Nothing was changed: the backup {$archive} in {$storage} could not be read: {$reason}", "scope": "violations"},
   "borg_restore_manifest_refused": {"text": "Nothing was changed: the backup {$archive} in {$storage} does not describe itself in a way Hohenheim can trust: {$reason}", "scope": "violations"},
   "borg_restore_another_repository": {"text": "Another repository answers at the address of {$storage} than the one it holds; nothing was read from it and nothing was changed.", "scope": "violations"},

@@ -103,6 +103,9 @@ public final class InstanceDevices {
         return HohenheimAccess.reachesAny(access, InstanceModel.MODEL_ID, DEVICE_CAPABILITY);
     }
 
+    /** The refusal of a data disk added or taken away while a backup of its guest is sent (InstancePurges). */
+    private static final String DISKS_WHILE_SENDING = "borg_backup_sending_disks";
+
     /**
      * Attach a data disk of {@code sizeGb} under quota.
      *
@@ -115,6 +118,7 @@ public final class InstanceDevices {
         Resolved resolved = target.resolved();
         DeviceAttachSupport support = target.support();
         requireAbsentRow(instanceId, name);
+        InstancePurges.requireNotSending(resolved.row(), DISKS_WHILE_SENDING);
 
         Row row = newDevice(instanceId, DeviceType.DISK, name);
         row.set(InstanceDeviceModel.SIZE_GB, sizeGb);
@@ -988,6 +992,9 @@ public final class InstanceDevices {
         // when reconcile refuses it), but only by an operator, and no volume is deleted
         // for it: there is no member to say it owns one.
         DeviceType type = DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
+        if (type == DeviceType.DISK) {
+            InstancePurges.requireNotSending(resolved.row(), DISKS_WHILE_SENDING);
+        }
         if (type == null || type.operatorOnly()) {
             HohenheimAccess.requireOperatorOperation();
         }
