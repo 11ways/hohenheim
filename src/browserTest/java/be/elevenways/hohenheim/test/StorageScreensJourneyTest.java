@@ -122,6 +122,11 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             .resolve("photographs-and-scanned-letters").resolve("kept-ninety-days"));
         storage("Archive " + tag, LocalFolderStorageKind.ID.toString(),
             Map.of(LocalFolderStorageKind.FOLDER.getName(), deep.toString()));
+        // A folder of 25 characters, as a live server's ("/srv/hohenheim-r1-backups"): it was cut by 2 px while the
+        // actions column held room for two words beside a row's one.
+        String liveFolder = "/tmp/hh-r1-backups-" + tag;
+        storage("Live folder " + tag, LocalFolderStorageKind.ID.toString(),
+            Map.of(LocalFolderStorageKind.FOLDER.getName(), liveFolder));
         SftpTestServer server = SftpTestServer.shared();
         String boxFolder = server.freshFolder("screens");
         try (OutboundFixture ignored = server.route()) {
@@ -179,6 +184,18 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             assertThat((String) longPath.get("head")).as("step 1: the path's start kept")
                 .startsWith(deep.toString().substring(0, 8));
             assertThat((String) longPath.get("tail")).as("step 1: the path's end kept").endsWith("/kept-ninety-days");
+            // The 25-character folder reads whole on one line: Where takes the room the actions column leaves, which
+            // is its widest row's word, the gap and the menu button, never a reserve for words a row does not draw.
+            Map<String, Object> livePath = pathCell("Live folder " + tag);
+            assertThat(livePath).as("step 1: a 25-character path whole on one line (" + widths + ")")
+                .containsEntry("cut", false).containsEntry("lines", "1");
+            assertThat((String) livePath.get("text")).as("step 1: the 25-character path").isEqualTo(liveFolder);
+            Map<?, ?> actions = actionsColumn();
+            assertThat(((Number) actions.get("rows")).intValue()).as("step 1: the record rows' actions measured")
+                .isPositive();
+            assertThat(((Number) actions.get("inner")).doubleValue()).as("step 1: the actions column no wider than"
+                + " its widest row's word, the gap and the menu button (" + actions + ", " + widths + ")")
+                .isLessThanOrEqualTo(((Number) actions.get("need")).doubleValue() + 1);
             Map<?, ?> room = (Map<?, ?>) diskRow.locator("[data-column=room_left] .cms-cell-clamp")
                 .evaluate("c => ({text: c.textContent.trim(), title: c.closest('[title]').getAttribute('title'),"
                     + " whole: c.scrollWidth <= c.clientWidth + 1 && c.scrollHeight <= c.clientHeight + 1})");
@@ -767,6 +784,27 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             + " box: String(Math.round(p.clientWidth)), fits: String(need <= p.clientWidth + 1),"
             + " head: halves[0].textContent, tail: halves.length > 1 ? halves[1].textContent : '',"
             + " text: p.textContent, title: p.closest('[title]').getAttribute('title')}; }");
+    }
+
+    /**
+     * @return the actions column's inner width (its cell's width less its padding), what its widest row draws (its
+     *         widest word, the flex gap and its menu button) and how many rows' actions were measured
+     */
+    private Map<?, ?> actionsColumn() {
+        return (Map<?, ?>) page.evaluate("() => { let need = 0, inner = 0, rows = 0;"
+            + " for (const c of document.querySelectorAll('pl-table-body pl-table-cell.cms-resource-list-row-actions')) {"
+            + " const g = c.querySelector('.cms-row-action-group'); if (!g) continue; rows++;"
+            + " const s = getComputedStyle(c);"
+            + " inner = Math.max(inner, c.getBoundingClientRect().width - parseFloat(s.paddingLeft)"
+            + " - parseFloat(s.paddingRight));"
+            + " const words = [...g.querySelectorAll(':scope > .cms-row-action-lane pl-button')]"
+            + ".map(w => w.getBoundingClientRect().width);"
+            + " const menu = g.querySelector(':scope > .cms-row-action-more pl-button');"
+            + " const parts = [words.length ? Math.max(...words) : 0, menu ? menu.getBoundingClientRect().width : 0]"
+            + ".filter(w => w > 0);"
+            + " need = Math.max(need, parts.reduce((a, b) => a + b, 0)"
+            + " + Math.max(0, parts.length - 1) * (parseFloat(getComputedStyle(g).columnGap) || 0)); }"
+            + " return {need, inner, rows}; }");
     }
 
     /** @return every list cell cut short, a path's halves left out: a path shortens in its middle by design */
