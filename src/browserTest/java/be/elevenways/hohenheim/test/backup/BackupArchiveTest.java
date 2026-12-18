@@ -23,7 +23,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -577,16 +579,7 @@ class BackupArchiveTest {
         Files.write(tar, payload);
         BackupManifest manifest = manifest(BackupArchive.sha256Of(tar), payload.length);
         Path archive = tmp.resolve("large.hib");
-        BackupCipher.encryptWriting(magic, archive, keys, segments, plain -> {
-            try (ZipOutputStream zip = new ZipOutputStream(plain)) {
-                zip.putNextEntry(new ZipEntry(BackupArchive.VOLUME_PREFIX + "data.tar"));
-                zip.write(payload);
-                zip.closeEntry();
-                zip.putNextEntry(new ZipEntry(BackupArchive.MANIFEST_ENTRY));
-                zip.write(Zenit.DRY.stringify(manifest.toMap()).getBytes(StandardCharsets.UTF_8));
-                zip.closeEntry();
-            }
-        });
+        sealedArchive(archive, keys, segments, payload, manifest.toMap());
         byte[] bytes = Files.readAllBytes(archive);
         int firstEnd = header + first + 16;
         int sealed = next + 16;
@@ -638,6 +631,79 @@ class BackupArchiveTest {
         assertThat(wholeBytes.length).as("step 3: at the cut, the first message and an empty last one")
             .isEqualTo(firstEnd + 16);
         assertThat(drained(magic, wholeBytes, keys, segments)).as("step 3: it reads back").isEqualTo(at);
+
+        // 4. (2026-12-18) A restore's two reads of it: pinned, the stored bytes copied as they are read and checked
+        //    whole on the way, then a cursor handing the tar to its sink as it streams and judging the whole read.
+        //    While the sink reads, staging holds the encrypted copy alone: no plaintext archive, no tar.
+        Path staging = Files.createDirectories(tmp.resolve("staging"));
+        BackupArchive.Pinned pinned;
+        try (InputStream stored = Files.newInputStream(archive)) {
+            pinned = BackupArchive.pin(stored, "large.hib", keys, segments, staging.resolve("archive.hib"), null);
+        }
+        String entry = BackupArchive.VOLUME_PREFIX + "data.tar";
+        assertThat(List.of(pinned.checked().order(), pinned.sha256()))
+            .as("step 4: the entries in the archive's order, the stored bytes' sha256")
+            .isEqualTo(List.of(List.of(entry, BackupArchive.MANIFEST_ENTRY), BackupArchive.sha256Of(archive)));
+        List<Object> during = new ArrayList<>();
+        try (BackupArchive.Cursor cursor = pinned.cursor(keys)) {
+            cursor.fill(entry, tarStream -> {
+                // The sink reads a part: the cursor reads the rest past, hashing it.
+                during.add(Arrays.equals(tarStream.readNBytes(1024), Arrays.copyOf(payload, 1024)));
+                try (Stream<Path> files = Files.list(staging)) {
+                    for (Path file : files.toList()) {
+                        during.add(file.getFileName() + "=" + Files.size(file));
+                    }
+                }
+            });
+            cursor.judge();
+        }
+        assertThat(during).as("step 4: THE ASSERTION, the tar streams while staging holds the encrypted copy alone")
+            .isEqualTo(List.of(true, "archive.hib=" + bytes.length));
+
+        // 5. Each damage refused, saying what: cut in the middle or a byte flipped there while it is pinned; a
+        //    manifest naming one payload more than the archive holds, on the check; and on the second read, an
+        //    entry the manifest does not record (before any byte reaches the sink) and a copy rewritten since its
+        //    check (the payload not the one recorded).
+        Map<String, Object> tooMany = new LinkedHashMap<>(manifest.toMap());
+        List<Object> volumes = new ArrayList<>((List<?>) tooMany.get("volumes"));
+        Map<Object, Object> extra = new LinkedHashMap<>((Map<?, ?>) volumes.getFirst());
+        extra.put("name", "extra");
+        extra.put("file", "extra.tar");
+        volumes.add(extra);
+        tooMany.put("volumes", volumes);
+        Path tooManyArchive = tmp.resolve("too-many.hib");
+        sealedArchive(tooManyArchive, keys, segments, payload, tooMany);
+        byte[] middleFlipped = bytes.clone();
+        middleFlipped[bytes.length / 2] ^= 0x01;
+        Map<String, Object[]> pinRows = new LinkedHashMap<>();
+        pinRows.put("cut in the middle", new Object[] {Arrays.copyOf(bytes, bytes.length / 2), "refused whole"});
+        pinRows.put("a byte flipped in the middle", new Object[] {middleFlipped, "refused whole"});
+        pinRows.put("a manifest naming one payload too many", new Object[] {Files.readAllBytes(tooManyArchive),
+            "missing payload " + BackupArchive.VOLUME_PREFIX + "extra.tar"});
+        int row = 0;
+        for (Map.Entry<String, Object[]> damage : pinRows.entrySet()) {
+            Path copy = staging.resolve("damaged-" + row++ + ".hib");
+            assertThat(catchThrowable(() -> BackupArchive.pin(new ByteArrayInputStream((byte[]) damage.getValue()[0]),
+                    "damaged.hib", keys, segments, copy, null)))
+                .as("step 5: %s", damage.getKey()).isInstanceOf(IOException.class)
+                .hasMessageContaining((String) damage.getValue()[1]);
+        }
+        byte[] rewritten = payload.clone();
+        rewritten[payload.length / 2] ^= 0x01;
+        Path other = tmp.resolve("rewritten.hib");
+        sealedArchive(other, keys, segments, rewritten, manifest.toMap());
+        Files.copy(other, pinned.copy(), StandardCopyOption.REPLACE_EXISTING);
+        try (BackupArchive.Cursor cursor = pinned.cursor(keys)) {
+            List<String> reached = new ArrayList<>();
+            assertThat(catchThrowable(() -> cursor.fill(BackupArchive.VOLUME_PREFIX + "other.tar",
+                    tarStream -> reached.add("other"))))
+                .as("step 5: an entry its manifest does not record").hasMessageContaining("is not one its manifest"
+                    + " records");
+            assertThat(catchThrowable(() -> cursor.fill(entry, tarStream -> reached.add("data"))))
+                .as("step 5: THE ASSERTION, the copy rewritten since its check").isInstanceOf(IOException.class)
+                .hasMessageContaining("read again does not match its recorded checksum");
+            assertThat(reached).as("step 5: only a recorded entry reached its sink").containsExactly("data");
+        }
     }
 
     /** @return the whole plaintext of {@code artifact}, read through the production reader cut at {@code segments} */
@@ -647,6 +713,21 @@ class BackupArchiveTest {
                 segments)) {
             return plain.readAllBytes();
         }
+    }
+
+    /** Writes an archive of one volume payload and the manifest after it, cut at {@code segments}. */
+    private static void sealedArchive(Path archive, BackupKeys keys, BackupCipher.Segments segments, byte[] payload,
+                                      Map<?, ?> manifest) throws IOException {
+        BackupCipher.encryptWriting(BackupArchive.MAGIC, archive, keys, segments, plain -> {
+            try (ZipOutputStream zip = new ZipOutputStream(plain)) {
+                zip.putNextEntry(new ZipEntry(BackupArchive.VOLUME_PREFIX + "data.tar"));
+                zip.write(payload);
+                zip.closeEntry();
+                zip.putNextEntry(new ZipEntry(BackupArchive.MANIFEST_ENTRY));
+                zip.write(Zenit.DRY.stringify(manifest).getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        });
     }
 
     /** The previous implementation's artifact: the header, then the JDK AES/GCM ciphertext and tag. */

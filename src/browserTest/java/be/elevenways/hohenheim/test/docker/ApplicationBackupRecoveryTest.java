@@ -28,6 +28,9 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.backup.BackupCipher;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
@@ -107,6 +110,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -115,8 +119,10 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -578,6 +584,45 @@ class ApplicationBackupRecoveryTest {
                         .as("step 7h: THE ASSERTION, its way back holds what it held, and it runs again")
                         .isEqualTo(List.of("changed since", true));
 
+                    // 7i. (2026-12-18) Its stored archive damaged three ways, a row each: cut in the middle, one byte
+                    //     flipped in the middle, a manifest naming one folder more than the archive holds. Each is
+                    //     refused while it is read into its encrypted copy, before the backup taken first and before
+                    //     anything stops: the folders, the backups and staging as they were, the refusal saying the
+                    //     backup is corrupt and its cause what was wrong.
+                    Path artifact = tmp.resolve("folder-target").resolve(String.valueOf((Object) Models.get(
+                        InstanceBackupModel.class).findById(withFolders).get(InstanceBackupModel.REMOTE_KEY)));
+                    byte[] stored = Files.readAllBytes(artifact);
+                    byte[] flippedMiddle = stored.clone();
+                    flippedMiddle[stored.length / 2] ^= 0x01;
+                    Map<String, Object[]> damages = new LinkedHashMap<>();
+                    damages.put("cut in the middle", new Object[] {Arrays.copyOf(stored, stored.length / 2),
+                        "refused whole"});
+                    damages.put("a byte flipped in the middle", new Object[] {flippedMiddle, "refused whole"});
+                    damages.put("one folder too many", new Object[] {oneFolderTooMany(artifact, tmp.resolve("too-many")),
+                        BackupArchive.FOLDER_PREFIX + "extra.tar is missing"});
+                    Path notesAgain = volumes.directoryOf(FOLDER_SERVER, SharedFolders.hostPathOf(again));
+                    for (Map.Entry<String, Object[]> damage : damages.entrySet()) {
+                        Files.write(artifact, (byte[]) damage.getValue()[0]);
+                        long backupsNow = backupCount(appId);
+                        Throwable corrupt = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
+                        String causes = Stream.iterate(corrupt, Objects::nonNull, Throwable::getCause)
+                            .map(String::valueOf).collect(Collectors.joining(" | "));
+                        List<String> staged;
+                        try (Stream<Path> left = Files.list(tmp.resolve("staging"))) {
+                            staged = left.map(path -> path.getFileName().toString())
+                                .filter(name -> name.startsWith("restore-in-place-")).toList();
+                        }
+                        assertThat(Arrays.asList(corrupt instanceof Violations refused ? refused.all().getFirst()
+                                .message().key() : String.valueOf(corrupt), causes.contains((String) damage.getValue()[1]),
+                                Files.readString(settingsDir.resolve("conf.txt")),
+                                Files.readString(notesAgain.resolve("kept.txt")), backupCount(appId), staged))
+                            .as("step 7i: THE ASSERTION, %s: refused saying why (%s), the folders, the backups and"
+                                + " staging as they were", damage.getKey(), causes)
+                            .isEqualTo(Arrays.asList("backup_corrupt", true, "as backed up", "as backed up", backupsNow,
+                                List.of()));
+                    }
+                    Files.write(artifact, stored);
+
                     // 7f. The app's key reaches no backup: every route but its sandbox routes refuses it.
                     assertThat(call(sandboxKey, "GET", "/api/v1/instances/" + appId, null).statusCode())
                         .as("step 7f: the app's key reads no record of it").isIn(401, 403, 404);
@@ -978,6 +1023,43 @@ class ApplicationBackupRecoveryTest {
     private static String systemHeld(int appId, String key) {
         return ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
             () -> new InstanceVariables().heldValue(appId, key));
+    }
+
+    /**
+     * @return the archive at {@code artifact} sealed again with its manifest naming one owned folder more than it
+     *         holds: its first folder again, as "extra" in "extra.tar"
+     */
+    @SuppressWarnings("unchecked")
+    private static byte[] oneFolderTooMany(Path artifact, Path work) throws IOException {
+        EncryptionKeyring keyring = FieldEncryption.requireKeyring();
+        BackupArchive.Opened opened = BackupArchive.openVerified(artifact, work, keyring);
+        Map<String, Object> manifest = new LinkedHashMap<>((Map<String, Object>) opened.manifest().toMap());
+        List<Object> folders = new ArrayList<>((List<?>) manifest.get("folders"));
+        Map<Object, Object> extra = new LinkedHashMap<>((Map<?, ?>) folders.getFirst());
+        extra.put("name", "extra");
+        extra.put("file", "extra.tar");
+        folders.add(extra);
+        manifest.put("folders", folders);
+        Path sealed = work.resolve("too-many.hib");
+        try (ZipFile plain = new ZipFile(opened.zip().toFile())) {
+            BackupCipher.encryptWriting(BackupArchive.MAGIC, sealed, BackupKeys.of(keyring), out -> {
+                try (ZipOutputStream zip = new ZipOutputStream(out)) {
+                    for (ZipEntry entry : Collections.list(plain.entries())) {
+                        if (!entry.getName().equals(BackupArchive.MANIFEST_ENTRY)) {
+                            zip.putNextEntry(new ZipEntry(entry.getName()));
+                            try (InputStream in = plain.getInputStream(entry)) {
+                                in.transferTo(zip);
+                            }
+                            zip.closeEntry();
+                        }
+                    }
+                    zip.putNextEntry(new ZipEntry(BackupArchive.MANIFEST_ENTRY));
+                    zip.write(Zenit.DRY.stringify(manifest).getBytes(StandardCharsets.UTF_8));
+                    zip.closeEntry();
+                }
+            });
+        }
+        return Files.readAllBytes(sealed);
     }
 
     /** Allows the app that many MB of its own folders, one of them as large, as its operator does. */

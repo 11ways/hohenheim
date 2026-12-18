@@ -9,6 +9,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.Closeable;
+import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
@@ -33,6 +34,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -398,6 +400,15 @@ public final class BackupArchive {
             checked = true;
             return new Checked(manifest, List.copyOf(order), DigestAlgorithm.SHA_256.hex(manifestBytes),
                 Collections.unmodifiableMap(kept));
+        } catch (ZipException | EOFException unreadable) {
+            // A damaged archive mostly fails as a zip before its tag: read to its end, the tag says what happened.
+            try {
+                plain.transferTo(OutputStream.nullOutputStream());
+            } catch (IOException tag) {
+                tag.addSuppressed(unreadable);
+                throw tag;
+            }
+            throw unreadable;
         } finally {
             if (!checked) {
                 for (Path file : kept.values()) {
@@ -436,14 +447,15 @@ public final class BackupArchive {
      *
      * @param sha256 the sha256 of the stored bytes, the copy's
      */
-    public record Pinned(@NonNull Path copy, @NonNull Checked checked, @NonNull String sha256) {
+    public record Pinned(@NonNull Path copy, @NonNull Checked checked, @NonNull String sha256,
+                         BackupCipher.@NonNull Segments segments) {
 
         /** @return a second read of the copy, for a restore to fill folders from */
         public @NonNull Cursor cursor(@NonNull BackupKeys keys) throws IOException {
             return new Cursor(this.checked, () -> {
                 InputStream file = Files.newInputStream(this.copy);
                 try {
-                    return BackupCipher.decrypting(MAGIC, file, this.copy.toString(), keys);
+                    return BackupCipher.decrypting(MAGIC, file, this.copy.toString(), keys, this.segments);
                 } catch (IOException | RuntimeException unopened) {
                     file.close();
                     throw unopened;
@@ -461,14 +473,21 @@ public final class BackupArchive {
      */
     public static @NonNull Pinned pin(@NonNull InputStream stored, @NonNull String source, @NonNull BackupKeys keys,
                                       @NonNull Path copy, @Nullable Path keepDir) throws IOException {
+        return pin(stored, source, keys, BackupCipher.Segments.STANDARD, copy, keepDir);
+    }
+
+    /** {@link #pin(InputStream, String, BackupKeys, Path, Path)} of an archive cut at {@code segments}. */
+    public static @NonNull Pinned pin(@NonNull InputStream stored, @NonNull String source, @NonNull BackupKeys keys,
+                                      BackupCipher.@NonNull Segments segments, @NonNull Path copy,
+                                      @Nullable Path keepDir) throws IOException {
         try (OutputStream out = Files.newOutputStream(copy, StandardOpenOption.CREATE_NEW)) {
             Hashing read = new Hashing(stored, out);
             Checked checked;
-            try (InputStream plain = BackupCipher.decrypting(MAGIC, read, source, keys)) {
+            try (InputStream plain = BackupCipher.decrypting(MAGIC, read, source, keys, segments)) {
                 checked = verifyStream(plain, keepDir);
                 read.transferTo(OutputStream.nullOutputStream());
             }
-            return new Pinned(copy, checked, read.hashed().sha256());
+            return new Pinned(copy, checked, read.hashed().sha256(), segments);
         }
     }
 

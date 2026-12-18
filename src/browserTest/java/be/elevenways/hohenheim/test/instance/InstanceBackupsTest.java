@@ -407,6 +407,10 @@ class InstanceBackupsTest {
             long world = 4_630_000_000L;
             assertThat(InstanceBackups.restoreInPlaceRoom(archive, world, world)).as("step 4c: the whole sum")
                 .isEqualTo(2 * world + 2 * GIB);
+            // 4c2. (2026-12-18) An app's folders restored in place read a copy of the archive kept encrypted beside the
+            //      fresh backup, never its plaintext or a folder's tar: the copy is added, never doubled.
+            assertThat(InstanceBackups.pinnedRestoreRoom(archive, world)).as("step 4c2: THE ASSERTION, the copy beside"
+                + " the fresh backup").isEqualTo(archive + 2 * world + 2 * GIB);
 
             // 4d. The refusal names what this server keeps on that staging disk (the backups and dumps its records
             //     store in a folder there), largest first, each by its code and size, and how to delete them: each by
