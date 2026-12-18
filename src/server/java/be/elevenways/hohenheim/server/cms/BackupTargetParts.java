@@ -205,12 +205,12 @@ public final class BackupTargetParts {
         .showWhenEmpty(BackupTargetModel.SETTINGS.getName(), AreaStorages.AREA)
         .build();
 
-    /** A customer's form: only the kinds a tenant may declare. */
+    /** A customer's form: only the kinds a tenant may declare, as the same cards as the administrator's. */
     private static final FormSpec MANAGE_FORM = FormSpec.builder()
         .createTitle(HohenheimMicrocopy.BACKUP_TARGET.of("add_storage"))
         .add(BackupTargetModel.NAME)
         .add(Select.of(BackupTargetModel.KIND).options(OptionSource.supplied(BackupTargetParts::tenantKinds))
-            .presentation(Select.Presentation.SEGMENTS).build())
+            .presentation(Select.Presentation.CARDS).build())
         .add(Nested.of(BackupTargetModel.SETTINGS).schemaFrom(BackupTargetModel.KIND.getName()).unheaded().build())
         .build();
 
@@ -507,8 +507,7 @@ public final class BackupTargetParts {
     private static PanelResource.@NonNull Builder<Row> base(@NonNull Identifier id, @NonNull FormSpec form,
                                                            @NonNull Operation<Void, OperationInput.Values,
                                                                Tried> trying) {
-        TableSpec<Row> table = table(TableSpec.<Row>builder()
-            .column(ColumnSpec.fromField(BackupTargetModel.NAME).subtext(NAME_DETAIL_COLUMN).build()));
+        TableSpec<Row> table = table(BackupTargetModel.NAME);
         ResourceList.Builder<Row> list = ResourceList.rows(table).chrome(ListChrome.MINIMAL)
             .emptyDescription(HohenheimMicrocopy.BACKUP_TARGET.of("empty"));
         // The one-record read of each computed column; a listed page answers from the page batch.
@@ -542,12 +541,16 @@ public final class BackupTargetParts {
     }
 
     /**
-     * @param named the table with its name column, its second line the {@link #NAME_DETAIL_COLUMN}
-     * @return the storages' table as FO144 screen 1 draws it after the name, with the Storages board's added by: where
-     *         (its detail under it), added by, used by, last backup and room
+     * @param name the field of the table's first column, its second line the {@link #NAME_DETAIL_COLUMN}
+     * @return the storages' table as FO144 screen 1 draws it: the name with its kind under it, where (its detail under
+     *         it), added by, used by, last backup and room; no cell a reader needs is cut at the board's width
      */
-    static <T> @NonNull TableSpec<T> table(TableSpec.@NonNull Builder<T> named) {
-        return named
+    static <T> @NonNull TableSpec<T> table(@NonNull Field<?, ?> name) {
+        return TableSpec.<T>builder()
+            // The kind under the name stands whole ("Folder on this server"), up to the 28 characters a second line
+            // counts. Wrapping columns would give way to Where, which fills and breaks anywhere: the short facts
+            // after it are figures, whole on one line, and Where gives way to them instead.
+            .column(ColumnSpec.fromField(name).subtext(NAME_DETAIL_COLUMN).subtextCounts().build())
             .column(ColumnSpec.virtual(NAME_DETAIL_COLUMN, HohenheimMicrocopy.HOHENHEIM_FIELD.of("kind")).hidden()
                 .build())
             // The address as typed, whole: it breaks onto a second line where the row has no room (FO144 1), never
@@ -557,15 +560,15 @@ public final class BackupTargetParts {
             .column(ColumnSpec.virtual(WHERE_DETAIL_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_where"))
                 .hidden().build())
             .column(ColumnSpec.virtual(ADDED_BY_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by"))
-                .subtext(ADDED_BY_DETAIL_COLUMN).build())
+                .subtext(ADDED_BY_DETAIL_COLUMN).figure().build())
             .column(ColumnSpec.virtual(ADDED_BY_DETAIL_COLUMN,
                 HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by")).hidden().build())
             .column(ColumnSpec.virtual(USED_BY_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_used_by"))
-                .build())
+                .figure().build())
             .column(ColumnSpec.virtual(LAST_BACKUP_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_last_backup"))
                 .dateTime().dateStyle(ColumnSpec.DateStyle.RECENT_AT).build())
             .column(ColumnSpec.virtual(ROOM_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_room_left"))
-                .build())
+                .figure().build())
             .build();
     }
 

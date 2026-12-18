@@ -28,7 +28,6 @@ import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.ResourceList;
 import be.elevenways.zenit.cms.common.resource.ResourceReads;
 import be.elevenways.zenit.cms.common.resource.StorePages;
-import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.cms.common.schema.TableView;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
@@ -150,7 +149,9 @@ public final class StorageListParts {
                     access);
             }
         };
-        ResourceList.Builder<Listed> list = ResourceList.store(TABLE, pages, FEED).chrome(ListChrome.MINIMAL)
+        // Test and Edit stay in the row at the board's width (FO144 1): the long paths of Where give way first.
+        ResourceList.Builder<Listed> list = ResourceList.store(TABLE, pages, FEED)
+            .chrome(ListChrome.MINIMAL.withRowActionKept(true))
             .emptyDescription(HohenheimMicrocopy.BACKUP_TARGET.of("empty"))
             .rowLink((row, request) -> switch (row) {
                 case Stored stored -> CmsRoutes.subpage(panelSlug, HohenheimSlugs.BACKUP_TARGETS,
@@ -182,8 +183,7 @@ public final class StorageListParts {
      * by, last backup, room.
      */
     private static @NonNull TableSpec<Listed> table() {
-        TableSpec<Listed> drawn = BackupTargetParts.table(TableSpec.<Listed>builder()
-            .column(ColumnSpec.fromField(NAME).subtext(BackupTargetParts.NAME_DETAIL_COLUMN).build()));
+        TableSpec<Listed> drawn = BackupTargetParts.table(NAME);
         // Test and Edit side by side in a record's row, as drawn; never behind its menu. An empty cell stands empty,
         // as the board leaves a Room or Last backup nobody can say: never "None".
         return drawn.toBuilder().inlineRowActions(2).blankWhenEmpty().build();

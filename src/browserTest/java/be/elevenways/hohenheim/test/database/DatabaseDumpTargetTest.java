@@ -593,6 +593,11 @@ class DatabaseDumpTargetTest {
         }
 
         @Override
+        public int position() {
+            return 50;
+        }
+
+        @Override
         public @NonNull Schema getSchema() {
             return this.schema;
         }

@@ -198,6 +198,12 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
         return COPY.of("borg_description");
     }
 
+    /** After the kinds of file store, as FO144 2a draws the kind cards. */
+    @Override
+    public int position() {
+        return 40;
+    }
+
     @Override
     public Icon getIcon() {
         return Icon.of("box-archive");

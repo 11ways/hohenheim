@@ -47,6 +47,8 @@ import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.server.task.record.RecordScheduleTestSupport;
+import be.elevenways.zenit.storage.s3.server.S3StorageKind;
+import be.elevenways.zenit.storage.sftp.server.SftpStorageKind;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.AriaRole;
@@ -65,6 +67,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -250,7 +253,7 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             waitForHydration();
             String editPage = page.url();
             page.locator("[data-cms-form-foot-action]").first().click();
-            page.waitForSelector("[data-cms-form-foot-checks]");
+            page.waitForSelector("[data-cms-form-foot-checks]", BORG_ANSWER);
             assertThat(page.locator("[data-cms-form-foot-checks-title]").textContent()).as("step 3b: when, nothing")
                 .startsWith("Tested at ").endsWith(". Nothing was written.");
             List<String> checks = page.locator("[data-cms-form-foot-check] pl-list-item-title").allTextContents()
@@ -462,7 +465,7 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 page.navigate(editPage);
                 waitForHydration();
                 page.locator("[data-cms-form-foot-action]").first().click();
-                page.waitForSelector("[data-cms-form-foot-checks]");
+                page.waitForSelector("[data-cms-form-foot-checks]", BORG_ANSWER);
                 assertThat(page.locator("[data-cms-form-foot-checks-title]").textContent())
                     .as("step 6: the Test's title in Dutch").startsWith("Getest om ");
                 shoot("2a-test-nl");
@@ -502,7 +505,8 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             //    words; stored before the rule refused it, it stays shown with its reason and an unchanged save stands.
             eighth(world, storageId);
 
-            // 9. Adding a storage (2a): a card per kind with its description, the Borg repository's chosen; what it
+            // 9. Adding a storage (2a): a card per kind with its description, the four in one row in the kinds' own
+            //    order (Folder, S3, SFTP, Borg), the Borg repository's chosen; what it
             //    keeps stands in one row under one heading, with one sentence under it naming the numbers entered,
             //    following them as they are typed, one in the singular, a cleared one left out of it and all three
             //    cleared saying everything stays. No storage area and no field for the server's
@@ -516,8 +520,14 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             page.locator("pl-choice-group[name='kind'] pl-choice-card[data-value='" + BorgStorageKind.ID + "'] button")
                 .first().click();
             page.waitForSelector("[name='settings.address']");
-            assertThat(page.locator("pl-choice-group[name='kind'] pl-choice-card").count())
-                .as("step 9: a card per kind").isEqualTo(4);
+            String kindCards = "pl-choice-group[name='kind'] pl-choice-card";
+            assertThat(page.locator(kindCards).evaluateAll("cards => cards.map(card => card.dataset.value)"))
+                .as("step 9: a card per kind, by each kind's position").isEqualTo(List.of(
+                    LocalFolderStorageKind.ID.toString(), S3StorageKind.ID.toString(), SftpStorageKind.ID.toString(),
+                    BorgStorageKind.ID.toString()));
+            assertThat(new HashSet<>((List<?>) page.locator(kindCards)
+                .evaluateAll("cards => cards.map(card => Math.round(card.getBoundingClientRect().top))")))
+                .as("step 9: the four in one row").hasSize(1);
             assertThat(page.locator("pl-choice-group[name='kind'] pl-choice-card[data-value='" + BorgStorageKind.ID
                 + "']").textContent()).as("step 9: the kind with its description").contains("Borg repository",
                 "For backups of apps and databases. Sends only what changed, encrypted before it leaves.");
@@ -759,9 +769,9 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .fill(repositories.address("root", occupied));
             page.locator("pl-field[data-path='private_addresses_allowed'] pl-switch").first().click();
             page.locator("[data-cms-form-foot-action]").first().click();
-            page.waitForSelector("[data-zf-proposal-accept]");
+            page.waitForSelector("[data-zf-proposal-accept]", BORG_ANSWER);
             page.locator("[data-zf-proposal-accept]").first().click();
-            page.waitForSelector("[data-cms-form-foot-result][data-refused] [data-cms-form-foot-checks]");
+            page.waitForSelector("[data-cms-form-foot-result][data-refused] [data-cms-form-foot-checks]", BORG_ANSWER);
             assertThat(page.locator("[data-cms-form-foot-checks-title]").textContent()).as("step 11: tested again")
                 .startsWith("Tested again by Save at ").endsWith(". Nothing was written.");
             List<String> savedChecks = page.locator("[data-cms-form-foot-check] pl-list-item-title").allTextContents()
@@ -931,6 +941,14 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
 
     /** Relative to the gradle test worker's working directory, the project root. */
     private static final Path SHOTS = Path.of("build", "borg-screenshots");
+
+    /**
+     * The wait for a foot answer that runs Borg against the repository's server.
+     * AIDEV-NOTE: each Borg run starts its own helper; a Save's probe and its init took 15 s on a loaded host
+     * (run 227), past Playwright's 15 s default, and the answer drew a second after the wait gave up.
+     */
+    private static final Page.WaitForSelectorOptions BORG_ANSWER = new Page.WaitForSelectorOptions()
+        .setTimeout(45_000);
 
     /** A field error's opening and whatever it draws before the words that follow, within that one error. */
     private static final String FIELD_ERROR = "<pl-field-error[^>]*>(?:(?!</pl-field-error>).)*?";

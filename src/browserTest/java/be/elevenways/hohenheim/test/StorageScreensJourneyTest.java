@@ -98,7 +98,8 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
 
     @Test
     void theStorageScreensReadAsTheBoardDrawsThem() throws Exception {
-        page.setViewportSize(1440, 900);
+        // The board's width (FO144 1), where nothing a reader needs may be cut.
+        page.setViewportSize(1280, 900);
         String tag = UUID.randomUUID().toString().substring(0, 6);
         Path folder = Files.createTempDirectory("hh-storage-screens");
         Row disk = storage("Backup disk " + tag, LocalFolderStorageKind.ID.toString(),
@@ -113,7 +114,8 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
 
             // 1. The one Storages list: name, kind, where (the place, then the rest in muted words under it), added
             //    by, used by and room left; the storages of the server's settings are rows of it, read-only, saying
-            //    they come from the server's settings, with no Edit; each record has its Test and its Edit.
+            //    they come from the server's settings, with no Edit; each record has its Test and its Edit. No cell
+            //    is cut at the board's width: the kind under a name, who added it, what uses it, its room.
             navigateToApp("/admin/" + HohenheimSlugs.STORAGES);
             waitForHydration();
             String list = page.content();
@@ -134,6 +136,7 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
                 assertThat(page.locator("pl-table-head").allTextContents().toString()).as("step 1: " + head)
                     .contains(head);
             }
+            assertThat(cutCells()).as("step 1: no cell cut").isEmpty();
             shoot("storages-list");
             diskRow.locator("a, button").filter(new Locator.FilterOptions().setHasText("Edit")).first().click();
             page.waitForURL("**/" + HohenheimSlugs.BACKUP_TARGETS + "/" + disk.get(BackupTargetModel.ID) + "**");
@@ -225,7 +228,10 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
         }
 
         // 5. A customer's list: their own storages, "You" as who added them, never the operator's own, and the ones
-        //    an administrator lets everyone use by name and kind alone, "Shared with everyone", no address, no Test.
+        //    an administrator lets everyone use by name and kind alone, "Shared with everyone", no address, no Test;
+        //    no cell cut. Their add form offers the kinds a customer may add (an S3-compatible store and an SFTP
+        //    server: a folder of this server and a Borg repository are an operator's alone) as the administrator's
+        //    cards, in the same order.
         UUID customer = ApiSupport.user("storage-screens-" + tag + "@hohenheim.local", "Mira Voss");
         Path own = Files.createTempDirectory("hh-own-storage");
         Row mine = storage("Tadoma backups " + tag, LocalFolderStorageKind.ID.toString(),
@@ -256,7 +262,17 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
         assertThat(PanelResourceCalls.tab(HohenheimSlugs.MANAGE, HohenheimSlugs.BACKUP_TARGETS,
             shared.get(BackupTargetModel.ID), RecordOverview.SLUG, customerAccess).status())
             .as("step 5: never theirs to open").isEqualTo(404);
+        assertThat(cutCells()).as("step 5: no cell cut").isEmpty();
         shoot("storages-customer");
+        navigateToAppAs("/manage/" + HohenheimSlugs.BACKUP_TARGETS + "/new", sessionFor(customer).token());
+        waitForHydration();
+        Locator kindCards = page.locator("pl-choice-group[name='kind'] pl-choice-card");
+        assertThat(kindCards.evaluateAll("cards => cards.map(card => card.dataset.value)"))
+            .as("step 5: the kinds a customer may add, as cards").isEqualTo(List.of(S3StorageKind.ID.toString(),
+                SftpStorageKind.ID.toString()));
+        assertThat(kindCards.first().textContent()).as("step 5: each with its description")
+            .contains("S3-compatible store", "A bucket on any server speaking the S3 protocol");
+        shoot("storage-add-customer");
 
         // 6. Where a site's own files are kept: one picker of the storages the person may use.
         Row site = ProxyTestSupport.setupSite("hohenheim:static", "Tadoma downloads " + tag, "tadoma-dl-" + tag,
@@ -633,6 +649,17 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
         settings.put("password", SftpTestServer.PASSWORD);
         settings.put("host_key", hostKey);
         return settings;
+    }
+
+    /** @return the words of every list cell line that ends in an ellipsis or a clamp, by its column */
+    @SuppressWarnings("unchecked")
+    private List<String> cutCells() {
+        return (List<String>) page.evaluate("() => [...document.querySelectorAll("
+            + "'pl-table-body pl-table-cell, pl-table-body pl-table-cell *')]"
+            + ".filter(e => { const s = getComputedStyle(e);"
+            + " return (s.textOverflow === 'ellipsis' && e.scrollWidth > e.clientWidth + 1)"
+            + " || (s.webkitLineClamp !== 'none' && e.scrollHeight > e.clientHeight + 1); })"
+            + ".map(e => e.closest('pl-table-cell').dataset.column + ': ' + e.textContent.trim())");
     }
 
     private void shoot(String name) {
