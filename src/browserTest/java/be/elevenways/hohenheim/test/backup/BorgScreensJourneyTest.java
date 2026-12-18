@@ -466,7 +466,8 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
 
             // 9. Adding a storage (2a): a card per kind with its description, the Borg repository's chosen; what it
             //    keeps stands in one row under one heading, with one sentence under it naming the numbers entered,
-            //    following them as they are typed, one in the singular. No storage area and no field for the server's
+            //    following them as they are typed, one in the singular, a cleared one left out of it and all three
+            //    cleared saying everything stays. No storage area and no field for the server's
             //    key: the area is a folder's alone, and the key the Test confirmed rides unseen in the form (its
             //    edit page's Test at step 3b connected with the stored one it carried).
             navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/new");
@@ -500,6 +501,31 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             daily.blur();
             page.waitForFunction("() => document.querySelector(\"[data-zf-row-group] [data-zf-row-note]\")"
                 + ".textContent.includes('last 7 days,')");
+            Locator weekly = page.locator("pl-number-input[name='settings.keep_weekly'] input");
+            Locator monthly = page.locator("pl-number-input[name='settings.keep_monthly'] input");
+            weekly.fill("");
+            weekly.blur();
+            page.waitForFunction("() => document.querySelector(\"[data-zf-row-group] [data-zf-row-note]\")"
+                + ".textContent.includes('7 days and 3 months')");
+            assertThat(keepNote.textContent().strip()).as("step 9: a cleared week left out, the other two joined")
+                .isEqualTo("The newest backup of each of the last 7 days and 3 months stays. All three empty keeps"
+                    + " everything.");
+            daily.fill("");
+            daily.blur();
+            monthly.fill("");
+            monthly.blur();
+            page.waitForFunction("() => document.querySelector(\"[data-zf-row-group] [data-zf-row-note]\")"
+                + ".textContent.includes('All three are empty')");
+            assertThat(keepNote.textContent().strip()).as("step 9: all three cleared keep everything")
+                .isEqualTo("All three are empty, so every backup stays.");
+            daily.fill("7");
+            daily.blur();
+            weekly.fill("4");
+            weekly.blur();
+            monthly.fill("3");
+            monthly.blur();
+            page.waitForFunction("() => document.querySelector(\"[data-zf-row-group] [data-zf-row-note]\")"
+                + ".textContent.includes('7 days, 4 weeks and 3 months')");
             assertThat(page.locator("pl-choice-group[name='area']:visible").count())
                 .as("step 9: no storage area for a Borg repository").isZero();
             assertThat(page.locator("pl-field[data-path='settings.host_key']").count())
