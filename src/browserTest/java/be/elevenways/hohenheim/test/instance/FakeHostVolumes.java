@@ -115,7 +115,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** Run with the folder's path at the start of each revert, before anything of it changes: a failure or a death. */
     public static final AtomicReference<Consumer<String>> DURING_REVERT = new AtomicReference<>();
 
-    /** Run with the folder's path at the start of each restore into it, before any byte lands: a test noting staging. */
+    /** Run with the folder's path at the start of each restore into it, before any byte lands: a test noting staging */
     public static final AtomicReference<Consumer<String>> DURING_RESTORE = new AtomicReference<>();
 
     /** The folder paths whose copies the fake host cannot list, as a place this controller may not look into. */

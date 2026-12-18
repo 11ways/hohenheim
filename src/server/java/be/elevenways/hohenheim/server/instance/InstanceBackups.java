@@ -2582,8 +2582,9 @@ public final class InstanceBackups {
                 }
                 unpacked.put(volume.declaration().name(), volume.payload().size());
             }
-            // Fetched beside each folder on its own area, from Borg or the pinned archive: each against its area's room.
-            InstanceVolumes.requireRoomBeside(instanceId, serverName, unpacked, DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+            // Fetched beside each folder on its own area, from Borg or the pinned archive: each against its area.
+            InstanceVolumes.requireRoomBeside(instanceId, serverName, unpacked,
+                DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
             if (repository == null) {
                 long daemonBytes = Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes());
                 checkRestore(() -> RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
@@ -2639,8 +2640,9 @@ public final class InstanceBackups {
             read.close();
             FileTrees.deleteQuietly(pinnedCopyIn(staging));
             if (machine != null) {
-                InstanceSnapshots.replaceMachine(this.instances, current, machine, Objects.requireNonNull(machineExport),
-                    disks, manifest.mayCarryExtraNics(), copies, live.running(), before);
+                InstanceSnapshots.replaceMachine(this.instances, current, machine,
+                    Objects.requireNonNull(machineExport), disks, manifest.mayCarryExtraNics(), copies, live.running(),
+                    before);
             } else {
                 InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, tars, Map.of(), copies,
                     credentials, live.running(), before, true);

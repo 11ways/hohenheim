@@ -721,8 +721,10 @@ class InstanceBackupsTest {
                     recorded[0] = during.get(InstanceModel.RESTORE_WAY_BACK);
                     recorded[1] = during.get(InstanceModel.STATUS);
                     try (Stream<Path> files = Files.walk(InstanceBackups.stagingRoot())) {
-                        files.filter(Files::isRegularFile).map(file -> file.getFileName().toString())
-                            .forEach(staged::add);
+                        // What the restore writes lies in its own folder; staging's root holds the test keyring too.
+                        files.filter(Files::isRegularFile)
+                            .filter(file -> file.toString().contains("/restore-in-place-"))
+                            .map(file -> file.getFileName().toString()).forEach(staged::add);
                     } catch (IOException unread) {
                         staged.add(String.valueOf(unread));
                     }

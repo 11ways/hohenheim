@@ -628,7 +628,6 @@ public final class BackupArchive {
         }
     }
 
-
     /**
      * The second read of an archive a {@link #verifyStream(InputStream, Path)} check passed: each folder's entry handed
      * as it streams to whatever unpacks it, never written to a file here, then the whole read judged.
