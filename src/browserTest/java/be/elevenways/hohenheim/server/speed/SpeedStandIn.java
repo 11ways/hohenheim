@@ -149,7 +149,8 @@ public final class SpeedStandIn {
                 }
 
                 @Override
-                public @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source, long timeoutSeconds) {
+                public @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source,
+                                                  long timeoutSeconds) {
                     return shell.runFeeding(prefix + script, source, timeoutSeconds);
                 }
 

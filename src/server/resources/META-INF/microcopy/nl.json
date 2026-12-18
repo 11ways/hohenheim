@@ -22719,6 +22719,7 @@
   "backup_restore_pinned_no_room": {"text": "{$subject} heeft {$needed :bytes} vrij nodig in de werkmap {$folder} (het archief van {$archive :bytes}, versleuteld bewaard terwijl het gelezen wordt, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij: {$short :bytes} te weinig. Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen). {$kept}", "scope": "violations"},
   "backup_restore_pinned_in_place": {"text": "{$name} wordt niet hersteld en blijft draaien: {$backup} ter plaatse herstellen, met eerst een verse back-up van zijn {$data :bytes} ernaast,", "scope": "violations"},
   "backup_restore_pinned_new": {"text": "{$backup} wordt niet hersteld: het herstellen naar een nieuwe app", "scope": "violations"},
+  "backup_restore_staging_unwritable": {"text": "Er is niets hersteld en niets gewijzigd: deze server kon de kopie van de back-up voor het herstel niet schrijven in zijn werkmap ({$reason}). Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen).", "scope": "violations"},
   "staging_kept": {"text": "Op die schijf houdt deze server {$kept}, grootste eerst; verwijder wat niet meer nodig is, elk met zijn code.", "scope": "violations"},
   "staging_kept_nothing": {"text": "Hohenheim houdt geen back-up of dump op die schijf.", "scope": "violations"},
   "staging_kept_item": {"text": "{$code} ({$size :bytes})", "scope": "violations"},

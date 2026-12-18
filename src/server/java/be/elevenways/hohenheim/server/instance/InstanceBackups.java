@@ -2244,8 +2244,12 @@ public final class InstanceBackups {
         }
     }
 
+    /** @return the refusal of a backup that could not be read whole: its own fault, or this server's staging's */
     private static @NonNull Violations unreadableBackup(@NonNull IOException failed) {
-        Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
+        Violations refused = failed instanceof BackupArchive.NotWritten unwritten
+            ? Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_staging_unwritable")
+                .withArg("reason", String.valueOf(unwritten.getMessage())))
+            : Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
             .withArg("reason", failed instanceof BackupStorages.Failure storage
                 ? storage.words() : HohenheimMicrocopy.VIOLATIONS.of("backup_read_check")));
         refused.initCause(failed);
@@ -2314,7 +2318,7 @@ public final class InstanceBackups {
             return verified;
         } finally {
             if (!pinned) {
-                Files.deleteIfExists(copy);
+                FileTrees.deleteQuietly(copy);
                 if (keepDir != null) {
                     FileTrees.deleteQuietly(keepDir);
                 }
@@ -2776,8 +2780,8 @@ public final class InstanceBackups {
                 repository = openRepository(backup);
                 manifest = repository.manifest();
             } else {
-                // -- ONE judgement of staging's room, then ONE read of the whole archive into an encrypted copy, checked
-                //    as it arrives, before anything stops (pinVerified says why a copy); a Borg backup stages nothing --
+                // -- ONE judgement of staging's room, then ONE read of the whole archive into an encrypted copy,
+                //    checked as it arrives, before anything stops (pinVerified says why a copy); Borg stages nothing --
                 Long[] measured = new Long[1];
                 ApplicationReleases.inScopeUnchecked(instanceId, () -> {
                     Resolved resolved = this.instances.resolve(serving.get(InstanceModel.ID));
@@ -4406,7 +4410,8 @@ public final class InstanceBackups {
             Files.createDirectories(root);
             free = freeOn(root);
         } catch (IOException unreadable) {
-            throw this.prerequisite.apply(unreadableBackup(unreadable));
+            // Its room unknown: the read's own failure says so, before anything changed (BackupArchive.NotWritten).
+            return;
         }
         long needed = pinnedRestoreRoom(archive, dataBytes);
         if (needed > free) {

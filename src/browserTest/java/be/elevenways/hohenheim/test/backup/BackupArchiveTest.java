@@ -688,6 +688,10 @@ class BackupArchiveTest {
                 .as("step 5: %s", damage.getKey()).isInstanceOf(IOException.class)
                 .hasMessageContaining((String) damage.getValue()[1]);
         }
+        assertThat(catchThrowable(() -> BackupArchive.pin(new ByteArrayInputStream(bytes), "large.hib", keys, segments,
+                tmp.resolve("no-such-folder").resolve("archive.hib"), null)))
+            .as("step 5: a copy this server cannot write is said as such, never as a damaged backup")
+            .isInstanceOf(BackupArchive.NotWritten.class).hasMessageContaining("no-such-folder");
         byte[] rewritten = payload.clone();
         rewritten[payload.length / 2] ^= 0x01;
         Path other = tmp.resolve("rewritten.hib");

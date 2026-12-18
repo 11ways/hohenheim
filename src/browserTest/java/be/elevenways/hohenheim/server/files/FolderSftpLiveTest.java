@@ -315,7 +315,8 @@ class FolderSftpLiveTest {
         }
 
         @Override
-        public @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source, long timeoutSeconds) {
+        public @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source,
+                                          long timeoutSeconds) {
             return outcome(Subprocess.of(argv(script)).stdin(source).mergeStderr().collectStdout(1 << 20),
                 timeoutSeconds, false);
         }

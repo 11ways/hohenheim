@@ -598,30 +598,35 @@ class ApplicationBackupRecoveryTest {
                     damages.put("cut in the middle", new Object[] {Arrays.copyOf(stored, stored.length / 2),
                         "refused whole"});
                     damages.put("a byte flipped in the middle", new Object[] {flippedMiddle, "refused whole"});
-                    damages.put("one folder too many", new Object[] {oneFolderTooMany(artifact, tmp.resolve("too-many")),
+                    damages.put("one folder too many", new Object[] {oneFolderTooMany(artifact,
+                        tmp.resolve("too-many")),
                         BackupArchive.FOLDER_PREFIX + "extra.tar is missing"});
                     Path notesAgain = volumes.directoryOf(FOLDER_SERVER, SharedFolders.hostPathOf(again));
-                    for (Map.Entry<String, Object[]> damage : damages.entrySet()) {
-                        Files.write(artifact, (byte[]) damage.getValue()[0]);
-                        long backupsNow = backupCount(appId);
-                        Throwable corrupt = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
-                        String causes = Stream.iterate(corrupt, Objects::nonNull, Throwable::getCause)
-                            .map(String::valueOf).collect(Collectors.joining(" | "));
-                        List<String> staged;
-                        try (Stream<Path> left = Files.list(tmp.resolve("staging"))) {
-                            staged = left.map(path -> path.getFileName().toString())
-                                .filter(name -> name.startsWith("restore-in-place-")).toList();
+                    try {
+                        for (Map.Entry<String, Object[]> damage : damages.entrySet()) {
+                            Files.write(artifact, (byte[]) damage.getValue()[0]);
+                            long backupsNow = backupCount(appId);
+                            Throwable corrupt = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
+                            String causes = Stream.iterate(corrupt, Objects::nonNull, Throwable::getCause)
+                                .map(String::valueOf).collect(Collectors.joining(" | "));
+                            List<String> staged;
+                            try (Stream<Path> left = Files.list(tmp.resolve("staging"))) {
+                                staged = left.map(path -> path.getFileName().toString())
+                                    .filter(name -> name.startsWith("restore-in-place-")).toList();
+                            }
+                            assertThat(Arrays.asList(corrupt instanceof Violations refused ? refused.all().getFirst()
+                                    .message().key() : String.valueOf(corrupt),
+                                    causes.contains((String) damage.getValue()[1]),
+                                    Files.readString(settingsDir.resolve("conf.txt")),
+                                    Files.readString(notesAgain.resolve("kept.txt")), backupCount(appId), staged))
+                                .as("step 7i: THE ASSERTION, %s: refused saying why (%s), the folders, the backups and"
+                                    + " staging as they were", damage.getKey(), causes)
+                                .isEqualTo(Arrays.asList("backup_corrupt", true, "as backed up", "as backed up",
+                                    backupsNow, List.of()));
                         }
-                        assertThat(Arrays.asList(corrupt instanceof Violations refused ? refused.all().getFirst()
-                                .message().key() : String.valueOf(corrupt), causes.contains((String) damage.getValue()[1]),
-                                Files.readString(settingsDir.resolve("conf.txt")),
-                                Files.readString(notesAgain.resolve("kept.txt")), backupCount(appId), staged))
-                            .as("step 7i: THE ASSERTION, %s: refused saying why (%s), the folders, the backups and"
-                                + " staging as they were", damage.getKey(), causes)
-                            .isEqualTo(Arrays.asList("backup_corrupt", true, "as backed up", "as backed up", backupsNow,
-                                List.of()));
+                    } finally {
+                        Files.write(artifact, stored);
                     }
-                    Files.write(artifact, stored);
 
                     // 7f. The app's key reaches no backup: every route but its sandbox routes refuses it.
                     assertThat(call(sandboxKey, "GET", "/api/v1/instances/" + appId, null).statusCode())

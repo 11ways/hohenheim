@@ -87,7 +87,8 @@ public final class TracedCalls {
             }
 
             @Override
-            public @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source, long timeoutSeconds) {
+            public @NonNull Result runFeeding(@NonNull String script, @NonNull InputStream source,
+                                              long timeoutSeconds) {
                 return shell.runFeeding(script, source, timeoutSeconds);
             }
 

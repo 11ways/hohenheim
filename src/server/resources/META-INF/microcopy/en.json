@@ -22719,6 +22719,7 @@
   "backup_restore_pinned_no_room": {"text": "{$subject} needs {$needed :bytes} free in the staging folder {$folder} (its {$archive :bytes} archive, kept encrypted while it is read, and {$reserve :bytes} kept free), and {$free :bytes} is free there now: {$short :bytes} short. Free room there, or ask the host's operator to point staging_path at a larger disk (only they can change it). {$kept}", "scope": "violations"},
   "backup_restore_pinned_in_place": {"text": "{$name} is not restored and keeps running: restoring {$backup} in place, a fresh backup of its {$data :bytes} taken first beside it,", "scope": "violations"},
   "backup_restore_pinned_new": {"text": "{$backup} is not restored: restoring it to a new app", "scope": "violations"},
+  "backup_restore_staging_unwritable": {"text": "Nothing was restored and nothing changed: this server could not write the restore's copy of the backup in its staging folder ({$reason}). Free room there, or ask the host's operator to point staging_path at a larger disk (only they can change it).", "scope": "violations"},
   "staging_kept": {"text": "On that disk this server keeps {$kept}, largest first; delete what is no longer needed, each by its code.", "scope": "violations"},
   "staging_kept_nothing": {"text": "Hohenheim keeps no backup or dump on that disk.", "scope": "violations"},
   "staging_kept_item": {"text": "{$code} ({$size :bytes})", "scope": "violations"},

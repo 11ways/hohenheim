@@ -466,7 +466,7 @@ class VolumeOperationsTest {
         //    helper's volume-write as before; a shared folder's, its tenant's writing, confined: through the helper
         //    alone, asked at the version that confines it, refused in words where it is older or missing, a root
         //    shell too, never a root shell's own commands.
-        btrfs.restore(volume, Path.of("/tmp/volume.tar"), null, false);
+        btrfs.restore(volume, InputStream.nullInputStream(), null, false);
         assertThat(shell.acted()).as("step 4: a volume's, as archived")
             .startsWith(probe.apply("volume-write") + "volume-write '" + volume + "' 'keep'; else ")
             .contains("hohenheim_elevate tar --numeric-owner --acls -C '" + volume + "' -xf -")
@@ -478,10 +478,11 @@ class VolumeOperationsTest {
         String refusals = " volume-write '" + folder + "' 'keep' 'confined'; else { printf '%s\\n' "
             + HostShell.quote(PrivilegedHelper.TOO_OLD) + " >&2; false; }; fi; else { printf '%s\\n' "
             + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }; fi";
-        btrfs.restore(folder, Path.of("/tmp/folder.tar"), null, true);
+        btrfs.restore(folder, InputStream.nullInputStream(), null, true);
         assertThat(shell.acted()).as("step 4: THE ASSERTION, a folder's confined, of helper 29 or later alone")
             .isEqualTo(confined + "sudo -n " + helper + refusals);
-        VolumeOperations.forBackend(HostFixtures.btrfs(), root).restore(folder, Path.of("/tmp/folder.tar"), null, true);
+        VolumeOperations.forBackend(HostFixtures.btrfs(), root).restore(folder, InputStream.nullInputStream(), null,
+            true);
         assertThat(root.last()).as("step 4: a root shell's through the helper as well")
             .isEqualTo(confined + helper + refusals);
 

@@ -8,6 +8,7 @@ import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.BufferedOutputStream;
 import java.io.Closeable;
 import java.io.EOFException;
 import java.io.FilterInputStream;
@@ -189,6 +190,52 @@ public final class BackupArchive {
             }
         });
         return Files.size(outFile);
+    }
+
+    /** A restore's own copy or kept file could not be written on this server: no word about the backup itself. */
+    public static final class NotWritten extends IOException {
+
+        public NotWritten(@NonNull Path where, @NonNull IOException failed) {
+            super("could not write " + where + ": " + failed.getMessage(), failed);
+        }
+    }
+
+    /** @return a new file at {@code where} whose every failure to open or write is a {@link NotWritten} naming it */
+    private static @NonNull OutputStream writing(@NonNull Path where) throws NotWritten {
+        OutputStream out;
+        try {
+            out = Files.newOutputStream(where, StandardOpenOption.CREATE_NEW);
+        } catch (IOException failed) {
+            throw new NotWritten(where, failed);
+        }
+        return new FilterOutputStream(new BufferedOutputStream(out, 1 << 16)) {
+            @Override
+            public void write(int b) throws IOException {
+                try {
+                    this.out.write(b);
+                } catch (IOException failed) {
+                    throw new NotWritten(where, failed);
+                }
+            }
+
+            @Override
+            public void write(byte @NonNull [] bytes, int offset, int length) throws IOException {
+                try {
+                    this.out.write(bytes, offset, length);
+                } catch (IOException failed) {
+                    throw new NotWritten(where, failed);
+                }
+            }
+
+            @Override
+            public void close() throws IOException {
+                try {
+                    super.close();
+                } catch (IOException failed) {
+                    throw new NotWritten(where, failed);
+                }
+            }
+        };
     }
 
     /** The archive's writing ended by a stop its caller asked ({@code create} given a stop). */
@@ -381,10 +428,14 @@ public final class BackupArchive {
                 if (MANIFEST_ENTRY.equals(name)) {
                     manifestBytes = zip.readAllBytes();
                 } else if (keepDir != null && keptAsFile(name)) {
-                    Files.createDirectories(keepDir);
+                    try {
+                        Files.createDirectories(keepDir);
+                    } catch (IOException failed) {
+                        throw new NotWritten(keepDir, failed);
+                    }
                     Path file = keepDir.resolve("entry-" + order.size());
                     kept.put(name, file);
-                    try (OutputStream out = Files.newOutputStream(file, StandardOpenOption.CREATE_NEW)) {
+                    try (OutputStream out = writing(file)) {
                         hashed.put(name, hash(zip, out));
                     }
                 } else {
@@ -480,7 +531,7 @@ public final class BackupArchive {
     public static @NonNull Pinned pin(@NonNull InputStream stored, @NonNull String source, @NonNull BackupKeys keys,
                                       BackupCipher.@NonNull Segments segments, @NonNull Path copy,
                                       @Nullable Path keepDir) throws IOException {
-        try (OutputStream out = Files.newOutputStream(copy, StandardOpenOption.CREATE_NEW)) {
+        try (OutputStream out = writing(copy)) {
             Hashing read = new Hashing(stored, out);
             Checked checked;
             try (InputStream plain = BackupCipher.decrypting(MAGIC, read, source, keys, segments)) {
@@ -618,7 +669,7 @@ public final class BackupArchive {
 
         @Override
         public void close() {
-            InputStream open = this.plain;
+            InputStream open = this.zip != null ? this.zip : this.plain;
             this.plain = null;
             this.zip = null;
             if (open != null) {
@@ -904,6 +955,7 @@ public final class BackupArchive {
         private final @NonNull MessageDigest sha = DigestAlgorithm.SHA_256.digest();
         private final @Nullable OutputStream copy;
         private long size;
+        private @Nullable Hashed hashed;
 
         Hashing(@NonNull InputStream payload, @Nullable OutputStream copy) {
             super(payload);
@@ -939,8 +991,11 @@ public final class BackupArchive {
         @Override
         public long skip(long count) throws IOException {
             // Read, never skipped past: a skipped byte would be no byte hashed.
+            if (count <= 0) {
+                return 0;
+            }
             byte[] buffer = new byte[(int) Math.min(count, 8192)];
-            int read = count <= 0 ? 0 : this.read(buffer, 0, buffer.length);
+            int read = this.read(buffer, 0, buffer.length);
             return Math.max(read, 0);
         }
 
@@ -954,8 +1009,12 @@ public final class BackupArchive {
             // The payload is its caller's to close: a zip stream's entry ends where its next one begins.
         }
 
+        /** @return what was read so far, fixed by the first call */
         @NonNull Hashed hashed() {
-            return new Hashed(HexFormat.of().formatHex(this.sha.digest()), this.size);
+            if (this.hashed == null) {
+                this.hashed = new Hashed(HexFormat.of().formatHex(this.sha.digest()), this.size);
+            }
+            return this.hashed;
         }
     }
 }
