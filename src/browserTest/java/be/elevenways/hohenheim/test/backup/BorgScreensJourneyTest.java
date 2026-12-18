@@ -832,6 +832,10 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             vm.set(InstanceModel.HOST_ID, vmHost);
             Models.get(InstanceModel.class).save(vm);
             int vmId = vm.get(InstanceModel.ID);
+            // Its daemon knows it as a virtual machine: what a repository refuses it by, in the old words (BG8 wave 1).
+            FakeNativeDaemons.FakeWorkload machine = new FakeNativeDaemons.FakeWorkload();
+            machine.machine = true;
+            FakeNativeDaemons.daemonOf(vmHost).put(FakeNativeDaemons.handleOf(vmId), machine);
             // 8a. The recovery archive's pick: the Borg storage listed, off, its kind its line and the archive's
             //     refusal under it (the settings pick names the storage by name: its line is the source's all the same).
             String settings = "/admin/settings?section=setting-backups-database";

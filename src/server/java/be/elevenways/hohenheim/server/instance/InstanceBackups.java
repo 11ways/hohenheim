@@ -682,11 +682,11 @@ public final class InstanceBackups {
             } else {
                 resolved = this.instances.resolve(appId);
             }
-            boolean wholeMachine = resolved.runtime() instanceof NativeSnapshotSupport;
-            Microcopy refused = BorgBackups.captureRefusal(app, wholeMachine,
-                !captureVolumes(resolved, application, wholeMachine).isEmpty());
+            NativeSnapshotSupport guest = resolved.runtime() instanceof NativeSnapshotSupport held ? held : null;
+            Microcopy refused = BorgBackups.captureRefusal(app, guest == null ? null
+                : guest.guestFacts(resolved.spec()), !captureVolumes(resolved, application, guest != null).isEmpty());
             return refused == null ? null : OptionRefusal.refused(refused);
-        } catch (Violations | DomainRefusal unread) {
+        } catch (IOException | Violations | DomainRefusal unread) {
             // AIDEV-NOTE: the words name the app alone: what failed is the server's, which an editor of the app may
             // not read (its address, its errors), so it is never said here; the save checks the storage again.
             return OptionRefusal.unjudged(HohenheimMicrocopy.VIOLATIONS.of("borg_pick_unjudged")
@@ -715,8 +715,18 @@ public final class InstanceBackups {
         Map<String, String> volumes = captureVolumes(resolved, application, nativeSupport != null);
         // Usable BEFORE the capture: a dead storage must not cost the workload downtime. A move stores nothing there;
         // a Borg repository was asked in its turn, and refuses here what is no folder it can hold.
+        // A guest's own facts (its kind, its pool's driver), read once: what a repository refuses it by, and what its
+        // manifest says of it.
+        NativeSnapshotSupport.GuestFacts guestFacts = null;
         if (attempt.repository != null) {
-            Microcopy refused = BorgBackups.captureRefusal(owner, nativeSupport != null, !volumes.isEmpty());
+            if (nativeSupport != null) {
+                try {
+                    guestFacts = nativeSupport.guestFacts(resolved.spec());
+                } catch (IOException unread) {
+                    throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, unread);
+                }
+            }
+            Microcopy refused = BorgBackups.captureRefusal(owner, guestFacts, !volumes.isEmpty());
             if (refused != null) {
                 throw Violations.ofForm(refused);
             }
@@ -771,7 +781,7 @@ public final class InstanceBackups {
                 streamCap = room;
             }
         }
-        if (nativeSupport != null) {
+        if (nativeSupport != null && attempt.repository == null) {
             // The daemon's backups store holds each object of the export in turn: judged once, its warning told once.
             Microcopy slower;
             try {
@@ -788,7 +798,8 @@ public final class InstanceBackups {
         attempt.began = true;
         if (attempt.repository != null) {
             // Its row, its archive's name and the place of every copy are written before anything is held.
-            attempt.begun = BorgBackups.begin(attempt.repository, instanceId, ownedFolders, started);
+            attempt.begun = BorgBackups.begin(attempt.repository, instanceId, ownedFolders, started,
+                nativeSupport != null);
         }
         BackupManifest.ApplicationEntry applicationEntry = null;
         ImageIdentity applicationImage = null;
@@ -821,7 +832,44 @@ public final class InstanceBackups {
         // How the app was held still for its folders' snapshot, said by the backup's read; null when nothing was.
         SnapshotInstant.Taken taken;
         String payload;
-        if (nativeSupport != null) {
+        // Where a guest held whole for a repository lies on its server; null for every other capture.
+        NativeSnapshotSupport.BackupHold guestHold = null;
+        if (nativeSupport != null && attempt.begun != null) {
+            // -- capture phase (a guest held whole for a repository) -------------
+            // AIDEV-NOTE: BG8 2a: no export is made or staged. The guest and its data disks are held as a snapshot
+            // of their own, named by the row (journaled by begin before it is taken), which the helper binds read only
+            // once the claim is let go; its kept folders are held at their own instant first, as the export's are.
+            // Holds an earlier run left (killed, or not released) are removed first, each by its row's state.
+            String prior = wasRunning ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
+            payload = BackupManifest.PAYLOAD_BORG_GUEST;
+            SnapshotInstant.Taken[] instant = new SnapshotInstant.Taken[1];
+            attempt.held = heldAtInstant(attempt, instanceId, owner, resolved, wasRunning, serverName, instant,
+                targetId, started);
+            taken = instant[0];
+            String holdName = Objects.requireNonNull(attempt.begun.guestHold(), "a guest's hold was named");
+            NativeSnapshotSupport.BackupHold[] holding = new NativeSnapshotSupport.BackupHold[1];
+            try {
+                sweepGuestHolds(nativeSupport, resolved.spec());
+                InstanceMaintenanceWindow.run(this.instances, resolved,
+                    new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_CAPTURING, false,
+                        prior, false, InstanceMaintenanceWindow.Failure.HAND_BACK),
+                    () -> {
+                        imageHolder.add(nativeSupport.imageIdentity(resolved.spec()));
+                        holding[0] = nativeSupport.holdForBackup(resolved.spec(), holdName);
+                    });
+            } catch (IOException | RuntimeException error) {
+                failedRow(attempt, instanceId, targetId, started, null, stored(captureWords(resolved.row(), error)));
+                if (error instanceof Violations refused) {
+                    throw refused;
+                }
+                Violations failed = Violations.ofForm(HohenheimViolations.instanceRefusalText(
+                    "instance_backup_failed", resolved.row(), null).withArg("reason", captureWords(resolved.row(),
+                    error)));
+                failed.initCause(error);
+                throw failed;
+            }
+            guestHold = holding[0];
+        } else if (nativeSupport != null) {
             // -- capture phase (native lane: LIVE, crash-consistent) ------------
             // The daemon's own atomic export stands in for the stop; the CAPTURING
             // stamp still gates rival power actions for the operation's duration, and a
@@ -997,7 +1045,8 @@ public final class InstanceBackups {
         }
         if (attempt.begun != null) {
             return handOverToRepository(attempt, instanceId, owner, imageHolder.get(0), applicationEntry,
-                applicationFiles, staging, started, taken);
+                applicationFiles, staging, started, taken, guestHold == null ? null
+                    : new Guest(guestHold, Objects.requireNonNull(guestFacts), resolved.spec().rootDiskGb()));
         }
         // The app's own folders, each held at an instant of its own now: no computer and not the app stops for them.
         // A backup reads them straight into its archive; a move carries their tars.
@@ -3597,17 +3646,102 @@ public final class InstanceBackups {
     }
 
     /**
+     * Removes the backup holds of a guest that an earlier run left: a hold whose row is gone or no longer sending. One
+     * whose row still sends (it may be read now), or cannot be read, is left as it is.
+     *
+     * @throws IOException when the guest's snapshots cannot be listed or one cannot be removed
+     */
+    static void sweepGuestHolds(@NonNull NativeSnapshotSupport support, @NonNull InstanceSpec spec)
+            throws IOException {
+        for (String name : support.backupHolds(spec)) {
+            Integer backupId = NativeSnapshotSupport.backupOfHold(name);
+            if (backupId == null) {
+                continue;
+            }
+            Row row;
+            try {
+                row = Models.get(InstanceBackupModel.class).find().noCache()
+                    .where(InstanceBackupModel.ID.eq(backupId)).first();
+            } catch (RuntimeException unread) {
+                Blast.log("BACKUP: the row of hold", name, "of", spec.handle(), "was not read; the hold is left -",
+                    unread.getMessage());
+                continue;
+            }
+            if (row == null || !InstanceBackupModel.STATUS_UPLOADING.equals(row.get(InstanceBackupModel.STATUS))) {
+                support.releaseBackupHold(spec, name);
+            }
+        }
+    }
+
+    /**
+     * Releases a guest's backup hold by its name ({@link NativeSnapshotSupport#backupHoldName}).
+     *
+     * @throws IOException when the app is no guest held whole or its daemon cannot remove the hold
+     */
+    public static void releaseGuestHold(int instanceId, @NonNull String name) throws IOException {
+        Resolved resolved = new InstanceService().resolve(instanceId);
+        if (!(resolved.runtime() instanceof NativeSnapshotSupport support)) {
+            throw new IOException("Instance " + instanceId + " is no guest whose hold " + name + " could be released");
+        }
+        support.releaseBackupHold(resolved.spec(), name);
+    }
+
+    /**
+     * Whether a bind source is a folder of a guest's own backup hold under {@code label}: the hold of the row the
+     * label names, which must be this guest's and still sending, its folders recomputed from the guest's definition
+     * ({@link NativeSnapshotSupport#backupHoldOf}), never taken from the caller.
+     *
+     * AIDEV-NOTE: the one permit for a bind outside the volume roots, asked by the bind guard
+     * (ContainerHardening.refuseEscapes) for a container labelled with the hold it reads (a Borg helper); such a
+     * bind is read only, which the guard requires. Anything it cannot read answers false.
+     */
+    public static boolean isHeldGuestOf(@NonNull String source, int instanceId, @NonNull String label) {
+        Integer backupId = BorgBackups.backupOfLabel(label);
+        if (backupId == null) {
+            return false;
+        }
+        try {
+            Row backup = Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.ID.eq(backupId)).first();
+            if (backup == null || !Integer.valueOf(instanceId).equals(backup.get(InstanceBackupModel.INSTANCE_ID))
+                    || !InstanceBackupModel.STATUS_UPLOADING.equals(backup.get(InstanceBackupModel.STATUS))) {
+                return false;
+            }
+            Resolved resolved = new InstanceService().resolve(instanceId);
+            return resolved.runtime() instanceof NativeSnapshotSupport support && support.backupHoldOf(
+                resolved.spec(), NativeSnapshotSupport.backupHoldName(backupId)).folders().contains(source);
+        } catch (IOException | RuntimeException unjudged) {
+            return false;
+        }
+    }
+
+    /**
+     * A guest held whole for a repository, as its manifest and its helper's binds take it.
+     *
+     * @param hold       where its hold lies on its server
+     * @param facts      what was read of it before
+     * @param rootDiskGb the root size its record declares, null for none
+     */
+    private record Guest(NativeSnapshotSupport.@NonNull BackupHold hold,
+                         NativeSnapshotSupport.@NonNull GuestFacts facts, @Nullable Integer rootDiskGb) {
+    }
+
+    /**
      * Ends a Borg backup's capture inside the claim: the folders the app owns held too, its manifest written with
      * each folder as the archive will carry it, and everything the sending needs handed over; nothing is archived.
+     * A guest held whole is bound at {@code /guest}, each data disk at {@code /disks/<position>}: no device name
+     * becomes a path.
      *
+     * @param guest the guest held whole, null for an app whose folders are what it keeps
      * @return the backup's row id, still UPLOADING
-     * @throws Violations naming the failure, its row FAILED and its copies removed
+     * @throws Violations naming the failure, its row FAILED and its copies and hold removed
      */
     private int handOverToRepository(@NonNull Attempt attempt, int instanceId, @NonNull Row owner,
                                      @NonNull ImageIdentity image,
                                      BackupManifest.@Nullable ApplicationEntry applicationEntry,
                                      @NonNull Map<String, Path> applicationFiles, @NonNull Path staging,
-                                     @NonNull Instant started, SnapshotInstant.@Nullable Taken taken) {
+                                     @NonNull Instant started, SnapshotInstant.@Nullable Taken taken,
+                                     @Nullable Guest guest) {
         BorgBackups.Begun begun = Objects.requireNonNull(attempt.begun, "a Borg backup's row was begun");
         InstanceVolumes.Held held = attempt.held != null ? attempt.held : new InstanceVolumes.Held();
         attempt.held = held;
@@ -3616,6 +3750,14 @@ public final class InstanceBackups {
             // The app's own folders, each held now from a copy of its own: no computer and not the app stops for them.
             held.takePlanned(begun.folders());
             Map<String, String> binds = new LinkedHashMap<>();
+            List<BackupManifest.GuestDisk> guestDisks = new ArrayList<>();
+            if (guest != null) {
+                binds.put(guest.hold().guest(), "/guest");
+                for (NativeSnapshotSupport.HeldDisk disk : guest.hold().disks()) {
+                    guestDisks.add(new BackupManifest.GuestDisk(disk.device(), disk.sizeGb()));
+                    binds.put(disk.folder(), "/disks/" + guestDisks.size());
+                }
+            }
             // What the folders hold, unknown (null) once one of them cannot say: never counted as zero.
             Long dataBytes = 0L;
             List<BackupManifest.HostVolumeEntry> hostVolumes = new ArrayList<>();
@@ -3642,8 +3784,14 @@ public final class InstanceBackups {
                     List.of()), new BackupManifest.PayloadEntry(name, "", used == null || used < 0 ? null : used),
                     used));
             }
-            BackupManifest manifest = manifestOf(owner, image, BackupManifest.PAYLOAD_BORG_ARCHIVE, List.of(),
-                List.of(), hostVolumes, applicationEntry, folders);
+            BackupManifest manifest = manifestOf(owner, image, guest == null ? BackupManifest.PAYLOAD_BORG_ARCHIVE
+                : BackupManifest.PAYLOAD_BORG_GUEST, List.of(), List.of(), hostVolumes, applicationEntry, folders);
+            if (guest != null) {
+                manifest = manifest.withGuest(new BackupManifest.GuestEntry(guest.facts().machine()
+                    ? BackupManifest.GuestEntry.TYPE_MACHINE : BackupManifest.GuestEntry.TYPE_CONTAINER,
+                    guest.facts().pool(), guest.facts().poolDriver(), guest.rootDiskGb(), guest.facts().idmap(),
+                    List.copyOf(guestDisks)));
+            }
             Files.createDirectories(staging);
             Path written = staging.resolve("manifest.json");
             Files.writeString(written, new Dry().toJson(manifest.toMap()));
@@ -4067,7 +4215,7 @@ public final class InstanceBackups {
                                                         SnapshotInstant.@Nullable Taken @NonNull [] taken,
                                                         @Nullable Integer targetId, @NonNull Instant started) {
         if (!InstanceVolumes.keepsAny(instanceId)) {
-            return InstanceVolumes.hold(instanceId, serverName);
+            return holdFolders(attempt, instanceId, serverName);
         }
         int runtimeId = resolved.row().get(InstanceModel.ID);
         SnapshotPause pause = SnapshotInstant.pauseFor(resolved.handler(), owner, wasRunning, false, true);
@@ -4080,7 +4228,7 @@ public final class InstanceBackups {
                 InstanceService.owesCaptureStart(runtimeId, true);
                 TenantWrites.inAuthorizedOperation(() -> this.instances.stop(runtimeId));
             }
-            held = SnapshotInstant.take(owner, pause, () -> InstanceVolumes.hold(instanceId, serverName));
+            held = SnapshotInstant.take(owner, pause, () -> holdFolders(attempt, instanceId, serverName));
         } catch (IOException | RuntimeException error) {
             failure = error;
         }

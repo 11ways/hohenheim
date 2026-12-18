@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * The storage pools of an Incus server, READ from its daemon whenever they are asked for: their names, drivers and
@@ -348,6 +349,32 @@ public final class IncusPools {
 
     /** The driver of a pool whose root limits are quota groups, which a guest's {@code df} does not show. */
     public static final String BTRFS = "btrfs";
+
+    /**
+     * The drivers whose snapshot of a guest is a read-only folder on its server, which a backup to a repository binds
+     * as it lies: btrfs, proven live (Incus 7.3, Daystrom 2026-12-18). Every other driver, known or not, is refused
+     * until it is proven: zfs mounts a container's dataset only while it runs and keeps a machine as a zvol, lvm and
+     * ceph keep block devices, dir snapshots by copying.
+     */
+    private static final Set<String> SNAPSHOT_FOLDERS = Set.of(BTRFS);
+
+    /** @return whether a pool of this driver keeps a guest's snapshot as a folder a backup can bind */
+    public static boolean snapshotIsFolder(@NonNull String driver) {
+        return SNAPSHOT_FOLDERS.contains(driver);
+    }
+
+    /**
+     * @return the driver of the named pool as the daemon reports it
+     * @throws IOException when the daemon cannot be asked or holds no such pool
+     */
+    public static @NonNull String driverOf(@NonNull IncusClient incus, @NonNull String pool) throws IOException {
+        for (Pool listed : listed(incus)) {
+            if (listed.name().equals(pool)) {
+                return listed.driver();
+            }
+        }
+        throw new IOException("The daemon holds no storage pool '" + pool + "'");
+    }
 
     /** The key {@link #driversOf} files the server's default pool's driver under too. */
     private static final String DEFAULT_POOL = "";

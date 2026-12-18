@@ -50,6 +50,7 @@ import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -107,6 +108,9 @@ public final class FakeNativeDaemons {
      * what the volume-transport migration tests must be able to observe.
      */
     static final Map<String, Map<String, FakeVolume>> VOLUME_STORES = new ConcurrentHashMap<>();
+
+    /** Where the fake daemons keep a guest's backup holds: real folders of this machine, which a real helper binds. */
+    public static final Path GUEST_HOLDS = Path.of("build", "fake-guest-holds").toAbsolutePath();
 
     /**
      * name -> link handles present; the daemons' LINK NETWORKS, keyed by HOST record
@@ -256,6 +260,10 @@ public final class FakeNativeDaemons {
         final List<String> nics = new ArrayList<>();
         /** The storage pool the spec it was made or imported under named, null for the daemon's default. */
         public String storagePool;
+        /** The driver of its pool as its daemon names it: what a backup to a repository judges it by. */
+        public String poolDriver = "btrfs";
+        /** Whether it is a virtual machine rather than a system container. */
+        public boolean machine;
         /** Data disks, device name to the volume (in the host's volume store) they point at. */
         final Map<String, String> disks = new LinkedHashMap<>();
         /** Config files staged into it, container path to content. */
@@ -1098,6 +1106,44 @@ public final class FakeNativeDaemons {
             workload.snapshots.remove(name);
             WAY_BACKS.remove(spec.handle() + "@" + name);
             workload.disks.values().forEach(volume -> WAY_BACKS.remove(volume + "@" + name));
+        }
+
+        @Override
+        public @NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException {
+            FakeWorkload workload = require(spec.handle());
+            return new GuestFacts(workload.machine, workload.storagePool == null ? "default" : workload.storagePool,
+                workload.poolDriver, "[]");
+        }
+
+        /** Holds the guest as a real folder holding its data as files under {@code rootfs}, which a helper binds. */
+        @Override
+        public @NonNull BackupHold holdForBackup(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+            FakeWorkload workload = require(spec.handle());
+            keepWayBack(spec, name);
+            Path folder = Path.of(backupHoldOf(spec, name).guest());
+            Path rootfs = Files.createDirectories(folder.resolve("rootfs"));
+            for (Map.Entry<String, String> entry : workload.data.entrySet()) {
+                Files.writeString(rootfs.resolve(entry.getKey()), entry.getValue());
+            }
+            Files.writeString(folder.resolve("backup.yaml"), "name: " + spec.handle() + "\n");
+            return backupHoldOf(spec, name);
+        }
+
+        @Override
+        public @NonNull BackupHold backupHoldOf(@NonNull InstanceSpec spec, @NonNull String name) {
+            return new BackupHold(GUEST_HOLDS.resolve(spec.handle()).resolve(name).toString(), List.of());
+        }
+
+        @Override
+        public void releaseBackupHold(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+            forgetWayBack(spec, name);
+            FileTrees.deleteQuietly(Path.of(backupHoldOf(spec, name).guest()));
+        }
+
+        @Override
+        public @NonNull List<String> backupHolds(@NonNull InstanceSpec spec) throws IOException {
+            return require(spec.handle()).snapshots.stream()
+                .filter(name -> name.startsWith(BACKUP_HOLD_PREFIX)).toList();
         }
 
         /** @return whether the fake daemon still holds the way back {@code name} of a machine or disk volume */

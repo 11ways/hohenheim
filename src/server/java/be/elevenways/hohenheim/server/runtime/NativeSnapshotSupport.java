@@ -8,6 +8,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -224,4 +225,103 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      */
     @NonNull List<ImportedDevice> copyFrom(@NonNull InstanceSpec source, @NonNull InstanceSpec spec, boolean extraNics,
                                            @NonNull Made made) throws IOException;
+
+    // -- holding the guest for a backup to a repository (Borg) ------------------------------------------------------
+
+    /** The name every snapshot a backup holds a guest by starts with; never a person's snapshot (those are rows). */
+    String BACKUP_HOLD_PREFIX = "borg-bk";
+
+    /** @return the name of the snapshot backup row {@code backupId} holds its guest and data disks by */
+    static @NonNull String backupHoldName(int backupId) {
+        return BACKUP_HOLD_PREFIX + backupId;
+    }
+
+    /**
+     * @return the backup row a hold's snapshot name belongs to, null for a name no backup gives
+     */
+    static @Nullable Integer backupOfHold(@NonNull String name) {
+        if (!name.startsWith(BACKUP_HOLD_PREFIX) || name.length() == BACKUP_HOLD_PREFIX.length()
+                || name.length() > BACKUP_HOLD_PREFIX.length() + 9) {
+            return null;
+        }
+        String digits = name.substring(BACKUP_HOLD_PREFIX.length());
+        return digits.chars().allMatch(Character::isDigit) ? Integer.valueOf(digits) : null;
+    }
+
+    /**
+     * What a backup to a repository reads of the guest before it holds anything.
+     *
+     * @param machine    whether it is a virtual machine
+     * @param pool       the pool its root disk lies in
+     * @param poolDriver that pool's driver as its daemon names it
+     * @param idmap      its {@code volatile.last_state.idmap} as read now, null where it has none
+     */
+    record GuestFacts(boolean machine, @NonNull String pool, @NonNull String poolDriver, @Nullable String idmap) {
+    }
+
+    /** @return the guest's facts a backup to a repository is judged by */
+    @NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
+     * One data disk of a held guest.
+     *
+     * @param device its device name in the guest's definition
+     * @param folder where its snapshot lies on the guest's server
+     * @param sizeGb the size its volume declares, null where it declares none
+     */
+    record HeldDisk(@NonNull String device, @NonNull String folder, @Nullable Integer sizeGb) {
+    }
+
+    /**
+     * Where a guest's backup hold lies on its server, a folder per part.
+     *
+     * @param guest the guest's snapshot folder
+     * @param disks each data disk its definition attaches, in definition order
+     */
+    record BackupHold(@NonNull String guest, @NonNull List<HeldDisk> disks) {
+
+        /** @return every folder of the hold, the guest's first */
+        public @NonNull List<String> folders() {
+            List<String> folders = new ArrayList<>();
+            folders.add(this.guest);
+            this.disks.forEach(disk -> folders.add(disk.folder()));
+            return folders;
+        }
+    }
+
+    /**
+     * Hold the guest, running or stopped, as the snapshot {@code name} of it and of each data disk, at the daemon in
+     * their own pools: the same steps as {@link #keepWayBack}, which a snapshot takes while it runs too.
+     *
+     * @return where the hold lies
+     * @throws IOException when one part cannot be held; the parts held before it are removed again
+     */
+    default @NonNull BackupHold holdForBackup(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        keepWayBack(spec, name);
+        try {
+            return backupHoldOf(spec, name);
+        } catch (IOException | RuntimeException unplaced) {
+            try {
+                releaseBackupHold(spec, name);
+            } catch (IOException notReleased) {
+                unplaced.addSuppressed(notReleased);
+            }
+            throw unplaced;
+        }
+    }
+
+    /**
+     * @return where the hold {@code name} lies on the guest's server, computed from the guest's definition and its
+     *         daemon's folder whether or not it is held now: what a helper may bind is judged by this
+     * @throws IOException when the daemon cannot be asked
+     */
+    @NonNull BackupHold backupHoldOf(@NonNull InstanceSpec spec, @NonNull String name) throws IOException;
+
+    /** Remove the hold {@code name} of the guest and its data disks; observed-absent is success. */
+    default void releaseBackupHold(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        forgetWayBack(spec, name);
+    }
+
+    /** @return the names of the guest's snapshots that start with {@link #BACKUP_HOLD_PREFIX} */
+    @NonNull List<String> backupHolds(@NonNull InstanceSpec spec) throws IOException;
 }

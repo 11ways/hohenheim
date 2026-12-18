@@ -844,6 +844,46 @@ public final class IncusStores {
         return directory + "/storage-pools/" + pool;
     }
 
+    /** The Incus project every guest and volume of Hohenheim lies in, which names a custom volume's folder. */
+    private static final String PROJECT = "default";
+
+    /**
+     * Where a snapshot of an instance lies on its daemon's machine, on a pool whose snapshots are folders
+     * ({@link IncusPools#snapshotIsFolder}).
+     *
+     * AIDEV-NOTE: measured on Daystrom (Incus 7.3, btrfs, 2026-12-18): {@code containers-snapshots/<guest>/<name>}
+     * holds {@code backup.yaml}, {@code metadata.yaml}, {@code templates/} and {@code rootfs/}, read only.
+     *
+     * @throws IOException when no server record of that name exists
+     */
+    public static @NonNull String instanceSnapshotFolder(@NonNull String serverName, @NonNull String pool,
+                                                         @NonNull String handle, boolean machine,
+                                                         @NonNull String snapshot) throws IOException {
+        return poolFolder(daemonDirectoryOf(serverName), pool) + "/"
+            + (machine ? "virtual-machines-snapshots" : "containers-snapshots") + "/" + handle + "/" + snapshot;
+    }
+
+    /**
+     * Where a snapshot of a custom volume lies on its daemon's machine, on a pool whose snapshots are folders; the
+     * volume's folder is named by its project (measured on Daystrom 2026-12-18: {@code custom-snapshots/default_<v>}).
+     *
+     * @throws IOException when no server record of that name exists
+     */
+    public static @NonNull String volumeSnapshotFolder(@NonNull String serverName, @NonNull String pool,
+                                                       @NonNull String volume, @NonNull String snapshot)
+            throws IOException {
+        return poolFolder(daemonDirectoryOf(serverName), pool) + "/custom-snapshots/" + PROJECT + "_" + volume + "/"
+            + snapshot;
+    }
+
+    private static @NonNull String daemonDirectoryOf(@NonNull String serverName) throws IOException {
+        Row server = serverNamed(serverName);
+        if (server == null) {
+            throw new IOException("No server named '" + serverName + "' holds the daemon");
+        }
+        return IncusEndpoint.of(server).daemonDirectory();
+    }
+
     /** @return what stays free beside what a store writes, more on the control database's filesystem */
     private static long reserveOf(boolean controller) {
         return controller ? CONTROLLER_RESERVE_BYTES : DatabaseBackups.DUMP_FREE_RESERVE_BYTES;

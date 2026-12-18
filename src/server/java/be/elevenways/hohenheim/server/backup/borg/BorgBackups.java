@@ -14,9 +14,12 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
+import be.elevenways.hohenheim.server.host.IncusPools;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.dry.Dry;
@@ -125,6 +128,8 @@ public final class BorgBackups {
     static final String SERVER = "server";
     static final String HELPER = "helper";
     private static final String HELD = "held";
+    /** The journal's name of the snapshot a guest held whole is held by, taken out once it is released. */
+    private static final String GUEST = "guest";
     private static final String STAGING = "staging";
     private static final String DATA_BYTES = "data_bytes";
 
@@ -201,17 +206,26 @@ public final class BorgBackups {
     }
 
     /**
-     * Why an app cannot be backed up to a Borg repository at all, said before anything stops (FO144 screen 6).
+     * Why an app cannot be backed up to a Borg repository at all, said before anything stops (FO144 screen 6): a
+     * virtual machine, a container whose data are Docker's own volumes, or a guest on a pool whose snapshots are no
+     * folder ({@link IncusPools#snapshotIsFolder}, an unknown driver refused too).
      *
-     * @return the refusal, null when its folders are what it keeps
+     * @param guest the facts of a guest held whole, null for an app whose folders are what it keeps
+     * @return the refusal, null when what it keeps can be held
      */
-    public static @Nullable Microcopy captureRefusal(@NonNull Row app, boolean wholeMachine, boolean dockerVolumes) {
+    public static @Nullable Microcopy captureRefusal(@NonNull Row app,
+                                                     NativeSnapshotSupport.@Nullable GuestFacts guest,
+                                                     boolean dockerVolumes) {
         String name = String.valueOf((Object) app.get(InstanceModel.NAME));
-        if (wholeMachine) {
+        if (guest != null && guest.machine()) {
             return words("borg_backup_refused_machine").withArg("name", name);
         }
         if (dockerVolumes) {
             return words("borg_backup_refused_volumes").withArg("name", name);
+        }
+        if (guest != null && !IncusPools.snapshotIsFolder(guest.poolDriver())) {
+            return words("borg_backup_refused_pool").withArg("name", name).withArg("pool", guest.pool())
+                .withArg("driver", guest.poolDriver());
         }
         return null;
     }
@@ -251,24 +265,38 @@ public final class BorgBackups {
     /**
      * A backup's row and what it holds, journaled before anything is held.
      *
-     * @param archive the archive's name in the repository
-     * @param label   the hold label of its copies ({@code borg-<row id>})
-     * @param helper  its helper's name
-     * @param volumes the app's kept folders as they are to be held
-     * @param folders the folders the app owns as they are to be held
+     * @param archive   the archive's name in the repository
+     * @param label     the hold label of its copies ({@code borg-<row id>})
+     * @param helper    its helper's name
+     * @param volumes   the app's kept folders as they are to be held
+     * @param folders   the folders the app owns as they are to be held
+     * @param guestHold the snapshot a guest held whole is held by ({@link NativeSnapshotSupport#backupHoldName}),
+     *                  null for an app whose folders are what it keeps
      */
     public record Begun(int backupId, @NonNull String archive, @NonNull String label, @NonNull String helper,
-                        @NonNull List<InstanceVolumes.Planned> volumes, @NonNull List<InstanceVolumes.Planned> folders) {
+                        @NonNull List<InstanceVolumes.Planned> volumes, @NonNull List<InstanceVolumes.Planned> folders,
+                        @Nullable String guestHold) {
+    }
+
+    /** What every hold label of a backup starts with, its row id after it. */
+    private static final String LABEL_PREFIX = "borg-";
+
+    /** @return the backup row a hold label names ({@link Begun#label}), null for a label no backup gives */
+    public static @Nullable Integer backupOfLabel(@NonNull String label) {
+        String digits = label.startsWith(LABEL_PREFIX) ? label.substring(LABEL_PREFIX.length()) : "";
+        return !digits.isEmpty() && digits.length() < 10 && digits.chars().allMatch(Character::isDigit)
+            ? Integer.valueOf(digits) : null;
     }
 
     /**
      * Writes the backup's UPLOADING row, its archive's name and its journal before the app is held: a process killed
-     * from here on leaves nothing its next boot cannot name.
+     * from here on leaves nothing its next boot cannot name, a guest's hold among it.
      *
+     * @param guest whether the app is a guest held whole as a snapshot of its own
      * @throws Violations naming a folder that cannot be held; no row is left then
      */
     public static @NonNull Begun begin(@NonNull Repository repository, int instanceId,
-                                       @NonNull List<Row> ownedFolders, @NonNull Instant started) {
+                                       @NonNull List<Row> ownedFolders, @NonNull Instant started, boolean guest) {
         Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
         backup.set(InstanceBackupModel.INSTANCE_ID, instanceId);
         backup.set(InstanceBackupModel.TARGET_ID, repository.storageId());
@@ -281,7 +309,8 @@ public final class BorgBackups {
                 String.valueOf(instanceId)), "AP" + instanceId);
             String archive = "hohenheim-" + ControllerIdentity.token() + "-" + code + "-" + UtcStamp.archive(started)
                 + "-" + id;
-            String label = "borg-" + id;
+            String label = LABEL_PREFIX + id;
+            String guestHold = guest ? NativeSnapshotSupport.backupHoldName(id) : null;
             List<InstanceVolumes.Planned> volumes = InstanceVolumes.plannedHolds(instanceId, repository.serverName(),
                 label);
             List<InstanceVolumes.Planned> folders = SharedFolders.plannedHolds(ownedFolders, label);
@@ -294,6 +323,9 @@ public final class BorgBackups {
             journal.put(SERVER, repository.serverName());
             journal.put(HELPER, helper);
             journal.put(HELD, held);
+            if (guestHold != null) {
+                journal.put(GUEST, guestHold);
+            }
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put(InstanceBackupModel.SUMMARY_RUN, journal);
             // Who asked for it: a schedule's step said as such (the run's own identity, never guessed from the time),
@@ -311,7 +343,7 @@ public final class BorgBackups {
             backup.set(InstanceBackupModel.SUMMARY, summary);
             Models.get(InstanceBackupModel.class).saveWritten(backup);
             FOLLOWING.put(id, new CompletableFuture<>());
-            return new Begun(id, archive, label, helper, volumes, folders);
+            return new Begun(id, archive, label, helper, volumes, folders, guestHold);
         } catch (RuntimeException unplanned) {
             Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(id)).delete();
             throw unplanned;
@@ -382,18 +414,12 @@ public final class BorgBackups {
             List<String> arguments = new ArrayList<>(List.of("create", "--json", "--log-json", "--progress",
                 "--compression", "zstd,3", "--numeric-ids", "--lock-wait", LOCK_WAIT,
                 BorgHelper.ARCHIVE_PREFIX + capture.begun().archive(), "hohenheim"));
-            boolean data = false;
-            boolean shared = false;
+            // Each top folder the binds fill (guest, disks, data, shared), once, in the order they were bound.
+            Set<String> tops = new LinkedHashSet<>();
             for (String target : capture.binds().values()) {
-                data |= target.startsWith("/data/");
-                shared |= target.startsWith("/shared/");
+                tops.add(target.substring(1).split("/", 2)[0]);
             }
-            if (data) {
-                arguments.add("data");
-            }
-            if (shared) {
-                arguments.add("shared");
-            }
+            arguments.addAll(tops);
             BorgHelper.Outcome outcome;
             try {
                 BorgHelper.start(repository.serverName(), repository.address(), repository.pinned(),
@@ -437,8 +463,15 @@ public final class BorgBackups {
                 listening.close();
             }
             capture.held().close();
-            removeHeld(Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(id)));
-            return finish(repository, id, capture.appName(), outcome, run, keepsFailed, true);
+            Row sent = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(id));
+            String guestHold = guestHoldOf(sent);
+            removeHeld(sent, false);
+            try {
+                return finish(repository, id, capture.appName(), outcome, run, keepsFailed, true);
+            } finally {
+                // Only once its archive was looked for in a whole list (BG8 2d): a guest's hold goes whatever it said.
+                releaseGuest(capture.instanceId(), guestHold);
+            }
         } finally {
             if (!letGo) {
                 capture.held().close();
@@ -636,24 +669,66 @@ public final class BorgBackups {
         Models.get(InstanceBackupModel.class).saveWritten(row);
     }
 
-    /** Removes the copies a row's journal names; one the host could not remove stays named there. */
+    /** Removes the copies and the guest's hold a row's journal names; one not removed stays named there. */
     private static void removeHeld(@NonNull Row row) {
+        removeHeld(row, true);
+    }
+
+    /**
+     * Removes the copies a row's journal names, and its guest's hold with {@code guestToo}; one not removed stays
+     * named there.
+     */
+    private static void removeHeld(@NonNull Row row, boolean guestToo) {
         Map<String, Object> summary = RawValues.map(row.get(InstanceBackupModel.SUMMARY));
         Map<String, Object> journal = RawValues.map(summary.get(InstanceBackupModel.SUMMARY_RUN));
         List<String> held = new ArrayList<>();
         for (Object path : RawValues.list(journal.get(HELD))) {
             held.add(String.valueOf(path));
         }
-        if (held.isEmpty() || !(journal.get(SERVER) instanceof String server)) {
+        Map<String, Object> next = new LinkedHashMap<>(journal);
+        boolean changed = false;
+        if (!held.isEmpty() && journal.get(SERVER) instanceof String server) {
+            next.put(HELD, InstanceVolumes.removeHeld(server, held));
+            changed = true;
+        }
+        if (guestToo && releaseGuest(row.get(InstanceBackupModel.INSTANCE_ID), guestHoldOf(row))) {
+            next.remove(GUEST);
+            changed = true;
+        }
+        if (!changed) {
             return;
         }
-        List<String> left = InstanceVolumes.removeHeld(server, held);
-        Map<String, Object> next = new LinkedHashMap<>(journal);
-        next.put(HELD, left);
         Map<String, Object> written = new LinkedHashMap<>(summary);
         written.put(InstanceBackupModel.SUMMARY_RUN, next);
         row.set(InstanceBackupModel.SUMMARY, written);
         Models.get(InstanceBackupModel.class).saveWrittenUnlessGone(row);
+    }
+
+    /** @return the snapshot a row's journal holds its guest by, null for none */
+    private static @Nullable String guestHoldOf(@NonNull Row row) {
+        Map<String, Object> journal = RawValues.map(RawValues.map(row.get(InstanceBackupModel.SUMMARY))
+            .get(InstanceBackupModel.SUMMARY_RUN));
+        return journal.get(GUEST) instanceof String hold ? hold : null;
+    }
+
+    /**
+     * Releases a guest's hold; one that could not be released is said in the log and left, for the next backup of
+     * the guest to remove ({@link InstanceBackups#sweepGuestHolds}).
+     *
+     * @return whether it is gone; false for none named
+     */
+    private static boolean releaseGuest(@Nullable Integer instanceId, @Nullable String hold) {
+        if (instanceId == null || hold == null) {
+            return false;
+        }
+        try {
+            InstanceBackups.releaseGuestHold(instanceId, hold);
+            return true;
+        } catch (IOException | RuntimeException notReleased) {
+            Blast.log("BORG: the hold", hold, "of instance", instanceId, "was not released -",
+                notReleased.getMessage());
+            return false;
+        }
     }
 
     private static void deleteStaging(@Nullable Path staging) {
@@ -882,10 +957,25 @@ public final class BorgBackups {
             FOLLOWING.containsKey((Integer) backup.get(InstanceBackupModel.ID)));
     }
 
-    /** @return the server whose Docker runs an app's helpers: its own, else this one's for an app that is gone */
+    /**
+     * @return the server whose Docker runs an app's helpers: its own, the Docker record of its machine for a guest on
+     *         an Incus record (ServerMachines), else this one's for an app that is gone; an Incus record whose machine
+     *         runs no Docker Hohenheim knows is answered itself, which refuses a helper in words when one is started
+     */
     public static @NonNull String serverOf(@Nullable Row app) {
         Integer serverId = app == null ? null : app.get(InstanceModel.HOST_ID);
-        return serverId == null ? HostModel.LOCAL_HOST_NAME : HostModel.nameOf(serverId);
+        if (serverId == null) {
+            return HostModel.LOCAL_HOST_NAME;
+        }
+        Row server = Models.get(HostModel.class).findById(serverId);
+        if (server != null && HostModel.isIncus(server)) {
+            for (Row record : ServerMachines.recordsOf(server)) {
+                if (HostModel.runsDocker(record)) {
+                    return String.valueOf((Object) record.get(HostModel.NAME));
+                }
+            }
+        }
+        return HostModel.nameOf(serverId);
     }
 
     /** @return whether a backup of the app is being sent: an UPLOADING row on a Borg storage */
@@ -1338,11 +1428,15 @@ public final class BorgBackups {
                 listening.close();
             }
         }
-        removeHeld(row);
+        String guestHold = guestHoldOf(row);
+        removeHeld(row, false);
         try {
             finish(repository, backupId, appName, outcome, run, true, false);
         } catch (Violations told) {
             Blast.log("BORG: settled backup", backupId, "-", StoredRefusalWords.store(told));
+        } finally {
+            // Looked for in a whole list first: then the guest's hold goes, whatever the list said (BG8 2d).
+            releaseGuest(instanceId, guestHold);
         }
     }
 

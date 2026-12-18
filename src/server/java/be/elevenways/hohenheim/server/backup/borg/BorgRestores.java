@@ -115,7 +115,13 @@ public final class BorgRestores {
                 Microcopy.literal("its name is not one Hohenheim gives"));
         }
         BorgBackups.Repository repository = BorgBackups.repositoryOf(storage, HostModel.LOCAL_HOST_NAME);
+        if (BackupManifest.PAYLOAD_BORG_GUEST.equals(summary.get("payload"))) {
+            throw plain(storageName, archive);
+        }
         BackupManifest manifest = readManifest(repository, archive);
+        if (BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload())) {
+            throw plain(storageName, archive);
+        }
         requireSafe(manifest, storageName, archive);
         List<String> paths = new ArrayList<>();
         manifest.hostVolumes().forEach(volume -> paths.add(DATA + volume.declaration().name()));
@@ -196,7 +202,7 @@ public final class BorgRestores {
             manifest.settings(), manifest.imageReference(), manifest.imageId(), manifest.installMedia(),
             manifest.extraNics(), manifest.ownership(), manifest.containerPort(), manifest.portProtocol(),
             manifest.volumes(), manifest.disks(), List.copyOf(sized), manifest.profile(), manifest.application(),
-            List.copyOf(ownedSized), manifest.moved(), manifest.notKept());
+            List.copyOf(ownedSized), manifest.moved(), manifest.notKept(), manifest.guest());
         return new Opened(storage, archive, measuredManifest, folderEntries, folderBytes,
             Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_FOUND)), ownedEntries);
     }
@@ -580,6 +586,14 @@ public final class BorgRestores {
             }
         }
         return files;
+    }
+
+    /**
+     * @return the refusal of a restore of a guest held whole, naming the way back that holds until Hohenheim restores
+     *         one: Borg itself, with the storage's sheet
+     */
+    private static @NonNull Violations plain(@NonNull String storage, @NonNull String archive) {
+        return Violations.ofForm(words("borg_restore_plain").withArg("storage", storage).withArg("archive", archive));
     }
 
     /**

@@ -11,6 +11,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -931,6 +932,17 @@ public class IncusClient {
                                                  @NonNull String snapshot) throws IOException {
         return syncMetadata("GET", "/1.0/instances/" + name + "/snapshots/" + snapshot,
             null, DEFAULT_TIMEOUT_MS);
+    }
+
+    /** @return the names of the instance's snapshots */
+    public @NonNull List<String> snapshotNames(@NonNull String name) throws IOException {
+        List<String> names = new ArrayList<>();
+        for (Object entry : listOf(syncPayload("GET", "/1.0/instances/" + name + "/snapshots", null,
+                DEFAULT_TIMEOUT_MS))) {
+            String url = String.valueOf(entry);
+            names.add(URLDecoder.decode(url.substring(url.lastIndexOf('/') + 1), StandardCharsets.UTF_8));
+        }
+        return names;
     }
 
     /** Roll the instance back to the named snapshot (same PUT endpoint as update). */

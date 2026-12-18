@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
@@ -802,8 +803,17 @@ public final class ContainerHardening {
                 Object type = foldedMount.get(fold("Type"));
                 if (type instanceof String text && text.equalsIgnoreCase("bind")) {
                     Object source = foldedMount.get(fold("Source"));
-                    requireVolumeRootSource(source);
                     Integer holder = OwnerLabels.instanceIdOf(owner);
+                    if (readsHold != null && holder != null && source instanceof String && InstanceBackups
+                            .isHeldGuestOf(trimmed(source), holder, readsHold)) {
+                        // Its guest's own backup hold, recomputed from the guest's definition: read, never written.
+                        if (!Boolean.TRUE.equals(foldedMount.get(fold("ReadOnly")))) {
+                            throw new Refused("REFUSED to create container: it binds its guest's backup hold '"
+                                + trimmed(source) + "' writable; a held copy is read only.");
+                        }
+                        continue;
+                    }
+                    requireVolumeRootSource(source);
                     if (readsHold != null && holder != null
                             && InstanceVolumes.isHeldCopyOf(trimmed(source), holder, readsHold)) {
                         // Its own held copy, recomputed from the label: read, never written.

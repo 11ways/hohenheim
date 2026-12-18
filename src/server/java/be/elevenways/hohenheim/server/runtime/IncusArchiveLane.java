@@ -510,6 +510,54 @@ final class IncusArchiveLane {
         deleteSnapshot(spec, name);
     }
 
+    /** @return the guest's kind, its root pool with that pool's driver, and its idmap as read now */
+    NativeSnapshotSupport.@NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, Object> instance = this.incus.instance(spec.handle());
+        String pool = rootPoolOf(instance);
+        Object idmap = instance.get("config") instanceof Map<?, ?> config
+            ? config.get("volatile.last_state.idmap") : null;
+        return new NativeSnapshotSupport.GuestFacts(this.type == IncusWorkloadType.VIRTUAL_MACHINE, pool,
+            IncusPools.driverOf(this.incus, pool), idmap == null ? null : String.valueOf(idmap));
+    }
+
+    /**
+     * @return where the hold {@code name} of the guest and of each data disk lies on its server, computed from its
+     *         definition and its daemon's folder (IncusStores), held or not
+     */
+    NativeSnapshotSupport.@NonNull BackupHold backupHoldOf(@NonNull InstanceSpec spec, @NonNull String name)
+            throws IOException {
+        Map<String, Object> instance = this.incus.instance(spec.handle());
+        String server = this.runtime.serverName();
+        String guest = IncusStores.instanceSnapshotFolder(server, rootPoolOf(instance), spec.handle(),
+            this.type == IncusWorkloadType.VIRTUAL_MACHINE, name);
+        List<NativeSnapshotSupport.HeldDisk> disks = new ArrayList<>();
+        for (DataDisk disk : dataDisks(instance)) {
+            Map<String, Object> definition = this.incus.customVolume(disk.pool(), disk.volume());
+            Integer sizeGb = definition != null && definition.get("config") instanceof Map<?, ?> config
+                ? IncusDefinitions.parseSizeGb(config.get("size")) : null;
+            disks.add(new NativeSnapshotSupport.HeldDisk(disk.device(),
+                IncusStores.volumeSnapshotFolder(server, disk.pool(), disk.volume(), name), sizeGb));
+        }
+        return new NativeSnapshotSupport.BackupHold(guest, List.copyOf(disks));
+    }
+
+    /** @return the guest's snapshots named as a backup's hold */
+    @NonNull List<String> backupHolds(@NonNull InstanceSpec spec) throws IOException {
+        List<String> holds = new ArrayList<>();
+        for (String name : this.incus.snapshotNames(spec.handle())) {
+            if (name.startsWith(NativeSnapshotSupport.BACKUP_HOLD_PREFIX)) {
+                holds.add(name);
+            }
+        }
+        return holds;
+    }
+
+    /** @return the pool an instance object's root disk lies in, the managed one where it names none */
+    private @NonNull String rootPoolOf(@NonNull Map<String, Object> instance) throws IOException {
+        String pool = IncusDeviceLane.poolOf(instance, "root");
+        return pool != null ? pool : IncusDefinitions.managedPoolName(this.incus);
+    }
+
     /**
      * Land the export as a stand-in beside the stopped workload on its pool, copy it onto the workload with its
      * disks, and put the workload's own definition back; the stand-in and its volumes are noted in {@code made} before

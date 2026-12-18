@@ -90,7 +90,8 @@ public record BackupManifest(int version,
                              @Nullable ApplicationEntry application,
                              @NonNull List<FolderEntry> folders,
                              @Nullable Map<String, Object> moved,
-                             @NonNull List<VolumeDeclaration> notKept) {
+                             @NonNull List<VolumeDeclaration> notKept,
+                             @Nullable GuestEntry guest) {
 
     /**
      * A backup's manifest, carrying nothing of a move.
@@ -109,7 +110,7 @@ public record BackupManifest(int version,
                           @Nullable ApplicationEntry application) {
         this(version, created, controllerVersion, instanceName, kind, payload, settings, imageReference, imageId,
             installMedia, extraNics, ownership, containerPort, portProtocol, volumes, disks, hostVolumes, profile,
-            application, List.of(), null, List.of());
+            application, List.of(), null, List.of(), null);
     }
 
     /** @return this manifest carrying a move's part */
@@ -117,7 +118,7 @@ public record BackupManifest(int version,
         return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
             this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
             this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
-            this.profile, this.application, this.folders, carried, this.notKept);
+            this.profile, this.application, this.folders, carried, this.notKept, this.guest);
     }
 
     /** @return this manifest carrying the folders its app owns, written as {@link #VERSION_FOLDERS} when it holds any */
@@ -126,7 +127,7 @@ public record BackupManifest(int version,
             this.created, this.controllerVersion, this.instanceName, this.kind,
             this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
             this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
-            this.profile, this.application, List.copyOf(owned), this.moved, this.notKept);
+            this.profile, this.application, List.copyOf(owned), this.moved, this.notKept, this.guest);
     }
 
     /**
@@ -140,7 +141,15 @@ public record BackupManifest(int version,
         return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
             this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
             this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
-            this.profile, this.application, this.folders, this.moved, List.copyOf(declared));
+            this.profile, this.application, this.folders, this.moved, List.copyOf(declared), this.guest);
+    }
+
+    /** @return this manifest carrying a guest held whole ({@link #PAYLOAD_BORG_GUEST}) */
+    public @NonNull BackupManifest withGuest(@NonNull GuestEntry held) {
+        return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
+            this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
+            this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
+            this.profile, this.application, this.folders, this.moved, this.notKept, held);
     }
 
     /** The key of a move's part listing the files it carries beside the app, each as {@link #movedPayload} says it. */
@@ -243,6 +252,43 @@ public record BackupManifest(int version,
 
     /** Where a Borg archive holds this manifest. */
     public static final String BORG_MANIFEST_PATH = "hohenheim/manifest.json";
+
+    /**
+     * {@link #payload()}: one Borg archive holding a whole guest as the files of its held snapshot
+     * ({@code guest/..}, each data disk's at {@code disks/<position>/..}), its kept folders as
+     * {@link #PAYLOAD_BORG_ARCHIVE} holds them, and this manifest, whose {@link #guest()} says what was held.
+     */
+    public static final String PAYLOAD_BORG_GUEST = "borg_guest";
+
+    /**
+     * A guest held whole for a Borg archive.
+     *
+     * @param type       {@link #TYPE_CONTAINER} or {@link #TYPE_MACHINE}
+     * @param pool       the pool its root disk lay in
+     * @param poolDriver that pool's driver
+     * @param rootDiskGb the root disk size it declared, null for none
+     * @param idmap      its {@code volatile.last_state.idmap} as read at the hold, null where it had none
+     * @param disks      its data disks in archive position order ({@code disks/1} first)
+     */
+    public record GuestEntry(@NonNull String type, @NonNull String pool, @NonNull String poolDriver,
+                             @Nullable Integer rootDiskGb, @Nullable String idmap, @NonNull List<GuestDisk> disks) {
+
+        /** {@link #type()} of a system container. */
+        public static final String TYPE_CONTAINER = "container";
+
+        /** {@link #type()} of a virtual machine. */
+        public static final String TYPE_MACHINE = "machine";
+    }
+
+    /**
+     * One data disk of a held guest; its files lie at {@code disks/<its position>} of the archive, never at a path
+     * named by its device.
+     *
+     * @param device  its device name in the guest's definition
+     * @param sizeGb  the size its volume declared, null for none
+     */
+    public record GuestDisk(@NonNull String device, @Nullable Integer sizeGb) {
+    }
 
     /** One captured volume payload: archive entry {@code volumes/<name>.tar}. */
     public record VolumeEntry(@NonNull String name, @NonNull String containerPath,
@@ -588,6 +634,23 @@ public record BackupManifest(int version,
             }
             root.put(NOT_KEPT_KEY, notKeptList);
         }
+        if (this.guest != null) {
+            Map<String, Object> held = new LinkedHashMap<>();
+            held.put("type", this.guest.type());
+            held.put("pool", this.guest.pool());
+            held.put("pool_driver", this.guest.poolDriver());
+            held.put("root_disk_gb", this.guest.rootDiskGb());
+            held.put("idmap", this.guest.idmap());
+            List<Map<String, Object>> guestDiskList = new ArrayList<>();
+            for (GuestDisk disk : this.guest.disks()) {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("device", disk.device());
+                entry.put("size_gb", disk.sizeGb());
+                guestDiskList.add(entry);
+            }
+            held.put("disks", guestDiskList);
+            root.put(GUEST_KEY, held);
+        }
         if (this.profile != null) {
             List<Map<String, Object>> variableList = new ArrayList<>();
             for (VariableEntry variable : this.profile.variables()) {
@@ -643,7 +706,12 @@ public record BackupManifest(int version,
         if ((!this.hostVolumes.isEmpty() || !this.folders.isEmpty()) && hostBytes != null && ownedBytes != null) {
             summary.put(InstanceBackupModel.SUMMARY_FOLDER_BYTES, Math.addExact(hostBytes, ownedBytes));
         }
-        summary.put(InstanceBackupModel.SUMMARY_DISKS, this.disks.stream().map(DiskEntry::device).toList());
+        summary.put(InstanceBackupModel.SUMMARY_DISKS, this.guest != null
+            ? this.guest.disks().stream().map(GuestDisk::device).toList()
+            : this.disks.stream().map(DiskEntry::device).toList());
+        if (this.guest != null) {
+            summary.put(InstanceBackupModel.SUMMARY_GUEST, this.guest.type());
+        }
         summary.put(InstanceBackupModel.SUMMARY_HOST_VOLUMES,
             this.hostVolumes.stream().map(volume -> volume.declaration().name()).toList());
         if (!this.notKept.isEmpty()) {
@@ -694,7 +762,7 @@ public record BackupManifest(int version,
         String kind = requireText(instance.get("kind"), "instance.kind");
         String payload = requireText(instance.get("payload"), "instance.payload");
         if (!PAYLOAD_VOLUME_TARS.equals(payload) && !PAYLOAD_INSTANCE_EXPORT.equals(payload)
-                && !PAYLOAD_BORG_ARCHIVE.equals(payload)) {
+                && !PAYLOAD_BORG_ARCHIVE.equals(payload) && !PAYLOAD_BORG_GUEST.equals(payload)) {
             throw new IOException("Backup manifest payload kind '" + payload
                 + "' is not one this build can unpack; the backup is refused whole");
         }
@@ -756,7 +824,7 @@ public record BackupManifest(int version,
             throw new IOException("Backup manifest carries data disks for a '" + payload
                 + "' payload; only an instance export names devices to point them at");
         }
-        boolean folders = PAYLOAD_BORG_ARCHIVE.equals(payload);
+        boolean folders = PAYLOAD_BORG_ARCHIVE.equals(payload) || PAYLOAD_BORG_GUEST.equals(payload);
         List<HostVolumeEntry> hostVolumes = hostVolumesFrom(root.get("host_volumes"), folders);
 
         InstanceProfile profile = version.intValue() > VERSION_WITHOUT_PROFILE
@@ -786,8 +854,64 @@ public record BackupManifest(int version,
         @SuppressWarnings("unchecked")
         Map<String, Object> moved = root.get("moved") instanceof Map<?, ?> carried
             ? (Map<String, Object>) carried : null;
-        BackupManifest carrying = manifest.withNotKept(notKeptFrom(root.get(NOT_KEPT_KEY)));
+        BackupManifest kept = manifest.withNotKept(notKeptFrom(root.get(NOT_KEPT_KEY)));
+        GuestEntry guest = guestFrom(root.get(GUEST_KEY), PAYLOAD_BORG_GUEST.equals(payload));
+        BackupManifest carrying = guest == null ? kept : kept.withGuest(guest);
         return moved == null ? carrying : carrying.withMoved(moved);
+    }
+
+    /** The key of the held guest; present exactly in a {@link #PAYLOAD_BORG_GUEST} manifest. */
+    private static final String GUEST_KEY = "guest";
+
+    /** @return the held guest a manifest names, null in one of another payload; anything else refused */
+    private static @Nullable GuestEntry guestFrom(@Nullable Object value, boolean whole) throws IOException {
+        if (!whole) {
+            if (value != null) {
+                throw new IOException("Backup manifest names a held guest for a payload that holds none");
+            }
+            return null;
+        }
+        if (!(value instanceof Map<?, ?> entry)) {
+            throw new IOException("Backup manifest of a held guest has no 'guest' section");
+        }
+        String type = requireText(entry.get("type"), "guest.type");
+        if (!GuestEntry.TYPE_CONTAINER.equals(type) && !GuestEntry.TYPE_MACHINE.equals(type)) {
+            throw new IOException("Backup manifest 'guest.type' '" + type + "' is no guest type this build knows");
+        }
+        String pool = requireText(entry.get("pool"), "guest.pool");
+        String driver = requireText(entry.get("pool_driver"), "guest.pool_driver");
+        Integer rootGb = sizeOf(entry.get("root_disk_gb"), "guest.root_disk_gb");
+        Object idmap = entry.get("idmap");
+        if (idmap != null && !(idmap instanceof String)) {
+            throw new IOException("Backup manifest 'guest.idmap' is not a text");
+        }
+        List<GuestDisk> disks = new ArrayList<>();
+        Set<String> devices = new HashSet<>();
+        if (!(entry.get("disks") instanceof List<?> listed)) {
+            throw new IOException("Backup manifest 'guest.disks' is not a list");
+        }
+        for (Object each : listed) {
+            if (!(each instanceof Map<?, ?> disk)) {
+                throw new IOException("Backup manifest guest disk is not a map");
+            }
+            String device = requireText(disk.get("device"), "guest.disks[].device");
+            if (!devices.add(device)) {
+                throw new IOException("Backup manifest names guest disk '" + device + "' twice");
+            }
+            disks.add(new GuestDisk(device, sizeOf(disk.get("size_gb"), "guest.disks[].size_gb")));
+        }
+        return new GuestEntry(type, pool, driver, rootGb, (String) idmap, List.copyOf(disks));
+    }
+
+    /** @return a size in GiB a manifest gives, null for none; a negative or fractional one refused */
+    private static @Nullable Integer sizeOf(@Nullable Object value, @NonNull String field) throws IOException {
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof Number number) || number.doubleValue() != number.intValue() || number.intValue() < 0) {
+            throw new IOException("Backup manifest '" + field + "' is not a size");
+        }
+        return number.intValue();
     }
 
     /** The key of the declarations of the folders that are not kept; absent when there are none. */

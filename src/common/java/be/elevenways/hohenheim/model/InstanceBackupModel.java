@@ -176,6 +176,9 @@ public class InstanceBackupModel extends Model {
     /** The summary key naming the data disks a backup carries, written by the manifest's summary. */
     public static final String SUMMARY_DISKS = "disks";
 
+    /** The summary key naming the type of a guest a backup held whole (a container), absent for any other backup. */
+    public static final String SUMMARY_GUEST = "guest";
+
     /** The summary key naming the host-directory volumes a backup carries, written by the manifest's summary. */
     public static final String SUMMARY_HOST_VOLUMES = "host_volumes";
 

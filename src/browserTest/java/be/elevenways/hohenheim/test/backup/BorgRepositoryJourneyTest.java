@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.backup;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
@@ -11,6 +12,7 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.borg.BorgAddress;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
@@ -19,6 +21,7 @@ import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.backup.borg.BorgKeys;
 import be.elevenways.hohenheim.server.backup.borg.BorgRepository;
+import be.elevenways.hohenheim.server.backup.borg.BorgRestores;
 import be.elevenways.hohenheim.server.backup.borg.BorgRuns;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageProblem;
@@ -34,6 +37,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.task.CheckBackupsDue;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
@@ -42,9 +46,11 @@ import be.elevenways.hohenheim.test.docker.ContainerFolderRemoval;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.BackupLaneFixture;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
+import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.hohenheim.test.stack.StackServiceSecretsTest;
+import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.ExecutionContext;
 import be.elevenways.protoblast.common.time.Backoff;
@@ -89,6 +95,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
@@ -1064,6 +1071,127 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /**
+     * A guest held whole (design BG8 wave 1): a system container on a btrfs pool, held as a snapshot of its own whose
+     * folder the helper binds read only, goes as one archive, is COMPLETE once found in the whole list and its hold is
+     * let go; its restore names the way back by hand; a run a dead process left is settled and its hold goes, as does
+     * a hold whose row is settled; a guest on a pool whose snapshots are no folder is refused before anything is held.
+     */
+    @Test
+    void aGuestIsHeldWholeSentFoundAndLetGo() throws Exception {
+        long began = System.nanoTime();
+        Attached world = attach("guests");
+        String path = world.path();
+        String passphrase = world.passphrase();
+        String guestName = "bg8-guest-" + world.tag();
+        int guest = guestApp(guestName, world.storageId());
+        AccessContext operator = TenantConduits.operator();
+        InstanceService.Resolved resolved = new InstanceService().resolve(guest);
+        NativeSnapshotSupport daemon = (NativeSnapshotSupport) resolved.runtime();
+        Path holds = FakeNativeDaemons.GUEST_HOLDS.resolve(resolved.spec().handle());
+        try {
+            InstanceBackups backups = new InstanceBackups();
+
+            // 1. Sent whole: COMPLETE once found by the id Borg gave; the guest's own files under guest/, its manifest
+            //    says what was held; no hold is left, at the daemon or as a folder.
+            Row first = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(
+                backups.backupNow(guest)));
+            String firstName = first.get(InstanceBackupModel.REMOTE_KEY);
+            Map<String, Object> summary = RawValues.map(first.get(InstanceBackupModel.SUMMARY));
+            System.out.println("BG8 STEP 1 (" + millisSince(began) + " ms): " + firstName + " " + summary);
+            assertThat((String) first.get(InstanceBackupModel.STATUS)).as("step 1").isEqualTo("complete");
+            assertThat(summary).as("step 1: a guest, held whole")
+                .containsEntry(InstanceBackupModel.SUMMARY_GUEST, BackupManifest.GuestEntry.TYPE_CONTAINER)
+                .containsEntry("payload", BackupManifest.PAYLOAD_BORG_GUEST)
+                .containsKey(InstanceBackupModel.SUMMARY_ARCHIVE_ID).doesNotContainKey(InstanceBackupModel.SUMMARY_RUN);
+            assertThat(borg(path, passphrase, "list", "--short", BorgHelper.ARCHIVE_PREFIX + firstName).output())
+                .as("step 1: the archive's files").contains("hohenheim/manifest.json", "guest/backup.yaml",
+                    "guest/rootfs/hostname");
+            assertThat(borg(path, passphrase, "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX + firstName,
+                "guest/rootfs/hostname").output()).as("step 1: its content").isEqualTo(guestName);
+            BackupManifest manifest = BackupManifest.fromMap(new Dry().parse(borg(path, passphrase,
+                "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX + firstName, BackupManifest.BORG_MANIFEST_PATH)
+                .output()));
+            assertThat(manifest.guest()).as("step 1: the manifest's guest").isNotNull()
+                .extracting(BackupManifest.GuestEntry::type, BackupManifest.GuestEntry::poolDriver,
+                    BackupManifest.GuestEntry::disks).containsExactly(BackupManifest.GuestEntry.TYPE_CONTAINER, "btrfs",
+                    List.of());
+            assertThat(daemon.backupHolds(resolved.spec())).as("step 1: THE ASSERTION, no hold left").isEmpty();
+            assertThat(Files.exists(holds) ? Files.list(holds).toList() : List.of()).as("step 1: no folder").isEmpty();
+
+            // 2. Its restore is refused before the repository is read, naming the way back by hand.
+            Throwable restored = catchThrowable(() -> BorgRestores.open(first));
+            assertThat(operator.text(HohenheimViolations.wordsOf(restored))).as("step 2: by hand")
+                .isEqualTo("This backup in " + world.name() + " holds a whole guest. Hohenheim does not restore a"
+                    + " guest from a Borg repository yet: restore it with Borg itself, using the address, the"
+                    + " passphrase and the commands on the storage's sheet (archive " + firstName + ").");
+
+            // 3. A row a dead process left sending, its helper gone and its guest still held, and a hold whose row is
+            //    settled (COMPLETE): the next backup settles the row FAILED (not in the repository) and removes both
+            //    holds, then passes and holds nothing.
+            Row dead = Models.get(InstanceBackupModel.class).createEmptyRow();
+            dead.set(InstanceBackupModel.INSTANCE_ID, guest);
+            dead.set(InstanceBackupModel.TARGET_ID, world.storageId());
+            dead.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_UPLOADING);
+            dead.set(InstanceBackupModel.REMOTE_KEY, "hohenheim-" + ControllerIdentity.token() + "-"
+                + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(guest)) + "-20261218T000000Z-888887");
+            Models.get(InstanceBackupModel.class).save(dead);
+            int deadId = dead.get(InstanceBackupModel.ID);
+            String deadHold = NativeSnapshotSupport.backupHoldName(deadId);
+            daemon.holdForBackup(resolved.spec(), deadHold);
+            daemon.holdForBackup(resolved.spec(), NativeSnapshotSupport.backupHoldName(first.get(
+                InstanceBackupModel.ID)));
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(deadId))
+                .assign(InstanceBackupModel.SUMMARY, Map.of(InstanceBackupModel.SUMMARY_RUN, Map.of("server", SERVER,
+                    "helper", "bg8-gone-" + world.tag(), "held", List.of(), "guest", deadHold)))
+                .assign(InstanceBackupModel.UPDATED_AT, Instant.parse("2026-01-01T00:00:00Z")).updateAll();
+            assertThat(daemon.backupHolds(resolved.spec())).as("step 3: two holds before").hasSize(2);
+            int afterDead = backups.backupNow(guest);
+            assertThat((String) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(deadId))
+                .get(InstanceBackupModel.STATUS)).as("step 3: settled").isEqualTo("failed");
+            assertThat((String) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(afterDead))
+                .get(InstanceBackupModel.STATUS)).as("step 3: the next passes").isEqualTo("complete");
+            assertThat(daemon.backupHolds(resolved.spec())).as("step 3: THE ASSERTION, no hold left").isEmpty();
+            assertThat(Files.exists(holds) ? Files.list(holds).toList() : List.of()).as("step 3: no folder").isEmpty();
+
+            // 4. Its pool turns out zfs: refused in words before anything is held, and no row is left.
+            FakeNativeDaemons.daemonOf(resolved.serverId()).get(resolved.spec().handle()).poolDriver = "zfs";
+            long rowsBefore = Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.INSTANCE_ID.eq(guest)).count();
+            Throwable refused = catchThrowable(() -> backups.backupNow(guest));
+            assertThat(operator.text(HohenheimViolations.wordsOf(refused))).as("step 4: in words")
+                .isEqualTo(guestName + " lies in the storage pool default, whose driver zfs keeps its guests where"
+                    + " Hohenheim cannot hold a copy of one instant: a Borg repository takes guests on btrfs pools"
+                    + " only.");
+            assertThat(Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.INSTANCE_ID.eq(guest)).count()).as("step 4: no row").isEqualTo(rowsBefore);
+            assertThat(daemon.backupHolds(resolved.spec())).as("step 4: nothing held").isEmpty();
+            System.out.println("BG8 COST aGuestIsHeldWholeSentFoundAndLetGo: " + millisSince(began) + " ms");
+        } finally {
+            removeGuest(guest);
+            detach(world);
+        }
+    }
+
+    /**
+     * What a repository refuses a guest by, one row per fact (BG8 wave 1): a virtual machine in the old words, and
+     * every pool driver whose snapshots are no folder (btrfs alone is one: the journey above), an unknown one too.
+     */
+    @ParameterizedTest(name = "{0} machine={1}")
+    @CsvSource({"btrfs,true", "zfs,false", "lvm,false", "dir,false", "ceph,false", "lvmcluster,false",
+        "a-driver-not-born-yet,false"})
+    void aGuestIsRefusedByWhatItsPoolAndKindAre(String driver, boolean machine) {
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        app.set(InstanceModel.NAME, "bg8 guest");
+        String said = TenantConduits.operator().text(Objects.requireNonNull(BorgBackups.captureRefusal(app,
+            new NativeSnapshotSupport.GuestFacts(machine, "default", driver, null), false)));
+        assertThat(said).as(driver).isEqualTo(machine
+            ? "bg8 guest is a virtual machine or a whole system: a Borg repository takes the folders of apps, not"
+                + " whole machines yet."
+            : "bg8 guest lies in the storage pool default, whose driver " + driver + " keeps its guests where"
+                + " Hohenheim cannot hold a copy of one instant: a Borg repository takes guests on btrfs pools only.");
+    }
+
+    /**
      * Two apps and one repository (design BG0 section 8, a step that must exist): an app whose deploy runs waits for
      * it holding no turn of the repository, so another app's backup goes first; two apps at once take the turn one
      * after the other, the repository checks clean and both archives extract with what each app wrote.
@@ -1524,6 +1652,40 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         row.set(InstanceModel.BACKUP_TARGET_ID, storageId);
         Models.get(InstanceModel.class).save(row);
         return row.get(InstanceModel.ID);
+    }
+
+    /**
+     * @return a system container of the fake Incus runtime on an Incus record of this machine (whose Docker runs its
+     *         helpers), its daemon holding it with its hostname as its one file, backing up to the storage
+     */
+    static int guestApp(@NonNull String name, int storageId) {
+        FakeNativeDaemons.register();
+        int incus = HostFixtures.admittedIncusHost("bg8-incus-" + name);
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, name);
+        row.set(InstanceModel.KIND, FakeNativeDaemons.nativeKind().toString());
+        row.set(InstanceModel.SETTINGS, new java.util.LinkedHashMap<>(Map.of("image", "fake/image")));
+        row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
+        row.set(InstanceModel.HOST_ID, incus);
+        row.set(InstanceModel.BACKUP_TARGET_ID, storageId);
+        Models.get(InstanceModel.class).save(row);
+        int id = row.get(InstanceModel.ID);
+        FakeNativeDaemons.FakeWorkload workload = new FakeNativeDaemons.FakeWorkload();
+        workload.data.put("hostname", name);
+        FakeNativeDaemons.daemonOf(incus).put(FakeNativeDaemons.handleOf(id), workload);
+        return id;
+    }
+
+    /** Takes a {@link #guestApp} away with its Incus record. */
+    static void removeGuest(int guest) {
+        Row row = Models.get(InstanceModel.class).findById(guest);
+        Integer incus = row == null ? null : row.get(InstanceModel.HOST_ID);
+        Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(guest)).delete();
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(guest)).delete();
+        if (incus != null) {
+            FakeNativeDaemons.daemonOf(incus).clear();
+            Models.get(HostModel.class).find().where(HostModel.ID.eq(incus)).delete();
+        }
     }
 
     /** @return the helper sending the app's backup now, once it runs */

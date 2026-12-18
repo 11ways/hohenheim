@@ -1931,6 +1931,21 @@ public final class IncusInstanceRuntime
     }
 
     @Override
+    public @NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException {
+        return this.archive.guestFacts(spec);
+    }
+
+    @Override
+    public @NonNull BackupHold backupHoldOf(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        return this.archive.backupHoldOf(spec, name);
+    }
+
+    @Override
+    public @NonNull List<String> backupHolds(@NonNull InstanceSpec spec) throws IOException {
+        return this.archive.backupHolds(spec);
+    }
+
+    @Override
     public void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
                                   boolean extraNics, @NonNull Made made) throws IOException {
         this.archive.replaceFromBackup(spec, archive, disks, extraNics, made);
