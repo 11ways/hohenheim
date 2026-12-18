@@ -51,7 +51,8 @@ import static be.elevenways.hohenheim.server.cms.CoolingWorld.server;
  * read as found, its fans given to the drives through server_set, set by the rule through the privileged helper's
  * fan-control arm, a fan that stands still, a helper that refuses, the fans given back, a helper too old to drive them,
  * Lambik, whose fans run themselves, and Gobelijn's two graphics cards: the RX 6700 XT over its limit for one sample,
- * then near it for minutes (the evidence of 2026-12-17 10:01 to 10:04), and Raphael, which states no limit.
+ * then near it for minutes (the evidence of 2026-12-17 10:01 to 10:04), and the processor's own graphics, which
+ * states no limit.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -87,16 +88,17 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             //    per thing at its reading closest to its own limit, the processor by its Tccd1 against AMD's 95, each
             //    drive against its own limit, AUXTIN5's 92 nowhere; the processor is the server's one temperature. Its
             //    two graphics cards are two rows by the names its devices read gives them: the RX 6700 XT at its
-            //    junction, 58 under its 110 (its edge 45 and memory 42 of 105 are farther), and Raphael, which states
-            //    no limit, at its reading alone. Three fans: connector 2 the mainboard's, 5 and 7 at one speed set
-            //    outside Hohenheim; 1, 3 and 4 counted, never listed. Nothing chosen, so the helper is never called.
+            //    junction, 58 under its 110 (its edge 45 and memory 42 of 105 are farther), and the processor's own
+            //    graphics, told by the processor's functions in its slot, which states no limit, at its reading alone.
+            //    Three fans: connector 2 the mainboard's, 5 and 7 at one speed set outside Hohenheim; 1, 3 and 4
+            //    counted, never listed. Nothing chosen, so the helper is never called.
             drives(gobelijn, Now.instant(), gobelijnHeat(60, 48, 49));
             minutes.read(gobelijn, 0, 62, "nct6799 2 994 125 5\nnct6799 5 1229 255 0\nnct6799 7 1235 255 0\n");
             ServerCooling.Cooling found = ServerCooling.of(server(gobelijn));
             assertThat(found.temperatures().stream().map(temperature -> say(temperature.name()) + " "
                 + temperature.celsius() + "/" + temperature.limit()).toList()).as("step 1: what is how hot")
                 .containsExactly("Processor 62/95", "Mainboard 42/null", CoolingWorld.RX_6700_XT + " 52/110",
-                    "Raphael 56/null", "Memory 45/null", "botany 60/70", "argon 48/55", "Bay 2 49/60",
+                    "Processor graphics 56/null", "Memory 45/null", "botany 60/70", "argon 48/55", "Bay 2 49/60",
                     "System drive 58/85");
             assertThat(Objects.requireNonNull(HostReadings.usageOf(server(gobelijn))).temperature())
                 .as("step 1: the server's temperature is the processor's, not the 92 of AUXTIN5").isEqualTo(62.0);
@@ -302,7 +304,7 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             minutes.read(gobelijn, 18, 62, "nct6799 2 994 125 5\nnct6799 5 640 90 5\nnct6799 7 631 88 5\n");
             assertThat(helper.take()).as("step 12: argon's line").containsExactly("set nct6799 5:153 7:153");
             assertThat(read(gobelijn, operator)).as("step 12: both cards, each by its name")
-                .contains(CoolingWorld.RX_6700_XT + " 52 of 110 degrees").contains("Raphael 56 degrees")
+                .contains(CoolingWorld.RX_6700_XT + " 52 of 110 degrees").contains("Processor graphics 56 degrees")
                 .contains("follow argon now: at 40 degrees");
 
             // 13. Its junction at 112 for one minute's sample: over its own limit, so every fan the drives have turns

@@ -64,11 +64,15 @@ final class CoolingWorld {
         "nct6799 92000 - - nct6775.656 AUXTIN5", "");
 
     /**
-     * Gobelijn's devices as its heartbeat's shell read finds them (HostDevices): the RX 6700 XT and the processor's
-     * own Raphael graphics, each named by the machine's id database.
+     * Gobelijn's devices as its heartbeat's shell read finds them (HostDevices): the RX 6700 XT in a slot with its
+     * sound, and the processor's own Raphael graphics in a slot with the processor's Secure Processor, USB and sound
+     * (maker 1022), each named by the machine's id database.
      */
     private static final String GOBELIJN_DEVICES = String.join("\n", "@@apart", "20", "@@pci",
-        "0000:03:00.0 0x030000 0 0x1002 0x73df amdgpu", "0000:12:00.0 0x030000 1 0x1002 0x164e amdgpu",
+        "0000:03:00.0 0x030000 0 0x1002 0x73df amdgpu", "0000:03:00.1 0x040300 0 0x1002 0xab28 snd_hda_intel",
+        "0000:12:00.0 0x030000 1 0x1002 0x164e amdgpu", "0000:12:00.1 0x040300 0 0x1002 0x1640 snd_hda_intel",
+        "0000:12:00.2 0x108000 0 0x1022 0x1649 ccp", "0000:12:00.3 0x0c0330 0 0x1022 0x15b6 xhci_hcd",
+        "0000:12:00.4 0x0c0330 0 0x1022 0x15b7 xhci_hcd", "0000:12:00.6 0x040300 0 0x1022 0x15e3 snd_hda_intel",
         "@@route", "@@drm", "renderD128 0000:03:00.0", "card0 0000:03:00.0", "renderD129 0000:12:00.0",
         "card1 0000:12:00.0", "@@names",
         "0000:03:00.0 \"VGA compatible controller\" \"Advanced Micro Devices, Inc. [AMD/ATI]\" \"Navi 22 [Radeon RX"

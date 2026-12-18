@@ -652,7 +652,14 @@ public final class HostDevices {
         Map<String, List<String>> slots = new TreeMap<>();
         Set<String> addresses = new LinkedHashSet<>(pciDevices.keySet());
         if (resources == null) {
+            // AIDEV-NOTE: without a daemon a graphics card's slot holds every function the shell read beside it: the
+            // processor's own graphics is told by the processor's functions in its slot (Listed.processorGraphics),
+            // which a slot of the graphics function alone never holds (Gobelijn's Raphael, 2026-12-18).
+            Set<String> graphicsSlots = new LinkedHashSet<>();
+            gpuAddresses.forEach(address -> graphicsSlots.add(slotOf(address)));
             addresses.addAll(gpuAddresses);
+            functions.keySet().stream().filter(address -> graphicsSlots.contains(slotOf(address)))
+                .forEach(addresses::add);
         }
         for (String address : addresses) {
             slots.computeIfAbsent(slotOf(address), unused -> new ArrayList<>()).add(address);

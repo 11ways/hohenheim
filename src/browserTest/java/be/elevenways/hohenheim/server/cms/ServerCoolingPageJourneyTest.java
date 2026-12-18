@@ -126,7 +126,7 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
                 .isEqualTo("1 drive is close to its limit, all 3 fans turn");
             assertThat(rowsOf(TEMPERATURES)).as("step 1: the things, then the drives; botany alone marked")
                 .containsExactly("Processor | 62 degrees | 95 degrees", "Mainboard | 42 degrees",
-                    CoolingWorld.RX_6700_XT + " | 52 degrees | 110 degrees", "Raphael | 56 degrees",
+                    CoolingWorld.RX_6700_XT + " | 52 degrees | 110 degrees", "Processor graphics | 56 degrees",
                     "Memory | 45 degrees", "Drives",
                     "botany | 66 degrees | 70 degrees | Close to its limit", "argon | 48 degrees | 55 degrees",
                     "Bay 2 | 49 degrees | 60 degrees", "System drive | 58 degrees | 85 degrees");
@@ -449,7 +449,7 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
                 .isEqualTo("1 thing is close to its limit, all 3 fans turn");
             assertThat(rowsOf(TEMPERATURES)).as("step 16a: the card's row alone marked")
                 .contains(CoolingWorld.RX_6700_XT + " | 108 degrees | 110 degrees | Close to its limit",
-                    "Raphael | 56 degrees", "botany | 58 degrees | 70 degrees");
+                    "Processor graphics | 56 degrees", "botany | 58 degrees | 70 degrees");
             assertThat(text("[data-hh-cooling-follows]")).as("step 16a: the fans follow the card")
                 .isEqualTo("The fans that cool the drives follow " + CoolingWorld.RX_6700_XT + " now: at 108 degrees"
                     + " it is closer to its own limit, 110, than any drive.");
