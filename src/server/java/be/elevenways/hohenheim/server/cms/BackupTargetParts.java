@@ -24,6 +24,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.action.CheckedRefusal;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
@@ -182,24 +183,24 @@ public final class BackupTargetParts {
         ADDED_BY_COLUMN, ADDED_BY_DETAIL_COLUMN, USED_BY_COLUMN, LAST_BACKUP_COLUMN, ROOM_COLUMN);
 
     /**
-     * The administrator's form: where the backups are kept is one choice, an area of this server or, left empty,
-     * every kind the registry holds as a card with its description (FO144 2a) and its settings (a folder typed among
-     * them).
+     * The administrator's form: every kind the registry holds as a card with its description (FO144 2a), then, for a
+     * folder, the area of this server it goes on, and the kind's settings while no area is chosen (a folder typed
+     * among them).
      *
-     * AIDEV-NOTE: FO144 2a draws no area for a Borg repository, but the area cannot follow the kind: the settings'
-     * condition on an empty area would then carry the area's own condition on the kind (zenit's ancestor rule), and
-     * every other kind's settings would vanish.
+     * AIDEV-NOTE: the area is asked for a folder only, and the settings while it holds none: an area the person chose
+     * before switching to another kind is hidden, which counts as none (zenit FormCondition#selectorShown), so that
+     * kind's settings are asked and the create judges no area (an inactive entry is left out of the save).
      */
     private static final FormSpec ADMIN_FORM = FormSpec.builder()
         .createTitle(HohenheimMicrocopy.BACKUP_TARGET.of("add_storage"))
         .add(BackupTargetModel.NAME)
-        .add(AREA_CHOICE)
         .add(Select.of(BackupTargetModel.KIND).options(FieldFormEntryDefaults.enumOptionSource(BackupTargetModel.KIND))
             .presentation(Select.Presentation.CARDS).build())
+        .add(AREA_CHOICE)
         .add(Nested.of(BackupTargetModel.SETTINGS).schemaFrom(BackupTargetModel.KIND.getName()).unheaded().build())
         .add(BackupTargetModel.SHARED)
         .add(BackupTargetModel.PRIVATE_ADDRESSES_ALLOWED)
-        .showWhenEmpty(BackupTargetModel.KIND.getName(), AreaStorages.AREA)
+        .showWhen(AreaStorages.AREA, BackupTargetModel.KIND.getName(), LocalFolderStorageKind.ID.toString())
         .showWhenEmpty(BackupTargetModel.SETTINGS.getName(), AreaStorages.AREA)
         .build();
 
@@ -579,9 +580,37 @@ public final class BackupTargetParts {
         }
         Microcopy title = HohenheimMicrocopy.BACKUP_TARGET.of(tried.wroteNothing() ? "tested_at_nothing_written"
             : "tested_at").withArg("at", Now.instant());
-        List<CmsActionResult.Toast.Check> checks = new ArrayList<>(tried.steps().size());
+        return checkedWords(title, tried.steps());
+    }
+
+    /**
+     * Refuses a Borg storage's Save its repository answered otherwise than at the Test (FO144 2b): the Save's own
+     * check under when it ran again, said at the form's foot as the Test says its own; a check naming no steps in its
+     * words alone.
+     *
+     * @throws Violations the Save's refusal: its checks said at the form's foot (CheckedRefusal), the one that
+     *                    stopped it last; a check naming no steps in its words alone
+     */
+    static void refuseSavedAgain(@NonNull DeclaredStorage declaration, BorgStorageKind.@NonNull Settled settled) {
+        StorageCheck refused = Objects.requireNonNull(settled.refused(), "a refused Save names its check");
+        if (refused.steps().isEmpty()) {
+            refuseUnfit(declaration, new StorageTrial(refused, null));
+            return;
+        }
+        // Nothing was written is said only where the Save established it (an occupied folder refuses before init).
+        // A lane drawing no foot (a tool) reads the refusal as before, in the check's words.
+        CmsActionResult.Toast checks = checkedWords(HohenheimMicrocopy.BACKUP_TARGET.of(settled.wroteNothing()
+            ? "tested_again_at_nothing_written" : "tested_again_at").withArg("at", Now.instant()), refused.steps());
+        throw CheckedRefusal.of(new CmsActionResult.Toast(unusable(declaration, refused), checks.level(),
+            checks.secretArgNames(), checks.title(), checks.checks()));
+    }
+
+    /** @return a check's steps as a toast listing them under its title, worked unless one failed */
+    private static CmsActionResult.@NonNull Toast checkedWords(@NonNull Microcopy title,
+                                                               @NonNull List<StorageCheck.Step> steps) {
+        List<CmsActionResult.Toast.Check> checks = new ArrayList<>(steps.size());
         StorageCheck.Step failed = null;
-        for (StorageCheck.Step step : tried.steps()) {
+        for (StorageCheck.Step step : steps) {
             checks.add(new CmsActionResult.Toast.Check(step.words(), step.detail(), step.passed()));
             if (!step.passed() && failed == null) {
                 failed = step;
@@ -753,21 +782,25 @@ public final class BackupTargetParts {
                 question.asked().confirm()));
         }
         if (!trial.check().isUsable()) {
-            // A check naming its steps is refused in the words of the step that failed; any other in its problem's.
-            // The operator reads the check's own reason beside them; a tenant the words alone.
-            StorageCheck.Step failed = trial.check().failedStep();
-            Microcopy problem = failed == null ? Objects.requireNonNull(trial.check().problem()).copy()
-                : failed.detail() == null ? failed.words()
-                : Microcopy.concat(List.of(failed.words(), Microcopy.literal(" "), failed.detail()));
-            String diagnostic = WithheldFailure.showsDetail(RouteScope.currentConduit()) ? trial.check().diagnostic()
-                : null;
-            Microcopy redacted = diagnostic == null ? null
-                : ConsoleRedaction.redactWords(Microcopy.literal(diagnostic), ConsoleRedaction.Secrets.NONE);
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_target_unusable")
-                .withArg("name", declaration.name())
-                .withArg("reason", redacted == null ? problem
-                    : Microcopy.concat(problem, Microcopy.literal(" (" + redacted.key() + ")"))));
+            throw Violations.ofForm(unusable(declaration, trial.check()));
         }
+    }
+
+    /**
+     * @return a check's refusal in words: in the words of the step that failed, else in its problem's; the operator
+     *         reads the check's own reason beside them, a tenant the words alone
+     */
+    private static @NonNull Microcopy unusable(@NonNull DeclaredStorage declaration, @NonNull StorageCheck check) {
+        StorageCheck.Step failed = check.failedStep();
+        Microcopy problem = failed == null ? Objects.requireNonNull(check.problem()).copy()
+            : failed.detail() == null ? failed.words()
+            : Microcopy.concat(List.of(failed.words(), Microcopy.literal(" "), failed.detail()));
+        String diagnostic = WithheldFailure.showsDetail(RouteScope.currentConduit()) ? check.diagnostic() : null;
+        Microcopy redacted = diagnostic == null ? null
+            : ConsoleRedaction.redactWords(Microcopy.literal(diagnostic), ConsoleRedaction.Secrets.NONE);
+        return HohenheimMicrocopy.VIOLATIONS.of("backup_target_unusable").withArg("name", declaration.name())
+            .withArg("reason", redacted == null ? problem
+                : Microcopy.concat(problem, Microcopy.literal(" (" + redacted.key() + ")")));
     }
 
     /** @return the kinds a tenant may declare, in the registry's own words and order */

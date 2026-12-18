@@ -284,10 +284,11 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             page.setExtraHTTPHeaders(Map.of());
         }
 
-        // 8. (B2) Where a storage keeps its backups is one choice: an area of this server, each by its name, what it
-        //    is, its room and what it protects against, or left empty a kind and its settings. An area that cannot
-        //    hold a storage (shared folders only) is a card offered disabled with its reason, never left out. Chosen
-        //    and saved, the storage is a folder Hohenheim made on that area, and its form says it stays there.
+        // 8. (B2) A folder's storage is put on an area of this server, each by its name, what it is, its room and
+        //    what it protects against, or left empty the folder typed. The area is asked for the folder kind alone.
+        //    An area that cannot hold a storage (shared folders only) is a card offered disabled with its reason,
+        //    never left out. Chosen and saved, the storage is a folder Hohenheim made on that area, and its form says
+        //    it stays there.
         Path rustyRoot = Files.createTempDirectory("b2-rusty");
         Path tardisRoot = Files.createTempDirectory("b2-tardis");
         List<Integer> areas = List.of(
@@ -298,6 +299,7 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
         try {
             navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/new");
             waitForHydration();
+            chooseKind(LocalFolderStorageKind.ID.toString());
             String cards = "pl-choice-group[name='" + AreaStorages.AREA + "'] pl-choice-card";
             Locator able = page.locator(cards + "[data-value='" + rustyRoot + "']");
             Locator unable = page.locator(cards + "[data-value='" + tardisRoot + "']");
@@ -314,8 +316,8 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             fill("name", "Backup disk " + tag);
             able.locator("button").click();
             waitForReactiveIdle();
-            assertThat(page.locator("pl-choice-group[name='kind']").isVisible())
-                .as("step 8: no kind asked while an area holds the choice").isFalse();
+            assertThat(page.locator("[name='settings." + LocalFolderStorageKind.FOLDER.getName() + "']:visible")
+                .count()).as("step 8: no folder asked while an area holds the choice").isZero();
             page.locator(".cms-form-actions pl-button[type='submit']").first().click();
             page.waitForSelector("text=exists already");
             assertThat(Files.exists(areaFolder)).as("step 8: a refused save makes no folder on the area").isFalse();

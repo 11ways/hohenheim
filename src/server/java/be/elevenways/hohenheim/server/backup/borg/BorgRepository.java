@@ -306,14 +306,16 @@ public final class BorgRepository {
                 if (initialised.exitCode() != 0) {
                     boolean occupied = initialised.exitCode() == 19
                         || initialised.errors().contains("There is already something");
+                    // Said as the Test's list with the step that refused in place of "no repository yet" (FO144 2b):
+                    // an occupied folder refuses before anything is made; any other refusal is not known to have.
                     throw new BorgRefusal(StorageCheck.found(occupied ? BorgStorageProblem.NOT_A_REPOSITORY
                         : CommonStorageProblem.REFUSED, settings.storage() + ": borg init exited "
-                        + initialised.exitCode() + ": " + lastLine(initialised.errors())).withSteps(List.of(occupied
-                        ? new StorageCheck.Step(words("borg_step_not_a_repository").withArg("path", address.path()),
-                            words("borg_step_not_a_repository_detail"), false)
+                        + initialised.exitCode() + ": " + lastLine(initialised.errors())).withSteps(afterCheck(checked,
+                        occupied ? new StorageCheck.Step(words("borg_step_not_a_repository")
+                            .withArg("path", address.path()), words("borg_step_not_a_repository_detail"), false)
                         : new StorageCheck.Step(words("borg_step_refused")
                             .withArg("code", String.valueOf(initialised.exitCode())),
-                            Microcopy.literal(lastLine(initialised.errors())), false))));
+                            Microcopy.literal(lastLine(initialised.errors())), false))), occupied);
                 }
             }
             BorgHelper.Outcome exported = BorgRuns.reading(address, () -> BorgHelper.run(settings.serverName(),
@@ -327,22 +329,23 @@ public final class BorgRepository {
                     + ": the key or the id could not be read back (export " + exported.exitCode() + ", list "
                     + listed.exitCode() + ")");
                 boolean kept = settings.passphrase() == null && passphrase.equals(BorgKeys.heldPassphrase(address));
-                throw new BorgRefusal(found.there() ? unread : unread.withSteps(List.of(new StorageCheck.Step(
-                    words("borg_step_made_not_read_back"), words(kept ? "borg_step_made_not_read_back_kept_detail"
-                    : "borg_step_made_not_read_back_given_detail"), false))));
+                throw found.there() ? new BorgRefusal(unread, true) : new BorgRefusal(unread.withSteps(afterCheck(
+                    checked, new StorageCheck.Step(words("borg_step_made_not_read_back"), words(kept
+                    ? "borg_step_made_not_read_back_kept_detail" : "borg_step_made_not_read_back_given_detail"),
+                    false))), false);
             }
             Map<String, Object> answer = RawValues.map(new Dry().parse(listed.output()));
             Object idSaid = RawValues.map(answer.get("repository")).get("id");
             Object modeSaid = RawValues.map(answer.get("encryption")).get("mode");
             if (idSaid == null || modeSaid == null) {
                 throw new BorgRefusal(StorageCheck.found(CommonStorageProblem.REFUSED, settings.storage()
-                    + ": Borg named no id or mode after the Save"));
+                    + ": Borg named no id or mode after the Save"), found.there());
             }
             String id = String.valueOf(idSaid);
             String mode = String.valueOf(modeSaid);
             if (found.there() && !Objects.equals(found.id(), id)) {
                 throw new BorgRefusal(StorageCheck.found(BorgStorageProblem.ANOTHER_REPOSITORY,
-                    settings.storage() + ": another repository answered while it was attached"));
+                    settings.storage() + ": another repository answered while it was attached"), true);
             }
             Map<String, Object> repository = new LinkedHashMap<>();
             repository.put(ID, id);
@@ -351,7 +354,7 @@ public final class BorgRepository {
             return new Saved(passphrase, exported.exported(), repository);
         } catch (IOException notRun) {
             throw new BorgRefusal(StorageCheck.found(BorgStorageProblem.NOT_RUN, settings.storage()
-                + ": Borg did not run: " + notRun.getMessage()));
+                + ": Borg did not run: " + notRun.getMessage()), false);
         }
     }
 
@@ -396,18 +399,42 @@ public final class BorgRepository {
         }
     }
 
+    /** @return the Test's steps up to the one naming what is there (its last), then the step the Save stopped at */
+    private static @NonNull List<StorageCheck.Step> afterCheck(@NonNull Checked checked,
+                                                              StorageCheck.@NonNull Step stopped) {
+        List<StorageCheck.Step> steps = new ArrayList<>(checked.check().steps());
+        if (!steps.isEmpty()) {
+            steps.removeLast();
+        }
+        steps.add(stopped);
+        return steps;
+    }
+
     /** A Save refused, with the check that says why. */
     public static final class BorgRefusal extends Exception {
 
         private final transient StorageCheck check;
+        private final boolean wroteNothing;
 
-        BorgRefusal(@NonNull StorageCheck check) {
+        /** @param wroteNothing whether the Save is known to have written nothing on the repository's server */
+        BorgRefusal(@NonNull StorageCheck check, boolean wroteNothing) {
             super(check.diagnostic());
             this.check = check;
+            this.wroteNothing = wroteNothing;
+        }
+
+        /** A Save refused by its check, which reads only. */
+        BorgRefusal(@NonNull StorageCheck check) {
+            this(check, true);
         }
 
         public @NonNull StorageCheck check() {
             return this.check;
+        }
+
+        /** @return whether the Save is known to have written nothing; false where that is not established */
+        public boolean wroteNothing() {
+            return this.wroteNothing;
         }
     }
 

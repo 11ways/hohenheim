@@ -111,7 +111,8 @@ final class BackupTargetSaves {
         if (borgOfOperator(declaration)) {
             settled = BorgStorageKind.settle(row.get(BackupTargetModel.ID), declaration);
             if (settled.refused() != null) {
-                BackupTargetParts.refuseUnfit(declaration, new StorageTrial(settled.refused(), null));
+                // The repository answered otherwise than at the Test: its checks said at the form's foot (FO144 2b).
+                BackupTargetParts.refuseSavedAgain(declaration, settled);
             }
         }
         return ScopedValue.where(PREPARED, new Prepared(declaration, settled)).call(() -> framework.write(call));

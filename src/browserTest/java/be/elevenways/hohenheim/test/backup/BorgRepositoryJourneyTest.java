@@ -334,6 +334,12 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(refused.check().problem()).isEqualTo(BorgStorageProblem.NOT_A_REPOSITORY);
             assertThat(Objects.requireNonNull(refused.check().failedStep()).words().key())
                 .isEqualTo("borg_step_not_a_repository");
+            List<StorageCheck.Step> saidAgain = refused.check().steps();
+            assertThat(saidAgain.subList(0, saidAgain.size() - 1)).as("said as the Test's checks before it")
+                .isEqualTo(check.steps().subList(0, check.steps().size() - 1));
+            assertThat(saidAgain.getLast().words().key()).as("the one that stopped the Save, in place of its last")
+                .isEqualTo("borg_step_not_a_repository");
+            assertThat(refused.wroteNothing()).as("an occupied folder refuses before anything is made").isTrue();
             assertThat(repositories.snapshot("/repos")).as("and leaves it as it was").isEqualTo(before);
         }
     }

@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgAddress;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgChecks;
+import be.elevenways.hohenheim.server.backup.borg.BorgKeys;
 import be.elevenways.hohenheim.server.backup.borg.BorgRepository;
 import be.elevenways.hohenheim.server.backup.borg.BorgRuns;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
@@ -42,10 +43,12 @@ import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.server.task.record.RecordScheduleTestSupport;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.ColorScheme;
+import com.microsoft.playwright.options.WaitForSelectorState;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Tag;
@@ -465,7 +468,9 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             eighth(world, storageId);
 
             // 9. Adding a storage (2a): a card per kind with its description, the Borg repository's chosen; what it
-            //    keeps stands in one row with one sentence under it.
+            //    keeps stands in one row with one sentence under it. No storage area and no field for the server's
+            //    key: the area is a folder's alone, and the key the Test confirmed rides unseen in the form (its
+            //    edit page's Test at step 3b connected with the stored one it carried).
             navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/new");
             waitForHydration();
             page.locator("pl-choice-group[name='kind'] pl-choice-card[data-value='" + BorgStorageKind.ID + "'] button")
@@ -480,7 +485,19 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .as("step 9: daily, weekly and monthly in one row").contains("Daily", "Weekly", "Monthly");
             assertThat(page.locator("[data-zf-row-note]").first().textContent())
                 .as("step 9: what they keep, said once under the row").contains("All three empty keeps everything.");
+            assertThat(page.locator("pl-choice-group[name='area']:visible").count())
+                .as("step 9: no storage area for a Borg repository").isZero();
+            assertThat(page.locator("pl-field[data-path='settings.host_key']").count())
+                .as("step 9: no field for the server's key").isZero();
+            assertThat(page.locator("input[type='hidden'][data-zf-carried][name='settings.host_key']").count())
+                .as("step 9: the form carries it unseen").isEqualTo(1);
             shootAll("2a-add");
+            page.locator("pl-choice-group[name='kind'] pl-choice-card[data-value='" + LocalFolderStorageKind.ID
+                + "'] button").first().click();
+            page.waitForSelector("pl-choice-group[name='area']", new Page.WaitForSelectorOptions()
+                .setState(WaitForSelectorState.VISIBLE));
+            assertThat(page.locator("[name='settings.address']:visible").count())
+                .as("step 9: a folder asks its area, the Borg settings gone").isZero();
 
             // 10. A backup as its run draws it (board FO144 5a, 5b): a run of Back up now to this repository, its
             //    heading and its snapshot and send steps naming the app's 2 kept folders and the storage, what Borg
@@ -543,6 +560,49 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             } finally {
                 Files.deleteIfExists(bulk);
             }
+
+            // 11. A Save its repository answers otherwise than the Test did (2b, third): the Test finds no repository
+            //     yet in a folder that holds other files, and the Save, confirming the server's key, is refused by
+            //     Borg; the form's foot then lists the Save's own checks under when it tested again, the one that
+            //     stopped it last, and nothing was saved or written.
+            BorgServer repositories = BorgRepositoryJourneyTest.server();
+            String occupied = "/repos/screens-occupied-" + System.nanoTime();
+            repositories.exec("sh", "-c", "mkdir -p " + occupied + " && echo kept > " + occupied + "/notes.txt");
+            String before = repositories.snapshot("/repos");
+            repositories.authorize(BorgKeys.pendingPublicKey().fileLine());
+            String occupiedName = "Occupied " + System.nanoTime();
+            navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/new");
+            waitForHydration();
+            page.locator("pl-choice-group[name='kind'] pl-choice-card[data-value='" + BorgStorageKind.ID + "'] button")
+                .first().click();
+            page.waitForSelector("[name='settings.address']");
+            page.locator("[name='name'] input:not([type='hidden']), input[name='name']:not([type='hidden'])").first()
+                .fill(occupiedName);
+            page.locator("[name='settings.address'] input:not([type='hidden']),"
+                + " input[name='settings.address']:not([type='hidden'])").first()
+                .fill(repositories.address("root", occupied));
+            page.locator("pl-field[data-path='private_addresses_allowed'] pl-switch").first().click();
+            page.locator("[data-cms-form-foot-action]").first().click();
+            page.waitForSelector("[data-zf-proposal-accept]");
+            page.locator("[data-zf-proposal-accept]").first().click();
+            page.waitForSelector("[data-cms-form-foot-result][data-refused] [data-cms-form-foot-checks]");
+            assertThat(page.locator("[data-cms-form-foot-checks-title]").textContent()).as("step 11: tested again")
+                .startsWith("Tested again by Save at ").endsWith(". Nothing was written.");
+            List<String> savedChecks = page.locator("[data-cms-form-foot-check] pl-list-item-title").allTextContents()
+                .stream().map(String::strip).toList();
+            BorgAddress occupiedAt = BorgAddress.parse(repositories.address("root", occupied));
+            assertThat(savedChecks).as("step 11: the Save's checks, the one that stopped it last").containsExactly(
+                "Reached " + occupiedAt.host() + " on port " + occupiedAt.port(),
+                "The server showed the key you confirmed", "Signed in with Hohenheim's key", "Borg 1 answered",
+                occupied + " is not a Borg repository");
+            assertThat(page.locator("[data-cms-form-foot-check][data-held]").count()).as("step 11: four held")
+                .isEqualTo(4);
+            assertThat(page.locator("[data-cms-form-errors]").count())
+                .as("step 11: said once, at the foot").isZero();
+            assertThat(Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(occupiedName))
+                .count()).as("step 11: nothing saved").isZero();
+            assertThat(repositories.snapshot("/repos")).as("step 11: nothing written there").isEqualTo(before);
+            shootAll("2b-saved-again");
             System.out.println("BG4 COST theBorgScreensReadAsTheBoardDrawsThem: " + millisSince(began) + " ms");
         } finally {
             BorgRepositoryJourneyTest.detach(world);

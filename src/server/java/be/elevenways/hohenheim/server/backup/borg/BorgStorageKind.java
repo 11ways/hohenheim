@@ -79,9 +79,12 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
     public static final StringField ADDRESS = SETTINGS.addField(StringField.builder().name("address")
         .label(ADDRESS_LABEL).help(COPY.of("borg_address_help")).required().build());
 
-    /** The server's confirmed key, its whole line; filled by the confirmation, never typed. */
+    /**
+     * The server's confirmed key, its whole line; filled by the confirmation (the refusal's proposal), never typed, so
+     * the form carries it unseen (FO144 2a names the key the Test confirmed in its checks).
+     */
     public static final StringField HOST_KEY = SETTINGS.addField(StringField.builder().name("host_key")
-        .label(HOST_KEY_LABEL).help(COPY.of("borg_host_key_help")).build());
+        .label(HOST_KEY_LABEL).help(COPY.of("borg_host_key_help")).carried().build());
 
     /** A private key of the person's own; empty for the key Hohenheim made. Never shown again, stored encrypted. */
     public static final TextField PRIVATE_KEY = SETTINGS.addField(TextField.builder().name("private_key")
@@ -258,13 +261,14 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
     /**
      * What a Save of a Borg storage settled outside the write's transaction, for the write to keep.
      *
-     * @param refused    the check that refused the Save, in the Test's words; null when it is settled
-     * @param settings   the settings the storage keeps from now on (its key, the passphrase, the repository key)
-     *                   beside the ones it was given; null when it keeps what it holds
-     * @param repository what it read of the repository; null when it keeps what it holds
+     * @param refused      the check that refused the Save, in the Test's words; null when it is settled
+     * @param settings     the settings the storage keeps from now on (its key, the passphrase, the repository key)
+     *                     beside the ones it was given; null when it keeps what it holds
+     * @param repository   what it read of the repository; null when it keeps what it holds
+     * @param wroteNothing whether a refused Save is known to have written nothing on the repository's server
      */
     public record Settled(@Nullable StorageCheck refused, @Nullable Map<String, Object> settings,
-                          @Nullable Map<String, Object> repository) {
+                          @Nullable Map<String, Object> repository, boolean wroteNothing) {
 
         @Override
         public @NonNull String toString() {
@@ -288,20 +292,20 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
         if (knownId != null) {
             BorgRepository.Checked checked = BorgRepository.check(settingsOf(declaration.name(), settings, knownId),
                 guard);
-            return new Settled(checked.check().isUsable() ? null : checked.check(), null, null);
+            return new Settled(checked.check().isUsable() ? null : checked.check(), null, null, true);
         }
         BorgRepository.Settings given = settingsOf(declaration.name(), settings, null);
         BorgRepository.Saved saved;
         try {
             saved = BorgRepository.save(given, guard);
         } catch (BorgRepository.BorgRefusal refused) {
-            return new Settled(refused.check(), null, null);
+            return new Settled(refused.check(), null, null, refused.wroteNothing());
         }
         Map<String, Object> written = new LinkedHashMap<>();
         written.put(PRIVATE_KEY.getName(), given.privateKey());
         written.put(PASSPHRASE.getName(), saved.passphrase());
         written.put(REPOSITORY_KEY.getName(), saved.repositoryKey());
-        return new Settled(null, written, saved.repository());
+        return new Settled(null, written, saved.repository(), false);
     }
 
     /**
