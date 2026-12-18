@@ -3123,7 +3123,8 @@ class AppMoveJourneyTest {
                 return now != null && now.progressMessage() != null ? now : null;
             });
             assertThat(asking).as("step 2: the run says what is made").isNotNull();
-            assertThat(List.of(asking.status(), asking.stepsDone(), asking.progressMessage()))
+            assertThat(List.of(asking.status(), asking.stepsDone(),
+                    TenantConduits.operator().text(Objects.requireNonNull(asking.progressMessage()))))
                 .as("step 2: the second step, naming the build").containsExactly(OperationRunStatus.RUNNING, 1L,
                     "Robbedoes, while the app still runs here: building the runtime image node-24-chrome on "
                         + MASTER_FAKE_HOST);
@@ -3418,8 +3419,9 @@ class AppMoveJourneyTest {
                         String shown = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(30),
                             () -> {
                                 OperationRun now = OperationRuns.of(runId, TenantConduits.operator());
-                                return now != null && now.progressMessage() != null
-                                    && now.progressMessage().startsWith(since) ? now.progressMessage() : null;
+                                String line = now == null || now.progressMessage() == null ? null
+                                    : TenantConduits.operator().text(now.progressMessage());
+                                return line != null && line.startsWith(since) ? line : null;
                             });
                         assertThat(shown).as("step 2: the master's run shows the master's own step and since when")
                             .startsWith(since).doesNotContain("longer than expected");
@@ -3442,7 +3444,8 @@ class AppMoveJourneyTest {
                             String said = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID,
                                 Duration.ofSeconds(30), () -> {
                                     OperationRun now = OperationRuns.of(runId, TenantConduits.operator());
-                                    return now != null && taking.equals(now.progressMessage()) ? taking : null;
+                                    return now != null && now.progressMessage() != null && taking.equals(
+                                        TenantConduits.operator().text(now.progressMessage())) ? taking : null;
                                 });
                             assertThat(said).as("step 2b: the run says the landing is taken back").isEqualTo(taking);
                         }

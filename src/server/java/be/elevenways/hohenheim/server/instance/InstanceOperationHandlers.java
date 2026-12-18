@@ -971,7 +971,7 @@ public final class InstanceOperationHandlers {
 
             @Override
             public void progress(@NonNull Microcopy line) {
-                call.progress().reportProgressMessage(call.subjectAccess().text(line));
+                call.reportProgressMessage(line);
             }
 
             @Override
@@ -1026,7 +1026,7 @@ public final class InstanceOperationHandlers {
 
             @Override
             public void progress(@NonNull Microcopy line) {
-                run.progress().reportProgressMessage(HohenheimViolations.textOf(line));
+                run.reportProgressMessage(line);
             }
 
             @Override

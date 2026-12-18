@@ -399,7 +399,8 @@ class InstanceScheduleLiveTest {
                 OperationRun importing = Poll.value("step 3c: the run shows the program's line while it runs",
                     Duration.ofSeconds(15), POLL_INTERVAL, () -> {
                         OperationRun now = OperationRuns.of(followedId, TenantConduits.operator());
-                        return now != null && "importing".equals(now.progressMessage()) ? now : null;
+                        return now != null && now.progressMessage() != null
+                            && "importing".equals(TenantConduits.operator().text(now.progressMessage())) ? now : null;
                     });
                 assertThat(importing.status().isTerminal()).as("step 3c: while it still runs").isFalse();
                 InstanceExec.FollowedCommand kept = keptBy(followedId);
@@ -439,7 +440,8 @@ class InstanceScheduleLiveTest {
                     .invocation(Uuids.v7()).form(Map.of("command", "sh -c 'echo waiting; sleep 29'"))));
                 Poll.until("step 3d: the long program runs", Duration.ofSeconds(15), POLL_INTERVAL, () -> {
                     OperationRun now = OperationRuns.of(stoppedId, TenantConduits.operator());
-                    return now != null && "waiting".equals(now.progressMessage());
+                    return now != null && now.progressMessage() != null
+                        && "waiting".equals(TenantConduits.operator().text(now.progressMessage()));
                 });
                 assertThat(execRead(docker, handle, "ps -o args | grep -c '^sleep 29$' || true"))
                     .as("step 3d: its sleep runs before the stop").isEqualTo("1");
