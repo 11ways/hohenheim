@@ -230,7 +230,6 @@ class MicrocopyCatalogParsesTest {
         "attention_detail.server_ssh_penalties_refused", "backup_target.failing_since",
         "backup_target.room_read_lead", "backup_target.try_ok", "backup_target.borg_silent_since",
         "backup_target.borg_shown_to", "attention_detail.control_plane_backup_stale",
-        "instance_backup.borg_list_silent", "instance_backup.borg_silent_body",
         "certificate.last_renewal_failed_at", "certificate.moment_ago", "held_app.held_app_silent_since",
         "held_app.held_app_state_at", "held_app.server_silent_since_line", "instance_device.gone_body",
         "instance_device.row_unplugged",
