@@ -39,10 +39,12 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.ReleaseCopies;
+import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -73,6 +75,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.concurrent.CountDownLatch;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -725,6 +728,48 @@ class ExclusiveVolumeReleaseDrainTest {
                     .containsExactly(5, true, List.of(false, false, false, true, true));
                 assertThat(stepLog(applicationId)).as("step 11: its log says so")
                     .contains("deleted 3 copies of kept folders older than the 5 newest releases'");
+
+                // 12. (2026-12-18, Gobelijn: "apps busy 1" after a release that failed) v10 takes its copy and its
+                //     container is refused: the release gives the app's claim back, and the app's read says why six
+                //     releases' copies lie there.
+                setSettings(applicationId, "v10");
+                daemon.failNextCreate(new IOException("no room for v10"));
+                ApplicationReleases.converge(applicationId, Map.of());
+                assertThat(List.of(String.valueOf((Object) latestOp(applicationId).get(ReleaseOperationModel.STATUS)),
+                        releaseCopies(applicationId).size(),
+                        InstanceOperationLock.production().runIfIdle(applicationId, () -> { })))
+                    .as("step 12: THE ASSERTION, failed with its copy, and the app is no operation's any more")
+                    .containsExactly(ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED), 6, true);
+                assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, applicationId, TenantConduits.operator())
+                        .get("copies before releases"))
+                    .as("step 12: its read says why there are more than five")
+                    .contains("That is more than the 5 newest kept")
+                    .contains("as a release that failed deletes none");
+
+                // 13. THE ASSERTION: the daily sweep meets the app held by another operation; it waits for that
+                //     operation instead of leaving the app for a day, then deletes the oldest copy. Red before: counted
+                //     "apps busy" and left six copies until the next day's sweep.
+                Thread sweeping = Thread.currentThread();
+                CountDownLatch holding = new CountDownLatch(1);
+                try (Racers others = Racers.named("an operation holding the app during the sweep")) {
+                    Racers.Running<Object> holder = others.start("the holding operation", () -> {
+                        Db.run(datasource, () -> InstanceOperationLock.production().exclusive(applicationId,
+                            InstanceOperationLock.Contention.REFUSE, () -> {
+                                holding.countDown();
+                                Poll.until("step 13: the sweep waits for the app", Duration.ofSeconds(30),
+                                    () -> InstanceOperationLock.production().isQueued(applicationId, sweeping));
+                            }));
+                        return null;
+                    });
+                    Poll.until("step 13 anchor: the app is held", Duration.ofSeconds(30),
+                        () -> holding.getCount() == 0);
+                    ReleaseCopies.Swept waited = ReleaseCopies.sweep(List.of(applicationId));
+                    assertThat(holder.await(Duration.ofSeconds(60)).failure())
+                        .as("step 13: the holder saw the sweep wait for it").isNull();
+                    assertThat(List.of(waited, releaseCopies(applicationId).size()))
+                        .as("step 13: THE ASSERTION, swept once the operation let go: the oldest copy gone")
+                        .containsExactly(new ReleaseCopies.Swept(1, 0, 2, 0, 0, 0), 5);
+                }
             } finally {
                 Now.setOffset(offset);
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.SNAPSHOT_RETENTION, savedRetention);

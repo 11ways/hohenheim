@@ -145,7 +145,8 @@ public final class ReleaseCopies {
      * @param notUnderstood  entries where an app's copies lie that are no release's copy Hohenheim made: they stay
      * @param unread         folders whose copies could not be read, and apps whose server is not known: nothing lost
      * @param refused        copies the server did not delete: they stay for the next sweep
-     * @param busy           apps another operation held: swept the next time
+     * @param busy           apps still held by another operation after the sweep waited for them, or whose restore
+     *                       is recorded: swept the next time
      */
     public record Swept(int deleted, int young, int notUnderstood, int unread, int refused, int busy) {
     }
@@ -189,7 +190,13 @@ public final class ReleaseCopies {
         return sweep(List.of(owner), null);
     }
 
-    /** @param cutoff copies taken at or before it go whatever the count; null for the count alone */
+    /**
+     * @param cutoff copies taken at or before it go whatever the count; null for the count alone
+     *
+     * AIDEV-NOTE: an app another operation holds is not skipped for the day: once every other app is swept, the
+     * sweep waits for it as a queued operation does ({@link InstanceOperationLock.Contention#QUEUE}) and sweeps it
+     * then. Only a claim refusal counts it busy; any other refusal of its sweep is a sweep that failed, said by name.
+     */
     private static @NonNull Swept sweep(@NonNull Collection<Integer> owners, @Nullable Instant cutoff) {
         int[] tally = new int[6];
         if (owners.isEmpty()) {
@@ -202,21 +209,21 @@ public final class ReleaseCopies {
         }
         InstanceService instances = new InstanceService();
         InstanceSnapshots snapshots = new InstanceSnapshots(instances);
+        List<Row> held = new ArrayList<>();
         for (Integer owner : owners) {
             Row app = live.get(owner);
-            if (app == null) {
-                continue;
+            if (app != null && !sweepUnder(instances, InstanceOperationLock.Contention.REFUSE, snapshots, app, cutoff,
+                    tally)) {
+                held.add(app);
             }
-            try {
-                instances.operations().exclusive(owner, InstanceOperationLock.Contention.REFUSE,
-                    () -> sweepOne(snapshots, app, cutoff, tally));
-            } catch (Violations held) {
+        }
+        for (Row app : held) {
+            Blast.log("RELEASE COPIES: application", app.get(InstanceModel.ID), "is held by another operation;"
+                + " its copies are swept once it lets go");
+            if (!sweepUnder(instances, InstanceOperationLock.Contention.QUEUE, snapshots, app, cutoff, tally)) {
                 tally[5]++;
-            } catch (RuntimeException unswept) {
-                // One app's failure is never the end of the others' sweep; nothing of it was deleted past what it said.
-                tally[3]++;
-                Blast.log("RELEASE COPIES: the copies of application", owner, "were not swept -",
-                    HohenheimViolations.reasonOf(unswept));
+                Blast.log("RELEASE COPIES: application", app.get(InstanceModel.ID), "was still held after",
+                    InstanceOperationLock.QUEUE_SECONDS, "seconds; its copies are swept at the next daily cleaning");
             }
         }
         Swept swept = swept(tally);
@@ -230,6 +237,31 @@ public final class ReleaseCopies {
 
     private static @NonNull Swept swept(int @NonNull [] tally) {
         return new Swept(tally[0], tally[1], tally[2], tally[3], tally[4], tally[5]);
+    }
+
+    /**
+     * Sweeps one app under its claim, taken as {@code contention} says; a sweep that fails is counted unread and said.
+     *
+     * @return false when another operation held the app and nothing of it was swept
+     */
+    private static boolean sweepUnder(@NonNull InstanceService instances,
+                                      InstanceOperationLock.@NonNull Contention contention,
+                                      @NonNull InstanceSnapshots snapshots, @NonNull Row app, @Nullable Instant cutoff,
+                                      int @NonNull [] tally) {
+        int owner = app.get(InstanceModel.ID);
+        try {
+            instances.operations().exclusive(owner, contention, () -> sweepOne(snapshots, app, cutoff, tally));
+            return true;
+        } catch (RuntimeException unswept) {
+            if (unswept instanceof Violations refused && InstanceOperationLock.refusedAsBusy(refused)) {
+                return false;
+            }
+            // One app's failure is never the end of the others' sweep; nothing of it was deleted past what it said.
+            tally[3]++;
+            Blast.log("RELEASE COPIES: the copies of application", owner, "were not swept -",
+                HohenheimViolations.reasonOf(unswept));
+            return true;
+        }
     }
 
     /** A copy without a record that the age rule leaves: its folder, its path and when it was taken. */
@@ -258,6 +290,8 @@ public final class ReleaseCopies {
         Row now = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(owner)).first();
         if (now == null || now.get(InstanceModel.RESTORE_SETTLED) != null) {
             tally[5]++;
+            Blast.log("RELEASE COPIES: application", owner, now == null ? "is gone" : "has a restore recorded",
+                "- its copies are left whole until it ends");
             return;
         }
         if (cutoff != null) {
@@ -481,11 +515,16 @@ public final class ReleaseCopies {
                 ? HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_room").withArg("room",
                     ByteUnit.BYTE.bytes(room))
                 : HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_room_unknown");
-            lines.put(String.valueOf(app), new RecordReadLines.Line("copies before releases", access.text(
-                HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_read").withArg("count", copies.size())
-                    .withArg("oldest", oldest).withArg("newest", newest).withArg("days", KEPT_FOR.toDays())
-                    .withArg("kept", KEPT_NEWEST)
-                    .withArg("room", roomWords))));
+            String read = access.text(HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_read")
+                .withArg("count", copies.size()).withArg("oldest", oldest).withArg("newest", newest)
+                .withArg("days", KEPT_FOR.toDays()).withArg("kept", KEPT_NEWEST).withArg("room", roomWords));
+            // More than the count keeps lie there only until the next cleaning: say so, as a release that failed
+            // deletes none (afterRelease).
+            if (copies.size() > KEPT_NEWEST) {
+                read += " " + access.text(HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_over")
+                    .withArg("kept", KEPT_NEWEST));
+            }
+            lines.put(String.valueOf(app), new RecordReadLines.Line("copies before releases", read));
         });
         return lines;
     }
