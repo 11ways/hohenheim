@@ -27827,5 +27827,11 @@
   "restore_folder_everything_detail": {"text": "Elke map die deze back-up bewaart", "scope": "instance_backup"},
   "restore_folder_one_detail": {"text": "Alleen deze map; de andere blijven onaangeroerd", "scope": "instance_backup"},
   "backups_show_older": {"text": ".match {$rest :integer}\none {{De 1 oudere tonen}}\n* {{De {$rest :integer} oudere tonen}}", "scope": "instance_backup"},
-  "restore_path_step": {"text": "Pad", "scope": "instance_backup"}
+  "restore_path_step": {"text": "Pad", "scope": "instance_backup"},
+  "back_up_step_snapshot_of": {"text": ".match {$count :integer}\none {{Een snapshot van de map maken}}\n* {{Een snapshot van de {$count :integer} mappen maken}}", "scope": "instance"},
+  "back_up_step_send_to": {"text": "De snapshot naar {$storage} sturen", "scope": "instance"},
+  "back_up_run_title": {"text": "Back-up van {$app} naar {$storage}", "scope": "instance"},
+  "back_up_stop": {"text": "De back-up stoppen", "scope": "instance"},
+  "back_up_reading_of": {"text": "Tot nu toe {$read :bytes} van {$total :bytes} gelezen", "scope": "instance"},
+  "back_up_reading": {"text": "Tot nu toe {$read :bytes} gelezen", "scope": "instance"}
 }

@@ -192,7 +192,9 @@ public final class InstanceOperations {
                 OperationSteps.step("snapshot", HohenheimMicrocopy.INSTANCE.of("back_up_step_snapshot")),
                 OperationSteps.step("send", HohenheimMicrocopy.INSTANCE.of("back_up_step_send")),
                 OperationSteps.step("find", HohenheimMicrocopy.INSTANCE.of("back_up_step_find")),
-                OperationSteps.step("keep", HohenheimMicrocopy.INSTANCE.of("back_up_step_keep"))))
+                OperationSteps.step("keep", HohenheimMicrocopy.INSTANCE.of("back_up_step_keep")))
+                // Offered while Borg sends (BorgBackups follows its helper): a TERM ends it in under a second.
+                .stoppable(HohenheimMicrocopy.INSTANCE.of("back_up_stop")))
             .register();
 
     /**

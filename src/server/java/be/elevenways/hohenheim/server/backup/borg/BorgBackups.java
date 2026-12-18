@@ -443,12 +443,16 @@ public final class BorgBackups {
                         || !(progress.get("original_size") instanceof Number read)) {
                     return;
                 }
-                long added = progress.get("deduplicated_size") instanceof Number number ? number.longValue() : 0;
-                reporting.get().progress(dataBytes != null && dataBytes > 0
-                    ? HohenheimMicrocopy.INSTANCE.of("back_up_sending_of").withArg("read", read.longValue())
-                        .withArg("total", dataBytes).withArg("added", added)
-                    : HohenheimMicrocopy.INSTANCE.of("back_up_sending").withArg("read", read.longValue())
-                        .withArg("added", added));
+                // An unknown size stays unknown: a line without what Borg added says only what it read.
+                Long added = progress.get("deduplicated_size") instanceof Number number ? number.longValue() : null;
+                boolean ofTotal = dataBytes != null && dataBytes > 0;
+                Microcopy said = HohenheimMicrocopy.INSTANCE.of(added == null
+                    ? ofTotal ? "back_up_reading_of" : "back_up_reading"
+                    : ofTotal ? "back_up_sending_of" : "back_up_sending").withArg("read", read.longValue());
+                if (ofTotal) {
+                    said = said.withArg("total", dataBytes);
+                }
+                reporting.get().progress(added == null ? said : said.withArg("added", added));
             }
 
             @Override

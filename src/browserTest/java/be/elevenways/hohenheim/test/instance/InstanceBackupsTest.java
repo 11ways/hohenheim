@@ -97,6 +97,7 @@ import be.elevenways.zenit.common.orm.history.RecordHistories;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.OperationRunOperations;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
@@ -1181,6 +1182,46 @@ class InstanceBackupsTest {
                     assertThat(List.<Object>copyOf(RawValues.list(RawValues.map((Object) backup.get(
                             InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_HOST_VOLUMES))))
                         .as("step 1: the backup carries the declared host volume").containsExactly("home");
+
+                    // 1b. Back up now as a run (board FO144 5a) to this ordinary storage, the app's own choice: its
+                    //     heading and its snapshot and send steps name the app's one folder and the storage as they
+                    //     stood when it started, in the reader's language, in its page's words and its read's alike;
+                    //     the storage renamed, the ended run keeps the name it started with.
+                    Row app = Models.get(InstanceModel.class).findById(instanceId);
+                    app.set(InstanceModel.BACKUP_TARGET_ID, targetId);
+                    Models.get(InstanceModel.class).save(app);
+                    Row storageRow = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(targetId));
+                    String storageName = storageRow.get(BackupTargetModel.NAME);
+                    OperationRun backedUp = restoreRun(OperationRequest.of(InstanceOperations.BACK_UP_NOW,
+                        CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjects(List.of(app)),
+                        "step 1b");
+                    assertThat(backedUp.status()).as("step 1b: backed up (%s)", backedUp.outcome())
+                        .isEqualTo(OperationRunStatus.SUCCEEDED);
+                    try {
+                        storageRow.set(BackupTargetModel.NAME, storageName + " renamed");
+                        Models.get(BackupTargetModel.class).save(storageRow);
+                        OperationRun reread = Objects.requireNonNull(OperationRuns.of(backedUp.id(),
+                            TenantConduits.operator()));
+                        Map<String, String> told = new LinkedHashMap<>();
+                        OperationRunOperations.lines(reread, TenantConduits.operator())
+                            .forEach(line -> told.put(line.name(), line.value()));
+                        assertThat(List.of(told.get("about"), told.get("step 1"), told.get("step 2")))
+                            .as("step 1b: THE ASSERTION, its run read names its folder and its storage as it started")
+                            .containsExactly("Backing up backup-host-volumes to " + storageName,
+                                "Take a snapshot of its folder (done): " + TenantConduits.operator().text(
+                                    Objects.requireNonNull(reread.stepDetail(0))),
+                                "Send the snapshot to " + storageName + " (done): " + TenantConduits.operator().text(
+                                    Objects.requireNonNull(reread.stepDetail(1))));
+                        assertThat(reread.stepLabels().subList(0, 2).stream().map(words -> words.resolve(
+                                LocaleChain.ofTags("nl"), Zenit.getMessageResolver())).toList())
+                            .as("step 1b: in Dutch").containsExactly("Een snapshot van de map maken",
+                                "De snapshot naar " + storageName + " sturen");
+                        assertThat(told.get("step 3")).as("step 1b: a step naming nothing reads as declared")
+                            .startsWith("Find the backup in the storage (done)");
+                    } finally {
+                        storageRow.set(BackupTargetModel.NAME, storageName);
+                        Models.get(BackupTargetModel.class).save(storageRow);
+                    }
 
                     // 2. A target host whose volume storage cannot hold it refuses by name and creates nothing.
                     long instancesBefore = Models.get(InstanceModel.class).find().count();

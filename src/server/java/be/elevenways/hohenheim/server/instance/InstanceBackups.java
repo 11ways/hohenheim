@@ -4388,4 +4388,32 @@ public final class InstanceBackups {
     public static @NonNull Path stagingRoot() {
         return Path.of(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.STAGING_PATH));
     }
+
+    /**
+     * The snapshot step of a backup run as it starts (board FO144 5a), counting the folders a backup reads: the app's
+     * kept folders ({@link InstanceVolumes#keptFor}) and the shared folders it owns.
+     *
+     * @return null for an app with no folder (its disks or its image alone), which keeps the declared words
+     */
+    public static @Nullable Microcopy snapshotStepOf(@NonNull Row app) {
+        int instanceId = app.get(InstanceModel.ID);
+        int folders = InstanceVolumes.keptFor(instanceId).size()
+            + Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId)).size();
+        return folders == 0 ? null
+            : HohenheimMicrocopy.INSTANCE.of("back_up_step_snapshot_of").withArg("count", folders);
+    }
+
+    /** @return the send step of a backup run as it starts, naming the storage it goes to; null when none resolves */
+    public static @Nullable Microcopy sendStepOf(@NonNull Row app) {
+        Target target = targetOf(app);
+        return target == null ? null
+            : HohenheimMicrocopy.INSTANCE.of("back_up_step_send_to").withArg("storage", target.name());
+    }
+
+    /** @return a backup run's heading as it starts ("Backing up Shop to Offsite"); null when no storage resolves */
+    public static @Nullable Microcopy runTitleOf(@NonNull Row app) {
+        Target target = targetOf(app);
+        return target == null ? null : HohenheimMicrocopy.INSTANCE.of("back_up_run_title")
+            .withArg("app", String.valueOf((Object) app.get(InstanceModel.NAME))).withArg("storage", target.name());
+    }
 }

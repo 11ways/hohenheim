@@ -176,6 +176,11 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.BACK_UP_NOW).source(SUBJECTS)
                 .applies(InstanceOperationHandlers::authored)
                 .availability(backupAvailability)
+                // A run's snapshot and send steps and its heading name the app's folders and its storage as they
+                // stand when it starts (board FO144 5a); a finished run keeps those words.
+                .namesStep("snapshot", (app, none) -> InstanceBackups.snapshotStepOf(Objects.requireNonNull(app)))
+                .namesStep("send", (app, none) -> InstanceBackups.sendStepOf(Objects.requireNonNull(app)))
+                .titles((app, none) -> InstanceBackups.runTitleOf(Objects.requireNonNull(app)))
                 .resumes(run -> {
                     if (run.state().get(InstanceOperationHandlers.FOLLOWED_BACKUP) instanceof Number backup) {
                         try {
