@@ -43,7 +43,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * One Borg command, run in a container of its own on a server, against one repository: the container and its network
@@ -129,6 +131,11 @@ public final class BorgHelper {
 
     /** The daemon states of a helper of a run that ended or died before it started: a leftover unless live. */
     private static final Set<String> LEFT_STATES = Set.of("exited", "dead", "created");
+
+    /** @return how many helpers this process has started, the count a read's helper calls are proved by */
+    public static long started() {
+        return SEQUENCE.get();
+    }
 
     /** The helper's own script in the image, and its two words for a helper that waits for one command put into it. */
     private static final String SCRIPT = "/usr/local/sbin/hohenheim-borg";
@@ -400,17 +407,46 @@ public final class BorgHelper {
                                          @NonNull InetAddress pinned, @NonNull Secrets secrets,
                                          @NonNull List<String> arguments, @NonNull OutputStream out, long limit)
             throws IOException {
+        return drain(serverName, address, pinned, secrets, arguments, out, limit, stop -> { });
+    }
+
+    /**
+     * {@link #drain(String, BorgAddress, InetAddress, Secrets, List, OutputStream, long)}, handing {@code stoppable}
+     * the stop of its helper once it runs: a stopped one answers an outcome that says so.
+     *
+     * AIDEV-NOTE: a stop also closes {@code out}: a reader that stopped reading (a stalled download) keeps the drain
+     * blocked in its write, where the helper's end is never seen, and so keeps the repository's reading turn. Closing
+     * it fails that write, so the turn ends with the stop. Nobody stopping it, the exec's stall bound closes it
+     * ({@link DockerClient#execStreamed}), so a waiting backup never waits on a stalled reader for ever.
+     */
+    public static @NonNull Outcome drain(@NonNull String serverName, @NonNull BorgAddress address,
+                                         @NonNull InetAddress pinned, @NonNull Secrets secrets,
+                                         @NonNull List<String> arguments, @NonNull OutputStream out, long limit,
+                                         @NonNull Consumer<Runnable> stoppable) throws IOException {
         String name = start(serverName, address, pinned, secrets, List.of(WAIT), Launch.PLAIN, null);
+        AtomicBoolean stopped = new AtomicBoolean();
         try {
+            stoppable.accept(() -> {
+                stopped.set(true);
+                try {
+                    out.close();
+                } catch (IOException unclosed) {
+                    Blast.log("BORG: the stopped read's output could not be closed -", unclosed.getMessage());
+                }
+                stop(serverName, name);
+            });
             DockerClient docker = dockerOf(serverName);
             DockerClient.ExecStreamResult ended;
             try {
                 ended = docker.execStreamed(name, once(address, arguments), List.of(), out, limit);
             } catch (IOException unread) {
+                if (stopped.get()) {
+                    return new Outcome(-1, "", "", false, null, true);
+                }
                 throw new IOException(secrets.redact(String.valueOf(unread.getMessage())));
             }
-            return new Outcome(ended.exitCode(), "", sshSaid(docker, name) + ended.stderr(), false, null, false)
-                .redactedBy(secrets);
+            return new Outcome(ended.exitCode(), "", sshSaid(docker, name) + ended.stderr(), false, null,
+                stopped.get()).redactedBy(secrets);
         } finally {
             end(serverName, name);
         }

@@ -35,16 +35,75 @@ if [ -d "$cache" ]; then
     done
 fi
 
-# hohenheim-once BORG-ARGS...: the one command a waiting helper is given; the helper ends with it.
+# hohenheim-once BORG-ARGS...: the one command a waiting helper is given; the helper ends with it. A command that is
+# one of this script's own reads of an archive (hohenheim-list) is run by this script, never handed to Borg.
 if [ "${1:-}" = "hohenheim-once" ]; then
     shift
     touch "$marks/started"
     set +e
-    /usr/local/bin/borg "$@"
+    case "${1:-}" in
+        hohenheim-list) "$0" "$@" ;;
+        *) /usr/local/bin/borg "$@" ;;
+    esac
     code=$?
     touch "$marks/ended"
     exit "$code"
 fi
+
+# A restore's paths, as BackupPathRestores names them: each below the one folder bound at /data/<folder>, none
+# climbing out with "." or ".." parts.
+bound() {
+    case "$1" in
+        /data/?*/?*) ;;
+        *) echo "hohenheim-read-back: $1 is not inside the folder bound" >&2; return 1 ;;
+    esac
+    case "$1/" in
+        */./*|*/../*) echo "hohenheim-read-back: $1 is not inside the folder bound" >&2; return 1 ;;
+    esac
+}
+
+# Says why a restore's rename is refused, on standard error: "hohenheim-refused: WHY PATH", WHY one of mount-point,
+# crosses (another filesystem's mount), taken (the new name is not free) or gone (BorgRestores.REFUSALS).
+refuse() {
+    echo "hohenheim-refused: $1 $2" >&2
+}
+
+# The mount a path lies on, as the kernel's mount table says, bind mounts included.
+mountof() {
+    findmnt -n -o TARGET -T "$1"
+}
+
+# Whether OLD can be renamed to NEW alone, never copied: OLD no mount point, NEW free, both on one mount.
+renamable() {
+    if mountpoint -q -- "$1"; then
+        refuse mount-point "$1"
+        return 1
+    fi
+    if [ -e "$2" ] || [ -L "$2" ]; then
+        refuse taken "$2"
+        return 1
+    fi
+    if [ "$(mountof "${1%/*}")" != "$(mountof "${2%/*}")" ]; then
+        refuse crosses "$2"
+        return 1
+    fi
+}
+
+# Whether PRESENT stands and can be swapped with an entry of the folder DIR by renames alone.
+swappable() {
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+        refuse gone "$1"
+        return 1
+    fi
+    if mountpoint -q -- "$1"; then
+        refuse mount-point "$1"
+        return 1
+    fi
+    if [ "$(mountof "${1%/*}")" != "$(mountof "$2")" ]; then
+        refuse crosses "$1"
+        return 1
+    fi
+}
 
 # Hohenheim's own reads of one archive, beside Borg's commands (BorgRestores). Each prints its answer on standard
 # output and exits with Borg's code, or 2 with a line starting "hohenheim-" on standard error.
@@ -144,6 +203,117 @@ hohenheim-extract)
     fi
     echo "hohenheim-read-back: $found entries of $path are there"
     exit 0
+    ;;
+hohenheim-list)
+    # hohenheim-list REPO::ARCHIVE: the archive's list entry as JSON on one line, the line "hohenheim-list-begins",
+    # then every item of the archive as "TYPE MODE SIZE ISOMTIME HEALTH PATH" ended by a NUL (BorgLists): the path is
+    # the last field and NUL ends a record, so no name can break the parse. One whole read of the archive's items;
+    # a list entry Borg could not read fails the read (pipefail), never an empty line taken for one.
+    set -o pipefail
+    archive="$2"
+    repository="${archive%%::*}"
+    name="${archive#*::}"
+    /usr/local/bin/borg list --json --lock-wait 600 --glob-archives "$name" "$repository" | tr -d '\n'
+    echo
+    echo hohenheim-list-begins
+    exec /usr/local/bin/borg list --lock-wait 600 --format '{type} {mode} {size} {isomtime} {health} {path}{NUL}' \
+        "$archive"
+    ;;
+hohenheim-fetch)
+    # hohenheim-fetch REPO::ARCHIVE PATH STRIP ENTRIES DIR copy TARGET | beside PRESENT: PATH extracted into DIR, a
+    # new folder made here inside the one folder bound for it, owners kept by number, its leading STRIP parts dropped
+    # so it lands as DIR/<its name>; its entries counted back against ENTRIES. "copy" then renames it to TARGET, which
+    # must be free, and removes DIR: "hohenheim-put: TARGET" says it stands there. "beside" leaves it in DIR for
+    # hohenheim-swap once PRESENT is known to be swapped by renames alone: "hohenheim-fetched: DIR/<its name>". What
+    # a fetch that failed or was refused wrote goes with DIR (BackupPathRestores).
+    if [ $# -ne 8 ] || { [ "$7" != copy ] && [ "$7" != beside ]; }; then
+        echo "hohenheim-read-back: hohenheim-fetch takes ARCHIVE PATH STRIP ENTRIES DIR copy|beside PATH" >&2
+        exit 2
+    fi
+    archive="$2"
+    path="$3"
+    strip="$4"
+    expected="$5"
+    dir="$6"
+    mode="$7"
+    end="$8"
+    case "$strip$expected" in
+        ''|*[!0-9]*)
+            echo "hohenheim-read-back: '$strip' and '$expected' are no counts" >&2
+            exit 2
+            ;;
+    esac
+    bound "$dir" && bound "$end" || exit 2
+    mkdir -m 0700 -- "$dir"
+    cd -- "$dir"
+    status=0
+    /usr/local/bin/borg extract --lock-wait 600 --numeric-ids --sparse --strip-components "$strip" "$archive" \
+        "$path" || status=$?
+    cd /
+    if [ "$status" -ne 0 ]; then
+        rm -rf -- "$dir"
+        exit "$status"
+    fi
+    found="$(find "$dir" -mindepth 1 -print0 | tr -cd '\000' | wc -c)"
+    if [ "$found" != "$expected" ]; then
+        rm -rf -- "$dir"
+        echo "hohenheim-read-back: $found of $expected entries of $path are there" >&2
+        exit 2
+    fi
+    fetched="$dir/${path##*/}"
+    if [ "$mode" = beside ]; then
+        if ! swappable "$end" "$dir"; then
+            rm -rf -- "$dir"
+            exit 2
+        fi
+        echo "hohenheim-fetched: $fetched"
+        exit 0
+    fi
+    if ! renamable "$fetched" "$end"; then
+        rm -rf -- "$dir"
+        exit 2
+    fi
+    echo "hohenheim-counted"
+    if ! mv -T --no-copy -- "$fetched" "$end"; then
+        rm -rf -- "$dir"
+        echo "hohenheim-read-back: $fetched could not be renamed to $end" >&2
+        exit 2
+    fi
+    rmdir -- "$dir"
+    echo "hohenheim-put: $end"
+    exit 0
+    ;;
+hohenheim-swap)
+    # hohenheim-swap PRESENT KEPT FETCHED: PRESENT renamed to KEPT, then FETCHED into its place; when that second
+    # rename fails, KEPT is renamed back. Renames only, on one filesystem, never a copy. The last line says the state
+    # it left: "hohenheim-swap: swapped", "unchanged" (nothing moved, or moved and put back) or "kept-aside" (PRESENT
+    # stands at KEPT and nothing at its place). No such line: the state is not known.
+    if [ $# -ne 4 ]; then
+        echo "hohenheim-read-back: hohenheim-swap takes PRESENT KEPT FETCHED" >&2
+        exit 2
+    fi
+    present="$2"
+    kept="$3"
+    fetched="$4"
+    if ! bound "$present" || ! bound "$kept" || ! bound "$fetched" || ! swappable "$present" "${fetched%/*}" \
+            || ! renamable "$present" "$kept" || [ ! -e "$fetched" ] || mountpoint -q -- "$fetched"; then
+        echo "hohenheim-swap: unchanged"
+        exit 2
+    fi
+    if ! mv -T --no-copy -- "$present" "$kept"; then
+        echo "hohenheim-swap: unchanged"
+        exit 3
+    fi
+    if mv -T --no-copy -- "$fetched" "$present"; then
+        echo "hohenheim-swap: swapped"
+        exit 0
+    fi
+    if mv -T --no-copy -- "$kept" "$present"; then
+        echo "hohenheim-swap: unchanged"
+        exit 3
+    fi
+    echo "hohenheim-swap: kept-aside"
+    exit 4
     ;;
 esac
 

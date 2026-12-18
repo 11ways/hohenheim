@@ -4,6 +4,7 @@ import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 
@@ -33,5 +34,16 @@ public final class UtcStamp {
     /** @return the instant as a Borg archive's name carries it */
     public static @NonNull String archive(@NonNull Instant at) {
         return ARCHIVE.format(at);
+    }
+
+    /**
+     * The stamp a path put back from a backup carries in its name, {@code dd-MM-yyyy-HHmm} in the zone given (board
+     * FO144 4e: {@code playerdata-before-03-12-2026-1407}), as does a backup's directory downloaded as a tar.
+     */
+    private static final DateTimeFormatter BESIDE = DateTimeFormatter.ofPattern("dd-MM-yyyy-HHmm");
+
+    /** @return the instant as a name beside a restored path carries it, read in {@code zone} */
+    public static @NonNull String beside(@NonNull Instant at, @NonNull ZoneId zone) {
+        return BESIDE.format(at.atZone(zone));
     }
 }

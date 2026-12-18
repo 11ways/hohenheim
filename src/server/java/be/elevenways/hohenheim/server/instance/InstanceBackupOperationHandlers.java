@@ -43,6 +43,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -59,12 +60,23 @@ public final class InstanceBackupOperationHandlers {
         OperationHandlers.attach(InstanceBackupOperations.RESTORE_BACKUP)
             .applies(InstanceBackupModel::isRestorable)
             .inputScope(InstanceBackupOperationHandlers::destinations)
-            .authorize(onBackupInstance(HohenheimCapabilities.BACKUPS))
+            // A path put back as a copy writes beside the app's files (ruling B5); a new app is a backup's work.
+            .authorize((backup, input, access) -> (input != null && input.path() != null
+                ? InstanceBackupOperationHandlers.<RestoreInput>onBackupInstance(HohenheimCapabilities.BACKUPS,
+                    HohenheimCapabilities.FILES_WRITE)
+                : InstanceBackupOperationHandlers.<RestoreInput>onBackupInstance(HohenheimCapabilities.BACKUPS))
+                .refuse(backup, input, access))
             .handle(InstanceBackupOperationHandlers::restore);
         OperationHandlers.attach(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE)
             .applies(backup -> InstanceBackupModel.isRestorable(backup)
                 && backup.get(InstanceBackupModel.INSTANCE_ID) != null && InstanceBackups.restorableInPlace(backup))
-            .authorize(onBackupInstance(HohenheimCapabilities.DESTROY, HohenheimCapabilities.BACKUPS))
+            // One path inside a folder destroys nothing (it is kept aside): backups and files.write, ruling B5.
+            .authorize((backup, input, access) -> (input != null && BackupPathRestores.namesAPath(input.path())
+                ? InstanceBackupOperationHandlers.<InstanceBackupOperations.InPlaceInput>onBackupInstance(
+                    HohenheimCapabilities.BACKUPS, HohenheimCapabilities.FILES_WRITE)
+                : InstanceBackupOperationHandlers.<InstanceBackupOperations.InPlaceInput>onBackupInstance(
+                    HohenheimCapabilities.DESTROY, HohenheimCapabilities.BACKUPS))
+                .refuse(backup, input, access))
             .handle(InstanceBackupOperationHandlers::restoreInPlace);
         OperationHandlers.attach(InstanceBackupOperations.DELETE_BACKUP)
             .handle(InstanceBackupOperationHandlers::delete);
@@ -203,8 +215,20 @@ public final class InstanceBackupOperationHandlers {
                 InstanceBackupOperations.RESTORE_HOST_HELP, HostModel.MODEL_ID, OptionSource.of(options), false))));
     }
 
-    /** Restores to a new instance; the run leads to it and its step says what did not come back. */
+    /**
+     * Restores to a new instance; the run leads to it and its step says what did not come back. With a path, puts
+     * that path of a Borg backup back as a copy beside the present one, in the backup's own app.
+     */
     private static @NonNull Restored restore(@NonNull OperationCall<Row, RestoreInput> call) {
+        String path = call.input() == null ? null : call.input().path();
+        if (path != null) {
+            BackupPathRestores.Restored copied = BackupPathRestores.copy(call.subject().get(InstanceBackupModel.ID),
+                path);
+            call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_path_copy")
+                .withArg("path", path).withArg("at", copied.at())
+                .withArg("backup", InstanceBackupModel.title(call.subject())));
+            return new Restored(call.subject().get(InstanceBackupModel.INSTANCE_ID), null, null);
+        }
         Integer serverId = call.input() == null ? null : call.input().host();
         InstanceBackups.Restored outcome = restoreRun().restoreToNew(
             call.subject().get(InstanceBackupModel.ID), null, serverId);
@@ -271,6 +295,13 @@ public final class InstanceBackupOperationHandlers {
             @NonNull OperationCall<Row, InstanceBackupOperations.InPlaceInput> call) {
         Row backup = call.subject();
         String folder = call.input() == null ? null : call.input().path();
+        if (BackupPathRestores.namesAPath(folder)) {
+            return restorePathHere(call, backup, Objects.requireNonNull(folder));
+        }
+        // The folder's own path as the backup's Files tab shows it is that folder.
+        if (folder != null && folder.startsWith("/data/")) {
+            folder = folder.substring("/data/".length()).replaceAll("/+$", "");
+        }
         InstanceBackups.InPlace restored = restoreRun().restoreInPlace(backup.get(InstanceBackupModel.ID), folder,
             () -> call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_checked")
                 .withArg("at", InstanceBackupModel.title(backup))));
@@ -304,6 +335,31 @@ public final class InstanceBackupOperationHandlers {
                 : "restored_in_place_unproven")
             .withArg("at", InstanceBackupModel.title(backup)).withArg("before", beforeTitle));
         return before;
+    }
+
+    /**
+     * Puts one path of a Borg backup back where it stood (board FO144 4e): the first step says the checks held, the
+     * second where it stands now, the fresh backup taken first and where the present one was kept.
+     */
+    private static @NonNull Integer restorePathHere(
+            @NonNull OperationCall<Row, InstanceBackupOperations.InPlaceInput> call, @NonNull Row backup,
+            @NonNull String path) {
+        BackupPathRestores.Restored restored = BackupPathRestores.here(new InstanceService(), restoreRun(),
+            backup.get(InstanceBackupModel.ID), path,
+            () -> call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_checked")
+                .withArg("at", InstanceBackupModel.title(backup))));
+        if (restored.before() == null) {
+            call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_path_new")
+                .withArg("path", path).withArg("at", restored.at()).withArg("backup", InstanceBackupModel.title(backup)));
+            return backup.get(InstanceBackupModel.ID);
+        }
+        Row taken = Models.get(InstanceBackupModel.class).findById(restored.before());
+        call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_path_here")
+            .withArg("path", path).withArg("at", restored.at()).withArg("backup", InstanceBackupModel.title(backup))
+            .withArg("kept", Objects.requireNonNullElse(restored.keptAs(), ""))
+            .withArg("before", taken != null ? InstanceBackupModel.title(taken)
+                : Microcopy.literal("#" + restored.before())));
+        return restored.before();
     }
 
     /** The refusal naming an app no copy is made of: generated rows stay unnamed, as their other refusals do. */

@@ -8,6 +8,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -201,6 +202,41 @@ public interface InstanceFileSupport {
     /** Whether this tree holds a file or folder of this name (one part of a path); an archive naming one is refused. */
     default boolean takesName(@NonNull String name) {
         return true;
+    }
+
+    /**
+     * The bytes of the files below a directory, for a tree that knows them without reading (a backup's list, ruling
+     * B6); null when it does not, as a live tree's is measured in its own dialog.
+     */
+    default @Nullable Long contentBytes(@NonNull String handle, @NonNull String directory) {
+        return null;
+    }
+
+    /**
+     * {@link #readFileThrough} into {@code out}: what a download streams, the one way every tree's file leaves.
+     *
+     * @param maxBytes cap enforced DURING the transfer; over-size THROWS
+     * @return the bytes written
+     */
+    default long readFileInto(@NonNull String handle, @NonNull String path, long maxBytes, @NonNull OutputStream out)
+        throws IOException {
+        return this.readFileThrough(handle, path, maxBytes, in -> in.transferTo(out));
+    }
+
+    /** Whether {@link #writeTar} streams a directory of this tree as one archive. */
+    default boolean downloadsDirectories() {
+        return false;
+    }
+
+    /**
+     * Streams a directory as a plain tar into {@code out}, its entries named from the directory's own name down; a
+     * failure part way throws, so the archive lacks its end and is never taken for whole.
+     *
+     * @throws IOException when it fails, or the tree streams no directory ({@link #downloadsDirectories})
+     */
+    default void writeTar(@NonNull String handle, @NonNull String directory, @NonNull OutputStream out)
+        throws IOException {
+        throw new IOException("This tree streams no directory as an archive");
     }
 
     /**

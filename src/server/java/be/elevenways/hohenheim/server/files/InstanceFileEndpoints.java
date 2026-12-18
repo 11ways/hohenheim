@@ -90,6 +90,8 @@ public final class InstanceFileEndpoints {
             HohenheimEndpoints.INSTANCE_ID, FileRoot::app);
         htmlLane(HohenheimEndpoints.SITE_FILE_DOWNLOAD, HohenheimEndpoints.SITE_FILE_ACTION,
             HohenheimEndpoints.SITE_ID, FileRoot::site);
+        htmlLane(HohenheimEndpoints.BACKUP_FILE_DOWNLOAD, HohenheimEndpoints.BACKUP_FILE_ACTION,
+            HohenheimEndpoints.BACKUP_ID, FileRoot::backup);
         // The path suggestions of a site's settings read through the same gate as its Files tab (SiteFiles).
         HohenheimEndpoints.SITE_FILE_SUGGESTIONS.setHandler(conduit -> {
             Integer siteId = conduit.getParameter(HohenheimEndpoints.SITE_ID);
@@ -110,14 +112,14 @@ public final class InstanceFileEndpoints {
                 return null;
             }
             FileRoot root = rootOf.apply(recordId);
-            byte[] content;
             try {
-                content = new InstanceFiles().read(root, path);
+                return FileDownloads.answer(new InstanceFiles().download(root, path));
             } catch (Violations refused) {
                 return HandlerSupport.redirectUntyped(filesUrl(conduit, root, parentOf(path), refused));
+            } catch (IOException unstarted) {
+                return HandlerSupport.redirectUntyped(filesUrl(conduit, root, parentOf(path),
+                    Violations.ofForm(FileFailure.of(unstarted).words())));
             }
-            HandlerSupport.download(conduit, "application/octet-stream", PosixPaths.nameOf(path), content);
-            return null;
         });
 
         action.setHandler(conduit -> {
@@ -131,6 +133,10 @@ public final class InstanceFileEndpoints {
             String verb = string(form, "action");
             String path = string(form, "path");
             String back = string(form, "directory");
+            // A backup's tab posts its two presses alone: nothing of it is packed, unpacked or written.
+            if (root instanceof FileRoot.Backup backup) {
+                return BackupFileActions.perform(conduit, backup, verb, form, filesUrl(conduit, root, back, null));
+            }
             if (ARCHIVE_VERBS.contains(verb)) {
                 return startArchiveRun(conduit, root, verb, path, string(form, "target"), back);
             }
@@ -167,6 +173,8 @@ public final class InstanceFileEndpoints {
             // No Files tab draws a shared folder: an archive is neither packed nor unpacked there.
             case FileRoot.Folder folder -> throw new IllegalStateException("No Files tab offers shared folder "
                 + folder.folderId());
+            // A backup is never written: what it holds comes back through a restore (BackupFileActions).
+            case FileRoot.Backup backup -> throw new IllegalStateException("A backup's Files tab packs nothing");
         };
         String directory = back.isEmpty() ? parentOf(path) : back;
         Row subject = root.model().findById(root.recordId());
@@ -461,6 +469,7 @@ public final class InstanceFileEndpoints {
                 case FileRoot.App app -> HohenheimSlugs.INSTANCES;
                 case FileRoot.Site site -> HohenheimSlugs.SITES;
                 case FileRoot.Folder folder -> HohenheimSlugs.SHARED_FOLDERS;
+                case FileRoot.Backup backup -> HohenheimSlugs.INSTANCE_BACKUPS;
             }, root.recordId(), HohenheimSlugs.Tab.FILES).toUrl());
         return RouteLocation.with(base, HohenheimParams.FILES_PATH,
             directory.isEmpty() ? null : directory);

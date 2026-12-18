@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -35,6 +36,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
@@ -49,6 +51,7 @@ import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.http.RedirectResult;
 import be.elevenways.zenit.server.http.ReturnTarget;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -75,7 +78,7 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
     private static final long INLINE_EDIT_LIMIT = 512 * 1024;
 
     /** Which records the tab sits on; every fact that differs between them is an exhaustive switch here. */
-    private enum Placement { APP, SITE }
+    private enum Placement { APP, SITE, BACKUP }
 
     private final @NonNull Placement placement;
 
@@ -93,11 +96,25 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
         return new InstanceFilesPage(Placement.SITE);
     }
 
+    /** @return the tab on a Borg backup, its files read only (board FO144 4d to 4f, BackupFilesTab) */
+    public static @NonNull InstanceFilesPage onBackups() {
+        return new InstanceFilesPage(Placement.BACKUP);
+    }
+
     @Override
     public @NonNull Identifier id() {
         return switch (this.placement) {
             case APP -> HohenheimIds.id("instance_files_browser");
             case SITE -> HohenheimIds.id("site_files_browser");
+            case BACKUP -> HohenheimIds.id("backup_files_browser");
+        };
+    }
+
+    @Override
+    public @NonNull List<PanelAction<Row>> actions() {
+        return switch (this.placement) {
+            case APP, SITE -> List.of();
+            case BACKUP -> List.of(BackupFilesTab.RESTORE_HERE, BackupFilesTab.RESTORE_COPY);
         };
     }
 
@@ -109,7 +126,7 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
     @Override
     public @Nullable Microcopy lead() {
         return switch (this.placement) {
-            case APP -> null;
+            case APP, BACKUP -> null;
             case SITE -> HohenheimMicrocopy.INSTANCE_FILES.of("site_lead");
         };
     }
@@ -132,6 +149,7 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
             case APP -> InstanceKinds.offers(record, WorkloadLane.FILES) && HohenheimAccess.hasInstanceCapability(
                 accessContext, record.get(InstanceModel.ID), HohenheimCapabilities.FILES_READ);
             case SITE -> SiteFiles.servesOwnFiles(record) && rootOf(record).permits(accessContext, InstanceFiles.READ);
+            case BACKUP -> BackupFilesTab.visibleFor(record, accessContext);
         };
     }
 
@@ -139,6 +157,7 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
         return switch (this.placement) {
             case APP -> FileRoot.app(Objects.requireNonNull(record.get(InstanceModel.ID)));
             case SITE -> FileRoot.site(Objects.requireNonNull(record.get(SiteModel.ID)));
+            case BACKUP -> FileRoot.backup(Objects.requireNonNull(record.get(InstanceBackupModel.ID)));
         };
     }
 
@@ -146,12 +165,24 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
         return switch (this.placement) {
             case APP -> Objects.toString(record.get(InstanceModel.NAME), "");
             case SITE -> Objects.toString(record.get(SiteModel.NAME), "");
+            // Its archive's name: the tab's own heading is the backup's time (BackupFilesTab).
+            case BACKUP -> Objects.toString(record.get(InstanceBackupModel.REMOTE_KEY), "");
         };
     }
 
     @Override
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row record) {
         Conduit conduit = request.conduit();
+        if (this.placement == Placement.BACKUP) {
+            // A backup an app holds is browsed under that app's Backups tab; this page stays the restores' lane.
+            if (BackupFilesTab.appOf(record) != null) {
+                RouteTarget page = BackupFilesTab.pageOf(request.panelSlug(), record);
+                Endpoint.declareQueryOn(conduit, MalformedQuery.ABSENT, List.of(HohenheimParams.FILES_PATH));
+                String path = conduit.getParameter(HohenheimParams.FILES_PATH);
+                return new RedirectResult((path == null ? page : page.with(HohenheimParams.FILES_PATH, path)).toUrl());
+            }
+            return BackupFilesTab.render(request, record, recordHead(conduit));
+        }
         AccessContext accessContext = request.access();
         FileRoot root = this.rootOf(record);
         InstanceFiles files = new InstanceFiles();
@@ -252,6 +283,9 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
             }
             case FileRoot.Folder folder -> {
             }
+            // A backup's tab is BackupFilesTab's.
+            case FileRoot.Backup backup -> {
+            }
         }
     }
 
@@ -259,6 +293,7 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
         return switch (this.placement) {
             case APP -> HohenheimEndpoints.INSTANCE_FILE_ACTION.with(HohenheimEndpoints.INSTANCE_ID, root.recordId());
             case SITE -> HohenheimEndpoints.SITE_FILE_ACTION.with(HohenheimEndpoints.SITE_ID, root.recordId());
+            case BACKUP -> HohenheimEndpoints.BACKUP_FILE_ACTION.with(HohenheimEndpoints.BACKUP_ID, root.recordId());
         };
     }
 
@@ -268,6 +303,8 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
                 .with(HohenheimParams.FILES_PATH, path);
             case SITE -> HohenheimEndpoints.SITE_FILE_DOWNLOAD.with(HohenheimEndpoints.SITE_ID, root.recordId())
                 .with(HohenheimParams.FILES_PATH, path);
+            case BACKUP -> HohenheimEndpoints.BACKUP_FILE_DOWNLOAD.with(HohenheimEndpoints.BACKUP_ID,
+                root.recordId()).with(HohenheimParams.FILES_PATH, path);
         };
     }
 
@@ -323,6 +360,7 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
         vars.put("sftpPasswordScopes", String.join(" ", switch (this.placement) {
             case APP -> InstanceSftpRealm.passwordScopes(accessContext, canWrite);
             case SITE -> InstanceSftpRealm.sitePasswordScopes(accessContext);
+            case BACKUP -> throw new IllegalStateException("A backup's Files tab draws no SFTP card");
         }));
         vars.put("sftpPasswordLabel", "SFTP " + vars.get("instanceName"));
         vars.put("sftpKeysTarget", AuthEndpoints.GET_ACCOUNT_SSH_KEYS);
@@ -394,6 +432,7 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
         return CmsRoutes.subpage(panel, switch (this.placement) {
             case APP -> HohenheimSlugs.INSTANCES;
             case SITE -> HohenheimSlugs.SITES;
+            case BACKUP -> HohenheimSlugs.INSTANCE_BACKUPS;
         }, root.recordId(), HohenheimSlugs.Tab.FILES);
     }
 

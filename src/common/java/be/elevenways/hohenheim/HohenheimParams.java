@@ -118,6 +118,11 @@ public final class HohenheimParams {
         ParameterDefinition.builder(String.class).name("path")
             .stringResolver(value -> value).build();
 
+    /** The backup of an app its Backups tab browses (BackupFilesTab.UnderApp). */
+    public static final ParameterDefinition<Integer> BROWSED_BACKUP =
+        ParameterDefinition.builder(Integer.class).name("backup")
+            .stringResolver(Integer::parseInt).build();
+
     /** The file the instance Files tab opens in its inline editor. */
     public static final ParameterDefinition<String> FILES_EDIT =
         ParameterDefinition.builder(String.class).name("edit")

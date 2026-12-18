@@ -5,9 +5,12 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.instance.InstanceBackupOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.backup.borg.BorgRestores;
 import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.zenit.common.edit.FormSpec;
@@ -267,6 +270,24 @@ public final class InstanceFileOperations {
         .facts(OperationFact.READ_ONLY)
         .register();
 
+    /**
+     * Reads a file or lists a folder of a Borg backup, as its Files tab shows it (board FO144 4d); while its list is
+     * read from the repository it answers how far that is, never a part of a list.
+     */
+    public static final Operation<Row, PathInput, Read> READ_BACKUP =
+        Operation.declare(HohenheimIds.id("read_backup_file"))
+            .label(HohenheimMicrocopy.HOHENHEIM.of("backup_file_read"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("backup_file_read_description"))
+            .happened(OperationSentences.of("read_backup_file"))
+            .icon(Icon.of("folder-open"))
+            .one(InstanceBackupOperations.BACKUP)
+            // FileRoot.Backup asks backups and files.read on the backup's app at every read (ruling B5).
+            .gate(OperationGate.open())
+            .input(READ_INPUT)
+            .result(Read.class)
+            .facts(OperationFact.READ_ONLY, OperationFact.REACHES_OUTSIDE)
+            .register();
+
     /** Creates or replaces a file of a site's own files with the given text. */
     public static final Operation<Row, WriteInput, String> WRITE_SITE =
         Operation.declare(HohenheimIds.id("write_site_file"))
@@ -385,6 +406,10 @@ public final class InstanceFileOperations {
             app -> true, MoveWork.NOT_MOVING);
         attachArchives(EXTRACT_SITE, PACK_SITE, site -> FileRoot.site(Objects.requireNonNull(site.get(SiteModel.ID))),
             SiteFiles::servesOwnFiles, siteNotMoving);
+        OperationHandlers.attach(READ_BACKUP)
+            .applies(backup -> InstanceBackupModel.isRestorable(backup) && BorgRestores.inRepository(backup))
+            .handle(call -> read(FileRoot.backup(Objects.requireNonNull(call.subject().get(InstanceBackupModel.ID))),
+                Objects.requireNonNull(call.input()).path()));
     }
 
     private InstanceFileOperations() {
@@ -486,6 +511,7 @@ public final class InstanceFileOperations {
         return switch (root) {
             case FileRoot.App app -> null;
             case FileRoot.Folder folder -> null;
+            case FileRoot.Backup backup -> null;
             case FileRoot.Site site -> {
                 try {
                     yield SiteFiles.roomOf(site.siteId());

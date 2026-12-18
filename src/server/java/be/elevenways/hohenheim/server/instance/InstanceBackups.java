@@ -58,6 +58,7 @@ import be.elevenways.hohenheim.server.backup.UploadLedger;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
+import be.elevenways.hohenheim.server.backup.borg.BorgLists;
 import be.elevenways.hohenheim.server.backup.borg.BorgRuns;
 import be.elevenways.hohenheim.server.backup.borg.BorgRestores;
 import be.elevenways.hohenheim.server.files.FileFailure;
@@ -465,7 +466,8 @@ public final class InstanceBackups {
         Now.Deadline giveUp = Now.deadline(Duration.ofSeconds(InstanceOperationLock.QUEUE_SECONDS));
         return recorded(instanceId, attempt, () -> {
             while (true) {
-                Integer sent = BorgRuns.writing(repository.address(), () -> {
+                Integer sent = BorgRuns.writing(repository.address(),
+                    readers -> run.progress(BorgRuns.waitsFor(readers)), () -> {
                     BorgBackups.settleStuck(repository);
                     BorgBackups.requireAnswers(repository, owner);
                     if (claims.heldHere(instanceId)) {
@@ -2889,6 +2891,8 @@ public final class InstanceBackups {
         Row storage = storageId == null ? null : Models.get(BackupTargetModel.class).findById(storageId);
         if (BorgBackups.isBorg(storage)) {
             BorgBackups.delete(backup, Objects.requireNonNull(storage));
+            // Its read list goes with it (ruling B3); a backup reconcile finds gone is dropped at the next sweep.
+            BorgLists.drop(backup.get(InstanceBackupModel.ID));
             return;
         }
         LEDGER.delete(backup);

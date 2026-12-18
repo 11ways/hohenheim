@@ -1368,3 +1368,55 @@
         max-inline-size: 16.25rem;
     }
 }
+
+@layer patterns {
+    // A Borg backup's Files tab (backup-files.hwk, board FO144 4d to 4f): its folders as a quiet row of steps, the one
+    // browsed in the text's colour, and the directory's path beside them.
+    .hh-backup-files-where {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--pl-space-sm) var(--pl-space-md);
+    }
+
+    .hh-backup-folders {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--pl-space-lg);
+        color: var(--pl-color-text-muted);
+        font-size: var(--pl-font-size-sm);
+
+        > b {
+            color: var(--pl-color-text);
+        }
+    }
+
+    .hh-backup-files-number {
+        font-variant-numeric: tabular-nums;
+    }
+
+    // The list's line under its rows, and the line while it is read.
+    .hh-backup-files-line {
+        margin: 0;
+        padding-block-start: var(--pl-space-sm);
+        font-size: var(--pl-font-size-sm);
+    }
+
+    // A read of the repository that runs now, with its Stop.
+    .hh-backup-files-reader {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--pl-space-md);
+    }
+
+    // Under the app's Backups tab: the trail back to its backups with the backup's time, the lead under it.
+    .hh-backup-files-trail {
+        display: grid;
+        gap: var(--pl-space-xs);
+
+        > p {
+            margin: 0;
+        }
+    }
+}

@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.docker;
 
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.runtime.ConsoleStream;
@@ -1261,6 +1262,10 @@ public class DockerClient {
      * frame counts as movement, stderr's too (a client reporting progress there is moving), and a stall is judged on
      * both ends of the read: a watchdog close the body read takes as its end is a stall, never a short success.
      *
+     * AIDEV-NOTE: a stall closes {@code out} too: a write blocked in a reader that stopped reading (a download's pipe
+     * to a client that reads nothing) never sees the connection's close, and would hold its caller, and a Borg
+     * repository's reading turn with it, for ever. A stalled call fails, so what {@code out} holds is discarded anyway.
+     *
      * @param maxStdoutBytes breaching it throws {@link Http11.BodyCapExceededException};
      *                       {@code out} then holds a partial write the CALLER must discard
      */
@@ -1271,7 +1276,18 @@ public class DockerClient {
         String execId = this.createExec(containerId, command, env, false, null, null);
         byte[] request = execStartRequest(execId);
         DockerStreamConnection connection = streamTransport().openStream(request, timeoutMillis);
-        Watchdog.Deadline watchdog = Watchdog.idle(connection::close, LONG_OP_TIMEOUT_MS);
+        Watchdog.Deadline watchdog = Watchdog.idle(() -> {
+            // The output closes whatever the connection's close does: a writer left blocked on it holds its caller.
+            try {
+                connection.close();
+            } finally {
+                try {
+                    out.close();
+                } catch (IOException unclosed) {
+                    Blast.log("DOCKER: a stalled exec's output could not be closed -", unclosed.getMessage());
+                }
+            }
+        }, LONG_OP_TIMEOUT_MS);
         DockerWire.FrameDemuxStream demux = new DockerWire.FrameDemuxStream(out, maxStdoutBytes);
         OutputStream touching = watchdog.touching(demux);
         try (InputStream in = new DockerWire.ConnectionInputStream(connection)) {

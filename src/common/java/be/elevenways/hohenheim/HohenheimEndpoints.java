@@ -1349,7 +1349,7 @@ public class HohenheimEndpoints {
 
     // --- Instance file manager, HTML lane (the Files tab posts here) ---
 
-    /** Download one file from an instance volume; bounded by hohenheim.files.max_file_kb. */
+    /** Download one file from an instance volume, streamed whatever its size (FileDownloads). */
     public static final Endpoint<Object> INSTANCE_FILE_DOWNLOAD = Endpoint.<Object>builder()
         .identifier(HohenheimIds.id("instance_file_download"))
         .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
@@ -1371,7 +1371,7 @@ public class HohenheimEndpoints {
 
     // --- A site's own files, HTML lane (the site's Files tab posts here; the same file manager as an app's) ---
 
-    /** Download one of a site's own files; bounded by hohenheim.files.max_file_kb like an app's. */
+    /** Download one of a site's own files, streamed like an app's. */
     public static final Endpoint<Object> SITE_FILE_DOWNLOAD = Endpoint.<Object>builder()
         .identifier(HohenheimIds.id("site_file_download"))
         .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
@@ -1386,6 +1386,34 @@ public class HohenheimEndpoints {
         .identifier(HohenheimIds.id("site_file_action"))
         .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
             .addStatic("sites").addDelimiter().addParameter(SITE_ID)
+            .addDelimiter().addStatic("files").addDelimiter().addStatic("action").build())
+        .requiresLogin()
+        .rateLimit(INSTANCE_FILES_WRITE_LIMIT)
+        .build();
+
+    // --- A Borg backup's files, HTML lane (a backup's Files tab, board FO144 4d-4f) ---
+
+    /** The backup a backup's file route names. */
+    public static final ParameterDefinition<Integer> BACKUP_ID = ParameterDefinition.builder(Integer.class)
+        .name("backupId")
+        .stringResolver(Integer::parseInt)
+        .build();
+
+    /** Download one file of a backup, or one directory as a plain tar, streamed from its repository. */
+    public static final Endpoint<Object> BACKUP_FILE_DOWNLOAD = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("backup_file_download"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
+            .addStatic("backups").addDelimiter().addParameter(BACKUP_ID)
+            .addDelimiter().addStatic("files").addDelimiter().addStatic("download").build())
+        .requiresLogin()
+        .rateLimit(INSTANCE_FILES_READ_LIMIT)
+        .build();
+
+    /** A backup's Files tab's actions: read its list again, stop a download, restore one path here or as a copy. */
+    public static final Endpoint<Object> BACKUP_FILE_ACTION = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("backup_file_action"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("backups").addDelimiter().addParameter(BACKUP_ID)
             .addDelimiter().addStatic("files").addDelimiter().addStatic("action").build())
         .requiresLogin()
         .rateLimit(INSTANCE_FILES_WRITE_LIMIT)

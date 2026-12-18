@@ -155,6 +155,8 @@ public final class HohenheimSlugs {
         public static final String ACCESS_LOG = "access-log";
         public static final String ANALYSIS = "analysis";
         public static final String BACKUPS = "backups";
+        /** One backup of an app browsed, out of the strip, under Backups (BackupFilesTab.UnderApp). */
+        public static final String BACKUP_FILES = "backup-files";
         public static final String BUILD_HOOKS = "build-hooks";
         public static final String CONSOLE = "console";
         public static final String CONTENTS = "contents";

@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
@@ -311,6 +312,224 @@ public final class BorgRestores {
         };
     }
 
+    /** What the helper's script says a restore's rename was refused for ({@code hohenheim-refused: WHY PATH}). */
+    private static final Map<String, String> REFUSALS = Map.of("mount-point", "borg_path_mount_point",
+        "crosses", "borg_path_crosses", "taken", "borg_path_taken", "gone", "borg_path_present_gone");
+
+    /** How long a swap's two renames may take in their helper. */
+    private static final Duration SWAP_WAIT = Duration.ofMinutes(5);
+
+    /** The state a swap left, as the helper's last line says it. */
+    public enum Swap {
+        /** The fetched entry stands at the path, the present one at its kept name. */
+        SWAPPED,
+        /** Nothing moved, or moved and put back. */
+        UNCHANGED,
+        /** The present one stands at its kept name and nothing at the path: it could not be put back. */
+        KEPT_ASIDE,
+        /** The helper ended without saying, or was lost sight of: any of the three may stand. */
+        UNKNOWN
+    }
+
+    /**
+     * One swap's end.
+     *
+     * @param state  the state the helper established
+     * @param reason why it did not swap, null when it did
+     */
+    public record Swapped(@NonNull Swap state, @Nullable Microcopy reason) {
+    }
+
+    /**
+     * Fetches one path of a backup into a new folder {@code into} at the root of the app's folder and renames it to
+     * {@code at} there, all by a helper on the app's server binding that folder alone: it stands at {@code at} with its
+     * backed-up owners (by number), modes and times, its entries counted back against the read list first, and
+     * {@code into} is gone. What a fetch that failed wrote is removed with {@code into} by the helper.
+     *
+     * AIDEV-NOTE: the path is one the read list judged and holds ({@link BorgLists}): nothing of the archive reaches past
+     * the bound folder, and the helper runs without the cache volume ({@code Launch.writing}). It reads the repository
+     * in its reading turn, named and stoppable as a download is, so a writer that waits says so and a person can end
+     * it. Only renames move the fetched entry (on one mount, never a copy), so owners, modes and times stay Borg's.
+     *
+     * @param path     the path as the backup's list shows it ({@code /data/<folder>/...})
+     * @param folder   the app's folder it lies in, by name
+     * @param hostPath that folder's place on the app's server
+     * @param into     the new folder's name inside it
+     * @param at       where it is put, inside the folder, its parent standing and its name free
+     * @throws Violations naming why it was not put there, Borg's warnings among them, or that whether it was is not
+     *                    known
+     */
+    public static void fetchPathTo(@NonNull Row backup, BorgLists.@NonNull Listed listed, @NonNull String path,
+                                   int instanceId, @NonNull String serverName, @NonNull String folder,
+                                   @NonNull String hostPath, @NonNull String into, @NonNull String at) {
+        fetchPath(backup, listed, path, instanceId, serverName, folder, hostPath, into, "copy", at);
+    }
+
+    /**
+     * Fetches one path of a backup into a new folder {@code into} at the root of the app's folder, as
+     * {@link #fetchPathTo} does, and leaves it there for {@link #swapPath} once {@code present} is known to be
+     * swapped by renames alone: no mount point, on the fetch's own mount. Refused in words otherwise, the fetched
+     * entry removed, before anything of the app stopped.
+     *
+     * @param present the entry standing at the path now, inside the folder
+     * @throws Violations naming why it was not fetched or cannot be swapped
+     */
+    public static void fetchPathBeside(@NonNull Row backup, BorgLists.@NonNull Listed listed, @NonNull String path,
+                                       int instanceId, @NonNull String serverName, @NonNull String folder,
+                                       @NonNull String hostPath, @NonNull String into, @NonNull String present) {
+        fetchPath(backup, listed, path, instanceId, serverName, folder, hostPath, into, "beside", present);
+    }
+
+    private static void fetchPath(@NonNull Row backup, BorgLists.@NonNull Listed listed, @NonNull String path,
+                                  int instanceId, @NonNull String serverName, @NonNull String folder,
+                                  @NonNull String hostPath, @NonNull String into, @NonNull String mode,
+                                  @NonNull String end) {
+        BorgBackups.Repository repository = BorgBackups.repositoryOf(Objects.requireNonNull(storageOf(backup)),
+            serverName);
+        String archive = String.valueOf((Object) backup.get(InstanceBackupModel.REMOTE_KEY));
+        String inside = path.substring(1);
+        int strip = inside.split("/").length - 1;
+        String bound = "/" + DATA + folder;
+        List<String> arguments = List.of("hohenheim-fetch", BorgHelper.ARCHIVE_PREFIX + archive, inside,
+            String.valueOf(strip), String.valueOf(listed.entriesOf(path)), bound + "/" + into, mode,
+            bound + "/" + end);
+        Microcopy what = words("borg_path_fetch_reader").withArg("path", path)
+            .withArg("backup", InstanceBackupModel.title(backup));
+        AtomicBoolean stopAsked = new AtomicBoolean();
+        BorgHelper.Watch watch = new BorgHelper.Watch() {
+            @Override
+            public void said(@NonNull String line) {
+            }
+
+            @Override
+            public boolean stopAsked() {
+                return stopAsked.get();
+            }
+        };
+        BorgHelper.Outcome fetched;
+        try {
+            fetched = BorgRuns.reading(repository.address(), what, (Integer) backup.get(InstanceBackupModel.ID),
+                () -> stopAsked.set(true), () -> BorgHelper.run(serverName, repository.address(),
+                    repository.pinned(), repository.secrets(), arguments,
+                    BorgHelper.Launch.writing(instanceId, hostPath, bound), EXTRACT_WAIT, watch));
+        } catch (IOException notFollowed) {
+            Microcopy reason = Microcopy.literal(Objects.requireNonNullElse(
+                repository.secrets().redact(notFollowed.getMessage()), ""));
+            // A helper lost sight of may have renamed before it was ended: only a look says where a copy stands.
+            if ("copy".equals(mode)) {
+                throw Violations.ofForm(words("borg_path_put_unknown").withArg("path", path).withArg("at", end)
+                    .withArg("folder", folder).withArg("reason", reason));
+            }
+            throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", path)
+                .withArg("storage", repository.storage()).withArg("reason", reason));
+        }
+        int exit = fetched.exitCode();
+        boolean done = lineOf(fetched.output(), "copy".equals(mode) ? "hohenheim-put: " : "hohenheim-fetched: ")
+            != null;
+        if (exit == 0 && done) {
+            return;
+        }
+        Microcopy refusal = refusal(fetched.errors(), bound, folder);
+        String readBack = readBack(fetched.errors());
+        // Counted whole, then neither said put nor said refused: the rename may have run before the helper ended.
+        if ("copy".equals(mode) && refusal == null && readBack == null
+                && (exit == 0 || lineOf(fetched.output(), "hohenheim-counted") != null)) {
+            throw Violations.ofForm(words("borg_path_put_unknown").withArg("path", path).withArg("at", end)
+                .withArg("folder", folder)
+                .withArg("reason", BorgBackups.failureWords(fetched)));
+        }
+        if (refusal != null) {
+            throw Violations.ofForm(refusal);
+        }
+        if (!fetched.stopped() && !fetched.killedForMemory() && (exit == 1 || exit >= 100 && exit <= 127)) {
+            throw Violations.ofForm(words("borg_restore_warned").withArg("folder", path)
+                .withArg("storage", repository.storage()).withArg("said", Microcopy.literal(warningsOf(fetched))));
+        }
+        throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", path)
+            .withArg("storage", repository.storage()).withArg("reason", fetched.killedForMemory()
+                ? words("borg_backup_memory").withArg("setting", BorgHelper.memorySetting())
+                : readBack != null ? Microcopy.literal(readBack) : BorgBackups.failureWords(fetched)));
+    }
+
+    /**
+     * Swaps a fetched entry into place by a helper binding the app's folder alone: {@code present} renamed to
+     * {@code kept}, then {@code fetched} to {@code present}, and {@code kept} renamed back when that second rename
+     * fails. Renames only, on one mount; the repository is not read, so it takes no turn there.
+     *
+     * @param present  the entry standing at the path, inside the folder
+     * @param kept     the free name it is kept under, inside the folder
+     * @param fetched  the fetched entry, inside the folder
+     * @return the state the helper established, {@link Swap#UNKNOWN} when it established none
+     */
+    public static @NonNull Swapped swapPath(@NonNull Row backup, int instanceId, @NonNull String serverName,
+                                            @NonNull String folder, @NonNull String hostPath,
+                                            @NonNull String present, @NonNull String kept,
+                                            @NonNull String fetched) {
+        BorgBackups.Repository repository = BorgBackups.repositoryOf(Objects.requireNonNull(storageOf(backup)),
+            serverName);
+        String bound = "/" + DATA + folder;
+        BorgHelper.Outcome swapped;
+        try {
+            swapped = BorgHelper.run(serverName, repository.address(), repository.pinned(), repository.secrets(),
+                List.of("hohenheim-swap", bound + "/" + present, bound + "/" + kept, bound + "/" + fetched),
+                BorgHelper.Launch.writing(instanceId, hostPath, bound), SWAP_WAIT);
+        } catch (IOException notFollowed) {
+            // A helper lost sight of after it started may have renamed: no state is established.
+            return new Swapped(Swap.UNKNOWN, Microcopy.literal(Objects.requireNonNullElse(
+                repository.secrets().redact(notFollowed.getMessage()), "")));
+        }
+        String state = null;
+        for (String line : swapped.output().split("\n")) {
+            if (line.strip().startsWith("hohenheim-swap: ")) {
+                state = line.strip().substring("hohenheim-swap: ".length());
+            }
+        }
+        Microcopy refusal = refusal(swapped.errors(), bound, folder);
+        Microcopy reason = refusal != null ? refusal : Microcopy.literal(lastLine(swapped.errors()));
+        if ("swapped".equals(state) && swapped.exitCode() == 0) {
+            return new Swapped(Swap.SWAPPED, null);
+        }
+        if ("unchanged".equals(state)) {
+            return new Swapped(Swap.UNCHANGED, reason);
+        }
+        if ("kept-aside".equals(state)) {
+            return new Swapped(Swap.KEPT_ASIDE, reason);
+        }
+        return new Swapped(Swap.UNKNOWN, BorgBackups.failureWords(swapped));
+    }
+
+    /**
+     * @return the refusal the helper's script said, in words naming the path inside its folder; null when it said
+     *         none or one not known here (said then as the helper's own line)
+     */
+    private static @Nullable Microcopy refusal(@NonNull String errors, @NonNull String bound,
+                                               @NonNull String folder) {
+        String said = lineOf(errors, "hohenheim-refused: ");
+        String[] parts = said == null ? new String[0] : said.split(" ", 2);
+        String key = parts.length < 2 ? null : REFUSALS.get(parts[0]);
+        if (key == null) {
+            return null;
+        }
+        String path = parts[1].startsWith(bound + "/") ? parts[1].substring(bound.length() + 1) : parts[1];
+        return words(key).withArg("path", path).withArg("folder", folder);
+    }
+
+    /** @return the rest of the last line of {@code text} that starts with {@code prefix}, null when none does */
+    private static @Nullable String lineOf(@NonNull String text, @NonNull String prefix) {
+        String said = null;
+        for (String line : text.split("\n")) {
+            if (line.strip().startsWith(prefix)) {
+                said = line.strip().substring(prefix.length());
+            }
+        }
+        return said;
+    }
+
+    private static @NonNull String lastLine(@NonNull String text) {
+        String[] lines = text.strip().split("\n");
+        return lines[lines.length - 1].strip();
+    }
+
     /** @return the last lines Borg warned of, joined; masked already (BorgHelper.run) */
     private static @NonNull String warningsOf(BorgHelper.@NonNull Outcome outcome) {
         List<String> lines = new ArrayList<>();
@@ -444,13 +663,7 @@ public final class BorgRestores {
 
     /** @return the read back's own line in what a helper said, null when it said none */
     private static @Nullable String readBack(@NonNull String errors) {
-        String said = null;
-        for (String line : errors.split("\n")) {
-            if (line.strip().startsWith("hohenheim-read-back: ")) {
-                said = line.strip().substring("hohenheim-read-back: ".length());
-            }
-        }
-        return said;
+        return lineOf(errors, "hohenheim-read-back: ");
     }
 
     private static @Nullable Row storageOf(@NonNull Row backup) {

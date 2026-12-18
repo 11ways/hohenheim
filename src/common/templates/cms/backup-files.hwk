@@ -1,0 +1,109 @@
+{#- A Borg backup's Files tab (BackupFilesTab, board FO144 4d to 4f): its folders, one directory of its read list with
+    each entry's size and when it was modified, each row's menu (Open, Download, Restore this here, Restore as a copy),
+    then the list's line. While the list is read, one line says since when and how far; when its read failed, the
+    alert says why and Read the list again reads it anew. Nothing here changes the backup: both restores are the
+    backup's placed operations, each under the dialog that names its entry. -#}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare view: BackupFilesView %}
+{% declare trail: BackupFilesTrail = null %}
+{% declare actionTarget: RouteTarget %}
+{% declare returnUrl: String = "" %}
+{#- ReturnTarget.PARAM, supplied by the page: ReturnTarget lives in zenit's SERVER source set. -#}
+{% declare returnParam: String %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+<section class="cms-resource-list-page cms-record-tab-page" data-hh-backup-files>
+    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {#- Under the app's Backups tab: which backup, and that nothing here changes (board FO144 4d). -#}
+    {% if trail != null %}
+    <div class="hh-backup-files-trail" data-hh-backup-files-trail>
+        <p><a href={% trail.backupsHref %}>{{ trail.backups }}</a> / {{ trail.taken }}</p>
+        <p class="text-muted">{{ trail.lead }}</p>
+    </div>
+    {% /if %}
+
+    {% if view.error != "" %}<pl-alert variant="destructive" data-files-error="1">{{ view.error }}</pl-alert>{% /if %}
+
+    {#- The reads of the repository running now: each named, with its Stop, so a backup waiting for its turn goes on. -#}
+    {% each view.readers as reader key reader.id %}
+    <form use:Zenit.form={% actionTarget %} class="hh-backup-files-reader" attr:data-hh-backup-reader={% reader.id %}>
+        <input type="hidden" name={% returnParam %} value={% returnUrl %}>
+        <input type="hidden" name="action" value="stop_download">
+        <input type="hidden" name="directory" value={% view.path %}>
+        <input type="hidden" name="reader" value={% reader.id %}>
+        <span>{{ reader.words }}</span>
+        <pl-button variant="secondary" size="sm" type={% "submit" %} data-hh-backup-reader-stop>{{ t("borg_files_stop", scope: "instance_files") }}</pl-button>
+    </form>
+    {% /each %}
+
+    {% if view.failed != null %}
+    <pl-alert variant="destructive" data-hh-backup-files-failed>
+        <pl-alert-title>{{ view.failed }}</pl-alert-title>
+        <pl-alert-description>{{ view.failedBody }}{% if view.storageHref != "" %} {{ t("borg_silent_test", scope: "instance_backup") }} <a href={% view.storageHref %}>{{ t("borg_storage_page", scope: "instance_backup") }}</a>{{ t("borg_silent_after", scope: "instance_backup") }}{% /if %}</pl-alert-description>
+    </pl-alert>
+    <form use:Zenit.form={% actionTarget %} data-hh-backup-files-again>
+        <input type="hidden" name={% returnParam %} value={% returnUrl %}>
+        <input type="hidden" name="action" value="read_again">
+        <pl-button variant="secondary" type={% "submit" %}>{{ t("borg_files_read_again", scope: "instance_files") }}</pl-button>
+    </form>
+    {% else %}
+
+    {% if view.folders %}
+    <div class="hh-backup-files-where">
+        <nav class="hh-backup-folders" aria-label={{ t("borg_files_folders", scope: "instance_files") }} data-hh-backup-folders>
+            {% each view.folders as folder key folder.href %}
+            {% if folder.current %}<b aria-current="page">{{ folder.label }}</b>{% else %}<a href={% folder.href %}>{{ folder.label }}</a>{% /if %}
+            {% /each %}
+        </nav>
+        <span class="font-mono text-muted" data-hh-backup-files-path>{{ view.path }}</span>
+    </div>
+    {% /if %}
+    {% if view.reading != null || view.footer != null %}
+    <pl-card data-hh-backup-files-list>
+        <pl-card-content>
+            {#- The carrier form every row's restore submits through by form=: the menu portals out of the row. -#}
+            <form id="hh-backup-files-actions" method="post" hidden>
+                {% csrf() %}
+            </form>
+            <pl-table>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head columnWidth="fill">{{ t("name", scope: "instance_files") }}</pl-table-head>
+                    <pl-table-head columnWidth="sm">{{ t("size", scope: "instance_files") }}</pl-table-head>
+                    <pl-table-head columnWidth="md">{{ t("borg_files_modified_head", scope: "instance_files") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit"></pl-table-head>
+                </pl-table-row></pl-table-header>
+                <pl-table-body>
+                    {% each view.items as item key item.name %}
+                    <pl-table-row attr:data-hh-backup-file={% item.name %}>
+                        <pl-table-cell breakAnywhere={% true %}>{% if item.directory %}<a href={% item.openHref %} class="font-mono">{{ item.name }}/</a>{% else %}<span class="font-mono">{{ item.name }}</span>{% /if %}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %} class="hh-backup-files-number" data-hh-backup-file-size>{{ item.size }}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %} class="hh-backup-files-number" data-hh-backup-file-modified>{{ item.modified }}</pl-table-cell>
+                        <pl-table-cell endAction={% true %}>
+                            <pl-dropdown-menu>
+                                <pl-dropdown-menu-trigger>
+                                    <pl-button variant={% ButtonVariant.QUIET %} size="xs" iconOnly={% true %} aria-label={{ item.menuLabel }} data-hh-backup-file-menu>
+                                        <pl-icon name="ellipsis"></pl-icon>
+                                    </pl-button>
+                                </pl-dropdown-menu-trigger>
+                                <pl-dropdown-menu-content align="end">
+                                    {% if item.openHref != "" %}<pl-dropdown-menu-item href={% item.openHref %} label={{ t("borg_files_open", scope: "instance_files") }}></pl-dropdown-menu-item>{% /if %}
+                                    {% if item.downloadHref != "" %}<pl-dropdown-menu-item href={% item.downloadHref %} label={{ item.downloadLabel }} data-hh-backup-file-download></pl-dropdown-menu-item>{% /if %}
+                                    {% if item.here != null %}{% render "zenitcms:action/menu-invoke" var:action=item.here var:formId="hh-backup-files-actions" %}{% /if %}
+                                    {% if item.copy != null %}{% render "zenitcms:action/menu-invoke" var:action=item.copy var:formId="hh-backup-files-actions" %}{% /if %}
+                                </pl-dropdown-menu-content>
+                            </pl-dropdown-menu>
+                        </pl-table-cell>
+                    </pl-table-row>
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+            {% if view.reading != null %}<p class="hh-backup-files-line" data-hh-backup-files-reading>{{ view.reading }}</p>{% /if %}
+            {% if view.footer != null %}<p class="hh-backup-files-line text-muted" data-hh-backup-files-footer>{{ view.footer }}</p>{% /if %}
+        </pl-card-content>
+    </pl-card>
+    {% /if %}
+    {% /if %}
+</section>
+{% /block %}

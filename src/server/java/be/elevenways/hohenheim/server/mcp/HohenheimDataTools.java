@@ -95,12 +95,14 @@ public final class HohenheimDataTools {
             .code(HohenheimTools.words("mcp_code_snapshot_restore"))
             .route(InstanceSnapshotOperations.RESTORE, null)
             .build();
-        // An app's code (AP12) reaches its volumes, a site's (S27) its own stored files: one verb set, two subjects.
+        // An app's code (AP12) reaches its volumes, a site's (S27) its own stored files, a Borg backup's (BK7) what its
+        // archive holds: one verb set, several subjects.
         McpHostTool fileRead = McpCodeTool.builder("file_read", HohenheimTools.words("mcp_tool_file_read"),
                 McpHostTool.Annotations.ofReadOnly())
             .code(HohenheimTools.words("mcp_code_file_read"))
             .route(InstanceFileOperations.READ, HohenheimDataTools::fileRead)
             .route(InstanceFileOperations.READ_SITE, HohenheimDataTools::fileRead)
+            .route(InstanceFileOperations.READ_BACKUP, HohenheimDataTools::fileRead)
             .build();
         McpHostTool fileWrite = McpCodeTool.builder("file_write", HohenheimTools.words("mcp_tool_file_write"),
                 HohenheimTools.writes())

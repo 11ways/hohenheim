@@ -80,6 +80,8 @@ public final class InstanceSftpRealm implements SftpRealm {
             case FileRoot.App app -> InstanceFiles.reachableInstance(access, app.instanceId()) != null;
             case FileRoot.Site site -> reachableSite(access, site.siteId());
             case FileRoot.Folder folder -> reachableFolder(access, folder.folderId());
+            // A backup is no SFTP mount: it is browsed and downloaded in the panel alone.
+            case FileRoot.Backup backup -> false;
         };
         if (!reachable) {
             return null;

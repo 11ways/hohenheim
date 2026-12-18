@@ -3,12 +3,15 @@ package be.elevenways.hohenheim.server.files;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackupTree;
+import be.elevenways.hohenheim.server.backup.borg.BorgLists;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
@@ -22,6 +25,7 @@ import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.PermissionBits;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
@@ -31,6 +35,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.io.FileOwner;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
@@ -47,6 +52,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
@@ -133,13 +139,16 @@ public final class InstanceFiles {
                           @NonNull List<String> volumeRoots) {}
 
     /**
-     * @param managed whether a declared config-file row owns this path, which makes it
-     *                read-only here (deploy re-stages it, so a hand edit would silently
-     *                revert)
-     * @param owner   its numeric owner as the driver read it, null when it could not tell
+     * @param managed  whether a declared config-file row owns this path, which makes it
+     *                 read-only here (deploy re-stages it, so a hand edit would silently
+     *                 revert)
+     * @param owner    its numeric owner as the driver read it, null when it could not tell
+     * @param contains the bytes of the files below a directory when the tree knows them without reading (a backup,
+     *                 ruling B6), null otherwise
      */
     public record Entry(@NonNull String name, @NonNull String path, @NonNull String kind,
-                        long size, long modified, @NonNull String mode, boolean managed, @Nullable FileOwner owner) {}
+                        long size, long modified, @NonNull String mode, boolean managed, @Nullable FileOwner owner,
+                        @Nullable Long contains) {}
 
     /**
      * The instance whose files a caller OUTSIDE the panel (the automation API, SFTP) may
@@ -198,7 +207,9 @@ public final class InstanceFiles {
                 String childPath = target.absolute().equals("/")
                     ? "/" + entry.name() : target.absolute() + "/" + entry.name();
                 entries.add(new Entry(entry.name(), childPath, entry.kind().name(), entry.size(),
-                    entry.modified(), entry.mode(), managed.contains(childPath), entry.owner()));
+                    entry.modified(), entry.mode(), managed.contains(childPath), entry.owner(),
+                    entry.kind() == FilesystemNodeKind.DIRECTORY
+                        ? opened.files().contentBytes(opened.handle(), childPath) : null));
             }
         } catch (IOException e) {
             throw failure(e);
@@ -261,7 +272,9 @@ public final class InstanceFiles {
             return null;
         }
         return new Entry(target.name(), target.absolute(), leaf.kind().name(), leaf.size(),
-            leaf.modified(), leaf.mode(), managedPaths(root).contains(target.absolute()), leaf.owner());
+            leaf.modified(), leaf.mode(), managedPaths(root).contains(target.absolute()), leaf.owner(),
+            leaf.kind() == FilesystemNodeKind.DIRECTORY
+                ? opened.files().contentBytes(opened.handle(), target.absolute()) : null);
     }
 
     /**
@@ -289,6 +302,43 @@ public final class InstanceFiles {
      */
     public long readTo(@NonNull FileRoot root, @NonNull String requestedPath, @NonNull Path out) {
         return readTo(root, requestedPath, out, Long.MAX_VALUE);
+    }
+
+    /**
+     * One path as a streamed download ({@link FileDownloads}): a regular file of any size with its size known, or a
+     * directory of a tree that streams one as a plain tar ({@code <name>-<dd-mm-yyyy-HHmm>.tar} for a backup, the
+     * backup's time), nothing staged and no cap.
+     *
+     * @throws Violations {@code files_not_found}, {@code files_not_a_file} for a link, or a directory of a tree that
+     *                    streams none, as the read lane refuses
+     */
+    public FileDownloads.@NonNull Download download(@NonNull FileRoot root, @NonNull String requestedPath) {
+        Opened opened = open(root, READ);
+        InstanceFilePath target = opened.parse(requestedPath);
+        InstanceFileSupport.Entry leaf = opened.walk(target);
+        InstanceFileSupport files = opened.files();
+        String handle = opened.handle();
+        if (leaf != null && leaf.kind() == FilesystemNodeKind.DIRECTORY && files.downloadsDirectories()) {
+            return new FileDownloads.Download(target.name() + tarStamp(root) + ".tar", null,
+                out -> files.writeTar(handle, target.absolute(), out));
+        }
+        requireReadableFile(leaf, Long.MAX_VALUE);
+        return new FileDownloads.Download(target.name(), Objects.requireNonNull(leaf).size(),
+            out -> files.readFileInto(handle, target.absolute(), Long.MAX_VALUE, out));
+    }
+
+    /** @return what a directory's tar is named after beside its name: a backup's time, nothing for a live tree */
+    private static @NonNull String tarStamp(@NonNull FileRoot root) {
+        return switch (root) {
+            case FileRoot.App app -> "";
+            case FileRoot.Site site -> "";
+            case FileRoot.Folder folder -> "";
+            case FileRoot.Backup backup -> {
+                Row row = Models.get(InstanceBackupModel.class).findById(backup.backupId());
+                Instant taken = row == null ? null : row.get(InstanceBackupModel.CREATED_AT);
+                yield taken == null ? "" : "-" + UtcStamp.beside(taken, OfficeZone.office());
+            }
+        };
     }
 
     // -- write lane -----------------------------------------------------------
@@ -558,6 +608,23 @@ public final class InstanceFiles {
                 changed(root);
             }
         });
+    }
+
+    /**
+     * Refuses a change at a path before any work toward it begins (a restore's fetch): outside the tree's folders, a
+     * folder's own root, through a link or a non-directory, or a managed path, each in the words a change itself
+     * would be refused with.
+     */
+    public void requireChangeable(@NonNull FileRoot root, @NonNull String requestedPath) {
+        Opened opened = open(root, WRITE);
+        InstanceFilePath target = opened.parse(requestedPath);
+        requireNotManaged(root, target);
+        if (target.isVolumeRoot()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_volume_root"));
+        }
+        if (!containedParents(opened.files(), opened.handle(), target, opened.roots())) {
+            throw InstanceFilePath.refusedUnder(opened.roots());
+        }
     }
 
     /** Delete a file, a symlink, or a directory tree; never the volume root itself. */
@@ -919,6 +986,7 @@ public final class InstanceFiles {
                     replaced);
                 // A folder's room is its area's and its size limit's, which the filesystem enforces itself.
                 case FileRoot.Folder folder -> SiteFiles.Admitted.NONE;
+                case FileRoot.Backup backup -> throw new IOException("A backup is read only");
             };
         }
 
@@ -931,6 +999,8 @@ public final class InstanceFiles {
                 case FileRoot.App app -> SiteFiles.Admitted.NONE;
                 case FileRoot.Site site -> SiteFiles.admitChange(site.siteId());
                 case FileRoot.Folder folder -> SiteFiles.Admitted.NONE;
+                case FileRoot.Backup backup -> throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS
+                    .of("borg_browse_read_only"));
             };
         }
     }
@@ -1101,6 +1171,19 @@ public final class InstanceFiles {
             case FileRoot.Folder folder -> {
                 SharedFolders.Files files = SharedFolders.filesOf(folder.folderId());
                 yield new Opened(files.tree(), Handle.of(files.place()), Map.of(), List.of(InstanceFilePath.TREE_ROOT));
+            }
+            case FileRoot.Backup backup -> {
+                Row row = Models.get(InstanceBackupModel.class).findById(backup.backupId());
+                if (row == null) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_found"));
+                }
+                BorgBackupTree tree;
+                try {
+                    tree = BorgBackupTree.of(row);
+                } catch (IOException unread) {
+                    throw failure(unread);
+                }
+                yield new Opened(tree, Handle.of(tree.handle()), Map.of(), tree.listed().roots());
             }
         };
     }
@@ -1313,6 +1396,12 @@ public final class InstanceFiles {
         }
         if (error instanceof DockerInstanceRuntime.WorkloadNotBrowsableException) {
             return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_workload_not_browsable"));
+        }
+        if (error instanceof BorgLists.BeingRead reading) {
+            return Violations.ofForm(reading.words());
+        }
+        if (error instanceof BorgLists.NotRead failed) {
+            return Violations.ofForm(failed.body());
         }
         Violations unreachable = GuestUnreachable.refusalOf(error);
         if (unreachable != null) {

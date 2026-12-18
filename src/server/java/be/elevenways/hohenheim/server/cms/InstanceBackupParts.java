@@ -30,6 +30,7 @@ import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
@@ -51,6 +52,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -87,8 +89,9 @@ public final class InstanceBackupParts {
      */
     public static @NonNull PanelResource<Row> admin() {
         return base(HohenheimIds.id("instance_backup"), instanceParent().survivingArchive(), HELD)
-            .actions(restores())
-            .tabs(ResourceTabs.<Row>of(List.of(overview())).withHistory().withContributions())
+            .actions(rowActions())
+            .tabs(ResourceTabs.<Row>of(List.of(overview(), InstanceFilesPage.onBackups())).withHistory()
+                .withContributions())
             .build();
     }
 
@@ -124,8 +127,9 @@ public final class InstanceBackupParts {
      */
     public static @NonNull PanelResource<Row> manage() {
         return ManageTwin.reached(base(ManageTwin.id("instance_backup"), instanceParent(), null)
-                .actions(restores()),
-                TenantScopes.INSTANCE_BACKUPS, ResourceTabs.<Row>of(List.of(overview())).withContributions())
+                .actions(rowActions()),
+                TenantScopes.INSTANCE_BACKUPS, ResourceTabs.<Row>of(List.of(overview(), InstanceFilesPage.onBackups()))
+                    .withContributions())
             .build();
     }
 
@@ -360,6 +364,8 @@ public final class InstanceBackupParts {
             // A rare verb in a list read by when and how each backup went: in the row's menu, so a phone keeps the
             // created and status columns beside a narrow actions column; the record's band still draws it inline.
             .inlineInRow(false)
+            // A path of a Borg backup put back as a copy is the backup's Files tab's (BackupFilesTab): never asked here.
+            .fixed((backup, request) -> Collections.singletonMap(InstanceBackupOperations.RESTORE_PATH.name(), null))
             .menuGroup(BackupLedgerList.RESTORES)
             .disabledWhenAmong((rows, access) -> silentStorage(rows))
             .confirmation(confirm)
@@ -410,5 +416,27 @@ public final class InstanceBackupParts {
         return name instanceof String app && !app.isBlank()
             ? HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_over_app").withArg("app", app)
             : HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_over");
+    }
+
+    /** Browse before both restores (board FO144 4d), on every row the restores stand on. */
+    private static @NonNull List<PanelAction<Row>> rowActions() {
+        List<PanelAction<Row>> actions = new ArrayList<>();
+        actions.add(browse());
+        actions.addAll(restores());
+        return actions;
+    }
+
+    /**
+     * Browse (board FO144 4d): the backup's Files tab, read only, on a complete backup in a Borg repository for a
+     * reader of its app's files; the tab asks the same (BackupFilesTab.visibleFor).
+     */
+    private static @NonNull PanelAction<Row> browse() {
+        return PanelAction.<Row>link(HohenheimIds.id("browse_backup"), ActionPlacement.ROW)
+            .label(HohenheimMicrocopy.INSTANCE_FILES.of("borg_files_browse"))
+            .icon(Icon.of("folder-open"))
+            .route((backup, request) -> CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.INSTANCE_BACKUPS,
+                backup.get(InstanceBackupModel.ID), HohenheimSlugs.Tab.FILES))
+            .shownWhen(BackupFilesTab::visibleFor)
+            .build();
     }
 }

@@ -388,7 +388,7 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** @return what the command printed in the app's container, which must exit 0 */
-    private static @NonNull String inApp(int app, @NonNull String script) throws IOException {
+    static @NonNull String inApp(int app, @NonNull String script) throws IOException {
         String handle = new InstanceService().resolve(app).spec().handle();
         DockerClient.ExecResult result = new HostService().clientFor(SERVER).exec(handle,
             List.of("sh", "-c", script));
@@ -399,7 +399,7 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** @return each entry of a folder of the app: path, owner and group by number, mode, mtime, type, link target */
-    private static @NonNull String folderListing(int app, @NonNull String folder) throws IOException {
+    static @NonNull String folderListing(int app, @NonNull String folder) throws IOException {
         return sorted(inApp(app, "cd /" + folder + " && find . -mindepth 1 | while read -r f; do printf '%s %s\\n'"
             + " \"$(stat -c '%n %u %g %a %Y %F' \"$f\")\" \"$(readlink \"$f\" || true)\"; done"));
     }
@@ -423,13 +423,19 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     /** @return the same, as Borg lists the folder {@code data} in the archive */
     private static @NonNull String archiveListing(BorgRepositoryJourneyTest.@NonNull Attached world,
                                                   @NonNull String archive) throws IOException {
+        return archiveListing(world, archive, "data/data");
+    }
+
+    /** @return the same, as Borg lists the entries below {@code under} in the archive, relative to it */
+    static @NonNull String archiveListing(BorgRepositoryJourneyTest.@NonNull Attached world, @NonNull String archive,
+                                          @NonNull String under) throws IOException {
         String listed = BorgRepositoryJourneyTest.borg(world.path(), world.passphrase(), "list", "--format",
             "{path}\t{uid}\t{gid}\t{mode}\t{mtime:%s}\t{type}\t{source}{NL}", BorgHelper.ARCHIVE_PREFIX + archive,
-            "data/data").output();
+            under).output();
         List<String> lines = new ArrayList<>();
         for (String line : listed.split("\n")) {
             String[] parts = line.split("\t", -1);
-            if (parts.length < 7 || parts[0].equals("data/data")) {
+            if (parts.length < 7 || parts[0].equals(under)) {
                 continue;
             }
             String type = switch (parts[5]) {
@@ -437,7 +443,7 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 case "l" -> "symbolic link";
                 default -> "regular file";
             };
-            lines.add("./" + parts[0].substring("data/data/".length()) + " " + parts[1] + " " + parts[2] + " "
+            lines.add("./" + parts[0].substring(under.length() + 1) + " " + parts[1] + " " + parts[2] + " "
                 + modeBits(parts[3]) + " " + parts[4] + " " + type + " " + ("l".equals(parts[5]) ? parts[6] : ""));
         }
         return sorted(String.join("\n", lines));
@@ -502,7 +508,7 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             world.path(), name);
     }
 
-    private static @NonNull String remoteKey(int backupId) {
+    static @NonNull String remoteKey(int backupId) {
         return String.valueOf((Object) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(backupId))
             .get(InstanceBackupModel.REMOTE_KEY));
     }

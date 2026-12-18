@@ -924,6 +924,8 @@ public final class InstanceParts {
         // The sections read THIS panel's entries: the /manage backup twin places no restore-to-new, which is how it
         // stays operator-only there too.
         tabs.add(new InstanceBackupsPage(operator));
+        // One backup of the app browsed, out of the strip with Backups marked (board FO144 4d).
+        tabs.add(BackupFilesTab.UNDER_APP);
         tabs.add(new InstanceProvisioningPage());
         tabs.add(VolumeParts.tab(operator));
         tabs.add(BuildHookParts.tab(operator));

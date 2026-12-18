@@ -59,6 +59,13 @@ public final class InstanceBackupOperations {
     public static final FormEntry RESTORE_HOST = OperationForms.recordId("host", RESTORE_HOST_HELP,
         HostModel.MODEL_ID, false);
 
+    /** The words of {@link #RESTORE_PATH}, wherever it is drawn. */
+    public static final Microcopy RESTORE_PATH_HELP = HohenheimMicrocopy.HELP.of("backup_restore_copy_path");
+
+    /** One path of a Borg backup a restore puts back as a copy, as the backup's Files tab shows it. */
+    public static final FormEntry RESTORE_PATH = Plain.of(StringField.builder("path").help(RESTORE_PATH_HELP)
+        .build());
+
     /**
      * Restores the backup as a NEW instance on the host the operator picks, or the one placement picks when none is;
      * a tenant's lands on its instance's own host. The source keeps running, so it confirms without a typed phrase.
@@ -76,8 +83,9 @@ public final class InstanceBackupOperations {
             .one(BACKUP)
             .verb(HohenheimVerbs.RESTORE_TO_NEW)
             .gate(OperationGate.open())
-            .input(OperationInput.of(FormSpec.builder().add(RESTORE_HOST).build(), RestoreInput.class,
-                values -> new RestoreInput(RawValues.positiveInt(values.get(RESTORE_HOST.name())))))
+            .input(OperationInput.of(FormSpec.builder().add(RESTORE_HOST).add(RESTORE_PATH).build(),
+                RestoreInput.class, values -> new RestoreInput(RawValues.positiveInt(values.get(RESTORE_HOST.name())),
+                    values.get(RESTORE_PATH.name()) instanceof String path && !path.isBlank() ? path.strip() : null)))
             .result(Restored.class)
             .command(COMMAND)
             .rateLimit(HohenheimEndpoints.DEPLOY_LIMIT)
@@ -85,8 +93,11 @@ public final class InstanceBackupOperations {
                 OperationSteps.step("restore", HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new_step"))))
             .register();
 
-    /** Where a restore lands: a host, or null to let placement pick one. */
-    public record RestoreInput(@Nullable Integer host) {
+    /**
+     * Where a restore lands: a host, or null to let placement pick one; or, with {@code path}, one path of a Borg
+     * backup put back as a copy beside the present one in its own app (board FO144 4e), the host then unused.
+     */
+    public record RestoreInput(@Nullable Integer host, @Nullable String path) {
     }
 
     /** The words of {@link #RESTORE_FOLDER}, wherever it is drawn. */
