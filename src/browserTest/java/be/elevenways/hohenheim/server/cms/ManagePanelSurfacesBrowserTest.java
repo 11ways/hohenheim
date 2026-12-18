@@ -269,8 +269,8 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
      * start order (start_order, start_wait_seconds), a container's swap limit and declared capabilities, a machine's
      * TPM and its guest drivers, a system container's published ports, who may reach a machine (only_listed,
      * listed_ports), an app's task sandboxes with the operator's allowance, its computers and shared folders with
-     * theirs, a system container's bounded command (process_limit, isolated_ids), the file secret digests a release
-     * was staged with, an application run as its own user (runs_as_own_user, its release's run_user) and a
+     * theirs, a system container's bounded command (process_limit, isolated_ids), an application run as its own user
+     * (runs_as_own_user; its release's run_user is a recorded fact, in no form) and a
      * container's shared memory. The VPN's way in is a new kind with no stored sibling, so its controls are stored
      * facts.
      */
@@ -287,8 +287,6 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
             "sandbox_networks_allowed at=44 kind=zenitforms:control/string input=text required=false readonly=false"
                 + " options= binding=",
             "folder_allowed_mb at=45" + NUMBER, "folder_largest_mb at=46" + NUMBER),
-        "hohenheim:release", List.of("file_secret_digests at=4 kind=zenitforms:form/key-value input=secret"
-            + " required=false readonly=false options= binding=", "run_user at=8" + NUMBER),
         "hohenheim:docker_container", List.of("swap_limit_mb at=18" + NUMBER, "start_order at=19" + NUMBER,
             "start_wait_seconds at=20" + DURATION, "capabilities at=21 kind=zenitforms:form/array input=text"
                 + " required=false readonly=false options=" + String.join(",", ContainerHardening.DECLARABLE.keySet())

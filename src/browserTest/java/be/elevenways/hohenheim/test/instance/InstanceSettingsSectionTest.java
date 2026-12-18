@@ -245,13 +245,22 @@ class InstanceSettingsSectionTest {
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
             .containsExactly("network_mode", "mac_address", "only_listed", "listed_ports");
 
-        // 4. The generated kinds keep the machine-written handles in the form (a fold is
-        //    never a payload filter) but out of the way.
+        // 4. The generated kinds keep the machine-written handles out of the way, a release's in its read alone: a
+        //    fact the release engine records is no setting a create or an edit offers (SM2, a template's form typed
+        //    them).
         assertThat(visibleRun(DatabaseContainerKind.SETTINGS_SCHEMA))
             .containsExactly("engine", "image", "ephemeral");
-        assertThat(sectionMembers(ReleaseKind.SETTINGS_SCHEMA, HohenheimFormSections.MANAGED))
+        List<String> recorded = sectionMembers(ReleaseKind.SETTINGS_SCHEMA, HohenheimFormSections.MANAGED);
+        assertThat(recorded)
             .as("a release's machine-written handles, the user number its application runs as among them")
-            .containsExactly("built_image_id", "image_ref", "source_fingerprint", "file_secret_digests", "run_user");
+            .containsExactly("built_image_id", "image_ref", "source_fingerprint", "file_secret_digests", "run_user",
+                "config_file_digests", "certificate_expiries", "build_identity", "device_files", "artifact_path",
+                "runtime_image_base");
+        FormSpec release = FieldFormEntryRegistry.INSTANCE.deriveSpec(ReleaseKind.SETTINGS_SCHEMA);
+        assertThat(recorded.stream().filter(name -> release.forView(EditView.CREATE).findEntry(name) != null
+                || release.forView(EditView.EDIT).findEntry(name) != null
+                || release.forView(EditView.DETAIL).findEntry(name) == null).toList())
+            .as("each in the read, none in a create or an edit").isEmpty();
         assertThat(sectionMembers(StackServiceKind.SETTINGS_SCHEMA, HohenheimFormSections.MANAGED))
             .containsExactly("stack_network", "service_name", "stack_id");
         assertThat(visibleRun(StackServiceKind.SETTINGS_SCHEMA))

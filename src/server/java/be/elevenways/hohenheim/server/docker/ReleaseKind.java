@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.RuntimeImageBuilds;
@@ -74,7 +75,7 @@ public final class ReleaseKind implements InstanceKindHandler {
      * nothing; with digest pinning {@code image} carries the same digest.
      */
     public static final StringField BUILT_IMAGE_ID = SETTINGS_SCHEMA.addField(
-        StringField.builder().name("built_image_id").filterable(false).build());
+        StringField.builder().name("built_image_id").filterable(false).visibleIn(EditView.DETAIL).build());
 
     /**
      * The operator-spelled image reference {@code image} was resolved FROM
@@ -82,7 +83,7 @@ public final class ReleaseKind implements InstanceKindHandler {
      * release actually runs, this keeps the human-findable name. Never an identity.
      */
     public static final StringField IMAGE_REF = SETTINGS_SCHEMA.addField(
-        StringField.builder().name("image_ref").filterable(false).build());
+        StringField.builder().name("image_ref").filterable(false).visibleIn(EditView.DETAIL).build());
 
     /**
      * Identity of the SOURCE inputs this spec was resolved from (application settings with
@@ -91,7 +92,7 @@ public final class ReleaseKind implements InstanceKindHandler {
      * git-sourced application skip the sandbox build entirely.
      */
     public static final StringField SOURCE_FINGERPRINT = SETTINGS_SCHEMA.addField(
-        StringField.builder().name("source_fingerprint").filterable(false).build());
+        StringField.builder().name("source_fingerprint").filterable(false).visibleIn(EditView.DETAIL).build());
 
     /**
      * The application's file secrets this release was staged with, by name, each a keyed digest of its value.
@@ -100,37 +101,40 @@ public final class ReleaseKind implements InstanceKindHandler {
      * changed file without any value or digest (SpecSnapshots).
      */
     public static final StringMapField FILE_SECRET_DIGESTS = SETTINGS_SCHEMA.addField(
-        StringMapField.builder(ApplicationReleases.FILE_SECRET_DIGESTS).secret().build());
+        StringMapField.builder(ApplicationReleases.FILE_SECRET_DIGESTS).secret().visibleIn(EditView.DETAIL).build());
 
     /**
      * The application's config files this release was staged with, by path, each a keyed digest of its mode and
      * content (ReleaseInputs.configFileDigests), never the content: a diff names a file changed, given or taken away.
      */
     public static final StringMapField CONFIG_FILE_DIGESTS = SETTINGS_SCHEMA.addField(
-        StringMapField.builder(ApplicationReleases.CONFIG_FILE_DIGESTS).build());
+        StringMapField.builder(ApplicationReleases.CONFIG_FILE_DIGESTS).visibleIn(EditView.DETAIL).build());
 
     /** The expiry of each certificate handed to its application, by folder (CertificateHandOvers.expiriesFor). */
     public static final StringMapField CERTIFICATE_EXPIRIES = SETTINGS_SCHEMA.addField(
-        StringMapField.builder(ApplicationReleases.CERTIFICATE_EXPIRIES).build());
+        StringMapField.builder(ApplicationReleases.CERTIFICATE_EXPIRIES).visibleIn(EditView.DETAIL).build());
 
     /** The keyed digest of what its image was built from, for a release built from a repository. */
     public static final StringField BUILD_IDENTITY = SETTINGS_SCHEMA.addField(
-        StringField.builder().name(ApplicationReleases.BUILD_IDENTITY).filterable(false).build());
+        StringField.builder().name(ApplicationReleases.BUILD_IDENTITY).filterable(false).visibleIn(EditView.DETAIL)
+            .build());
 
     /**
      * The device files of its server its container was made with, each with the server's group owning it, by number
      * ("" where the server's read named none): what the records compare with what the application holds now.
      */
     public static final StringMapField DEVICE_FILES = SETTINGS_SCHEMA.addField(
-        StringMapField.builder(ApplicationReleases.DEVICE_FILES).build());
+        StringMapField.builder(ApplicationReleases.DEVICE_FILES).visibleIn(EditView.DETAIL).build());
 
     /** The uploaded file a release of an application deployed from a file is laid over its runtime image from. */
     public static final StringField ARTIFACT_PATH = SETTINGS_SCHEMA.addField(
-        StringField.builder().name(ApplicationReleases.ARTIFACT_PATH).filterable(false).build());
+        StringField.builder().name(ApplicationReleases.ARTIFACT_PATH).filterable(false).visibleIn(EditView.DETAIL)
+            .build());
 
     /** The runtime image a release of an uploaded file stands on (RuntimeImageBuilds.release). */
     public static final StringField RUNTIME_IMAGE_BASE = SETTINGS_SCHEMA.addField(
-        StringField.builder().name(RuntimeImageBuilds.RELEASE_BASE).filterable(false).build());
+        StringField.builder().name(RuntimeImageBuilds.RELEASE_BASE).filterable(false).visibleIn(EditView.DETAIL)
+            .build());
 
     /** Path the release health gate probes on the published port (default "/"). */
     public static final StringField HEALTH_PATH = SETTINGS_SCHEMA.addField(
@@ -146,7 +150,8 @@ public final class ReleaseKind implements InstanceKindHandler {
 
     /** The user number its application runs as when it runs as its own user (ApplicationKind.RUNS_AS_OWN_USER). */
     public static final IntegerField RUN_USER = SETTINGS_SCHEMA.addField(
-        IntegerField.builder().name(ApplicationReleases.RUN_USER).filterable(false).build());
+        IntegerField.builder().name(ApplicationReleases.RUN_USER).filterable(false).visibleIn(EditView.DETAIL)
+            .build());
 
     public static final StringField TAG = SETTINGS_SCHEMA.addField(
         StringField.builder().name("tag").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("image_tag"))
@@ -189,8 +194,8 @@ public final class ReleaseKind implements InstanceKindHandler {
 
     // A release is GENERATED per deploy: what a reader wants is what it runs, and the provenance
     // handles the release engine stamped (the file secret digests among them) are evidence, not
-    // input. They stay in the form (folding is a display state, never a payload filter) under a
-    // header that says who owns them.
+    // input. AIDEV-NOTE: each is visible in the read alone (EditView.DETAIL), the way a kind keeps a fact it records
+    // out of every form a person types in (a template's settings offered them, 2026-12-18); the read heads them here.
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.LIMITS,
             HohenheimFormSections.limitsNote(),
