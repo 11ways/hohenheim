@@ -1,12 +1,17 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.VolumeBackendRegistry;
+import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.DatabaseDumpModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.HostTrustSlot;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
@@ -20,6 +25,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.stack.StackServiceSecretsTest;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -29,6 +35,7 @@ import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -88,9 +95,12 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
     private static final Path OUT = Paths.get("build", "storage-screenshots");
 
     private final List<String> made = new ArrayList<>();
+    /** What a step changed beside its storages (a setting, a borrowed row), put back after the test. */
+    private final List<Runnable> undo = new ArrayList<>();
 
     @AfterEach
     void removeStorages() {
+        this.undo.reversed().forEach(Runnable::run);
         for (String name : this.made) {
             Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(name)).delete();
         }
@@ -98,13 +108,19 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
 
     @Test
     void theStorageScreensReadAsTheBoardDrawsThem() throws Exception {
-        // The board's width (FO144 1), where nothing a reader needs may be cut.
-        page.setViewportSize(1280, 900);
+        // The board's width (FO144 1), where nothing a reader needs may be cut, as an administrator's browser shows
+        // the panel: its sidebar open, the page taller than the window (a scrollbar).
+        page.setViewportSize(1280, 500);
         String tag = UUID.randomUUID().toString().substring(0, 6);
         Path folder = Files.createTempDirectory("hh-storage-screens");
         Row disk = storage("Backup disk " + tag, LocalFolderStorageKind.ID.toString(),
             Map.of(LocalFolderStorageKind.FOLDER.getName(), folder.toString()));
         StorageReadings.room(BackupStorages.of(disk));
+        usedAsOnALiveServer(disk);
+        Path deep = Files.createDirectories(folder.resolve("nightly-backups-of-the-gobelijn-file-server")
+            .resolve("photographs-and-scanned-letters").resolve("kept-ninety-days"));
+        storage("Archive " + tag, LocalFolderStorageKind.ID.toString(),
+            Map.of(LocalFolderStorageKind.FOLDER.getName(), deep.toString()));
         SftpTestServer server = SftpTestServer.shared();
         String boxFolder = server.freshFolder("screens");
         try (OutboundFixture ignored = server.route()) {
@@ -132,10 +148,28 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             Locator diskRow = page.locator("pl-table-row").filter(new Locator.FilterOptions()
                 .setHasText("Backup disk " + tag));
             assertThat(diskRow.textContent()).as("step 1: a record offers Test and Edit").contains("Test", "Edit");
-            // A table at the board's width beside a long path (the settings' site files, the disk's temporary
-            // folder) and a short one (the SFTP host): Where wraps, nothing stacks the rows as cards.
+            // A table at the board's width with the panel's sidebar open, beside a long path and a short one and a
+            // storage used by the database dumps, databases and an app: Where takes two lines at most and what uses
+            // a storage two, nothing stacks the rows as cards.
             assertThat(page.locator(".cms-table-scroll").first().getAttribute("data-pl-fit-stack"))
                 .as("step 1: a table at 1280 px, never cards").isNull();
+            assertThat(diskRow.locator("[data-column=used_by]").textContent()).as("step 1: what uses the disk")
+                .contains("Database dumps");
+            // The SFTP host is short: whole, on one line. The archive's folder is long: two lines broken at a
+            // separator, shortened in its middle (its start and its end kept), whole on its hover.
+            Map<String, Object> shortPath = pathCell("Storage box " + tag);
+            assertThat(shortPath).as("step 1: a short path, whole on one line").containsEntry("lines", "1")
+                .containsEntry("cut", false);
+            assertThat((String) shortPath.get("text")).as("step 1: the short path whole")
+                .startsWith(SftpTestServer.HOST);
+            Map<String, Object> longPath = pathCell("Archive " + tag);
+            assertThat(longPath).as("step 1: a long path, on two lines and shortened in its middle")
+                .containsEntry("lines", "2").containsEntry("cut", true);
+            assertThat((String) longPath.get("title")).as("step 1: the long path whole on its hover")
+                .startsWith(deep.toString());
+            assertThat((String) longPath.get("head")).as("step 1: the path's start kept")
+                .startsWith(deep.toString().substring(0, 8));
+            assertThat((String) longPath.get("tail")).as("step 1: the path's end kept").endsWith("/kept-ninety-days");
             for (String action : List.of("Test", "Edit")) {
                 assertThat(diskRow.locator(".cms-row-action-lane").getByText(action, new Locator.GetByTextOptions()
                     .setExact(true)).isVisible()).as("step 1: " + action + " stands in the row").isTrue();
@@ -665,12 +699,63 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
         return settings;
     }
 
-    /** @return the words of every list cell line that ends in an ellipsis or a clamp, by its column */
+    /**
+     * Gives the storage what a live server's busiest one has: the database dumps' setting, up to four databases'
+     * dumps (the newest its last backup) and an app backing up there, each put back after the test.
+     */
+    private void usedAsOnALiveServer(Row storage) {
+        Integer id = storage.get(BackupTargetModel.ID);
+        String dumpsWere = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_TARGET);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_TARGET,
+            String.valueOf((Object) storage.get(BackupTargetModel.NAME)));
+        this.undo.add(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_TARGET,
+            dumpsWere == null ? "" : dumpsWere));
+        this.undo.add(() -> Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.TARGET_ID.eq(id))
+            .delete());
+        for (Row database : Models.get(DatabaseModel.class).find().all().stream().limit(4).toList()) {
+            Row dump = Models.get(DatabaseDumpModel.class).createEmptyRow();
+            dump.set(DatabaseDumpModel.DATABASE_ID, database.get(DatabaseModel.ID));
+            dump.set(DatabaseDumpModel.TARGET_ID, id);
+            dump.set(DatabaseDumpModel.STATUS, BackupStatus.COMPLETE.key());
+            dump.set(DatabaseDumpModel.CREATED_AT, Now.instant());
+            Models.get(DatabaseDumpModel.class).save(dump);
+        }
+        Row app = Models.get(InstanceModel.class).find().first();
+        if (app != null) {
+            Integer appWas = app.get(InstanceModel.BACKUP_TARGET_ID);
+            app.set(InstanceModel.BACKUP_TARGET_ID, id);
+            Models.get(InstanceModel.class).save(app);
+            Object appId = app.get(InstanceModel.ID);
+            this.undo.add(() -> {
+                Row borrowed = Models.get(InstanceModel.class).findById(appId);
+                if (borrowed != null) {
+                    borrowed.set(InstanceModel.BACKUP_TARGET_ID, appWas);
+                    Models.get(InstanceModel.class).save(borrowed);
+                }
+            });
+        }
+    }
+
+    /**
+     * @return the storage row's Where path cell: its line count, whether a half is shortened, its halves, its text and
+     *         its cell's hover
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> pathCell(String storage) {
+        return (Map<String, Object>) page.locator("pl-table-row").filter(new Locator.FilterOptions()
+            .setHasText(storage)).locator("[data-column=where] .cms-path").evaluate("p => {"
+            + " const halves = [...p.children]; const tops = new Set(halves.map(h => h.offsetTop));"
+            + " return {lines: String(tops.size), cut: halves.some(h => h.scrollWidth > h.clientWidth + 1),"
+            + " head: halves[0].textContent, tail: halves.length > 1 ? halves[1].textContent : '',"
+            + " text: p.textContent, title: p.closest('[title]').getAttribute('title')}; }");
+    }
+
+    /** @return every list cell cut short, a path's halves left out: a path shortens in its middle by design */
     @SuppressWarnings("unchecked")
     private List<String> cutCells() {
         return (List<String>) page.evaluate("() => [...document.querySelectorAll("
             + "'pl-table-body pl-table-cell, pl-table-body pl-table-cell *')]"
-            + ".filter(e => { const s = getComputedStyle(e);"
+            + ".filter(e => !e.closest('.cms-path')).filter(e => { const s = getComputedStyle(e);"
             + " return (s.textOverflow === 'ellipsis' && e.scrollWidth > e.clientWidth + 1)"
             + " || (s.webkitLineClamp !== 'none' && e.scrollHeight > e.clientHeight + 1); })"
             + ".map(e => e.closest('pl-table-cell').dataset.column + ': ' + e.textContent.trim())");

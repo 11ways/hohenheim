@@ -111,11 +111,13 @@ class SystemSurfacesBrowserTest extends HohenheimTestBase {
             }
         }
         // The storages list redesign: the kind words and the failure line left the name, which now carries its
-        // detail line, and the last backup has its own column; the columns after them keep their place.
+        // detail line, the last backup has its own column and Where its copy chip; the columns after them keep
+        // their place.
         String targets = ADMIN + "." + TARGETS + ".operator";
         stored.changedColumns(targets, List.of("name", "failure", "kind_words", "where", "where_detail", "added_by",
                 "added_by_detail", "used_by"), List.of(column("name", 0, true, "name_detail"),
-                column("name_detail", 1, false, ""), column("where", 2, true, "where_detail"),
+                column("name_detail", 1, false, ""), SurfaceFact.parse("column where at=2 shown=true hidden=false"
+                    + " sortable=false filterable=false copyable=true subtext=where_detail relation=false"),
                 column("where_detail", 3, false, ""), column("added_by", 4, true, "added_by_detail"),
                 column("added_by_detail", 5, false, ""), column("used_by", 6, true, ""),
                 column("last_backup", 7, true, "")),
