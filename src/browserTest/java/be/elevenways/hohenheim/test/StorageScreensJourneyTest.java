@@ -189,6 +189,9 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
                 assertThat(diskRow.locator(".cms-row-action-lane").getByText(action, new Locator.GetByTextOptions()
                     .setExact(true)).isVisible()).as("step 1: " + action + " stands in the row").isTrue();
             }
+            String lane = diskRow.locator(".cms-row-action-lane").textContent();
+            assertThat(lane.indexOf("Test")).as("step 1: Test stands before Edit, as the list declares: " + lane)
+                .isLessThan(lane.indexOf("Edit")).isNotNegative();
             for (String head : List.of("Where", "Added by", "Used by", "Last backup", "Room")) {
                 assertThat(page.locator("pl-table-head").allTextContents().toString()).as("step 1: " + head)
                     .contains(head);
