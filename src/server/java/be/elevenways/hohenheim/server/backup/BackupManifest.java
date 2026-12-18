@@ -260,6 +260,9 @@ public record BackupManifest(int version,
      */
     public static final String PAYLOAD_BORG_GUEST = "borg_guest";
 
+    /** The key {@link #payload()} is written under, in the manifest's instance section and in a backup's summary. */
+    public static final String PAYLOAD_KEY = "payload";
+
     /**
      * A guest held whole for a Borg archive.
      *
@@ -532,7 +535,7 @@ public record BackupManifest(int version,
         Map<String, Object> instance = new LinkedHashMap<>();
         instance.put("name", this.instanceName);
         instance.put("kind", this.kind);
-        instance.put("payload", this.payload);
+        instance.put(PAYLOAD_KEY, this.payload);
         instance.put("settings", this.settings);
         instance.put("image_reference", this.imageReference);
         instance.put("image_id", this.imageId);
@@ -689,7 +692,7 @@ public record BackupManifest(int version,
         summary.put("created", this.created);
         summary.put("name", this.instanceName);
         summary.put("kind", this.kind);
-        summary.put("payload", this.payload);
+        summary.put(PAYLOAD_KEY, this.payload);
         summary.put("image_reference", this.imageReference);
         summary.put("image_id", this.imageId);
         summary.put("install_media", this.installMedia);
@@ -760,7 +763,7 @@ public record BackupManifest(int version,
         }
         String name = requireText(instance.get("name"), "instance.name");
         String kind = requireText(instance.get("kind"), "instance.kind");
-        String payload = requireText(instance.get("payload"), "instance.payload");
+        String payload = requireText(instance.get(PAYLOAD_KEY), "instance.payload");
         if (!PAYLOAD_VOLUME_TARS.equals(payload) && !PAYLOAD_INSTANCE_EXPORT.equals(payload)
                 && !PAYLOAD_BORG_ARCHIVE.equals(payload) && !PAYLOAD_BORG_GUEST.equals(payload)) {
             throw new IOException("Backup manifest payload kind '" + payload

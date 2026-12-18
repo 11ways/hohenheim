@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -510,14 +511,21 @@ final class IncusArchiveLane {
         deleteSnapshot(spec, name);
     }
 
-    /** @return the guest's kind, its root pool with that pool's driver, and its idmap as read now */
+    /** @return the guest's kind, its root pool and each data disk's pool with their drivers, and its idmap as read now */
     NativeSnapshotSupport.@NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException {
         Map<String, Object> instance = this.incus.instance(spec.handle());
         String pool = rootPoolOf(instance);
         Object idmap = instance.get("config") instanceof Map<?, ?> config
             ? config.get("volatile.last_state.idmap") : null;
+        Map<String, String> diskPools = new LinkedHashMap<>();
+        for (DataDisk disk : dataDisks(instance)) {
+            if (!diskPools.containsKey(disk.pool())) {
+                diskPools.put(disk.pool(), IncusPools.driverOf(this.incus, disk.pool()));
+            }
+        }
         return new NativeSnapshotSupport.GuestFacts(this.type == IncusWorkloadType.VIRTUAL_MACHINE, pool,
-            IncusPools.driverOf(this.incus, pool), idmap == null ? null : String.valueOf(idmap));
+            IncusPools.driverOf(this.incus, pool), idmap == null ? null : String.valueOf(idmap),
+            Collections.unmodifiableMap(diskPools));
     }
 
     /**

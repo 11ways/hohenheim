@@ -262,6 +262,8 @@ public final class FakeNativeDaemons {
         public String storagePool;
         /** The driver of its pool as its daemon names it: what a backup to a repository judges it by. */
         public String poolDriver = "btrfs";
+        /** Each pool a data disk of it lies in, to that pool's driver, as a test plants it: none by default. */
+        public final Map<String, String> diskPools = new LinkedHashMap<>();
         /** Whether it is a virtual machine rather than a system container. */
         public boolean machine;
         /** Data disks, device name to the volume (in the host's volume store) they point at. */
@@ -1112,7 +1114,7 @@ public final class FakeNativeDaemons {
         public @NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException {
             FakeWorkload workload = require(spec.handle());
             return new GuestFacts(workload.machine, workload.storagePool == null ? "default" : workload.storagePool,
-                workload.poolDriver, "[]");
+                workload.poolDriver, "[]", new LinkedHashMap<>(workload.diskPools));
         }
 
         /** Holds the guest as a real folder holding its data as files under {@code rootfs}, which a helper binds. */

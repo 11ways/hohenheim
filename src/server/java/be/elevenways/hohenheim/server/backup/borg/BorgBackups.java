@@ -208,8 +208,9 @@ public final class BorgBackups {
 
     /**
      * Why an app cannot be backed up to a Borg repository at all, said before anything stops (FO144 screen 6): a
-     * virtual machine, a container whose data are Docker's own volumes, or a guest on a pool whose snapshots are no
-     * folder ({@link IncusPools#snapshotIsFolder}, an unknown driver refused too).
+     * virtual machine, a container whose data are Docker's own volumes, or a guest whose root or any data disk lies in
+     * a pool whose snapshots are no folder ({@link IncusPools#snapshotIsFolder}, an unknown driver refused too), named
+     * the first such pool.
      *
      * @param guest the facts of a guest held whole, null for an app whose folders are what it keeps
      * @return the refusal, null when what it keeps can be held
@@ -224,9 +225,17 @@ public final class BorgBackups {
         if (dockerVolumes) {
             return words("borg_backup_refused_volumes").withArg("name", name);
         }
-        if (guest != null && !IncusPools.snapshotIsFolder(guest.poolDriver())) {
-            return words("borg_backup_refused_pool").withArg("name", name).withArg("pool", guest.pool())
-                .withArg("driver", guest.poolDriver());
+        if (guest == null) {
+            return null;
+        }
+        Map<String, String> held = new LinkedHashMap<>();
+        held.put(guest.pool(), guest.poolDriver());
+        guest.diskPools().forEach(held::putIfAbsent);
+        for (Map.Entry<String, String> pool : held.entrySet()) {
+            if (!IncusPools.snapshotIsFolder(pool.getValue())) {
+                return words("borg_backup_refused_pool").withArg("name", name).withArg("pool", pool.getKey())
+                    .withArg("driver", pool.getValue());
+            }
         }
         return null;
     }

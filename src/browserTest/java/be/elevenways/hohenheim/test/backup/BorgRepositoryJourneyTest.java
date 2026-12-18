@@ -1102,7 +1102,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat((String) first.get(InstanceBackupModel.STATUS)).as("step 1").isEqualTo("complete");
             assertThat(summary).as("step 1: a guest, held whole")
                 .containsEntry(InstanceBackupModel.SUMMARY_GUEST, BackupManifest.GuestEntry.TYPE_CONTAINER)
-                .containsEntry("payload", BackupManifest.PAYLOAD_BORG_GUEST)
+                .containsEntry(BackupManifest.PAYLOAD_KEY, BackupManifest.PAYLOAD_BORG_GUEST)
                 .containsKey(InstanceBackupModel.SUMMARY_ARCHIVE_ID).doesNotContainKey(InstanceBackupModel.SUMMARY_RUN);
             assertThat(borg(path, passphrase, "list", "--short", BorgHelper.ARCHIVE_PREFIX + firstName).output())
                 .as("step 1: the archive's files").contains("hohenheim/manifest.json", "guest/backup.yaml",
@@ -1158,6 +1158,17 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
                     .isEqualTo(notMoved));
             assertThat(new InstanceService().resolve(guest).serverId()).as("step 3a: where it was").isEqualTo(
                 resolved.serverId());
+            // 3b. Nor is it deleted, with or without its data, in the purge's words: it stays live, its holds kept.
+            String notDeleted = "A backup of " + guestName + " is being sent to a Borg repository. Delete it once"
+                + " that backup has ended.";
+            assertThat(operator.text(HohenheimViolations.wordsOf(catchThrowable(() -> new InstanceService().destroy(
+                guest))))).as("step 3b: THE ASSERTION, not deleted").isEqualTo(notDeleted);
+            assertThat(operator.text(HohenheimViolations.wordsOf(catchThrowable(() -> new InstanceService()
+                .destroyWithData(guest))))).as("step 3b: nor with its data").isEqualTo(notDeleted);
+            assertThat(Models.get(InstanceModel.class).findById(guest)).as("step 3b: still live").isNotNull();
+            assertThat(FakeNativeDaemons.daemonOf(resolved.serverId()).get(resolved.spec().handle()))
+                .as("step 3b: the guest is there").isNotNull();
+            assertThat(daemon.backupHolds(resolved.spec())).as("step 3b: both holds kept").hasSize(2);
             int afterDead = backups.backupNow(guest);
             assertThat((String) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(deadId))
                 .get(InstanceBackupModel.STATUS)).as("step 3: settled").isEqualTo("failed");
@@ -1190,21 +1201,29 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
 
     /**
      * What a repository refuses a guest by, one row per fact (BG8 wave 1): a virtual machine in the old words, and
-     * every pool driver whose snapshots are no folder (btrfs alone is one: the journey above), an unknown one too.
+     * every pool driver whose snapshots are no folder (btrfs alone is one: the journey above), an unknown one too,
+     * whether the root or a data disk lies in that pool: the refusal names the pool; disks on btrfs too are taken.
      */
-    @ParameterizedTest(name = "{0} machine={1}")
-    @CsvSource({"btrfs,true", "zfs,false", "lvm,false", "dir,false", "ceph,false", "lvmcluster,false",
-        "a-driver-not-born-yet,false"})
-    void aGuestIsRefusedByWhatItsPoolAndKindAre(String driver, boolean machine) {
+    @ParameterizedTest(name = "{0} machine={1} disk={2}")
+    @CsvSource({"btrfs,true,", "zfs,false,", "lvm,false,", "dir,false,", "ceph,false,", "lvmcluster,false,",
+        "a-driver-not-born-yet,false,", "btrfs,false,zfs", "btrfs,false,a-driver-not-born-yet", "btrfs,false,btrfs"})
+    void aGuestIsRefusedByWhatItsPoolAndKindAre(String driver, boolean machine, String diskDriver) {
         Row app = Models.get(InstanceModel.class).createEmptyRow();
         app.set(InstanceModel.NAME, "bg8 guest");
-        String said = TenantConduits.operator().text(Objects.requireNonNull(BorgBackups.captureRefusal(app,
-            new NativeSnapshotSupport.GuestFacts(machine, "default", driver, null), false)));
-        assertThat(said).as(driver).isEqualTo(machine
+        Microcopy refusal = BorgBackups.captureRefusal(app, new NativeSnapshotSupport.GuestFacts(machine, "default",
+            driver, null, diskDriver == null ? Map.of() : Map.of("fast", diskDriver)), false);
+        if ("btrfs".equals(driver) && "btrfs".equals(diskDriver)) {
+            assertThat(refusal).as("a data disk on btrfs is held with its guest").isNull();
+            return;
+        }
+        String pool = diskDriver == null ? "default" : "fast";
+        String poolDriver = diskDriver == null ? driver : diskDriver;
+        assertThat(TenantConduits.operator().text(Objects.requireNonNull(refusal))).as(driver).isEqualTo(machine
             ? "bg8 guest is a virtual machine or a whole system: a Borg repository takes the folders of apps, not"
                 + " whole machines yet."
-            : "bg8 guest lies in the storage pool default, whose driver " + driver + " keeps its guests where"
-                + " Hohenheim cannot hold a copy of one instant: a Borg repository takes guests on btrfs pools only.");
+            : "bg8 guest lies in the storage pool " + pool + ", whose driver " + poolDriver + " keeps its guests"
+                + " where Hohenheim cannot hold a copy of one instant: a Borg repository takes guests on btrfs pools"
+                + " only.");
     }
 
     /**
@@ -1504,6 +1523,16 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     private static void release(@NonNull String name, @NonNull List<Integer> apps,
                                 @Nullable PrivateNetworkBootFixture networks, @Nullable String savedRoot,
                                 @NonNull Path root, @Nullable Path fakeRoot) {
+        // Its backup rows first: one a failed step left sending refuses its app's delete.
+        try {
+            Row made = named(name);
+            if (made != null) {
+                Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(
+                    made.get(BackupTargetModel.ID))).delete();
+            }
+        } catch (RuntimeException left) {
+            System.out.println("BG2 CLEANUP: " + left.getMessage());
+        }
         for (int app : apps) {
             try {
                 new InstanceService().destroy(app, UnfinishedDestroys.Policy.REQUESTED);
@@ -1512,11 +1541,6 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             }
         }
         try {
-            Row made = named(name);
-            if (made != null) {
-                Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(
-                    made.get(BackupTargetModel.ID))).delete();
-            }
             Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(name)).delete();
         } catch (RuntimeException left) {
             // An app a failed step left holding the storage keeps it named.

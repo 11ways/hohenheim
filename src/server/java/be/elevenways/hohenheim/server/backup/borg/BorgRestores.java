@@ -115,7 +115,7 @@ public final class BorgRestores {
                 Microcopy.literal("its name is not one Hohenheim gives"));
         }
         BorgBackups.Repository repository = BorgBackups.repositoryOf(storage, HostModel.LOCAL_HOST_NAME);
-        if (BackupManifest.PAYLOAD_BORG_GUEST.equals(summary.get("payload"))) {
+        if (BackupManifest.PAYLOAD_BORG_GUEST.equals(summary.get(BackupManifest.PAYLOAD_KEY))) {
             throw plain(storageName, archive);
         }
         BackupManifest manifest = readManifest(repository, archive);

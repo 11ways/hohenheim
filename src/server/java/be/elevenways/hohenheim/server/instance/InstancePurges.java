@@ -220,14 +220,23 @@ public final class InstancePurges {
         }
     }
 
-    private static void purgeRow(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
-        int id = app.get(InstanceModel.ID);
-        // A backup of it being sent to a Borg repository reads copies of its folders: nothing of it goes before that
-        // backup ended. Its archives stay in the repository after, as every backup of it stays (design BG0 2c).
-        if (BorgBackups.sending(id)) {
+    /**
+     * Refuses any removal of the app, a delete, a delete with its data or a purge, while a backup of it is being sent
+     * to a Borg repository: that backup reads copies of its folders, a guest's from a snapshot Incus removes with it
+     * (design BG8 2d). Its archives stay in the repository after, as every backup of it stays (design BG0 2c).
+     *
+     * @throws Violations naming the app
+     */
+    static void requireNotSending(@NonNull Row app) {
+        if (BorgBackups.sending(app.get(InstanceModel.ID))) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_backup_sending_now")
                 .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))));
         }
+    }
+
+    private static void purgeRow(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
+        int id = app.get(InstanceModel.ID);
+        requireNotSending(app);
         // Its computers, stopped since its trash, go for good now, their disks too; one its server keeps still names
         // it. Its trash withdrew its sandboxes; one its server kept then still names it (RESTRICT) and goes first.
         if (!Computers.removeAllOf(id)) {

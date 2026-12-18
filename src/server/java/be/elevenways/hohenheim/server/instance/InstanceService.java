@@ -1356,6 +1356,8 @@ public final class InstanceService {
             OwnedInstances.requireRemovable(stored);
             // An app in a move is destroyed by that move alone: deleted here meanwhile, it could end on no server.
             MoveWork.require(stored);
+            // Nor while its backup is sent to a repository: that backup reads it from copies its delete would take.
+            InstancePurges.requireNotSending(stored);
         }
         if (releaseManaged(instanceId)) {
             // Containers that take their image from this app would be left running nothing: refused by name, in the
@@ -2178,6 +2180,8 @@ public final class InstanceService {
         if (row == null) {
             throw InstanceOperationLock.notFound(instanceId);
         }
+        // A trashed record too: its data are what a backup being sent reads.
+        InstancePurges.requireNotSending(row);
         // AIDEV-NOTE: an ALREADY destroyed record still has its data, and that is the whole
         // reason an ordinary destroy keeps it. "I deleted the workspace last week, now
         // remove its files" has to work, so the container teardown is conditional and the
