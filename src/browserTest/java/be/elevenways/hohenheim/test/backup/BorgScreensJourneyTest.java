@@ -566,7 +566,7 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             //     Borg; the form's foot then lists the Save's own checks under when it tested again, the one that
             //     stopped it last, and nothing was saved or written.
             BorgServer repositories = BorgRepositoryJourneyTest.server();
-            String occupied = "/repos/screens-occupied-" + System.nanoTime();
+            String occupied = BorgServer.ALLOWED + "/screens-occupied-" + System.nanoTime();
             repositories.exec("sh", "-c", "mkdir -p " + occupied + " && echo kept > " + occupied + "/notes.txt");
             String before = repositories.snapshot("/repos");
             repositories.authorize(BorgKeys.pendingPublicKey().fileLine());

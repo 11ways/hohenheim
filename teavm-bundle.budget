@@ -63,12 +63,14 @@
 # growth of the landings since the 1064297-byte baseline of cms.hohenheim.js (not measured per landing).
 # 2026-12-18 raised: zenit-notifications' inbox draws lines, tabs and kinds (cms.zenitnotifications.js, +11865 raw);
 # the other bundles re-measured.
-cms.app.js.raw=1696875 measured=1616071
-cms.app.js.gzip=527278 measured=502169
-cms.hohenheim.js.raw=1220160 measured=1162057
-cms.hohenheim.js.gzip=328316 measured=312681
-cms.js.raw=2744738 measured=2614036
-cms.js.gzip=934204 measured=889718
+# 2026-12-18 raised: zenitforms.js +31130 raw: a template input reading its own id links its template (protoblast),
+# so the carried field the Borg form uses and the item-list and operand config fields ship (+18 KB); other +13 KB.
+cms.app.js.raw=1711184 measured=1629699
+cms.app.js.gzip=531239 measured=505941
+cms.hohenheim.js.raw=1241060 measured=1181961
+cms.hohenheim.js.gzip=333747 measured=317854
+cms.js.raw=2759135 measured=2627747
+cms.js.gzip=938340 measured=893657
 cms.plumage-calendar.js.raw=198958 measured=189483
 cms.plumage-calendar.js.gzip=59923 measured=57069
 cms.plumage-chart.js.raw=116699 measured=111141
@@ -77,21 +79,21 @@ cms.plumage-media.js.raw=135355 measured=128909
 cms.plumage-media.js.gzip=42116 measured=40110
 cms.plumage-nav-menu-editor.js.raw=68824 measured=65546
 cms.plumage-nav-menu-editor.js.gzip=19810 measured=18866
-cms.plumage.js.raw=2540730 measured=2419742
-cms.plumage.js.gzip=686203 measured=653526
+cms.plumage.js.raw=2543811 measured=2422677
+cms.plumage.js.gzip=687255 measured=654528
 cms.zenit3d.js.raw=3880 measured=3695
 cms.zenit3d.js.gzip=1955 measured=1861
-cms.zenitauth.js.raw=419802 measured=399811
-cms.zenitauth.js.gzip=118939 measured=113275
-cms.zenitcms.js.raw=1214152 measured=1156335
-cms.zenitcms.js.gzip=322347 measured=306997
-cms.zenitforms.js.raw=633601 measured=603429
-cms.zenitforms.js.gzip=173313 measured=165060
+cms.zenitauth.js.raw=431737 measured=411178
+cms.zenitauth.js.gzip=122120 measured=116304
+cms.zenitcms.js.raw=1221960 measured=1163771
+cms.zenitcms.js.gzip=324327 measured=308882
+cms.zenitforms.js.raw=666287 measured=634559
+cms.zenitforms.js.gzip=181703 measured=173050
 cms.zenitkvm.js.raw=9700 measured=9238
 cms.zenitkvm.js.gzip=4123 measured=3926
 cms.zenitmedia.js.raw=34282 measured=32649
 cms.zenitmedia.js.gzip=12059 measured=11484
-cms.zenitnotifications.js.raw=106623 measured=101545
-cms.zenitnotifications.js.gzip=31175 measured=29690
+cms.zenitnotifications.js.raw=107373 measured=102260
+cms.zenitnotifications.js.gzip=31408 measured=29912
 cms.zenitwidget.js.raw=134176 measured=127786
 cms.zenitwidget.js.gzip=40771 measured=38829
