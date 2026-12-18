@@ -12625,7 +12625,7 @@
     "scope": "violations"
   },
   "volume_project_failed": {
-    "text": "De map '{$path}' staat op de {$backend}-backend, maar het project van haar groottelimiet kon haar niet toegekend worden: {$reason}. Er werd geen enkel bestand in verwijderd of beschreven; de volgende poging kent het project opnieuw toe.",
+    "text": "Er werd geen enkel bestand in de map '{$path}' verwijderd of beschreven, en de volgende poging kent haar het project van haar groottelimiet opnieuw toe. Ze staat op de {$backend}-backend, maar dat project kon haar niet toegekend worden: {$reason}",
     "scope": "violations"
   },
   "volume_quota_failed": {
@@ -26833,8 +26833,8 @@
   "borg_list_reader": {"text": "het lezen van de lijst van de back-up van {$backup}", "scope": "instance_files"},
   "borg_download_reader": {"text": "de download van {$path} uit de back-up van {$backup}", "scope": "instance_files"},
   "borg_list_failed_title": {"text": "De lijst kon niet gelezen worden uit {$storage}", "scope": "instance_files"},
-  "borg_list_failed": {"text": "Na {$files :integer} bestanden: {$reason}. Een lijst die maar deels gelezen is, wordt niet getoond: een map zou volledig kunnen lijken zonder het te zijn. Er werd niets in {$app} aangeraakt.", "scope": "instance_files"},
-  "borg_list_refused": {"text": "Het archief noemt {$why}. Hohenheim toont geen deel van zo'n lijst, zodat er niets van buiten zijn map kan reiken.", "scope": "instance_files"},
+  "borg_list_failed": {"text": "Een lijst die maar deels gelezen is, wordt niet getoond: een map zou volledig kunnen lijken zonder het te zijn. Er werd niets in {$app} aangeraakt. Na {$files :integer} bestanden: {$reason}", "scope": "instance_files"},
+  "borg_list_refused": {"text": "Hohenheim toont geen deel van deze lijst, zodat er niets van buiten zijn map kan reiken. Het archief noemt {$why}", "scope": "instance_files"},
   "borg_list_stopped": {"text": "Het lezen werd gestopt na {$files :integer} bestanden. Een lijst die maar deels gelezen is, wordt niet getoond: een map zou volledig kunnen lijken zonder het te zijn. Er werd niets in {$app} aangeraakt.", "scope": "instance_files"},
   "borg_browse_silent_title": {"text": "{$storage} antwoordt niet", "scope": "instance_files"},
   "borg_browse_silent_of": {"text": "{$host} antwoordde niet meer om {$at :time precision=second}, na {$files :integer} van de {$total :integer} bestanden van deze back-up. Een lijst die maar deels gelezen is, wordt niet getoond: een map zou volledig kunnen lijken zonder het te zijn. Er werd niets in {$app} aangeraakt.", "scope": "instance_files"},

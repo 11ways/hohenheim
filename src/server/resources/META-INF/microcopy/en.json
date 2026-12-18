@@ -12625,7 +12625,7 @@
     "scope": "violations"
   },
   "volume_project_failed": {
-    "text": "The folder '{$path}' stands on the {$backend} backend, but it could not be given its size limit's project: {$reason}. No file in it was removed or written; the next attempt gives the project again.",
+    "text": "No file in the folder '{$path}' was removed or written, and the next attempt gives it its size limit's project again. It stands on the {$backend} backend, but it could not be given that project: {$reason}",
     "scope": "violations"
   },
   "volume_quota_failed": {
@@ -26833,8 +26833,8 @@
   "borg_list_reader": {"text": "the reading of the list of the backup of {$backup}", "scope": "instance_files"},
   "borg_download_reader": {"text": "the download of {$path} from the backup of {$backup}", "scope": "instance_files"},
   "borg_list_failed_title": {"text": "The list could not be read from {$storage}", "scope": "instance_files"},
-  "borg_list_failed": {"text": "After {$files :integer} files: {$reason}. A list read in part is not shown: a directory could look complete and not be. Nothing in {$app} was touched.", "scope": "instance_files"},
-  "borg_list_refused": {"text": "The archive names {$why}. Hohenheim shows no part of such a list, so nothing of it can reach outside its folder.", "scope": "instance_files"},
+  "borg_list_failed": {"text": "A list read in part is not shown: a directory could look complete and not be. Nothing in {$app} was touched. After {$files :integer} files: {$reason}", "scope": "instance_files"},
+  "borg_list_refused": {"text": "Hohenheim shows no part of this list, so nothing of it can reach outside its folder. The archive names {$why}", "scope": "instance_files"},
   "borg_list_stopped": {"text": "Its reading was stopped after {$files :integer} files. A list read in part is not shown: a directory could look complete and not be. Nothing in {$app} was touched.", "scope": "instance_files"},
   "borg_browse_silent_title": {"text": "{$storage} does not answer", "scope": "instance_files"},
   "borg_browse_silent_of": {"text": "{$host} stopped answering at {$at :time precision=second}, after {$files :integer} of this backup's {$total :integer} files. A list read in part is not shown: a directory could look complete and not be. Nothing in {$app} was touched.", "scope": "instance_files"},
