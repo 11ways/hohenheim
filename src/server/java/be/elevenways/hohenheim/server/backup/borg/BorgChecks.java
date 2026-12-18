@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.notification.Alerts;
@@ -505,8 +506,14 @@ public final class BorgChecks {
             }
         }
         Set<String> servers = new LinkedHashSet<>(List.of(HostModel.LOCAL_HOST_NAME));
-        InstanceBackups.choosing(storageByAddress.values()).values().forEach(apps -> apps.forEach(app ->
-            servers.add(BorgBackups.serverOf(app))));
+        InstanceBackups.choosing(storageByAddress.values()).values().forEach(apps -> apps.forEach(app -> {
+            try {
+                servers.add(BorgBackups.serverOf(app));
+            } catch (Violations unknown) {
+                // A guest whose machine names no one Docker runs no helper: no cache of it to sweep.
+                Blast.log("BORG: no cache swept for app", app.get(InstanceModel.ID), "- its helpers' server is unknown");
+            }
+        }));
         Map<Integer, Map<String, Long>> cacheByStorage = new LinkedHashMap<>();
         Set<String> swept = new LinkedHashSet<>();
         for (String server : servers) {

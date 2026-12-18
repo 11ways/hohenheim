@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.game.GameDomains;
@@ -191,6 +192,10 @@ public final class InstanceMigrations {
         if (followsApp != null) {
             return followsApp;
         }
+        Microcopy sending = sendingRefusal(resolved.row());
+        if (sending != null) {
+            return sending;
+        }
         // The kind-on-host verdict FIRST of the host's own, as migrateTo asks it: a host of the wrong runtime is
         // never asked for a client below. It judges the settings the guest would land with there.
         Microcopy placement = InstancePlacement.kindRefusalOn(serverId, resolved.handler(),
@@ -259,6 +264,15 @@ public final class InstanceMigrations {
         List<String> shared = SharedFolders.usedBy(appId);
         return shared.isEmpty() ? null : HohenheimViolations.instanceRefusalText("migrate_shared_folder_use", app,
             null).withArg("count", shared.size()).withArg("folders", String.join(", ", shared));
+    }
+
+    /**
+     * @return why an app does not move while a backup of it is being sent to a Borg repository, null when none is: a
+     *         guest's is read from a snapshot of it, which Incus removes with the guest it leaves (design BG8 2d)
+     */
+    private static @Nullable Microcopy sendingRefusal(@NonNull Row app) {
+        return BorgBackups.sending(app.get(InstanceModel.ID)) ? HohenheimMicrocopy.VIOLATIONS.of(
+            "borg_backup_sending_move").withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))) : null;
     }
 
     /**
@@ -365,6 +379,11 @@ public final class InstanceMigrations {
         Microcopy followsApp = followsAppRefusal(resolved);
         if (followsApp != null) {
             throw Violations.ofForm(followsApp);
+        }
+        // Before anything is asked of a server: what a backup being sent reads must stay where it is.
+        Microcopy sending = sendingRefusal(resolved.row());
+        if (sending != null) {
+            throw Violations.ofForm(sending);
         }
         // THE kind-on-host verdict the survey shows beside this host (destinationsFor), so the two cannot disagree,
         // judging the settings the guest lands with there (InstancePlacement.poolOnArrival).

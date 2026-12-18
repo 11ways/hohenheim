@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
@@ -958,9 +959,14 @@ public final class BorgBackups {
     }
 
     /**
-     * @return the server whose Docker runs an app's helpers: its own, the Docker record of its machine for a guest on
-     *         an Incus record (ServerMachines), else this one's for an app that is gone; an Incus record whose machine
-     *         runs no Docker Hohenheim knows is answered itself, which refuses a helper in words when one is started
+     * The server whose Docker runs an app's helpers: its own; for a guest on an Incus record, the Docker record of
+     * its machine (an Incus record has no Docker in HostService); this one's for an app that is gone.
+     *
+     * AIDEV-NOTE: the machine's Docker record is never guessed. The controller's own record answers for the
+     * controller's machine (every local record addresses its one daemon); elsewhere exactly one Docker record of the
+     * machine must exist: none or several are refused in words before anything is held.
+     *
+     * @throws Violations {@code borg_backup_no_docker} or {@code borg_backup_docker_ambiguous}
      */
     public static @NonNull String serverOf(@Nullable Row app) {
         Integer serverId = app == null ? null : app.get(InstanceModel.HOST_ID);
@@ -968,14 +974,28 @@ public final class BorgBackups {
             return HostModel.LOCAL_HOST_NAME;
         }
         Row server = Models.get(HostModel.class).findById(serverId);
-        if (server != null && HostModel.isIncus(server)) {
-            for (Row record : ServerMachines.recordsOf(server)) {
-                if (HostModel.runsDocker(record)) {
+        if (server == null || !HostModel.isIncus(server)) {
+            return HostModel.nameOf(serverId);
+        }
+        int controllerId = HostModel.localHostId();
+        List<Row> dockers = new ArrayList<>();
+        for (Row record : ServerMachines.recordsOf(server)) {
+            if (HostModel.runsDocker(record)) {
+                if (Objects.equals(record.get(HostModel.ID), controllerId)) {
                     return String.valueOf((Object) record.get(HostModel.NAME));
                 }
+                dockers.add(record);
             }
         }
-        return HostModel.nameOf(serverId);
+        if (dockers.size() == 1) {
+            return String.valueOf((Object) dockers.getFirst().get(HostModel.NAME));
+        }
+        List<String> names = new ArrayList<>();
+        dockers.forEach(record -> names.add(ServerPrograms.nameOf(record, controllerId)));
+        throw Violations.ofForm(words(dockers.isEmpty() ? "borg_backup_no_docker" : "borg_backup_docker_ambiguous")
+            .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME)))
+            .withArg("server", ServerPrograms.nameOf(server, controllerId))
+            .withArg("servers", String.join(", ", names)));
     }
 
     /** @return whether a backup of the app is being sent: an UPLOADING row on a Borg storage */

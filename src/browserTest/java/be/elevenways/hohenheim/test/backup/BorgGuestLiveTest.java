@@ -1,0 +1,267 @@
+package be.elevenways.hohenheim.test.backup;
+
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
+import be.elevenways.hohenheim.server.backup.borg.BorgImage;
+import be.elevenways.hohenheim.server.backup.borg.BorgKeys;
+import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.protoblast.testsupport.thread.Racers;
+import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.server.storage.StorageKinds;
+import be.elevenways.zenit.test.support.PrivateNetworkBootFixture;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static be.elevenways.hohenheim.test.backup.BorgLiveMachine.millisSince;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * A system container held whole and sent to a Borg repository on real kernel code (design BG8 wave 1, its container
+ * half): a small Debian container on the test server's btrfs pool, its helper on the Docker record of the same
+ * machine and the repository's server beside it there; a helper killed half way leaves no {@code borg-bk} snapshot, a
+ * backup then holds the guest's own files, and the next one after one changed file adds only that change.
+ *
+ * AIDEV-NOTE: the Incus and the Docker record are two records of the ONE machine, each enrolled through the product's
+ * own ceremony under a name of its own (as CertificateHandOverLiveTest); the repository's server publishes its port on
+ * the machine's own address, which both this controller (the storage's test) and the helper dial.
+ *
+ * @author Jelle De Loecker
+ * @since 0.10.0
+ */
+@Tag("slow") // live lane: a real Incus and Docker host; runs only when asked for by class
+class BorgGuestLiveTest extends HohenheimHttpTestBase {
+
+    /** Unique per live class: the authorized_keys sweep is keyed on these names. */
+    private static final String INCUS_HOST = "bg8-live-incus";
+    private static final String DOCKER_HOST = "bg8-live-docker";
+
+    /** Random bytes in the guest: Borg reads them for some seconds, long enough to be killed half way. */
+    private static final int BLOB_BYTES = 300_000_000;
+
+    @Test
+    void aContainerIsSentWholeThenOnlyItsChangeAndAKilledRunLeavesNoSnapshot() throws Exception {
+        LiveIncusHost remote = LiveIncusHost.requirePrimary();
+        long began = System.nanoTime();
+        String tag = McpCalls.letters();
+        AtomicReference<String> fingerprint = new AtomicReference<>();
+        try {
+            BorgLiveMachine.inDatabase(APP.database(), () -> {
+                fingerprint.set(remote.enrollThroughProduct(INCUS_HOST, "hohenheim-bg8-live"));
+                remote.enrollDockerThroughProduct(DOCKER_HOST);
+                steps(remote, tag, began);
+            });
+        } finally {
+            System.out.println("=== cleanup: shared objects -> " + remote.releaseControllerSharedObjects());
+            System.out.println("=== cleanup: authorized_keys -> " + remote.releaseAuthorizedKeys());
+            try {
+                System.out.println("=== cleanup: Borg's image -> " + remote.hostCommand("sh", "-c",
+                    HostShell.quote("docker image rm " + BorgImage.reference() + " 2>&1 || true")));
+            } catch (IOException left) {
+                System.out.println("=== cleanup: Borg's image -> " + left.getMessage());
+            }
+            if (fingerprint.get() != null) {
+                try {
+                    remote.removeTrustEntry(fingerprint.get());
+                } catch (IOException ignored) {
+                    // nothing enrolled, nothing to remove
+                }
+            }
+        }
+    }
+
+    private void steps(@NonNull LiveIncusHost remote, @NonNull String tag, long began) throws Exception {
+        Row incus = Objects.requireNonNull(Models.get(HostModel.class).findByName(INCUS_HOST));
+        Row dockerServer = Objects.requireNonNull(Models.get(HostModel.class).findByName(DOCKER_HOST));
+        assertThat(ServerMachines.sameMachine(incus, dockerServer)).as("setup: one machine, two records").isTrue();
+        DockerClient docker = new HostService().clientFor(DOCKER_HOST);
+        String machine = remote.trustTarget().substring(remote.trustTarget().indexOf('@') + 1);
+        InstanceService service = new InstanceService();
+        InstanceBackups backups = new InstanceBackups();
+        BorgServer repositories = null;
+        String storageName = "bg8 live " + tag;
+        Integer guest = null;
+        // The repository's server answers on the machine's private address: this boot permits private networks.
+        PrivateNetworkBootFixture networks = new PrivateNetworkBootFixture();
+        PrivateNetworkBootFixture.declare(StorageKinds.PRIVATE_NETWORKS, true);
+        try {
+            repositories = BorgServer.start(docker, DOCKER_HOST, "bg8-sshd-" + tag, machine);
+            String path = BorgServer.ALLOWED + "/bg8-" + tag;
+            String passphrase = "bg8-live-" + tag;
+            borg(repositories, passphrase, "init --encryption repokey \"$2\"", path);
+            repositories.authorize(BorgKeys.pendingPublicKey().fileLine());
+            String[] offered = repositories.exec("cat", "/etc/ssh/ssh_host_ed25519_key.pub").strip().split(" ");
+            McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+            McpHttpSession admin = McpCalls.presetSession(mcp, URI.create(baseUrl() + "/zn/mcp/"
+                + HohenheimMcpModule.SERVER_NAME), TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            McpHttpSession.Answer attached = admin.call("backup_target_set", Map.of("name", storageName, "kind", "borg",
+                "private_addresses_allowed", true, "settings", Map.of("address", repositories.address("root", path),
+                    "host_key", offered[0] + " " + offered[1], "passphrase", passphrase)));
+            assertThat(attached.error()).as("setup: attached, " + attached.text()).isFalse();
+            int storageId = Objects.requireNonNull(Models.get(BackupTargetModel.class).find()
+                .where(BackupTargetModel.NAME.eq(storageName)).first()).get(BackupTargetModel.ID);
+            System.out.println("BG8 LIVE repository attached in " + millisSince(began) + " ms");
+
+            Row row = Models.get(InstanceModel.class).createEmptyRow();
+            row.set(InstanceModel.NAME, "bg8-live-" + tag);
+            row.set(InstanceModel.KIND, "hohenheim:system_container");
+            row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "debian/13", "memory_limit_mb", 256)));
+            row.set(InstanceModel.HOST_ID, incus.get(HostModel.ID));
+            row.set(InstanceModel.BACKUP_TARGET_ID, storageId);
+            Models.get(InstanceModel.class).save(row);
+            int id = row.get(InstanceModel.ID);
+            guest = id;
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            service.deploy(id);
+            remote.exec(handle, "echo one > /root/one.txt && head -c " + BLOB_BYTES
+                + " /dev/urandom > /root/blob.bin && sync");
+            assertThat(BorgBackups.serverOf(row)).as("setup: its helper runs on the machine's one Docker")
+                .isEqualTo(DOCKER_HOST);
+            System.out.println("BG8 LIVE guest " + handle + " deployed in " + millisSince(began) + " ms");
+
+            // 1. Its helper killed half way: the backup fails, and no borg-bk snapshot of the guest is left.
+            Racers.Running<Integer> killed = BorgLiveMachine.background(APP.database(), "the backup killed",
+                () -> backups.backupNow(id));
+            AtomicReference<String> helper = new AtomicReference<>();
+            Poll.until("step 1: its helper sends", Duration.ofMinutes(4), () -> {
+                helper.set(sendingHelper(id));
+                return helper.get() != null && Boolean.TRUE.equals(BorgHelper.running(DOCKER_HOST, helper.get()));
+            });
+            docker.stopContainer(helper.get(), 0);
+            Racers.Outcome<Integer> outcome = killed.await(Duration.ofMinutes(3));
+            Row failed = latest(id);
+            System.out.println("BG8 LIVE STEP 1 (" + millisSince(began) + " ms): " + outcome.failure() + "; "
+                + BorgLiveMachine.facts(failed) + "; snapshots " + snapshots(remote, handle));
+            assertThat(outcome.failure()).as("step 1: killed").isNotNull();
+            assertThat((String) failed.get(InstanceBackupModel.STATUS)).as("step 1: failed").isEqualTo("failed");
+            assertThat(snapshots(remote, handle)).as("step 1: THE ASSERTION, no borg-bk snapshot left")
+                .doesNotContain(NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
+
+            // 2. Sent whole: COMPLETE, the guest's own file in its archive, no snapshot left.
+            Row first = BorgLiveMachine.row(backups.backupNow(id));
+            String firstArchive = first.get(InstanceBackupModel.REMOTE_KEY);
+            System.out.println("BG8 LIVE STEP 2 (" + millisSince(began) + " ms): " + BorgLiveMachine.facts(first));
+            assertThat((String) first.get(InstanceBackupModel.STATUS)).as("step 2: complete").isEqualTo("complete");
+            assertThat(borg(repositories, passphrase, "extract --stdout \"$2::$3\" guest/rootfs/root/one.txt", path,
+                firstArchive)).as("step 2: THE ASSERTION, its own file").isEqualTo("one");
+            assertThat(snapshots(remote, handle)).as("step 2: no snapshot left").doesNotContain(
+                NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
+
+            // 3. One file changed: the next backup adds only that change, and holds the file as it is now.
+            remote.exec(handle, "echo two > /root/one.txt && sync");
+            Row second = BorgLiveMachine.row(backups.backupNow(id));
+            System.out.println("BG8 LIVE STEP 3 (" + millisSince(began) + " ms): " + BorgLiveMachine.facts(second));
+            assertThat((String) second.get(InstanceBackupModel.STATUS)).as("step 3: complete").isEqualTo("complete");
+            assertThat(added(first)).as("step 3: the first added the blob").isGreaterThan(BLOB_BYTES / 2);
+            assertThat(added(second)).as("step 3: THE ASSERTION, only the change").isLessThan(5_000_000L);
+            assertThat(borg(repositories, passphrase, "extract --stdout \"$2::$3\" guest/rootfs/root/one.txt", path,
+                second.get(InstanceBackupModel.REMOTE_KEY))).as("step 3: as it is now").isEqualTo("two");
+            assertThat(snapshots(remote, handle)).as("step 3: no snapshot left").doesNotContain(
+                NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
+            System.out.println("BG8 COST aContainerIsSentWholeThenOnlyItsChangeAndAKilledRunLeavesNoSnapshot: "
+                + millisSince(began) + " ms");
+        } finally {
+            if (guest != null) {
+                try {
+                    service.destroyWithData(guest);
+                } catch (RuntimeException left) {
+                    System.out.println("=== cleanup: guest " + guest + " -> " + left.getMessage());
+                }
+            }
+            Row storage = Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(storageName))
+                .first();
+            if (storage != null) {
+                Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(
+                    storage.get(BackupTargetModel.ID))).delete();
+                Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(storageName)).delete();
+            }
+            try {
+                if (repositories != null) {
+                    repositories.close();
+                }
+            } finally {
+                networks.close();
+            }
+        }
+    }
+
+    /** @return the helper sending the guest's backup now, null before one was named */
+    private static @Nullable String sendingHelper(int guest) {
+        Row sending = Models.get(InstanceBackupModel.class).find().noCache()
+            .where(InstanceBackupModel.INSTANCE_ID.eq(guest))
+            .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_UPLOADING)).first();
+        Object helper = sending == null ? null : RawValues.map(RawValues.map(sending.get(
+            InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_RUN)).get("helper");
+        return helper instanceof String handle ? handle : null;
+    }
+
+    /** @return the guest's newest backup row */
+    private static @NonNull Row latest(int guest) {
+        List<Row> rows = Models.get(InstanceBackupModel.class).find().noCache()
+            .where(InstanceBackupModel.INSTANCE_ID.eq(guest)).all();
+        return rows.stream().max((one, other) -> Integer.compare(one.get(InstanceBackupModel.ID),
+            other.get(InstanceBackupModel.ID))).orElseThrow();
+    }
+
+    /** @return the bytes a backup added to the repository, as its row says */
+    private static long added(@NonNull Row backup) {
+        Object added = RawValues.map(backup.get(InstanceBackupModel.SUMMARY)).get(
+            InstanceBackupModel.SUMMARY_ADDED_BYTES);
+        assertThat(added).as("what " + backup.get(InstanceBackupModel.REMOTE_KEY) + " added").isInstanceOf(
+            Number.class);
+        return ((Number) added).longValue();
+    }
+
+    /** @return the guest's snapshots as its daemon lists them */
+    private static @NonNull String snapshots(@NonNull LiveIncusHost remote, @NonNull String handle)
+            throws IOException {
+        return remote.hostCommand("incus", "query", "/1.0/instances/" + handle + "/snapshots");
+    }
+
+    /**
+     * @return what a plain Borg ran on the repository's server's own folder printed, {@code $2} and on the values
+     *         given
+     */
+    private static @NonNull String borg(@NonNull BorgServer repositories, @NonNull String passphrase,
+                                        @NonNull String arguments, @NonNull String... values) throws IOException {
+        List<String> command = new ArrayList<>(List.of("sh", "-c", "set -e; export HOME=/tmp/bg8-home"
+            + " BORG_BASE_DIR=/tmp/bg8-home BORG_PASSPHRASE=\"$1\"; mkdir -p /tmp/bg8-home; /usr/local/bin/borg "
+            + arguments, "plain", passphrase));
+        command.addAll(List.of(values));
+        return repositories.exec(command.toArray(String[]::new)).strip();
+    }
+}

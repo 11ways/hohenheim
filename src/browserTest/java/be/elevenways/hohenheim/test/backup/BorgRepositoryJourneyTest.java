@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -1145,6 +1146,18 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
                     "helper", "bg8-gone-" + world.tag(), "held", List.of(), "guest", deadHold)))
                 .assign(InstanceBackupModel.UPDATED_AT, Instant.parse("2026-01-01T00:00:00Z")).updateAll();
             assertThat(daemon.backupHolds(resolved.spec())).as("step 3: two holds before").hasSize(2);
+            // 3a. While that row sends, the guest does not move to another server, in words, nor is any server
+            //     offered for it (BG8 2d: Incus removes a guest's snapshots with it).
+            Throwable moved = catchThrowable(() -> new InstanceMigrations().migrateTo(guest, HostModel.localHostId()));
+            String notMoved = "A backup of " + guestName + " is being sent to a Borg repository. Move it once that"
+                + " backup has ended.";
+            assertThat(operator.text(HohenheimViolations.wordsOf(moved))).as("step 3a: THE ASSERTION, not moved")
+                .isEqualTo(notMoved);
+            assertThat(new InstanceMigrations().destinationsFor(guest)).as("step 3a: no server offered").isNotEmpty()
+                .allSatisfy(destination -> assertThat(operator.text(Objects.requireNonNull(destination.refusal())))
+                    .isEqualTo(notMoved));
+            assertThat(new InstanceService().resolve(guest).serverId()).as("step 3a: where it was").isEqualTo(
+                resolved.serverId());
             int afterDead = backups.backupNow(guest);
             assertThat((String) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(deadId))
                 .get(InstanceBackupModel.STATUS)).as("step 3: settled").isEqualTo("failed");
@@ -1167,8 +1180,11 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(daemon.backupHolds(resolved.spec())).as("step 4: nothing held").isEmpty();
             System.out.println("BG8 COST aGuestIsHeldWholeSentFoundAndLetGo: " + millisSince(began) + " ms");
         } finally {
-            removeGuest(guest);
-            detach(world);
+            try {
+                removeGuest(guest);
+            } finally {
+                detach(world);
+            }
         }
     }
 
@@ -1189,6 +1205,55 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
                 + " whole machines yet."
             : "bg8 guest lies in the storage pool default, whose driver " + driver + " keeps its guests where"
                 + " Hohenheim cannot hold a copy of one instant: a Borg repository takes guests on btrfs pools only.");
+    }
+
+    /**
+     * Which Docker runs a guest's helper (BG8 wave 1), one row per count of Docker records its machine has: the one
+     * there is, never a guess between several, and none refused in words.
+     */
+    @ParameterizedTest(name = "{0} Docker records")
+    @CsvSource({"0", "1", "2"})
+    void aGuestsHelperRunsOnTheOneDockerOfItsMachine(int dockers) {
+        String tag = McpCalls.letters();
+        String machine = "bg8-machine-" + tag + ".test";
+        List<Integer> made = new ArrayList<>();
+        try {
+            Row incus = Models.get(HostModel.class).createEmptyRow();
+            incus.set(HostModel.NAME, "bg8-incus-" + tag);
+            incus.set(HostModel.RUNTIME, HostModel.RUNTIME_INCUS);
+            incus.set(HostModel.INCUS_URL, "https://" + machine + ":8443");
+            Models.get(HostModel.class).save(incus);
+            made.add(incus.get(HostModel.ID));
+            List<String> names = new ArrayList<>();
+            for (int n = 1; n <= dockers; n++) {
+                Row docker = Models.get(HostModel.class).createEmptyRow();
+                docker.set(HostModel.NAME, "bg8-docker" + n + "-" + tag);
+                docker.set(HostModel.RUNTIME, HostModel.RUNTIME_DOCKER);
+                docker.set(HostModel.MODE, HostModel.MODE_SSH);
+                docker.set(HostModel.SSH_TARGET, "root@" + machine);
+                Models.get(HostModel.class).save(docker);
+                made.add(docker.get(HostModel.ID));
+                names.add("bg8-docker" + n + "-" + tag);
+            }
+            Row app = Models.get(InstanceModel.class).createEmptyRow();
+            app.set(InstanceModel.NAME, "bg8 guest");
+            app.set(InstanceModel.HOST_ID, incus.get(HostModel.ID));
+            Throwable told = catchThrowable(() -> assertThat(BorgBackups.serverOf(app)).as("the one there is")
+                .isEqualTo(names.getFirst()));
+            if (dockers == 1) {
+                assertThat(told).as("one Docker record").isNull();
+                return;
+            }
+            assertThat(TenantConduits.operator().text(HohenheimViolations.wordsOf(told))).as(dockers + " records")
+                .isEqualTo(dockers == 0
+                    ? "bg8 guest runs on bg8-incus-" + tag + ", and Hohenheim knows no Docker server on that machine"
+                        + " to run Borg in. Add the machine's Docker as a server first."
+                    : "bg8 guest runs on bg8-incus-" + tag + ", whose machine Hohenheim knows as several Docker"
+                        + " servers (" + String.join(", ", names) + "): it does not choose one to run Borg in. Keep"
+                        + " one of them.");
+        } finally {
+            Models.get(HostModel.class).find().where(HostModel.ID.in(made)).delete();
+        }
     }
 
     /**
@@ -1683,8 +1748,10 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(guest)).delete();
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(guest)).delete();
         if (incus != null) {
-            FakeNativeDaemons.daemonOf(incus).clear();
-            Models.get(HostModel.class).find().where(HostModel.ID.eq(incus)).delete();
+            // Its row went to the trash: deleted for good through the Trash's own verb, then its server.
+            Map<String, FakeNativeDaemons.FakeWorkload> daemon = FakeNativeDaemons.daemonOf(incus);
+            HostFixtures.remove(incus);
+            daemon.clear();
         }
     }
 
