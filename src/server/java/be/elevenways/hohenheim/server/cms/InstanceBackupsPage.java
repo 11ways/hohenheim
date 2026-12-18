@@ -99,6 +99,8 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
             // An empty section offers its making action instead of a dead end ("No backups yet" with Back up now).
             .parentActions(HohenheimSlugs.INSTANCE_BACKUPS, InstanceOperations.BACKUP.id())
             .parentActions(HohenheimSlugs.INSTANCE_SNAPSHOTS, InstanceOperations.SNAPSHOT.id())
+            // Newest first, the rest is older: its link says how many (FO144 4a, 4c, "Show the 13 older ones").
+            .showAll(HohenheimSlugs.INSTANCE_BACKUPS, HohenheimMicrocopy.INSTANCE_BACKUP.of("backups_show_older"))
             .column(HohenheimSlugs.INSTANCE_BACKUPS, SubjectType.record(InstanceBackupModel.REF), failureColumn(),
                 (backup, request) -> WithheldFailure.of(request.conduit()).shown(backup.get(InstanceBackupModel.ERROR)))
             // A Borg repository's backups read as FO144 4a draws them, in the backups part's own columns

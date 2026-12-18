@@ -187,6 +187,8 @@ public final class HohenheimDataTools {
             .argument(InstanceBackupOperations.RESTORE_HOST.name(), SERVER.word())
             .formerArgument(SERVER.former(), SERVER.word())
             .flag(IN_PLACE, HohenheimTools.words("mcp_in_place_backup"))
+            // The dialog's folder is its path spelled for a person: path alone says it here (/data/<folder>).
+            .leavesOut(InstanceBackupOperations.RESTORE_CHOICE.name())
             .route(InstanceBackupOperations.RESTORE_BACKUP, null, IN_PLACE, "false")
             .route(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE, null, IN_PLACE, "true")
             .build();

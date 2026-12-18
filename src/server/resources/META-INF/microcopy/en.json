@@ -27819,5 +27819,11 @@
   "borg_made_by_unknown": {"text": "Not known", "scope": "instance_backup"},
   "tested_at": {"text": "Tested at {$at :time precision=second}.", "scope": "backup_target"},
   "tested_at_nothing_written": {"text": "Tested at {$at :time precision=second}. Nothing was written.", "scope": "backup_target"},
-  "restore_over_app": {"text": "Restore over {$app}", "scope": "instance_backup"}
+  "restore_over_app": {"text": "Restore over {$app}", "scope": "instance_backup"},
+  "restore_folder_step": {"text": "What comes back", "scope": "instance_backup"},
+  "restore_folder_everything": {"text": "Everything", "scope": "instance_backup"},
+  "restore_folder_everything_detail": {"text": "Every folder this backup keeps", "scope": "instance_backup"},
+  "restore_folder_one_detail": {"text": "Only this folder; the others are not touched", "scope": "instance_backup"},
+  "backups_show_older": {"text": ".match {$rest :integer}\none {{Show the 1 older one}}\n* {{Show the {$rest :integer} older ones}}", "scope": "instance_backup"},
+  "restore_path_step": {"text": "Path", "scope": "instance_backup"}
 }

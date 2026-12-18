@@ -11,9 +11,15 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
+import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.FormStep;
+import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.edit.StepAnswers;
+import be.elevenways.zenit.common.edit.StepDrawn;
 import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.Operation;
@@ -27,7 +33,11 @@ import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.ui.Icon;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * The instance backup operations: restore-to-new and restore-in-place, which both backup entries place on a complete
@@ -85,7 +95,7 @@ public final class InstanceBackupOperations {
             .gate(OperationGate.open())
             .input(OperationInput.of(FormSpec.builder().add(RESTORE_HOST).add(RESTORE_PATH).build(),
                 RestoreInput.class, values -> new RestoreInput(RawValues.positiveInt(values.get(RESTORE_HOST.name())),
-                    values.get(RESTORE_PATH.name()) instanceof String path && !path.isBlank() ? path.strip() : null)))
+                    given(values.get(RESTORE_PATH.name())))))
             .result(Restored.class)
             .command(COMMAND)
             .rateLimit(HohenheimEndpoints.DEPLOY_LIMIT)
@@ -103,9 +113,38 @@ public final class InstanceBackupOperations {
     /** The words of {@link #RESTORE_FOLDER}, wherever it is drawn. */
     public static final Microcopy RESTORE_FOLDER_HELP = HohenheimMicrocopy.HELP.of("backup_restore_path");
 
-    /** The one kept folder a restore in place puts back, by its name; left out, every folder the backup keeps. */
+    /**
+     * What a restore in place puts back, as the tool and the backup's Files tab say it: one kept folder by its name or
+     * as /data/folder, or one path inside a folder of a Borg backup; left out, every folder the backup keeps.
+     */
     public static final FormEntry RESTORE_FOLDER = Plain.of(StringField.builder("path").help(RESTORE_FOLDER_HELP)
         .build());
+
+    /** The dialog's question (board FO144 4b), drawn by {@link #drawFolders}: Everything, or one kept folder. */
+    private static final StringField RESTORE_CHOICE_FIELD = StringField.builder("folder")
+        .label(HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_folder_step")).build();
+
+    /**
+     * The dialog's folder, a second spelling of {@link #RESTORE_FOLDER} for a person: the chosen folder is the same
+     * restore as that folder's path. The tool leaves it out (HohenheimDataTools), its path says the same.
+     */
+    public static final FormEntry RESTORE_CHOICE = Plain.of(RESTORE_CHOICE_FIELD);
+
+    /** The path, given or not: the earlier answer the folder step is drawn from; no dialog draws it. */
+    private static final FormStep RESTORE_PATH_STEP = FormStep.of("path",
+        HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_path_step"), RESTORE_FOLDER.name());
+
+    /**
+     * The restore's question, drawn from its backup (board FO144 4b): Everything, or one of the kept folders the
+     * backup carries, as cards; it asks nothing when the path was given, or of a backup carrying no kept folder.
+     *
+     * AIDEV-NOTE: asking nothing beside a given path is what refuses both at once: JSON refuses a folder of a step that
+     * takes no answer as an unknown key, a form post showing it as a stale page (core StepDrawings). No size is drawn
+     * on a card: what each folder holds in one backup is not recorded (the summary names them only).
+     */
+    private static final FormStep RESTORE_CHOICE_STEP = FormStep.of("folder",
+            HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_folder_step"), RESTORE_CHOICE.name())
+        .drawnFrom(InstanceBackupOperations::drawFolders);
 
     /** Which folder a restore in place puts back: one by its name, or null for all. */
     public record InPlaceInput(@Nullable String path) {
@@ -127,9 +166,13 @@ public final class InstanceBackupOperations {
             .gate(OperationGate.open())
             .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .result(Integer.class)
-            .input(OperationInput.of(FormSpec.builder().add(RESTORE_FOLDER).build(), InPlaceInput.class,
-                values -> new InPlaceInput(values.get(RESTORE_FOLDER.name()) instanceof String path
-                    && !path.isBlank() ? path.strip() : null)))
+            .input(OperationInput.of(FormSpec.builder().add(RESTORE_FOLDER).add(RESTORE_CHOICE)
+                    .step(RESTORE_PATH_STEP).step(RESTORE_CHOICE_STEP).build(), InPlaceInput.class,
+                // The chosen folder is the path of that folder: one restore below the input, whichever said it.
+                values -> {
+                    String path = given(values.get(RESTORE_FOLDER.name()));
+                    return new InPlaceInput(path != null ? path : given(values.get(RESTORE_CHOICE.name())));
+                }).component(RESTORE_CHOICE.name(), RESTORE_FOLDER.name()))
             .command(COMMAND)
             .rateLimit(HohenheimEndpoints.DEPLOY_LIMIT)
             .background(OperationSteps.of(
@@ -168,6 +211,31 @@ public final class InstanceBackupOperations {
      */
     @HawkeyeClass
     public record Restored(int instanceId, @Nullable String missing, @Nullable String movedPorts) {
+    }
+
+    /** @return the folder step as its backup draws it: Everything first, then each kept folder it carries */
+    private static @NonNull StepDrawn drawFolders(@NonNull StepAnswers answers) {
+        Row backup = answers.subject(Row.class);
+        List<String> folders = backup == null || answers.text(RESTORE_FOLDER.name()) != null ? List.of()
+            : InstanceBackupModel.hostVolumesOf(backup);
+        if (folders.isEmpty()) {
+            return StepDrawn.nothing();
+        }
+        List<FieldOption<String>> cards = new ArrayList<>();
+        cards.add(new FieldOption<>("", HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_folder_everything"), null,
+            false, null, HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_folder_everything_detail")));
+        for (String folder : folders) {
+            cards.add(new FieldOption<>(folder, Microcopy.literal(folder), null, false, null,
+                HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_folder_one_detail")));
+        }
+        // Clearable: Everything posts the empty choice, which reads as no folder named.
+        return StepDrawn.asking(Select.of(RESTORE_CHOICE_FIELD).presentation(Select.Presentation.CARDS).clearable(true)
+            .options(OptionSource.of(cards)).build());
+    }
+
+    /** @return the text given, stripped; null for none or a blank one */
+    private static @Nullable String given(@Nullable Object value) {
+        return value instanceof String text && !text.isBlank() ? text.strip() : null;
     }
 
     private InstanceBackupOperations() {

@@ -2,23 +2,35 @@ package be.elevenways.hohenheim.test.backup;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.instance.InstanceBackupOperations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgAddress;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgChecks;
 import be.elevenways.hohenheim.server.backup.borg.BorgRepository;
+import be.elevenways.hohenheim.server.backup.borg.BorgRuns;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.security.SystemPrincipal;
+import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.OperationRuns;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.task.record.RecordScheduleTestSupport;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
@@ -31,6 +43,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -232,24 +245,97 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             page.keyboard().press("Escape");
             shootAll("4a-app-backups");
 
-            // 4b. Restore over the app opens its confirmation worded for the app the backup names, its button too.
-            restores.first().click();
-            page.locator("pl-dropdown-menu-item:has-text('Restore over')").first().click();
+            // 4b. Restore over the app asks what comes back (FO144 4b, one dialog): Everything, or exactly the folders
+            //     the older backup keeps (data and logs; the cache is not kept), no size said, none being recorded per
+            //     folder.
+            int older = keys.get(keys.size() - 1);
+            Path dataFolder = Path.of(InstanceVolumes.hostPathFor(app, "data"));
+            Path logsFolder = Path.of(InstanceVolumes.hostPathFor(app, "logs"));
+            Files.writeString(dataFolder.resolve("notes.txt"), "three");
+            Files.writeString(logsFolder.resolve("app.log"), "since");
+            restores.last().click();
+            page.locator("pl-dropdown-menu-item:visible:has-text('Restore over')").first().click();
+            page.getByText("Every folder this backup keeps").first().waitFor();
             Locator dialog = page.locator("[role=alertdialog], [role=dialog]").last();
-            dialog.getByText("A fresh backup of the app is taken first").waitFor();
-            assertThat(dialog.textContent()).as("step 4b: the confirmation, worded for the app")
-                .contains("Restore over bg2-app-" + world.tag()).doesNotContain("Restore over the app");
-            shoot("4b-restore-over");
+            assertThat(dialog.textContent()).as("step 4b: the choice, in the board's words")
+                .contains("Restore over bg2-app-" + world.tag(), "Everything", "Every folder this backup keeps",
+                    "Only this folder; the others are not touched")
+                .doesNotContain("in this backup", "Path", "in_place");
+            assertThat(dialog.locator("pl-choice-card").all().stream().map(card -> card.getAttribute("data-value"))
+                .toList()).as("step 4b: THE ASSERTION -- Everything, then exactly the folders the backup keeps")
+                .containsExactly("", "data", "logs");
+            shoot("4b-restore-folder");
             page.keyboard().press("Escape");
+
+            //     A folder the backup does not carry (the cache, never kept), given as the tool's path: its run is
+            //     refused at its check, naming the folders the backup keeps, before anything stops: no fresh backup
+            //     is taken and the app keeps running.
+            String olderCode = Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID,
+                String.valueOf(older)));
+            long backupsBefore = Models.get(InstanceBackupModel.class).find()
+                .where(InstanceBackupModel.INSTANCE_ID.eq(app)).count();
+            List<OperationRun> beforeCache = OperationRuns.recentFor(InstanceBackupOperations.BACKUP,
+                String.valueOf(older), 1, TenantConduits.operator());
+            long cacheAfter = beforeCache.isEmpty() ? 0 : beforeCache.getFirst().id();
+            McpHttpSession.Answer cache = world.admin().call("backup_restore", Map.of("code", olderCode,
+                "in_place", true, "path", "cache"));
+            assertThat(cache.error()).as("step 4b: the tool starts the restore, " + cache.text()).isFalse();
+            long cacheRun = Poll.value("step 4b: the cache's run", Duration.ofSeconds(15), Duration.ofMillis(50),
+                () -> {
+                    List<OperationRun> runs = OperationRuns.recentFor(InstanceBackupOperations.BACKUP,
+                        String.valueOf(older), 1, TenantConduits.operator());
+                    return runs.isEmpty() || runs.getFirst().id() <= cacheAfter ? null : runs.getFirst().id();
+                });
+            OperationRun refused = RunWaits.ended(cacheRun, TenantConduits.operator(), "step 4b",
+                Duration.ofMinutes(1));
+            Microcopy refusal = Objects.requireNonNull(refused.outcome(), "step 4b: the run says why");
+            assertThat(List.of(refused.status(), refusal.key(), TenantConduits.operator().text(refusal)))
+                .as("step 4b: THE ASSERTION -- refused in its own words, naming the folders it keeps")
+                .isEqualTo(List.of(OperationRunStatus.REFUSED, "backup_restore_folder_unknown",
+                    "This backup keeps no folder named cache; it keeps data, logs."));
+            assertThat(List.of(Models.get(InstanceBackupModel.class).find()
+                    .where(InstanceBackupModel.INSTANCE_ID.eq(app)).count(), (String) Objects.requireNonNull(
+                    Models.get(InstanceModel.class).findById(app)).get(InstanceModel.STATUS)))
+                .as("step 4b: nothing stopped, no fresh backup").isEqualTo(List.of(backupsBefore,
+                    InstanceModel.STATUS_RUNNING));
+
+            //     The data folder alone, chosen in the dialog: it comes back as the older backup held it, the logs as
+            //     they stand.
+            restores.last().click();
+            page.locator("pl-dropdown-menu-item:visible:has-text('Restore over')").first().click();
+            List<OperationRun> earlier = OperationRuns.recentFor(InstanceBackupOperations.BACKUP,
+                String.valueOf(older), 1, TenantConduits.operator());
+            long after = earlier.isEmpty() ? 0 : earlier.getFirst().id();
+            page.locator("pl-choice-card[data-value='data']").click();
+            page.locator("[data-cms-confirm-ok]:visible").click();
+            long run = Poll.value("step 4b: the restore's run", Duration.ofSeconds(15), Duration.ofMillis(50), () -> {
+                List<OperationRun> runs = OperationRuns.recentFor(InstanceBackupOperations.BACKUP,
+                    String.valueOf(older), 1, TenantConduits.operator());
+                return runs.isEmpty() || runs.getFirst().id() <= after ? null : runs.getFirst().id();
+            });
+            OperationRun restored = RunWaits.ended(run, TenantConduits.operator(), "step 4b", Duration.ofMinutes(3));
+            assertThat(restored.status()).as("step 4b: restored").isEqualTo(OperationRunStatus.SUCCEEDED);
+            assertThat(List.of(Files.readString(Path.of(InstanceVolumes.hostPathFor(app, "data"))
+                    .resolve("notes.txt")), Files.readString(Path.of(InstanceVolumes.hostPathFor(app, "logs"))
+                    .resolve("app.log")))).as("step 4b: THE ASSERTION -- data as backed up, the logs untouched")
+                .isEqualTo(List.of("one", "since"));
+            navigateToApp(tab);
+            waitForHydration();
 
             // 5. The repository stops answering (4c): a read of it at a port nothing answers on fails, and the tab
             //    says since when, with the rows the repository held when it last answered. The storage keeps its
             //    address: only the read is given the other port.
+            //    A page opening on the tab reads a storage not read in the last minute again, in the background, at
+            //    its stored address, which answers and so ends the silence (BorgBackups.readForPage): every read of
+            //    it ends first (a writer's turn waits for each), one read now leaves the next minute's pages nothing
+            //    to read, and only then the read at the other port fails.
             Row silent = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(storageId));
             Map<String, Object> silentSettings = new java.util.LinkedHashMap<>(RawValues.map(
                 silent.get(BackupTargetModel.SETTINGS)));
             BorgAddress address = BorgAddress.parse(String.valueOf(BorgStorageKind.textOf(
                 silentSettings.get("address"))));
+            BorgRuns.writing(address, () -> null);
+            BorgBackups.read(silent);
             silentSettings.put("address", new BorgAddress(address.user(), address.host(), 9, address.path())
                 .spelled());
             silent.set(BackupTargetModel.SETTINGS, silentSettings);
@@ -268,10 +354,16 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 .endsWith("Restoring needs the repository.");
             shootAll("4c-no-answer");
 
-            // 6. In Dutch: the storage's page, the Storages list, the form's Test and the app's Backups tab in the
+            // 6. In Dutch: the app's Backups tab while the repository is silent (within the minute step 5's read left
+            //    no page anything to read), the storage's page, the Storages list and the form's Test in the
             //    reader's words.
             page.setExtraHTTPHeaders(Map.of("Accept-Language", "nl"));
             try {
+                navigateToApp(tab);
+                waitForHydration();
+                assertThat(page.locator("[data-hh-borg-silent]").textContent()).as("step 6: the alert in Dutch")
+                    .contains(world.name());
+                shoot("4c-no-answer-nl");
                 navigateToApp(storagePage);
                 waitForHydration();
                 shoot("3a-storage-nl");
@@ -285,14 +377,32 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 assertThat(page.locator("[data-cms-form-foot-checks-title]").textContent())
                     .as("step 6: the Test's title in Dutch").startsWith("Getest om ");
                 shoot("2a-test-nl");
-                navigateToApp(tab);
-                waitForHydration();
-                assertThat(page.locator("[data-hh-borg-silent]").textContent()).as("step 6: the alert in Dutch")
-                    .contains(world.name());
-                shoot("4c-no-answer-nl");
             } finally {
                 page.setExtraHTTPHeaders(Map.of());
             }
+
+            // 7. More backups than the tab's first page (4a's "Show the 9 older ones"): the link under the rows says
+            //    how many older ones the app's own list holds beside them, in the board's words. The section shows
+            //    its list's own first page: ChildList declares no size of a section's own.
+            for (int n = 0; n < 30; n++) {
+                Row kept = Models.get(InstanceBackupModel.class).createEmptyRow();
+                kept.set(InstanceBackupModel.INSTANCE_ID, app);
+                kept.set(InstanceBackupModel.TARGET_ID, storageId);
+                kept.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+                kept.set(InstanceBackupModel.STARTED_AT, Now.instant().minus(Duration.ofDays(n + 2)));
+                Models.get(InstanceBackupModel.class).save(kept);
+            }
+            long total = Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(app))
+                .count();
+            navigateToApp(tab);
+            waitForHydration();
+            int shown = page.locator("[data-cms-child-list='" + HohenheimSlugs.INSTANCE_BACKUPS + "']").first()
+                .locator("pl-table-row[data-row-key]").count();
+            assertThat(page.locator("[data-cms-child-all='" + HohenheimSlugs.INSTANCE_BACKUPS + "']").textContent()
+                .strip()).as("step 7: THE ASSERTION -- the rest counted, in the tab's own words")
+                .isEqualTo("Show the " + (total - shown) + " older ones");
+            assertThat(total - shown).as("step 7: some are not shown").isPositive();
+            shootAll("4c-no-answer-older");
             System.out.println("BG4 COST theBorgScreensReadAsTheBoardDrawsThem: " + millisSince(began) + " ms");
         } finally {
             BorgRepositoryJourneyTest.detach(world);

@@ -379,7 +379,9 @@ public final class InstanceBackupParts {
 
     /**
      * Restore in place: destructive, its confirmation naming the instance and the fresh backup taken first, and for an
-     * app's backup carrying its folders, that those alone are put back; worded "Restore over" the app the backup names.
+     * app's backup carrying its folders, that those alone are put back. Its dialog asks Everything or one kept folder
+     * (the operation's drawn step, board FO144 4b), never the path the tool and the Files tab give, and is worded
+     * "Restore over" the app the backup names.
      */
     private static @NonNull PanelAction<Row> restoreInPlace() {
         Microcopy verb = HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place");
@@ -396,6 +398,8 @@ public final class InstanceBackupParts {
             .inDestructiveTail(false)
             .menuGroup(BackupLedgerList.RESTORES)
             .disabledWhenAmong((rows, access) -> silentStorage(rows))
+            // The path is the tool's and the Files tab's spelling: this dialog asks the folder in its place.
+            .fixed((backup, request) -> Collections.singletonMap(InstanceBackupOperations.RESTORE_FOLDER.name(), null))
             .confirmation(confirm)
             .dynamicConfirmation(backup -> {
                 Microcopy app = InstanceBackups.restoreInPlaceWords(backup);
