@@ -117,9 +117,10 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
 
     static {
         SETTINGS.addSection(FormSection.advanced(PRIVATE_KEY.getName(), REPOSITORY_KEY.getName()));
-        // FO144 2a: the three in one row, what they keep said once under it.
+        // FO144 2a: the three in one row under one heading, a sentence under it saying the numbers entered.
         SETTINGS.addRow(FormRow.of(KEEP_DAILY.getName(), KEEP_WEEKLY.getName(), KEEP_MONTHLY.getName())
-            .noted(COPY.of("borg_keep_help")));
+            .labelled(COPY.of("borg_keep_label"))
+            .noted(COPY.of("borg_keep_help"), KEEP_DAILY.getName(), KEEP_WEEKLY.getName(), KEEP_MONTHLY.getName()));
     }
 
     private static final StorageConfirmation<BorgStorageAdapter> CONFIRMATION = new StorageConfirmation<>(
