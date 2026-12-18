@@ -22,7 +22,6 @@ import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
-import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.ResourceList;
@@ -151,7 +150,7 @@ public final class StorageListParts {
         };
         // Test and Edit stay in the row at the board's width (FO144 1): the long paths of Where give way first.
         ResourceList.Builder<Listed> list = ResourceList.store(TABLE, pages, FEED)
-            .chrome(ListChrome.MINIMAL.withRowActionKept(true))
+            .chrome(BackupTargetParts.LIST_CHROME)
             .emptyDescription(HohenheimMicrocopy.BACKUP_TARGET.of("empty"))
             .rowLink((row, request) -> switch (row) {
                 case Stored stored -> CmsRoutes.subpage(panelSlug, HohenheimSlugs.BACKUP_TARGETS,
@@ -179,14 +178,11 @@ public final class StorageListParts {
     }
 
     /**
-     * The table as the board draws it (FO144 1): name with its kind (or its failure) under it, where, added by, used
-     * by, last backup, room.
+     * The table as the board draws it (FO144 1), the storage entry's own: name with its kind (or its failure) under
+     * it, where, added by, used by, last backup, room, then Test and Edit.
      */
     private static @NonNull TableSpec<Listed> table() {
-        TableSpec<Listed> drawn = BackupTargetParts.table(NAME);
-        // Test and Edit side by side in a record's row, as drawn; never behind its menu. An empty cell stands empty,
-        // as the board leaves a Room or Last backup nobody can say: never "None".
-        return drawn.toBuilder().inlineRowActions(2).blankWhenEmpty().build();
+        return BackupTargetParts.table(NAME);
     }
 
     /** The list's primary verb: the storage entry's add form, in the list's own panel. */

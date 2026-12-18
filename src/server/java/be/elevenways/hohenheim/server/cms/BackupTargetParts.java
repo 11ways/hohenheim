@@ -508,7 +508,7 @@ public final class BackupTargetParts {
                                                            @NonNull Operation<Void, OperationInput.Values,
                                                                Tried> trying) {
         TableSpec<Row> table = table(BackupTargetModel.NAME);
-        ResourceList.Builder<Row> list = ResourceList.rows(table).chrome(ListChrome.MINIMAL)
+        ResourceList.Builder<Row> list = ResourceList.rows(table).chrome(LIST_CHROME)
             .emptyDescription(HohenheimMicrocopy.BACKUP_TARGET.of("empty"));
         // The one-record read of each computed column; a listed page answers from the page batch.
         for (String column : COMPUTED_COLUMNS) {
@@ -541,6 +541,13 @@ public final class BackupTargetParts {
     }
 
     /**
+     * The chrome both storage lists draw (FO144 1): a row's Test and Edit are words in its lane, as the board's
+     * reading list draws them, so at 1280 px the table holds every column and Where alone gives way; on a phone
+     * the rows stack as cards with the words kept.
+     */
+    static final ListChrome LIST_CHROME = ListChrome.MINIMAL.withRowActionKept(true).withRowActionsWorded(true);
+
+    /**
      * @param name the field of the table's first column, its second line the {@link #NAME_DETAIL_COLUMN}
      * @return the storages' table as FO144 screen 1 draws it: the name with its kind under it, where (its detail under
      *         it), added by, used by, last backup and room; no cell a reader needs is cut at the board's width
@@ -569,6 +576,10 @@ public final class BackupTargetParts {
                 .dateTime().dateStyle(ColumnSpec.DateStyle.RECENT_AT).build())
             .column(ColumnSpec.virtual(ROOM_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_room_left"))
                 .figure().build())
+            // Test and Edit side by side in a record's row, as drawn; never behind its menu. An empty cell stands
+            // empty, as the board leaves a Room or Last backup nobody can say: never "None".
+            .inlineRowActions(2)
+            .blankWhenEmpty()
             .build();
     }
 

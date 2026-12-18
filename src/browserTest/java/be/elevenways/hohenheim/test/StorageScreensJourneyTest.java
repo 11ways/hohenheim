@@ -132,12 +132,26 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             Locator diskRow = page.locator("pl-table-row").filter(new Locator.FilterOptions()
                 .setHasText("Backup disk " + tag));
             assertThat(diskRow.textContent()).as("step 1: a record offers Test and Edit").contains("Test", "Edit");
+            // A table at the board's width beside a long path (the settings' site files, the disk's temporary
+            // folder) and a short one (the SFTP host): Where wraps, nothing stacks the rows as cards.
+            assertThat(page.locator(".cms-table-scroll").first().getAttribute("data-pl-fit-stack"))
+                .as("step 1: a table at 1280 px, never cards").isNull();
+            for (String action : List.of("Test", "Edit")) {
+                assertThat(diskRow.locator(".cms-row-action-lane").getByText(action, new Locator.GetByTextOptions()
+                    .setExact(true)).isVisible()).as("step 1: " + action + " stands in the row").isTrue();
+            }
             for (String head : List.of("Where", "Added by", "Used by", "Last backup", "Room")) {
                 assertThat(page.locator("pl-table-head").allTextContents().toString()).as("step 1: " + head)
                     .contains(head);
             }
             assertThat(cutCells()).as("step 1: no cell cut").isEmpty();
             shoot("storages-list");
+            // On a phone the rows stack as cards, the words kept; back at the board's width they are a table again.
+            page.setViewportSize(390, 844);
+            page.waitForSelector(".cms-table-scroll[data-pl-fit-stack]");
+            assertThat(diskRow.textContent()).as("step 1: a phone's card keeps Test and Edit").contains("Test", "Edit");
+            page.setViewportSize(1280, 900);
+            page.waitForSelector(".cms-table-scroll:not([data-pl-fit-stack])");
             diskRow.locator("a, button").filter(new Locator.FilterOptions().setHasText("Edit")).first().click();
             page.waitForURL("**/" + HohenheimSlugs.BACKUP_TARGETS + "/" + disk.get(BackupTargetModel.ID) + "**");
 
