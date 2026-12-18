@@ -27816,6 +27816,7 @@
   "borg_working_files": {"text": "{$bytes :bytes} of working files", "scope": "backup_target"},
   "borg_working_files_detail": {"text": "Borg's memory of what it already sent. Removed with this storage.", "scope": "backup_target"},
   "borg_made_by_schedule": {"text": "Schedule", "scope": "instance_backup"},
+  "borg_made_by_unknown": {"text": "Not known", "scope": "instance_backup"},
   "tested_at": {"text": "Tested at {$at :time precision=second}.", "scope": "backup_target"},
   "tested_at_nothing_written": {"text": "Tested at {$at :time precision=second}. Nothing was written.", "scope": "backup_target"},
   "restore_over_app": {"text": "Restore over {$app}", "scope": "instance_backup"}

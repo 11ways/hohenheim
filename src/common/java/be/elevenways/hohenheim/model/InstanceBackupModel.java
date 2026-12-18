@@ -222,7 +222,10 @@ public class InstanceBackupModel extends Model {
     /** The summary key holding the lines Borg warned with while the backup was made (exit 1 or 100 to 127). */
     public static final String SUMMARY_WARNINGS = "warnings";
 
-    /** The summary key naming the principal (its key) who asked for a backup; absent for system work or unknown. */
+    /**
+     * The summary key naming the principal (its key) a backup is attributed to, as the activity log names it: the
+     * person who asked, or the system for system work nobody asked; absent where no identity named anyone.
+     */
     public static final String SUMMARY_MADE_BY = "made_by";
 
     /** The summary key set true when a record schedule's step asked for the backup; absent for any other asker. */

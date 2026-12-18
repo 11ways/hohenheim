@@ -106,9 +106,7 @@ final class BorgBackupsTab {
     }
 
     static @NonNull ColumnSpec madeByColumn() {
-        // Nobody named is no one known: an empty cell, never "None" for a backup system work made.
-        return ColumnSpec.virtual(MADE_BY_COLUMN, words("borg_column_made_by")).absent(Microcopy.literal(""))
-            .build();
+        return ColumnSpec.virtual(MADE_BY_COLUMN, words("borg_column_made_by")).build();
     }
 
     /** @return when the backup was made: when Borg began it, for a found one when its archive says it began */
@@ -156,8 +154,8 @@ final class BorgBackupsTab {
             : null;
     }
 
-    /** @return who asked for the backup: a person, or "Schedule" for a schedule's step; null when none or unknown */
-    static @Nullable String madeBy(@NonNull Row backup, @NonNull AccessContext access) {
+    /** @return who asked for the backup: a person, the system, "Schedule" for a schedule's step, or "Not known" */
+    static @NonNull String madeBy(@NonNull Row backup, @NonNull AccessContext access) {
         return madeBy(backup, HistoryText.principals(makers(List.of(backup)), access), access);
     }
 
@@ -186,15 +184,18 @@ final class BorgBackupsTab {
         return people;
     }
 
-    private static @Nullable String madeBy(@NonNull Row backup, @NonNull Map<PrincipalRef, String> names,
-                                           @NonNull AccessContext access) {
+    private static @NonNull String madeBy(@NonNull Row backup, @NonNull Map<PrincipalRef, String> names,
+                                          @NonNull AccessContext access) {
         Map<String, Object> summary = summary(backup);
         if (Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_MADE_BY_SCHEDULE))) {
             return access.text(words("borg_made_by_schedule"));
         }
         PrincipalRef by = PrincipalRef.fromKey(summary.get(InstanceBackupModel.SUMMARY_MADE_BY)
             instanceof String key ? key : null);
-        return by == null ? null : names.get(by);
+        String named = by == null ? null : names.get(by);
+        // A backup that recorded nobody (made before the system named itself, or by work no identity names) is
+        // said not known, never left empty and never credited to anyone.
+        return named != null ? named : access.text(words("borg_made_by_unknown"));
     }
 
     /**

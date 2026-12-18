@@ -30,8 +30,8 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
-import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
@@ -291,14 +291,16 @@ public final class BorgBackups {
             journal.put(HELD, held);
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put(InstanceBackupModel.SUMMARY_RUN, journal);
-            // Who asked for it, when a person did: the Backups tab's Made by (FO144 4a); a schedule's step is said as
-            // such (the run's own identity, never guessed from the time); other system work names nobody.
-            AccessContext caller = ExecutionIdentity.currentCaller();
+            // Who asked for it: a schedule's step said as such (the run's own identity, never guessed from the time),
+            // else whom the work is attributed to as the activity log names it (ExecutionIdentity.attributedPrincipal):
+            // the person who asked, the person system work runs on behalf of, or the system itself. Nothing recorded
+            // only where no identity names anyone; the Backups tab's Made by (FO144 4a) then says it is not known.
             ExecutionIdentity running = ExecutionIdentity.current();
+            PrincipalRef by = running == null ? null : running.attributedPrincipal();
             if (running != null && RecordSchedules.isScheduleWork(running)) {
                 summary.put(InstanceBackupModel.SUMMARY_MADE_BY_SCHEDULE, true);
-            } else if (caller != null) {
-                summary.put(InstanceBackupModel.SUMMARY_MADE_BY, caller.principal().reference().key());
+            } else if (by != null) {
+                summary.put(InstanceBackupModel.SUMMARY_MADE_BY, by.key());
             }
             backup.set(InstanceBackupModel.REMOTE_KEY, archive);
             backup.set(InstanceBackupModel.SUMMARY, summary);

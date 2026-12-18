@@ -11,11 +11,14 @@ import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.history.HistoryText;
+import be.elevenways.zenit.common.security.SystemPrincipal;
 import be.elevenways.zenit.server.task.record.RecordScheduleTestSupport;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
@@ -188,7 +191,7 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             shoot("2b-no-answer");
 
             // 4. The app's Backups tab (4a): where they go and what it keeps, then the backups in their columns,
-            //    each made by the operator, and the list's own line.
+            //    each said made by whom (a schedule's step, the system), and the list's own line.
             String tab = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, app,
                 HohenheimSlugs.Tab.BACKUPS).toUrl();
             navigateToApp(tab);
@@ -214,6 +217,13 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             assertThat(keys).as("step 4: the newest on top").isSortedAccordingTo((a, b) -> b - a);
             assertThat(page.locator("pl-table-row:has([data-cms-row-menu-button])").first().textContent())
                 .as("step 4: the newest, a schedule's, made by Schedule").contains("Schedule");
+            // (2026-12-18) The older one the test made as the installation's own work, which no person asked for:
+            // Made by says the system's own name, as the activity log names it, never an empty cell.
+            assertThat(page.locator("pl-table-row:has([data-cms-row-menu-button])").nth(1).textContent())
+                .as("step 4: THE ASSERTION, the older one made by the system, said by its name")
+                .contains(HistoryText.principals(List.of(SystemPrincipal.INSTANCE.reference()),
+                    TenantConduits.operator()).get(SystemPrincipal.INSTANCE.reference()))
+                .doesNotContain("Not known");
             restores.first().click();
             assertThat(page.locator("pl-dropdown-menu-item").allTextContents().toString())
                 .as("step 4: its menu, in the board's words")

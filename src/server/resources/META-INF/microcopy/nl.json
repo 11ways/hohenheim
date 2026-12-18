@@ -27816,6 +27816,7 @@
   "borg_working_files": {"text": "{$bytes :bytes} aan werkbestanden", "scope": "backup_target"},
   "borg_working_files_detail": {"text": "Het geheugen van Borg van wat het al verstuurde. Wordt met deze opslag verwijderd.", "scope": "backup_target"},
   "borg_made_by_schedule": {"text": "Planning", "scope": "instance_backup"},
+  "borg_made_by_unknown": {"text": "Niet gekend", "scope": "instance_backup"},
   "tested_at": {"text": "Getest om {$at :time precision=second}.", "scope": "backup_target"},
   "tested_at_nothing_written": {"text": "Getest om {$at :time precision=second}. Er is niets geschreven.", "scope": "backup_target"},
   "restore_over_app": {"text": "Over {$app} terugzetten", "scope": "instance_backup"}
