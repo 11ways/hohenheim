@@ -196,9 +196,12 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
             BorgRestoreJourneyTest.inApp(app, "printf changed > /data/sub/deep.txt");
             navigateToApp(files(backupId, "/data/data"));
             waitForHydration();
-            page.locator("[data-hh-backup-file='sub'] [data-hh-backup-file-menu]").click();
-            assertThat(page.locator("pl-dropdown-menu-item").allTextContents().toString()).as("step 6: the menu")
+            page.locator("[data-hh-backup-file='sub'] pl-dropdown-menu-trigger pl-button").click();
+            String menu = page.locator("pl-dropdown-menu-item").allTextContents().toString();
+            assertThat(menu).as("step 6: the menu")
                 .contains("Open", "Download as an archive", "Restore this here", "Restore as a copy");
+            assertThat(menu).as("step 6: THE ASSERTION, no whole backup's restore words under a path's entries")
+                .doesNotContain("Restores the backup", "Takes a fresh backup of the backup's app");
             shootColours("4e-menu");
             page.locator("button.cms-menu-action:visible:has-text('Restore as a copy')").click();
             page.locator("[data-cms-confirm-ok]").waitFor();

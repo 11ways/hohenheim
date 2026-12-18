@@ -89,6 +89,8 @@ final class BackupFilesTab {
     static final PanelAction<Row> RESTORE_HERE = PanelAction.<Row, Integer>placesRun(
             InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE, ActionPlacement.ROW)
         .label(words("borg_files_restore_here"))
+        // The board's menu (4e) draws no line under it; the operation's own describes a whole backup's restore.
+        .undescribed()
         .icon(Icon.of("clock-rotate-left"))
         .perItem(InstanceBackupOperations.RESTORE_FOLDER.name())
         .confirmation(ConfirmationSpec.of(words("borg_files_restore_here"), words("borg_files_restore_here"),
@@ -100,6 +102,7 @@ final class BackupFilesTab {
     static final PanelAction<Row> RESTORE_COPY = PanelAction.<Row, InstanceBackupOperations.Restored>placesRun(
             InstanceBackupOperations.RESTORE_BACKUP, ActionPlacement.ROW)
         .label(words("borg_files_restore_copy"))
+        .undescribed()
         .icon(Icon.of("clone"))
         .perItem(PATH)
         // A copy lands in the backup's own app: no server is asked.
@@ -282,8 +285,7 @@ final class BackupFilesTab {
                     List.of(words("borg_files_copy_to").withArg("storage", storageName)
                             .withArg("path", beside + "/" + BackupPathRestores.copyName(name, backup)),
                         words("borg_files_copy_keeps").withArg("app", appName).withArg("name", name),
-                        words("borg_files_copy_left"))),
-                words("borg_files_actions_for").withArg("name", name)));
+                        words("borg_files_copy_left")))));
         }
         Long held = listed.bytesBelow(top);
         Microcopy footer = words("borg_files_footer").withArg("folder", top.substring(top.lastIndexOf('/') + 1))
