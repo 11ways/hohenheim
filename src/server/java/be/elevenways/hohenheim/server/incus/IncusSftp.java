@@ -483,7 +483,8 @@ public final class IncusSftp implements AutoCloseable {
 
     /**
      * Renames one entry over whatever is at {@code to} in one rename(2), never a removal first: the
-     * {@code posix-rename@openssh.com} extension, which pkg/sftp serves.
+     * {@code posix-rename@openssh.com} extension, which pkg/sftp serves; Incus 7.3 replaces with it, running and
+     * stopped (IncusGuestAccessLiveTest).
      */
     public void posixRename(@NonNull String from, @NonNull String to) throws IOException {
         this.requireOk(this.request(SSH_FXP_EXTENDED, request -> {

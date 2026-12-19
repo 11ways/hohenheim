@@ -56,13 +56,19 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -211,17 +217,65 @@ class IncusGuestAccessLiveTest {
                 assertThat(files.list(root, "/srv/own").entries()).as("step 8: renamed, and the folder deleted whole")
                     .extracting(InstanceFiles.Entry::name).containsExactlyInAnyOrder("b.txt", "keep.txt");
 
-                // 9. Stopped, the same tree is read and written (the daemon reaches a stopped container's files);
-                //    a command is refused in the guest-unreachable words.
+                // 9. An upload streams whole (InstanceFiles.writeStreamed, the file_write upload's path): megabytes of
+                //    binary land byte-identical, owned and moded as the text write beside them (step 8's a.txt); a
+                //    second upload REPLACES it by one rename over it (Incus 7.3's sftp serves
+                //    posix-rename@openssh.com), a 0600 file keeps its 0600, and no part file is left.
+                byte[] uploaded = noise(1, 3 * 1024 * 1024 + 17);
+                byte[] replacing = noise(2, 2 * 1024 * 1024 + 5);
+                guest(handle, "printf old > /srv/own/secret.bin && chown 1000:1000 /srv/own/secret.bin"
+                    + " && chmod 0600 /srv/own/secret.bin");
+                files.writeStreamed(root, "/srv/own/big.bin", new ByteArrayInputStream(uploaded), uploaded.length,
+                    null);
+                assertThat(guest(handle, "sha256sum /srv/own/big.bin; stat -c '%n %a %u:%g' /srv/own/big.bin"))
+                    .as("step 9: the new upload is byte-identical, 644 and its folder's owner's like step 8's a.txt")
+                    .isEqualTo(sha256(uploaded) + "  /srv/own/big.bin\n/srv/own/big.bin 644 1000:1000");
+                files.writeStreamed(root, "/srv/own/big.bin", new ByteArrayInputStream(replacing), replacing.length,
+                    null);
+                files.writeStreamed(root, "/srv/own/secret.bin", new ByteArrayInputStream(replacing),
+                    replacing.length, null);
+                assertThat(guest(handle, "sha256sum /srv/own/big.bin /srv/own/secret.bin;"
+                        + " stat -c '%n %a %u:%g' /srv/own/big.bin /srv/own/secret.bin"))
+                    .as("step 9: both replaced whole; owner and mode kept as a text write keeps keep.txt's")
+                    .isEqualTo(sha256(replacing) + "  /srv/own/big.bin\n" + sha256(replacing)
+                        + "  /srv/own/secret.bin\n"
+                        + "/srv/own/big.bin 644 1000:1000\n/srv/own/secret.bin 600 1000:1000");
+                assertThat(guest(handle, "ls -A /srv/own")).as("step 9: no part file is left")
+                    .doesNotContain(".part");
+
+                // 10. An upload that fails leaves the old file whole and no part: a stream that dies midway, and one
+                //     that ends early (fewer bytes than announced).
+                byte[] failing = noise(3, 2 * 1024 * 1024);
+                assertThat(keyOf(catchThrowable(() -> files.writeStreamed(root, "/srv/own/big.bin",
+                        dyingAfter(failing, 1024 * 1024), failing.length, null))))
+                    .as("step 10: a stream dying midway is refused").isEqualTo("files_failed");
+                assertThat(keyOf(catchThrowable(() -> files.writeStreamed(root, "/srv/own/big.bin",
+                        new ByteArrayInputStream(failing, 0, failing.length / 2), failing.length, null))))
+                    .as("step 10: a stream ending early is refused as cut short").isEqualTo("files_write_cut_short");
+                assertThat(guest(handle, "sha256sum /srv/own/big.bin; LC_ALL=C ls -A /srv/own"))
+                    .as("step 10: the old file is byte-identical and no part file is left")
+                    .isEqualTo(sha256(replacing) + "  /srv/own/big.bin\nb.txt\nbig.bin\nkeep.txt\nsecret.bin");
+
+                // 11. Stopped, the same tree is read and written (the daemon reaches a stopped container's files);
+                //     a command is refused in the guest-unreachable words.
                 service.stop(id);
                 files.write(root, "/srv/own/stopped.txt", "while stopped".getBytes(StandardCharsets.UTF_8));
-                assertThat(files.readText(root, "/srv/own/stopped.txt")).as("step 9: a stopped guest's file reads")
+                assertThat(files.readText(root, "/srv/own/stopped.txt")).as("step 11: a stopped guest's file reads")
                     .isEqualTo("while stopped");
-                assertThat(files.list(root, "/srv/own").entries()).as("step 9: and lists")
+                assertThat(files.list(root, "/srv/own").entries()).as("step 11: and lists")
                     .extracting(InstanceFiles.Entry::name).contains("stopped.txt", "b.txt");
                 assertThat(keyOf(catchThrowable(() -> new InstanceExec().run(id, "id -u"))))
-                    .as("step 9: exec in a stopped guest is refused in the shared words")
+                    .as("step 11: exec in a stopped guest is refused in the shared words")
                     .isEqualTo("guest_not_running");
+
+                // 12. Stopped, an upload still lands whole over the old file (the daemon's sftp reaches a stopped
+                //     container's files, as step 11's text write does), and no part is left.
+                files.writeStreamed(root, "/srv/own/big.bin", new ByteArrayInputStream(uploaded), uploaded.length,
+                    null);
+                assertThat(hostSha256(handle, "/srv/own/big.bin")).as("step 12: a stopped guest's upload landed whole")
+                    .isEqualTo(sha256(uploaded));
+                assertThat(files.list(root, "/srv/own").entries()).as("step 12: no part file is left")
+                    .extracting(InstanceFiles.Entry::name).noneMatch(name -> name.endsWith(".part"));
             } finally {
                 remote.forceDelete(handle);
             }
@@ -645,6 +699,63 @@ class IncusGuestAccessLiveTest {
     private static String guest(String handle, String command) {
         try {
             return remote.exec(handle, command);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** @return {@code length} bytes no compressor shrinks, the same for the same seed */
+    private static byte[] noise(long seed, int length) {
+        byte[] bytes = new byte[length];
+        new Random(seed).nextBytes(bytes);
+        return bytes;
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** @return a stream serving {@code bytes} up to {@code at}, then failing as a dropped connection does */
+    private static InputStream dyingAfter(byte[] bytes, int at) {
+        return new InputStream() {
+            private int served;
+
+            @Override
+            public int read() throws IOException {
+                byte[] one = new byte[1];
+                return this.read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+            }
+
+            @Override
+            public int read(byte[] into, int offset, int length) throws IOException {
+                if (length == 0) {
+                    return 0;
+                }
+                if (this.served >= at) {
+                    throw new IOException("the upload's connection dropped");
+                }
+                int count = Math.min(length, at - this.served);
+                System.arraycopy(bytes, this.served, into, offset, count);
+                this.served += count;
+                return count;
+            }
+        };
+    }
+
+    /** @return the sha256 of a guest's file as the host's own CLI pulls it, running or stopped */
+    private static String hostSha256(String handle, String path) {
+        String copy = "/tmp/hohenheim-live-" + UUID.randomUUID() + ".bin";
+        try {
+            try {
+                remote.hostCommand("incus", "file", "pull", handle + path, copy);
+                return remote.hostCommand("sha256sum", copy).split("\\s+")[0];
+            } finally {
+                remote.hostCommand("rm", "-f", copy);
+            }
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
