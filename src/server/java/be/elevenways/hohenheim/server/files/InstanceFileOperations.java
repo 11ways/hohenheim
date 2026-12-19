@@ -485,7 +485,7 @@ public final class InstanceFileOperations {
      *
      * @return as {@link FileVerbs#uploadStreamed}
      * @throws Violations {@code files_upload_with_content} when a text is given too, {@code files_upload_unknown} when
-     *                    no upload of the caller's session waits under the reference, {@code files_failed} when one
+     *                    no upload of the caller waits under the reference, {@code files_failed} when one
      *                    waits but its stored bytes cannot be opened (nothing is written then)
      */
     private static boolean writeUploaded(PrivateUploads.@Nullable UploadSource uploads, @NonNull FileRoot root,
