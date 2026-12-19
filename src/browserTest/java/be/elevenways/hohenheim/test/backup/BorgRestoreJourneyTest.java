@@ -17,11 +17,14 @@ import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.ContainerFolderRemoval;
 import be.elevenways.hohenheim.test.instance.FakeIncusSocket;
+import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.time.Backoff;
@@ -56,6 +59,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static be.elevenways.hohenheim.test.backup.BorgLiveMachine.millisSince;
 
 /**
  * A backup in a Borg repository restored (design BG0 module 3), against the real {@code borg serve} of
@@ -652,6 +656,115 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
         }
     }
 
+    /**
+     * An app's Docker volumes come back as a NEW app (design BG8 2e, wave 4b): the volume its image declares made
+     * EMPTY under the new app's own name, filled by a real helper before its first start and counted back, the app
+     * running with its files, owners and modes as they were held; hostile
+     * manifests (a volume's position out of range, one volume more than the definition) refused with nothing made.
+     */
+    @Test
+    void anAppsDockerVolumesComeBackAsANewApp() throws Exception {
+        long began = System.nanoTime();
+        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "volumesback");
+        DockerClient docker = new HostService().clientFor(SERVER);
+        LiveLane.requireImage(docker, "redis:7-alpine");
+        String appName = "bg8-vback-" + world.tag();
+        // The world's own app goes: this server holds the memory of two apps, the volume app and its new copy.
+        new InstanceService().destroy(world.app(), UnfinishedDestroys.Policy.REQUESTED);
+        world.apps().remove(Integer.valueOf(world.app()));
+        int app = BorgRepositoryJourneyTest.volumeApp(appName, world.storageId());
+        world.apps().add(app);
+        List<String> volumes = new ArrayList<>();
+        InstanceBackups backups = new InstanceBackups();
+        AccessContext operator = TenantConduits.operator();
+        try {
+            new InstanceService().deploy(app);
+            String handle = new InstanceService().resolve(app).spec().handle();
+            volumes.add(DockerInstanceRuntime.keptImageVolumeName(handle, "/data"));
+            BorgRepositoryJourneyTest.inVolume(docker, handle, "cd /data && printf one > notes.txt"
+                + " && chown 1234:5678 notes.txt && chmod 0604 notes.txt && mkdir -p sub && printf deep > sub/deep.txt"
+                + " && chown -R 4321:8765 sub && chmod 0750 sub && ln -s notes.txt soft.txt");
+            int backup = backups.backupNow(app);
+            String held = volumeListing(docker, handle);
+            System.out.println("BG8R 0 (" + millisSince(began) + " ms): held\n" + held);
+
+            // 1. As a new app: its volume made empty under its own name, filled before its first start, and running.
+            long started = System.nanoTime();
+            InstanceBackups.Restored restored = backups.restoreToNew(backup, "bg8-vnew-" + world.tag(), null);
+            world.apps().add(restored.instanceId());
+            String newHandle = new InstanceService().resolve(restored.instanceId()).spec().handle();
+            volumes.add(DockerInstanceRuntime.keptImageVolumeName(newHandle, "/data"));
+            System.out.println("BG8R 1: new app in " + millisSince(started) + " ms");
+            assertThat(BorgRepositoryJourneyTest.running(docker, newHandle)).as("step 1: it runs").isTrue();
+            assertThat(volumeListing(docker, newHandle)).as("step 1: THE ASSERTION, owners and modes as held")
+                .isEqualTo(held);
+            assertThat(docker.exec(newHandle, List.of("cat", "/data/notes.txt", "/data/sub/deep.txt")).output())
+                .as("step 1: its bytes").isEqualTo("onedeep");
+
+            // 2. Hostile manifests in archives of Hohenheim's name form no row made: refused, nothing made. The new
+            //    app goes first: the server holds the memory of two apps, and a refusal must be the manifest's.
+            new InstanceService().destroy(restored.instanceId(), UnfinishedDestroys.Policy.REQUESTED);
+            world.apps().remove(Integer.valueOf(restored.instanceId()));
+            Map<String, Object> manifest = new LinkedHashMap<>(RawValues.map(new Dry().parse(
+                BorgRepositoryJourneyTest.borg(world.path(), world.passphrase(), "extract", "--stdout",
+                    BorgHelper.ARCHIVE_PREFIX + remoteKey(backup), BackupManifest.BORG_MANIFEST_PATH).output())));
+            Map<String, Object> own = RawValues.map(RawValues.list(manifest.get("volumes")).getFirst());
+            Map<String, Object> outOfRange = new LinkedHashMap<>(own);
+            outOfRange.put("file", "2");
+            Map<String, Object> extra = new LinkedHashMap<>(own);
+            extra.put("name", "bg8extra");
+            extra.put("path", "/extra");
+            extra.put("file", "2");
+            Map<String, List<Object>> hostile = new LinkedHashMap<>();
+            hostile.put("borg_restore_manifest_refused", List.of(outOfRange));
+            hostile.put("borg_restore_volumes_differ", List.of(own, extra));
+            int serial = 992000;
+            Map<String, String> names = new LinkedHashMap<>();
+            for (Map.Entry<String, List<Object>> each : hostile.entrySet()) {
+                Map<String, Object> told = new LinkedHashMap<>(manifest);
+                told.put("volumes", each.getValue());
+                String name = "hohenheim-" + ControllerIdentity.token() + "-AP" + (++serial) + "-20261201T000000Z-"
+                    + serial;
+                names.put(each.getKey(), name);
+                plant(BorgRepositoryJourneyTest.server(), world, name, new Dry().toJson(told), "volumes",
+                    "mkdir -p volumes/1 volumes/2 && printf x > volumes/1/x && printf y > volumes/2/y");
+            }
+            BorgBackups.read(Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())));
+            long apps = Models.get(InstanceModel.class).find().noCache().count();
+            for (Map.Entry<String, String> each : names.entrySet()) {
+                Throwable refused = catchThrowable(() -> backups.restoreToNew(row(each.getValue())
+                    .get(InstanceBackupModel.ID), "bg8-vhostile-" + world.tag(), null));
+                System.out.println("BG8R 3 " + each.getKey() + ": " + BorgRepositoryJourneyTest.refusalWords(operator,
+                    refused));
+                assertThat(refused instanceof Violations told ? told.all().getFirst().message().key()
+                    : String.valueOf(refused)).as("step 2: THE ASSERTION, refused").isEqualTo(each.getKey());
+            }
+            assertThat(Models.get(InstanceModel.class).find().noCache().count()).as("step 2: nothing made")
+                .isEqualTo(apps);
+            System.out.println("BG8C COST anAppsDockerVolumesComeBackAsANewApp: " + millisSince(began) + " ms");
+        } finally {
+            BorgRepositoryJourneyTest.detach(world);
+            for (String volume : volumes) {
+                try {
+                    docker.removeVolume(volume, true);
+                } catch (IOException gone) {
+                    System.out.println("BG8R CLEANUP: " + volume + " " + gone.getMessage());
+                }
+            }
+        }
+    }
+
+    /** @return each entry of the container's /data with its mode, owners and kind, sorted, redis's own dump left out */
+    private static @NonNull String volumeListing(@NonNull DockerClient docker, @NonNull String handle)
+            throws IOException {
+        DockerClient.ExecResult listed = docker.exec(handle, List.of("sh", "-c",
+            "cd /data && find . ! -name dump.rdb -exec stat -c '%n %a %u %g %F %s' {} +"));
+        if (listed.exitCode() != 0) {
+            throw new IOException("the volume of " + handle + " could not be listed: " + listed.output());
+        }
+        return sorted(listed.output());
+    }
+
     /** @return what the command printed in the app's container, which must exit 0 */
     static @NonNull String inApp(int app, @NonNull String script) throws IOException {
         String handle = new InstanceService().resolve(app).spec().handle();
@@ -765,11 +878,21 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     /** Makes an archive of that name on the repository's own server: the manifest given and a small data folder. */
     private static void plant(@NonNull BorgServer repositories, BorgRepositoryJourneyTest.@NonNull Attached world,
                               @NonNull String name, @NonNull String manifest) throws IOException {
-        repositories.exec("sh", "-c", "set -e; rm -rf /tmp/bg3 && mkdir -p /tmp/bg3/hohenheim /tmp/bg3/data/data"
-            + " /tmp/bg3/data/logs && printf '%s' \"$1\" > /tmp/bg3/hohenheim/manifest.json"
-            + " && head -c 2097152 /dev/urandom > /tmp/bg3/data/data/big.bin && printf x > /tmp/bg3/data/logs/app.log"
-            + " && cd /tmp/bg3 && BORG_PASSPHRASE=\"$2\" BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes"
-            + " /usr/local/bin/borg create \"$3::$4\" hohenheim data", "plant", manifest, world.passphrase(),
+        plant(repositories, world, name, manifest, "data", "mkdir -p data/data data/logs && head -c 2097152"
+            + " /dev/urandom > data/data/big.bin && printf x > data/logs/app.log");
+    }
+
+    /**
+     * Makes an archive of that name on the repository's own server: the manifest given and the folder {@code top},
+     * which the shell line {@code fill} makes in the archive's root.
+     */
+    private static void plant(@NonNull BorgServer repositories, BorgRepositoryJourneyTest.@NonNull Attached world,
+                              @NonNull String name, @NonNull String manifest, @NonNull String top,
+                              @NonNull String fill) throws IOException {
+        repositories.exec("sh", "-c", "set -e; rm -rf /tmp/bg3 && mkdir -p /tmp/bg3/hohenheim && cd /tmp/bg3"
+            + " && printf '%s' \"$1\" > hohenheim/manifest.json && " + fill
+            + " && BORG_PASSPHRASE=\"$2\" BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes"
+            + " /usr/local/bin/borg create \"$3::$4\" hohenheim " + top, "plant", manifest, world.passphrase(),
             world.path(), name);
     }
 

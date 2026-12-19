@@ -2698,6 +2698,12 @@ public final class InstanceBackups {
                 // -- read where it lies: its manifest and Borg's own sizes, nothing fetched yet --------------------
                 repository = openRepository(backup);
                 manifest = repository.manifest();
+                if (BackupManifest.PAYLOAD_BORG_VOLUMES.equals(manifest.payload()) && folder == null) {
+                    // AIDEV-TODO: BG8 wave 4b: Docker volumes put back in place (filled beside while the app runs,
+                    // swapped while it stands stopped). Until then refused in words, before anything stops.
+                    throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_volumes_in_place_next")
+                        .withArg("name", manifest.instanceName()));
+                }
                 if (BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload()) && folder != null) {
                     // A guest held whole comes back whole: one folder alone is refused before the fresh backup.
                     throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_machine_whole")
@@ -3349,13 +3355,17 @@ public final class InstanceBackups {
             if (missing != null) {
                 missing.make();
             }
+            // An archive of the app's Docker volumes: each volume made EMPTY and filled before the create first
+            // mounts it, so the daemon never lays the image's files into it.
+            Set<String> landed = BackupManifest.PAYLOAD_BORG_VOLUMES.equals(manifest.payload())
+                ? landDockerVolumes(newId, manifest, resolved, support, spec, payload, serverName) : Set.of();
             if (LandingJournal.journaled(resolved.row())) {
                 // A landing of its own creates only under names nothing holds, noting what it makes.
                 if (!(resolved.runtime() instanceof LandingCreateSupport landing)) {
                     throw new IOException("The server of app " + newId + " no longer lands a new workload it can"
                         + " take back");
                 }
-                landing.createLanding(spec, LandingJournal.noting(resolved.row()));
+                landing.createLanding(spec, LandingJournal.noting(resolved.row()), landed);
             } else {
                 resolved.runtime().create(spec);
             }
@@ -3364,6 +3374,48 @@ public final class InstanceBackups {
             Map<String, Path> tars = payload.volumes(staging.resolve("volumes"));
             support.restoreVolumes(spec, volumes, tars);
         }
+    }
+
+    /**
+     * Makes a new app's Docker volumes EMPTY and fills them from its Borg archive of them before its workload is
+     * created (BorgRestores.fillVolumes), each by its daemon name recomputed from the NEW app's definition.
+     *
+     * AIDEV-NOTE: the manifest is untrusted: its volumes must be exactly the definition's, each logical name at the
+     * same path, or the restore is refused before any volume is made. A volume the image declares is the kept volume
+     * of its path (DockerInstanceRuntime.keptImageVolumes), which the create mounts by that name, so it mounts the
+     * filled one; the daemon copies the image's files only into an empty one.
+     *
+     * @return the volumes made, by their daemon names, noted in the landing's journal before each was made
+     */
+    private static @NonNull Set<String> landDockerVolumes(int newId, @NonNull BackupManifest manifest,
+                                                          @NonNull Resolved resolved,
+                                                          @NonNull VolumeSnapshotSupport support,
+                                                          @NonNull InstanceSpec spec, @NonNull Payload payload,
+                                                          @NonNull String serverName) throws IOException {
+        if (!(payload instanceof RepositoryPayload repository) || !LandingJournal.journaled(resolved.row())
+                || !(resolved.runtime() instanceof LandingCreateSupport landing)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
+                .withArg("payload", manifest.payload())
+                .withArg("kind", manifest.kind()));
+        }
+        Map<String, String> logical = InstanceSnapshots.logicalVolumes(resolved);
+        Map<String, String> held = new LinkedHashMap<>();
+        manifest.volumes().forEach(volume -> held.put(volume.name(), volume.containerPath()));
+        if (!held.equals(logical) || held.size() != manifest.volumes().size()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_volumes_differ")
+                .withArg("name", manifest.instanceName())
+                .withArg("volumes", String.join(", ", held.values())));
+        }
+        Map<String, String> named = support.daemonVolumeNames(spec, logical);
+        Map<String, String> byPosition = new LinkedHashMap<>();
+        manifest.volumes().forEach(volume -> byPosition.put(volume.file(), named.get(volume.name())));
+        Set<String> landed = landing.landVolumes(spec, LandingJournal.noting(resolved.row()));
+        if (!landed.containsAll(byPosition.values())) {
+            throw new IOException("The volumes made for app " + newId + " " + landed + " are not those its definition"
+                + " names " + byPosition.values() + ", so none is filled");
+        }
+        BorgRestores.fillVolumes(repository.opened(), newId, serverName, byPosition);
+        return landed;
     }
 
     /**
@@ -4189,6 +4241,33 @@ public final class InstanceBackups {
             NativeSnapshotSupport.GuestFolder folder = support.guestFolder(filled);
             return folder.stopped() && (folder.folder().equals(source) || folder.disks().containsValue(source));
         } catch (IOException | RuntimeException unjudged) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether a Docker volume is one a restore fills for the new app {@code instanceId}: that record restoring, the
+     * volume noted as made by its landing, and its name one the record's definition materializes as
+     * ({@link VolumeSnapshotSupport#daemonVolumeNames}), recomputed, never taken from the caller.
+     *
+     * AIDEV-NOTE: the one permit for a WRITABLE Docker volume mount, asked by the bind guard
+     * (ContainerHardening.refuseEscapes) for a helper labelled as filling volumes. Anything it cannot read answers
+     * false.
+     */
+    public static boolean isFillableVolumeOf(@NonNull String source, int instanceId) {
+        try {
+            Row stored = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId))
+                .first();
+            if (stored == null || !InstanceModel.STATUS_RESTORING.equals(stored.get(InstanceModel.STATUS))
+                    || !LandingJournal.notesVolume(stored, source)) {
+                Blast.log("BORG: volume", source, "refused for filling: app", instanceId, "is not landing it");
+                return false;
+            }
+            Resolved resolved = new InstanceService().resolve(instanceId);
+            return resolved.runtime() instanceof VolumeSnapshotSupport support && support.daemonVolumeNames(
+                resolved.spec(), InstanceSnapshots.logicalVolumes(resolved)).containsValue(source);
+        } catch (IOException | RuntimeException unjudged) {
+            Blast.log("BORG: volume", source, "of app", instanceId, "not judged for filling -", unjudged.toString());
             return false;
         }
     }

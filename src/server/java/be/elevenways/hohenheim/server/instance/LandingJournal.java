@@ -120,6 +120,17 @@ final class LandingJournal {
         };
     }
 
+    /** @return whether the record's journal notes the daemon volume {@code name} as made by its landing */
+    static boolean notesVolume(@NonNull Row row, @NonNull String name) {
+        for (RecordJournal.Line line : RecordJournal.lines(row.get(InstanceModel.LANDING_MADE))) {
+            LandingSupport.MadeVolume volume = VOLUME.equals(line.kind()) ? volumeOf(line.values(2)) : null;
+            if (volume != null && volume.pool() == null && volume.name().equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Removes at the server exactly what the record's journal names.
      *

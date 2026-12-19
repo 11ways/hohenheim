@@ -251,12 +251,14 @@ public final class BorgHelper {
      *                   {@link #fillingMachine}), null for any other helper
      * @param machine    whether the guest it fills is a virtual machine, under the machine filler's profile
      * @param volumes    the app's own Docker volumes by their daemon names to the path inside, each read only
+     * @param fills      a new app's own EMPTY Docker volumes by their daemon names to the path inside, each written
+     *                   ({@link #fillingVolumes}), under {@link ContainerHardening#GUEST_FILLER}
      */
     public record Launch(@Nullable Integer instanceId, @Nullable String holdLabel, @NonNull Map<String, String> binds,
                          @NonNull Map<String, Path> files, @Nullable Integer backupId,
                          @Nullable String workingDir, @NonNull Map<String, String> writes,
                          @NonNull Map<String, Path> collect, long limit, boolean cache, @Nullable String fillsGuest,
-                         boolean machine, @NonNull Map<String, String> volumes) {
+                         boolean machine, @NonNull Map<String, String> volumes, @NonNull Map<String, String> fills) {
 
         /** A helper of one command that reads nothing of an app. */
         public static final Launch PLAIN = new Launch(null, null, Map.of(), Map.of(), null, null, Map.of());
@@ -266,19 +268,19 @@ public final class BorgHelper {
                       @NonNull Map<String, Path> files, @Nullable Integer backupId, @Nullable String workingDir,
                       @NonNull Map<String, String> volumes) {
             this(instanceId, holdLabel, binds, files, backupId, workingDir, Map.of(), Map.of(), 0, true, null, false,
-                volumes);
+                volumes, Map.of());
         }
 
         /** @return a helper that only reads the repository, without the cache, collecting files up to a limit */
         public static @NonNull Launch reading(@NonNull Map<String, Path> collect, long limit) {
             return new Launch(null, null, Map.of(), Map.of(), null, "/", Map.of(), collect, limit, false, null, false,
-                Map.of());
+                Map.of(), Map.of());
         }
 
         /** @return a helper writing one folder of an app, bound at {@code inside}, without the cache */
         public static @NonNull Launch writing(int instanceId, @NonNull String hostPath, @NonNull String inside) {
             return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", Map.of(hostPath, inside), Map.of(), 0,
-                false, null, false, Map.of());
+                false, null, false, Map.of(), Map.of());
         }
 
         /**
@@ -287,7 +289,7 @@ public final class BorgHelper {
          */
         public static @NonNull Launch fillingGuest(int instanceId, @NonNull String handle, @NonNull String folder) {
             return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", Map.of(folder, "/guest"), Map.of(), 0,
-                false, handle, false, Map.of());
+                false, handle, false, Map.of(), Map.of());
         }
 
         /**
@@ -303,7 +305,16 @@ public final class BorgHelper {
                 writes.put(disks.get(at), "/disks/" + (at + 1));
             }
             return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", writes, Map.of(), 0, false, handle,
-                true, Map.of());
+                true, Map.of(), Map.of());
+        }
+
+        /**
+         * @return a helper writing a new app's own EMPTY Docker volumes, each by its daemon name at its path inside,
+         *         without the cache, under {@link ContainerHardening#GUEST_FILLER}
+         */
+        public static @NonNull Launch fillingVolumes(int instanceId, @NonNull Map<String, String> fills) {
+            return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", Map.of(), Map.of(), 0, false, null,
+                false, Map.of(), Map.copyOf(fills));
         }
     }
 
@@ -605,15 +616,18 @@ public final class BorgHelper {
             if (launch.backupId() != null) {
                 containerLabels.put(BACKUP_LABEL, String.valueOf(launch.backupId()));
             }
-            if (!launch.writes().isEmpty() && launch.instanceId() != null) {
+            if ((!launch.writes().isEmpty() || !launch.fills().isEmpty()) && launch.instanceId() != null) {
                 containerLabels.put(RESTORE_LABEL, String.valueOf(launch.instanceId()));
             }
             if (launch.fillsGuest() != null) {
                 containerLabels.put(ContainerHardening.FILLS_GUEST, launch.fillsGuest());
             }
+            if (!launch.fills().isEmpty()) {
+                containerLabels.put(ContainerHardening.FILLS_VOLUMES, "true");
+            }
             String cache = launch.cache() ? cacheVolume(docker, serverId, address) : null;
             docker.createContainer(name, spec(image, network, containerLabels, address, secrets, arguments, launch,
-                cache), launch.fillsGuest() == null ? ContainerHardening.SERVICE
+                cache), launch.fillsGuest() == null && launch.fills().isEmpty() ? ContainerHardening.SERVICE
                 : launch.machine() ? ContainerHardening.MACHINE_FILLER : ContainerHardening.GUEST_FILLER);
             docker.putArchiveEntries(name, "/", null, writer -> {
                 writer.addDirectory(SECRETS + "out", 0700, Now.instant().getEpochSecond());
@@ -938,6 +952,9 @@ public final class BorgHelper {
             "Target", target, "ReadOnly", true)));
         launch.writes().forEach((source, target) -> mounts.add(Map.of("Type", "bind", "Source", source,
             "Target", target, "ReadOnly", false)));
+        // Written, never filled by the daemon from the helper's image: the extract finds each one empty.
+        launch.fills().forEach((source, target) -> mounts.add(Map.of("Type", "volume", "Source", source,
+            "Target", target, "ReadOnly", false, "VolumeOptions", Map.of("NoCopy", true))));
         Map<String, Object> hostConfig = new LinkedHashMap<>();
         hostConfig.put("NetworkMode", network);
         hostConfig.put("Memory", memory);

@@ -216,7 +216,10 @@ public final class ContainerHardening {
      * KILL: the extract takes no other identity and signals nothing. Not MKNOD: device nodes are left out and named.
      * Only a container labelled {@link #FILLS_GUEST} runs with it, and that label admits writable binds only to its
      * guest's own folder while the guest is stopped and, for a machine, its new data disks' folders
-     * (InstanceBackups.isFillableGuestOf via {@link #refuseEscapes}); no other container gets it.
+     * (InstanceBackups.isFillableGuestOf via {@link #refuseEscapes}); and the helper labelled {@link #FILLS_VOLUMES},
+     * which puts a new app's Docker volumes back as archived, the same extract into other places (an app's data keeps
+     * owners, set-id bits and file capabilities as a system's does), admitted to its new app's empty volumes alone.
+     * No other container gets it.
      */
     public static final Profile GUEST_FILLER = new Profile("guest-filler",
         List.of("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETFCAP"));
@@ -507,6 +510,14 @@ public final class ContainerHardening {
     public static final String FILLS_GUEST = "hohenheim.fills-guest";
 
     /**
+     * The label of the helper that fills a new app's EMPTY Docker volumes from its Borg archive
+     * (BorgRestores.fillVolumes): each volume mount it has must be one its owner's restoring definition names and its
+     * landing made, recomputed (InstanceBackups.isFillableVolumeOf); it is the one container admitted to mount a Docker
+     * volume writable under this guard's look.
+     */
+    public static final String FILLS_VOLUMES = "hohenheim.fills-volumes";
+
+    /**
      * The resource limits every managed container is stamped with: no core file, soft and hard alike.
      *
      * AIDEV-NOTE: Docker hands a container the daemon's own unlimited core limit, and on a host whose
@@ -616,11 +627,15 @@ public final class ContainerHardening {
             && !held.isBlank() ? held : null;
         String fillsGuest = labels instanceof Map<?, ?> map && map.get(FILLS_GUEST) instanceof String filled
             && !filled.isBlank() ? filled : null;
-        if ((profile == GUEST_FILLER || profile == MACHINE_FILLER) != (fillsGuest != null)) {
+        boolean fillsVolumes = labels instanceof Map<?, ?> map && map.get(FILLS_VOLUMES) instanceof String volumes
+            && !volumes.isBlank();
+        if ((profile == GUEST_FILLER || profile == MACHINE_FILLER) != (fillsGuest != null || fillsVolumes)
+                || fillsVolumes && (fillsGuest != null || profile != GUEST_FILLER)) {
             throw new Refused("REFUSED to create container: only the helper filling a guest (labelled " + FILLS_GUEST
-                + ") runs with the guest filler's capabilities, and that helper runs with no other profile.");
+                + ") or a new app's Docker volumes (labelled " + FILLS_VOLUMES + ") runs with a filler's"
+                + " capabilities, and that helper runs with no other profile.");
         }
-        refuseEscapes(hostConfig, owner, readsHold, fillsGuest);
+        refuseEscapes(hostConfig, owner, readsHold, fillsGuest, fillsVolumes);
         NetworkCard connection = requireMembership(hostConfig, profile, owner);
         requireOwnNetworkEndpoint(containerSpec, hostConfig, connection);
         Confinement confinement = profile.confinement();
@@ -800,7 +815,7 @@ public final class ContainerHardening {
      * structs the same way. Never compare a caller-supplied HostConfig key with equals().
      */
     private static void refuseEscapes(Map<String, Object> hostConfig, OwnerLabels.@Nullable Owner owner,
-                                      @Nullable String readsHold, @Nullable String fillsGuest) {
+                                      @Nullable String readsHold, @Nullable String fillsGuest, boolean fillsVolumes) {
         Map<String, Object> folded = caseFolded(hostConfig);
         for (Object rawKey : hostConfig.keySet()) {
             String key = String.valueOf(rawKey);
@@ -843,6 +858,17 @@ public final class ContainerHardening {
                 Map<String, Object> foldedMount = caseFolded(entry);
                 Object type = foldedMount.get(fold("Type"));
                 Integer volumeHolder = OwnerLabels.instanceIdOf(owner);
+                if (type instanceof String kind && kind.equalsIgnoreCase("volume") && fillsVolumes) {
+                    // Each volume it mounts, written: one its own restoring app's definition names and its landing
+                    // made, recomputed; nothing else, the cache included.
+                    Object source = foldedMount.get(fold("Source"));
+                    if (volumeHolder == null || !(source instanceof String named)
+                            || !InstanceBackups.isFillableVolumeOf(named.trim(), volumeHolder)) {
+                        throw new Refused("REFUSED to create container: it fills the Docker volume '" + source
+                            + "', which is no volume its own restoring app's landing made for its definition.");
+                    }
+                    continue;
+                }
                 if (type instanceof String kind && kind.equalsIgnoreCase("volume") && readsHold != null
                         && Boolean.TRUE.equals(foldedMount.get(fold("ReadOnly")))) {
                     // A helper reading its app's hold reads a Docker volume only as one its app's definition names,

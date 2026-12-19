@@ -191,10 +191,13 @@ public final class BorgRestores {
      * @param owned    per folder the app owns, the entries Borg lists under it
      * @param guestEntries the entries Borg lists under {@code guest/} of a guest's archive, 0 for an app's
      * @param guestBytes   the bytes Borg lists under {@code guest/}, 0 for an app's
+     * @param volumeEntries per Docker volume of an archive of them, by its position, the entries Borg lists under
+     *                      {@code volumes/<position>}: what its fill must count back
      */
     public record Opened(@NonNull Row storage, @NonNull String archive, @NonNull BackupManifest manifest,
                          @NonNull Map<String, Long> entries, @NonNull Map<String, Long> bytes, boolean found,
-                         @NonNull Map<String, Long> owned, long guestEntries, long guestBytes) {
+                         @NonNull Map<String, Long> owned, long guestEntries, long guestBytes,
+                         @NonNull Map<String, Long> volumeEntries) {
     }
 
     /** @return whether the backup lies in a Borg repository */
@@ -220,12 +223,6 @@ public final class BorgRestores {
         }
         BorgBackups.Repository repository = BorgBackups.repositoryOf(storage, HostModel.LOCAL_HOST_NAME);
         BackupManifest manifest = readManifest(repository, archive);
-        if (BackupManifest.PAYLOAD_BORG_VOLUMES.equals(manifest.payload())) {
-            // AIDEV-TODO: BG8 wave 4b: Docker volumes put back as new (fresh volumes filled by name) and in place
-            // (filled beside, swapped while stopped). Until then refused in words, before anything is made or stops.
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_volumes_next")
-                .withArg("name", manifest.instanceName()));
-        }
         boolean guest = BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload());
         // A system container and a virtual machine come back from their archive, each by its own fill.
         requireSafe(manifest, storageName, archive);
@@ -235,6 +232,8 @@ public final class BorgRestores {
         }
         manifest.hostVolumes().forEach(volume -> paths.add(DATA + volume.declaration().name()));
         manifest.folders().forEach(owned -> paths.add(SHARED + owned.name()));
+        // A Docker volume is held at its position alone (BackupManifest checks it): no name of the manifest is a path.
+        manifest.volumes().forEach(volume -> paths.add(BackupArchive.VOLUME_PREFIX + volume.file()));
         if (manifest.application() != null) {
             paths.add(PROGRAM + manifest.application().artifact().file());
             paths.add(PROGRAM + manifest.application().image().file());
@@ -312,9 +311,12 @@ public final class BorgRestores {
             manifest.extraNics(), manifest.ownership(), manifest.containerPort(), manifest.portProtocol(),
             manifest.volumes(), manifest.disks(), List.copyOf(sized), manifest.profile(), manifest.application(),
             List.copyOf(ownedSized), manifest.moved(), manifest.notKept(), manifest.guest());
+        Map<String, Long> volumeEntries = new LinkedHashMap<>();
+        manifest.volumes().forEach(volume -> volumeEntries.put(volume.file(),
+            entries.get(BackupArchive.VOLUME_PREFIX + volume.file())));
         return new Opened(storage, archive, measuredManifest, folderEntries, folderBytes,
             Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_FOUND)), ownedEntries,
-            guest ? entries.get(GUEST) : 0L, guest ? bytes.get(GUEST) : 0L);
+            guest ? entries.get(GUEST) : 0L, guest ? bytes.get(GUEST) : 0L, volumeEntries);
     }
 
     /**
@@ -437,6 +439,45 @@ public final class BorgRestores {
             }
         }
         return List.copyOf(notPutBack);
+    }
+
+    /** What the helper's script says once a folder's entries are all there ({@code hohenheim-extract}). */
+    private static final String EXTRACT_COUNTED = "hohenheim-read-back: ";
+
+    /**
+     * Fills a new app's EMPTY Docker volumes from its archive of them, never started on: each by a helper of its own on
+     * the Docker holding them, bound writable by its daemon name at {@code /volumes/<position>}, extracted with owners
+     * kept by number as archived and its entries counted back against Borg's list.
+     *
+     * AIDEV-NOTE: the names are the new app's own, recomputed from its definition by the caller; the bind guard
+     * admits each only as one its restoring landing made (InstanceBackups.isFillableVolumeOf). Links and odd entries go
+     * as an app's folder's do (hohenheim-extract: a device node refused, a link put back as a link). A run that ended
+     * well without saying its count back is no success.
+     *
+     * @param serverName the server whose Docker holds the volumes (the app's own)
+     * @param volumes    each volume's daemon name by its position in the archive
+     * @throws Violations naming the volume not filled whole
+     */
+    public static void fillVolumes(@NonNull Opened opened, int instanceId, @NonNull String serverName,
+                                   @NonNull Map<String, String> volumes) {
+        BorgBackups.Repository repository = BorgBackups.repositoryOf(opened.storage(), serverName);
+        for (Map.Entry<String, String> volume : volumes.entrySet()) {
+            String path = BackupArchive.VOLUME_PREFIX + volume.getKey();
+            Long expected = opened.volumeEntries().get(volume.getKey());
+            if (expected == null) {
+                throw Violations.ofForm(words("borg_restore_folder_missing").withArg("storage", repository.storage())
+                    .withArg("archive", opened.archive()).withArg("folder", path));
+            }
+            BorgHelper.Outcome filled = extract(repository, serverName, path, List.of("hohenheim-extract",
+                BorgHelper.ARCHIVE_PREFIX + opened.archive(), path, String.valueOf(expected), "keep"),
+                BorgHelper.Launch.fillingVolumes(instanceId, Map.of(volume.getValue(), "/" + path)));
+            String counted = lineOf(filled.output(), EXTRACT_COUNTED);
+            if (counted == null || !counted.equals(expected + " entries of " + path + " are there")) {
+                throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", path)
+                    .withArg("storage", repository.storage()).withArg("reason",
+                        Microcopy.literal("its count back could not be read, so it is not taken as whole")));
+            }
+        }
     }
 
     /** What the helper says before each path of a guest's archive it does not put back. */
@@ -827,13 +868,16 @@ public final class BorgRestores {
     private static void requireSafe(@NonNull BackupManifest manifest, @NonNull String storage, @NonNull String archive) {
         String why = null;
         boolean guest = BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload());
+        boolean dockerVolumes = BackupManifest.PAYLOAD_BORG_VOLUMES.equals(manifest.payload());
         String guestRefused = guest ? guestRefusal(manifest) : null;
-        if (!guest && !BackupManifest.PAYLOAD_BORG_ARCHIVE.equals(manifest.payload())) {
+        if (!guest && !dockerVolumes && !BackupManifest.PAYLOAD_BORG_ARCHIVE.equals(manifest.payload())) {
             why = "its payload is " + manifest.payload();
         } else if (guestRefused != null) {
             why = guestRefused;
-        } else if (!manifest.volumes().isEmpty() || !manifest.disks().isEmpty()) {
-            why = "it names daemon volumes or disks";
+        } else if (!manifest.disks().isEmpty() || dockerVolumes == manifest.volumes().isEmpty()) {
+            why = dockerVolumes ? "it names no Docker volume, or disks" : "it names daemon volumes or disks";
+        } else if (manifest.volumes().size() > MOST_DISKS) {
+            why = "it names more Docker volumes than any app holds";
         } else if (manifest.hostVolumes().size() > MOST_NAMED || manifest.notKept().size() > MOST_NAMED
                 || manifest.folders().size() > MOST_NAMED || manifest.profile() != null
                 && (manifest.profile().variables().size() > MOST_NAMED * 4
@@ -841,6 +885,13 @@ public final class BorgRestores {
             why = "it names more than any app holds";
         } else if (manifest.instanceName().length() > 200) {
             why = "its app's name is longer than any app's";
+        }
+        for (BackupManifest.VolumeEntry volume : manifest.volumes()) {
+            String path = volume.containerPath();
+            if (why == null && (!path.startsWith("/") || ("/" + path + "/").contains("/../")
+                    || path.chars().anyMatch(Character::isISOControl))) {
+                why = "Docker volume " + volume.name() + " mounts at " + path;
+            }
         }
         Set<String> names = new LinkedHashSet<>();
         List<BackupManifest.VolumeDeclaration> declared = new ArrayList<>(manifest.notKept());

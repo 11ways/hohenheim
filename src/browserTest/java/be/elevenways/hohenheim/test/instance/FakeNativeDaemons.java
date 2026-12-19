@@ -2044,7 +2044,8 @@ public final class FakeNativeDaemons {
          * each volume and the workload is noted before the create makes them. {@link #BEFORE_LANDING} runs first.
          */
         @Override
-        public @NonNull String createLanding(@NonNull InstanceSpec spec, @NonNull Made made) throws IOException {
+        public @NonNull String createLanding(@NonNull InstanceSpec spec, @NonNull Made made,
+                                             @NonNull Set<String> landed) throws IOException {
             Consumer<InstanceSpec> before = BEFORE_LANDING.getAndSet(null);
             if (before != null) {
                 before.accept(spec);
@@ -2055,6 +2056,7 @@ public final class FakeNativeDaemons {
             }
             List<String> lands = new ArrayList<>(spec.volumes().keySet());
             lands.addAll(keptOf(spec).keySet());
+            lands.removeAll(landed);
             for (String volume : lands) {
                 if (this.volumes.containsKey(volume)) {
                     throw new IOException("Volume '" + volume + "' already exists at the server and was left as it is");
@@ -2063,6 +2065,12 @@ public final class FakeNativeDaemons {
             lands.forEach(volume -> made.volume(new MadeVolume(null, volume)));
             made.workload(spec.handle());
             return create(spec);
+        }
+
+        /** Not this fake's: no journey of it lands a volume before its create. */
+        @Override
+        public @NonNull Set<String> landVolumes(@NonNull InstanceSpec spec, @NonNull Made made) throws IOException {
+            throw new IOException("The fake Docker driver makes no volume before its create");
         }
 
         /** As the Docker driver: the noted container, then the noted volumes; absent is success. */

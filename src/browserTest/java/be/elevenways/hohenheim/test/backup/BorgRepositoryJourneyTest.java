@@ -1175,18 +1175,14 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(BorgHelper.exists(SERVER, helper)).as("step 4: no helper").isEqualTo(Boolean.FALSE);
             System.out.println("BG8V 4 (" + millisSince(began) + " ms)");
 
-            // 5. Its restore, as new and in place, is refused in words: nothing made, nothing stopped.
+            // 5. Its restore in place is refused in words: nothing made, nothing stopped (as a new app it comes back:
+            //    BorgRestoreJourneyTest).
             int firstId = first.get(InstanceBackupModel.ID);
             long apps = Models.get(InstanceModel.class).find().noCache().count();
-            for (Throwable refused : List.of(
-                    catchThrowable(() -> backups.restoreToNew(firstId, "bg8-new-" + world.tag(), null)),
-                    catchThrowable(() -> backups.restoreInPlace(firstId, () -> { })))) {
-                String told = refused instanceof Violations violations ? operator.text(Objects.requireNonNull(
-                    StoredRefusalWords.read(StoredRefusalWords.store(violations)))) : String.valueOf(refused);
-                assertThat(told).as("step 5: THE ASSERTION, refused in words").isEqualTo("The backup of " + appName
-                    + " holds its Docker volumes: putting them back from a Borg repository comes next. Its files can"
-                    + " be downloaded from its Files tab meanwhile.");
-            }
+            Throwable refused = catchThrowable(() -> backups.restoreInPlace(firstId, () -> { }));
+            assertThat(refusalWords(operator, refused)).as("step 5: THE ASSERTION, refused in words").isEqualTo(
+                "The backup of " + appName + " holds its Docker volumes: putting them back in place comes next. Restore"
+                + " it as a new app, or download its files from its Files tab, meanwhile.");
             assertThat(Models.get(InstanceModel.class).find().noCache().count()).as("step 5: nothing made")
                 .isEqualTo(apps);
             assertThat(running(docker, handle)).as("step 5: nothing stopped").isTrue();
@@ -1232,6 +1228,14 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         }
     }
 
+    /** @return the words a refusal says to the operator, from its violations or the violations it was raised for */
+    static @NonNull String refusalWords(@NonNull AccessContext operator, @Nullable Throwable refused) {
+        Violations violations = refused instanceof Violations own ? own
+            : refused != null && refused.getCause() instanceof Violations cause ? cause : null;
+        return violations == null ? String.valueOf(refused) : operator.text(Objects.requireNonNull(
+            StoredRefusalWords.read(StoredRefusalWords.store(violations))));
+    }
+
     /** Starts a helper of the app reading the Docker volumes asked, labelled with the backup it would send. */
     private static void helperReading(@NonNull Attached world, int app, int backupId,
                                       @NonNull Map<String, String> volumes) throws IOException {
@@ -1244,7 +1248,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** Runs a shell line in the app's running container, where its Docker volume is mounted at /data. */
-    private static void inVolume(@NonNull DockerClient docker, @NonNull String handle, @NonNull String line)
+    static void inVolume(@NonNull DockerClient docker, @NonNull String handle, @NonNull String line)
             throws IOException {
         DockerClient.ExecResult ran = docker.exec(handle, List.of("sh", "-c", line));
         if (ran.exitCode() != 0) {
@@ -1253,7 +1257,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** @return whether the daemon says the container runs */
-    private static boolean running(@NonNull DockerClient docker, @NonNull String handle) throws IOException {
+    static boolean running(@NonNull DockerClient docker, @NonNull String handle) throws IOException {
         return docker.inspectContainer(handle).get("State") instanceof Map<?, ?> state
             && Boolean.TRUE.equals(state.get("Running"));
     }

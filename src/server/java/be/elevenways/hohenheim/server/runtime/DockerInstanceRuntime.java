@@ -1166,38 +1166,18 @@ public final class DockerInstanceRuntime
      * notes are withdrawn.
      */
     @Override
-    public @NonNull String createLanding(@NonNull InstanceSpec spec, @NonNull Made made) throws IOException {
+    public @NonNull String createLanding(@NonNull InstanceSpec spec, @NonNull Made made, @NonNull Set<String> landed)
+            throws IOException {
         if (claimOf(spec) != WorkloadClaim.ABSENT) {
             throw new IOException("Container '" + spec.handle() + "' already exists at the server and was left as it"
                 + " is; a restore lands only as a new one");
         }
         List<MadeVolume> volumes = new ArrayList<>();
-        for (String volume : spec.volumes().keySet()) {
-            try {
-                this.docker.inspectVolume(volume);
-                throw new IOException("Volume '" + volume + "' already exists at the server and was left as it is;"
-                    + " a restore lands only on volumes it creates");
-            } catch (DockerClient.ApiException absent) {
-                if (!absent.isNotFound()) {
-                    throw absent;
-                }
+        for (String volume : landingVolumes(spec)) {
+            if (!landed.contains(volume)) {
+                requireVolumeAbsent(volume);
+                volumes.add(new MadeVolume(null, volume));
             }
-            volumes.add(new MadeVolume(null, volume));
-        }
-        // Its kept image volumes too, the app's data as its declared ones are: made by its create, so noted here, and
-        // one already held refused as a declared one is (a take-back never removes what this landing did not make).
-        this.docker.ensureImage(spec.image(), null);
-        for (String volume : keptImageVolumes(spec).keySet()) {
-            try {
-                this.docker.inspectVolume(volume);
-                throw new IOException("Volume '" + volume + "' already exists at the server and was left as it is;"
-                    + " a restore lands only on volumes it creates");
-            } catch (DockerClient.ApiException absent) {
-                if (!absent.isNotFound()) {
-                    throw absent;
-                }
-            }
-            volumes.add(new MadeVolume(null, volume));
         }
         volumes.forEach(made::volume);
         made.workload(spec.handle());
@@ -1209,6 +1189,53 @@ public final class DockerInstanceRuntime
                 volumes.forEach(made::notVolume);
             }
             throw refused;
+        }
+    }
+
+    /**
+     * AIDEV-NOTE: each made with the workload's owner labels, as its create's mount would make it; the window
+     * {@link #createLanding} names is the same here, between the look and the make.
+     */
+    @Override
+    public @NonNull Set<String> landVolumes(@NonNull InstanceSpec spec, @NonNull Made made) throws IOException {
+        if (claimOf(spec) != WorkloadClaim.ABSENT) {
+            throw new IOException("Container '" + spec.handle() + "' already exists at the server and was left as it"
+                + " is; a restore lands only as a new one");
+        }
+        List<String> volumes = landingVolumes(spec);
+        for (String volume : volumes) {
+            requireVolumeAbsent(volume);
+        }
+        Set<String> landed = new LinkedHashSet<>();
+        for (String volume : volumes) {
+            made.volume(new MadeVolume(null, volume));
+            this.docker.createVolume(volume, spec.ownerLabels());
+            landed.add(volume);
+        }
+        return landed;
+    }
+
+    /**
+     * @return every named volume a new workload of {@code spec} mounts: its declared ones, then the kept volumes at the
+     *         paths its image declares, the app's data as its declared ones are (its image made present first)
+     */
+    private @NonNull List<String> landingVolumes(@NonNull InstanceSpec spec) throws IOException {
+        List<String> volumes = new ArrayList<>(spec.volumes().keySet());
+        this.docker.ensureImage(spec.image(), null);
+        volumes.addAll(keptImageVolumes(spec).keySet());
+        return volumes;
+    }
+
+    /** @throws IOException when the daemon holds the volume: a take-back never removes what its landing did not make */
+    private void requireVolumeAbsent(@NonNull String volume) throws IOException {
+        try {
+            this.docker.inspectVolume(volume);
+            throw new IOException("Volume '" + volume + "' already exists at the server and was left as it is;"
+                + " a restore lands only on volumes it creates");
+        } catch (DockerClient.ApiException absent) {
+            if (!absent.isNotFound()) {
+                throw absent;
+            }
         }
     }
 
