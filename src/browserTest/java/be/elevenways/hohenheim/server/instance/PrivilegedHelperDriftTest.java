@@ -111,7 +111,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("63 1696d2a164e20f3682349d3bd657ad079a4a7ee048cc6301c8044257447659c0");
+            .isEqualTo("64 df7b289ad8095f59575b44ce5bf96bbc40cc12ea99027cccfdc0b5f5cdbaf651");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -789,5 +789,19 @@ class PrivilegedHelperDriftTest {
                 body.indexOf("            rm -f -- \"./.$leaf$XFS_WALKED\"\n", destroyed) > destroyed))
             .as("step 41: create reads the record, a put-back drops it before its copy and walks again, a remove"
                 + " drops it").containsExactly(true, true, true, true);
+
+        // 42. (2026-12-19) Helper 64: machine-firmware reads only the qemu.nvram link of one machine's folder below
+        //     PrivilegedHelper.INCUS_POOLS and prints MachineFirmware's words; asked only by the read of a machine
+        //     that asks for Secure Boot, so no server is asked for 64.
+        PrivilegedHelper.Verb firmware = PrivilegedHelper.Verb.MACHINE_FIRMWARE;
+        assertThat(List.of(firmware.since(), firmware.optional(), PrivilegedHelper.needed() < 64))
+            .as("step 42: machine-firmware is since 64, optional, and no server is asked for 64")
+            .containsExactly(64, true, true);
+        assertThat(body).as("step 42: the pools' folder and the words are the controller's")
+            .contains("\nMACHINE_POOLS=" + PrivilegedHelper.INCUS_POOLS + "\n")
+            .contains("\nMACHINE_SAID='" + MachineFirmware.SAID + "'\n")
+            .contains("\nMACHINE_NONE=" + MachineFirmware.NONE + "\n")
+            .as("step 42: it reads the link alone, in a machine's folder of any pool")
+            .contains("for link in \"$MACHINE_POOLS\"/*/virtual-machines/\"$1\"/qemu.nvram; do\n");
     }
 }

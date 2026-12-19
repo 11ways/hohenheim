@@ -9715,7 +9715,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Of het image Secure Boot vereist. Catalogus-Linux-images zijn ongesigneerd en hebben dit uit nodig; een voorbereid image (bv. door Microsoft gesigneerde Windows-media) kan dit aan vereisen.",
+      "text": "Of het image Secure Boot vereist. Catalogus-Linux-images zijn ongesigneerd en hebben dit uit nodig; een voorbereid image (bv. door Microsoft gesigneerde Windows-media) kan dit aan vereisen. Het vraagt firmware met de sleutels van Microsoft op de server, en de gegevens van de machine zeggen of het werd toegepast.",
       "scope": "help"
     }
   ],
@@ -25635,6 +25635,9 @@
   "root_disk_still_counting": {"text": "De pool {$pool} telt de hoofdschijf van deze app nog.", "scope": "instance"},
   "root_disk_counted": {"text": "De pool {$pool} telt {$used :bytes} op de hoofdschijf van deze app.", "scope": "instance"},
   "root_disk_df_shows_pool": {"text": "Beperkt tot {$size :bytes}. In de app toont df de hele pool, niet deze grens; de grens telt de gecomprimeerde bytes die de schijf op de pool inneemt.", "scope": "instance"},
+  "secure_boot_on": {"text": "Aan: de firmwarevariabelen van deze machine bevatten de sleutels van Microsoft.", "scope": "instance"},
+  "secure_boot_no_microsoft_keys": {"text": "Gevraagd, maar de firmware van deze server heeft geen sleutels van Microsoft, dus de machine draait zonder Secure Boot.", "scope": "instance"},
+  "secure_boot_not_established": {"text": "Gevraagd, maar of het aan staat kon niet worden vastgesteld: de server antwoordde niet, de machine is nog niet gestart, of haar firmwarebestand heeft een naam die Hohenheim niet kent.", "scope": "instance"},
   "deploy_failed_root_disk_uncounted": {"text": ".match {$cause :string}\nhelper_older {{de bevoorrechte helper van deze server is ouder dan het tellen van de pool {$pool} vraagt, en de hoofdschijf van deze app leest daar niets, dus zou de groottegrens niets tellen. Breng de helper bij met het installatieprogramma ({$command}) en rol daarna opnieuw uit}}\nhelper_missing {{op deze server staat geen bevoorrechte helper om de pool {$pool} te laten tellen, en de hoofdschijf van deze app leest daar niets, dus zou de groottegrens niets tellen. Installeer hem met het installatieprogramma ({$command}) en rol daarna opnieuw uit}}\nno_lane {{Hohenheim bereikt Incus van deze server over https zonder SSH-verbinding, dus kan het de pool {$pool} niet laten tellen, en de hoofdschijf van deze app leest daar niets, dus zou de groottegrens niets tellen. Geef de server een SSH-verbinding, of voer {$command} als root uit op de server, en rol daarna opnieuw uit}}\n* {{de pool {$pool} kon niet tellen wat de hoofdschijf van deze app bevat (hij zei: {$state}), dus zou de groottegrens niets tellen. Voer {$command} als root uit op de server en rol daarna opnieuw uit}}", "scope": "violations"},
   "nothing_to_install": {"text": "Op {$server} ontbreekt niets dat Hohenheim daar kan installeren.", "scope": "host_program"},
   "signs_in": {"text": "Meldt zich aan bij", "scope": "database_overview"},

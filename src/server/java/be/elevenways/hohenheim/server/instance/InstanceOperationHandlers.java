@@ -470,6 +470,9 @@ public final class InstanceOperationHandlers {
             }).toList();
             IncusPools.rootDiskLines(poolRoots, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
+            // Whether a machine that asks for Secure Boot runs with it, as its server's helper establishes it now.
+            MachineFirmware.readLines(apps, access).forEach((key, line) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             // The storage pool a guest's disks are on, to an operator: only an operator chooses it (IncusPools). And
             // the ISOs in its drives: only an operator puts one in (InstanceDevices.attachCdrom).
             if (admin) {

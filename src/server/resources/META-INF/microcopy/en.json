@@ -9715,7 +9715,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Whether the image requires Secure Boot. Catalog Linux images are unsigned and need this off; a prepared image (e.g. Microsoft-signed Windows media) can require it on.",
+      "text": "Whether the image requires Secure Boot. Catalog Linux images are unsigned and need this off; a prepared image (e.g. Microsoft-signed Windows media) can require it on. It needs firmware with Microsoft's keys on the server, and the machine's read says whether it took effect.",
       "scope": "help"
     }
   ],
@@ -25635,6 +25635,9 @@
   "root_disk_still_counting": {"text": "The pool {$pool} is still counting this app's root disk.", "scope": "instance"},
   "root_disk_counted": {"text": "The pool {$pool} counts {$used :bytes} on this app's root disk.", "scope": "instance"},
   "root_disk_df_shows_pool": {"text": "Limited to {$size :bytes}. Inside the app, df shows the whole pool, not this limit; the limit counts the compressed bytes the disk takes on the pool.", "scope": "instance"},
+  "secure_boot_on": {"text": "On: this machine's firmware variables carry Microsoft's keys.", "scope": "instance"},
+  "secure_boot_no_microsoft_keys": {"text": "Asked for, but this server's firmware has no Microsoft keys, so the machine runs without Secure Boot.", "scope": "instance"},
+  "secure_boot_not_established": {"text": "Asked for, but whether it is on could not be established: the server did not answer, the machine has not started yet, or its firmware file has a name Hohenheim does not know.", "scope": "instance"},
   "deploy_failed_root_disk_uncounted": {"text": ".match {$cause :string}\nhelper_older {{the privileged helper of this server is older than the count of the pool {$pool} needs, and this app's root disk reads nothing there, so its size limit would count nothing. Bring the helper level with the installer ({$command}), then deploy again}}\nhelper_missing {{no privileged helper is installed on this server to ask the pool {$pool} to count, and this app's root disk reads nothing there, so its size limit would count nothing. Install it with the installer ({$command}), then deploy again}}\nno_lane {{Hohenheim reaches this server's Incus over https without an ssh lane, so it cannot ask the pool {$pool} to count, and this app's root disk reads nothing there, so its size limit would count nothing. Give the server an ssh lane, or run {$command} on the server as root, then deploy again}}\n* {{the pool {$pool} could not count what this app's root disk holds (it said: {$state}), so its size limit would count nothing. Run {$command} on the server as root, then deploy again}}", "scope": "violations"},
   "nothing_to_install": {"text": "Nothing is missing on {$server} that Hohenheim can install there.", "scope": "host_program"},
   "signs_in": {"text": "Signs in at", "scope": "database_overview"},

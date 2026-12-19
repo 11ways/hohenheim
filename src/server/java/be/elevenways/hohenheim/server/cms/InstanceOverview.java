@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceQuota;
+import be.elevenways.hohenheim.server.instance.MachineFirmware;
 import be.elevenways.hohenheim.server.quota.ChargedDimension.Charge;
 import be.elevenways.hohenheim.model.InstanceQuotaModel;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
@@ -263,6 +264,12 @@ public final class InstanceOverview {
         }
         facts.addAll(databaseFacts(instance.get(InstanceModel.ID), panelSlug, delegated, locales, resolver));
         facts.addAll(imageAppFacts(instance, panelSlug, delegated, locales, resolver));
+        // Whether a machine that asks for Secure Boot runs with it, as its server's helper establishes it now.
+        MachineFirmware.SecureBoot secureBoot = MachineFirmware.of(instance);
+        if (secureBoot != null) {
+            facts.add(WidgetFact.of(HohenheimMicrocopy.HOHENHEIM_FIELD.of("secure_boot").resolve(locales, resolver),
+                secureBoot.words().resolve(locales, resolver)));
+        }
         facts.add(backupFact(instance, () -> Models.get(InstanceBackupModel.class)
             .newestOf(instance.get(InstanceModel.ID)), locales, resolver));
         return facts;

@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=63
+HELPER_VERSION=64
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3135,6 +3135,7 @@ usage() {
     printf '       hohenheim-helper ssh-penalties write <range>[,<range>...]\n' >&2
     printf '       hohenheim-helper backups-own <area root>\n' >&2
     printf '       hohenheim-helper card-speed set <pci address> <vendor>:<device> auto|low\n' >&2
+    printf '       hohenheim-helper machine-firmware <machine>\n' >&2
     exit 64
 }
 
@@ -5813,6 +5814,13 @@ CARD_PCI=/sys/bus/pci/devices
 CARD_LEVEL_FILE=power_dpm_force_performance_level
 CARD_DRIVERS='amdgpu'
 CARD_LEVELS='auto low'
+
+# A virtual machine's firmware variables (machine-firmware, since 64): where Incus mounts its pools, each holding its
+# machines' folders below virtual-machines/, and the words the arm prints (PrivilegedHelper.INCUS_POOLS,
+# MachineFirmware.SAID and NONE, bound by PrivilegedHelperDriftTest).
+MACHINE_POOLS=/var/lib/incus/storage-pools
+MACHINE_SAID='firmware '
+MACHINE_NONE=none
 
 verb="${1:-}"
 [ -n "$verb" ] || usage
@@ -9107,6 +9115,21 @@ case "$verb" in
         IFS= read -r now < "$file" || true
         [ "$now" = "$level" ] || refuse "$file says ${now:-nothing} after $level was written"
         printf 'card %s %s\n' "$2" "$level"
+        ;;
+    machine-firmware)
+        # The name of the firmware variables file one virtual machine's qemu.nvram links to (since 64), read in the
+        # machine's folder on whichever pool below MACHINE_POOLS holds it: MACHINE_SAID and that name for a link naming
+        # a plain file of that folder, MACHINE_NONE for anything else (a machine that never ran, a pool that mounts it
+        # only while it runs, no such machine). Only the link is read; nothing is written.
+        [ $# -eq 1 ] || usage
+        [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || refuse "'$1' is no machine name"
+        named="$(set +f; for link in "$MACHINE_POOLS"/*/virtual-machines/"$1"/qemu.nvram; do
+            if [ -L "$link" ] && [ -f "$link" ]; then readlink -- "$link" || true; fi; done)"
+        if [[ "$named" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            printf '%s%s\n' "$MACHINE_SAID" "$named"
+        else
+            printf '%s%s\n' "$MACHINE_SAID" "$MACHINE_NONE"
+        fi
         ;;
     *)
         usage

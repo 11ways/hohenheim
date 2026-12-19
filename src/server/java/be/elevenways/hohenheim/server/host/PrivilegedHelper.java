@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 63;
+    public static final int VERSION = 64;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -770,7 +770,16 @@ public final class PrivilegedHelper {
          * after. Asked only of a machine an operator keeps a card slow on, or one being given back, so an older
          * helper refuses that in words (since 62).
          */
-        CARD_SPEED("card-speed", 62, false, true);
+        CARD_SPEED("card-speed", 62, false, true),
+
+        /**
+         * {@code <machine>}: the name of the firmware variables file one virtual machine's qemu.nvram links to, read
+         * in its folder on whichever pool of Incus below {@link #INCUS_POOLS} holds it; prints MachineFirmware.SAID
+         * and that name, or MachineFirmware.NONE where no link names a plain file there. Only the link is read. Asked
+         * only by the read of a machine that asks for Secure Boot, so an older helper leaves that not established
+         * (since 64).
+         */
+        MACHINE_FIRMWARE("machine-firmware", 64, false, true);
 
         private final String token;
         private final int since;

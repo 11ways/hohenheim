@@ -1,6 +1,15 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.hohenheim.instance.InstanceKindRegistry;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.HostModel;
@@ -13,6 +22,7 @@ import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.MachineFirmware;
 import be.elevenways.hohenheim.server.instance.StaticSiteKind;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
@@ -34,11 +44,18 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Stream;
 
 import static be.elevenways.hohenheim.test.MicrocopyText.say;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,7 +65,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * A machine's record page speaks of a machine and an app's of an app, each read from the kind's and its driver's
  * declared facts: the start verb (Deploy wherever deploying means deploying code), the Network card instead of web
  * addresses, only the tabs the driver has lanes for (Metrics on Incus too), the devices in the strip, the resize notice
- * and shell refusal worded for what runs, and only the kind changes the driver can perform, offered and written.
+ * and shell refusal worded for what runs, and only the kind changes the driver can perform, offered and written; a
+ * machine that asks for Secure Boot says whether it runs with it, as its server's helper establishes it.
  */
 class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
 
@@ -233,6 +251,85 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
             cleanup.add(() -> HardDeletes.row(devices, cdrom));
             assertThat(adminGet(runPage).body()).as("step 2: onward to the screen")
                 .contains(vmPage + HohenheimSlugs.Tab.FRAMEBUFFER);
+        } finally {
+            for (int i = cleanup.size() - 1; i >= 0; i--) {
+                cleanup.get(i).run();
+            }
+        }
+    }
+
+    /**
+     * Each way a server's helper answers for a machine's firmware variables, what the machine's read then says, and
+     * the part of it its page shows that holds no apostrophe (the page escapes one).
+     */
+    static Stream<Arguments> firmware() {
+        return Stream.of(
+            Arguments.of("microsoft keys", true, 0, "firmware OVMF_VARS.4MB.ms.fd",
+                "On: this machine's firmware variables carry Microsoft's keys.", "firmware variables carry Microsoft"),
+            Arguments.of("no microsoft keys", true, 0, "firmware OVMF_VARS.4m.fd",
+                "Asked for, but this server's firmware has no Microsoft keys, so the machine runs without Secure Boot.",
+                "firmware has no Microsoft keys, so the machine runs without Secure Boot."),
+            Arguments.of("never started", true, 0, "firmware none", NOT_ESTABLISHED, NOT_ESTABLISHED),
+            Arguments.of("unknown name", true, 0, "firmware nvram.bin", NOT_ESTABLISHED, NOT_ESTABLISHED),
+            Arguments.of("helper refused", true, 77, "hohenheim-helper: refused: 'x' is no machine name",
+                NOT_ESTABLISHED, NOT_ESTABLISHED),
+            Arguments.of("not asked", false, 0, "firmware OVMF_VARS.4MB.ms.fd", null, null));
+    }
+
+    private static final String NOT_ESTABLISHED = "Asked for, but whether it is on could not be established: the server"
+        + " did not answer, the machine has not started yet, or its firmware file has a name Hohenheim does not know.";
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("firmware")
+    void aMachineSaysWhetherItsSecureBootTookEffect(String row, boolean asked, int exit, String said,
+                                                    @Nullable String words, @Nullable String shown)
+            throws Exception {
+        List<Runnable> cleanup = new ArrayList<>();
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        HostShell.Shells real = HostShell.SHELLS.require();
+        try {
+            Row host = incusHost(cleanup);
+            Row vm = instance(cleanup, PREFIX + "firmware", "hohenheim:vm", host.get(HostModel.ID),
+                Map.of("image", "alpine/3.22", "image_origin", "catalog", "secure_boot", asked));
+            int vmId = vm.get(InstanceModel.ID);
+            List<String> asks = new CopyOnWriteArrayList<>();
+            HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID),
+                host.get(HostModel.ID)) ? (script, timeout) -> {
+                    if (script.contains(PrivilegedHelper.Verb.MACHINE_FIRMWARE.token())) {
+                        asks.add(script);
+                        return new HostShell.Result(exit, said + "\n");
+                    }
+                    return real.of(server).run(script, timeout);
+                } : real.of(server));
+            cleanup.add(() -> HostShell.SHELLS.restoreInstalled(shellsBefore));
+            McpHttpSession admin = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
+                HohenheimMcpModule.SERVER_NAME)), URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            String code = McpCalls.code(InstanceModel.MODEL_ID, vmId, TenantConduits.operator());
+
+            // 1. Its read says Secure Boot in the words of what its server's helper established, asking the helper
+            //    once for that machine; a machine that does not ask for it says nothing new and asks nothing.
+            String read = admin.call("read", Map.of("codes", List.of(code))).text();
+            if (words == null) {
+                assertThat(read).as("step 1: no line").doesNotContain(MachineFirmware.SECURE_BOOT_LINE + ":");
+                assertThat(asks).as("step 1: the helper is not asked").isEmpty();
+            } else {
+                assertThat(read).as("step 1: its line").contains(MachineFirmware.SECURE_BOOT_LINE + ": " + words);
+                assertThat(asks).as("step 1: the helper asked once, for this machine").singleElement().asString()
+                    .contains(PrivilegedHelper.Verb.MACHINE_FIRMWARE.token() + " "
+                        + HostShell.quote(ControllerScope.handle(ControllerScope.KIND_INSTANCE, vmId)));
+            }
+
+            // 2. Its overview's Details card says the same, a plain line.
+            String overview = adminGet("/admin/instances/" + vmId + "/page/overview").body();
+            if (words == null) {
+                assertThat(asks).as("step 2: the page asks nothing either").isEmpty();
+            } else {
+                assertThat(overview).as("step 2: the same words").contains(shown);
+                // AIDEV-NOTE: one page load binds its widget surface more than once (CmsDashboardSurfaces.bindRecord;
+                // GuestAddresses is read thrice too), so this counts that it asked again, not how often.
+                assertThat(asks.size()).as("step 2: its page asked the helper again").isGreaterThan(1);
+            }
         } finally {
             for (int i = cleanup.size() - 1; i >= 0; i--) {
                 cleanup.get(i).run();
