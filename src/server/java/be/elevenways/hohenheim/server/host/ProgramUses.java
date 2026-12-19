@@ -217,11 +217,11 @@ public final class ProgramUses {
             .anyMatch(folder -> folder.get(SharedFolderModel.REMOTE_KIND) == null));
 
     /**
-     * The route table of a network's way out through one of its apps (OwnNetworks) and the probe of whether anything
-     * leaves through it (WayOutWatch), where a network leaves so.
+     * The route table of a network's way out through one of its apps (OwnNetworks), applied under its table's lock,
+     * and the probe of whether anything leaves through it (WayOutWatch), where a network leaves so.
      */
     public static final ProgramUse NETWORK_WAY_OUT = everywhere("network_way_out", List.of(ServerPrograms.IP,
-        ServerPrograms.DIG),
+        ServerPrograms.FLOCK, ServerPrograms.DIG),
         server -> Models.get(NetworkModel.class).findOnServers(List.of(server.get(HostModel.ID))).stream()
             .anyMatch(network -> network.get(NetworkModel.GATEWAY_INSTANCE_ID) != null));
 

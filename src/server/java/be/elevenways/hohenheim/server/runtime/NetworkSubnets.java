@@ -268,11 +268,7 @@ public final class NetworkSubnets {
      */
     public static @NonNull List<String> localNetworks(@NonNull HostShell host, @Nullable String device)
             throws IOException {
-        HostShell.Result read = host.run(ROUTE_TABLE);
-        if (!read.ok()) {
-            throw new IOException("the server's routes could not be read (" + read.text().trim() + ")");
-        }
-        return localNetworksOf(read.text(), device);
+        return localNetworksOf(host.read(ROUTE_TABLE, "the server's routes"), device);
     }
 
     /** @return {@link #localNetworks}' answer for a {@code /proc/net/route} listing */
@@ -328,11 +324,8 @@ public final class NetworkSubnets {
      */
     public static @NonNull LocalNetworkRead readLocalNetwork(@NonNull HostShell host, @NonNull String device)
             throws IOException {
-        HostShell.Result read = host.run(ROUTE_TABLE + " && echo '" + TABLES_APART + "' && " + ADDRESS_TABLE);
-        if (!read.ok()) {
-            throw new IOException("the server's routes and addresses could not be read (" + read.text().trim() + ")");
-        }
-        return localNetworkOf(read.text(), device);
+        return localNetworkOf(host.read(ROUTE_TABLE + " && echo '" + TABLES_APART + "' && " + ADDRESS_TABLE,
+            "the server's routes and addresses"), device);
     }
 
     /** @return {@link #readLocalNetwork}'s answer for its shell text */

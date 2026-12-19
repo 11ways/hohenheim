@@ -58,6 +58,21 @@ public interface HostShell {
     }
 
     /**
+     * Runs one snippet for what it prints.
+     *
+     * @param what what it reads, as its failure names it ({@code the server's routes})
+     * @return its text, stdout plus stderr
+     * @throws IOException when it fails: no answer is no reading
+     */
+    default @NonNull String read(@NonNull String script, @NonNull String what) throws IOException {
+        Result read = this.run(script);
+        if (!read.ok()) {
+            throw new IOException(what + " could not be read (" + read.text().trim() + ")");
+        }
+        return read.text();
+    }
+
+    /**
      * Run one shell snippet under an explicit wall-clock cap.
      *
      * AIDEV-NOTE: the cap is an ARGUMENT because building a runtime image on a host takes

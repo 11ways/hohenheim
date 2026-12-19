@@ -65,6 +65,9 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
     /** The route tables a way out through an app uses: this plus the network's id. */
     public static final int ROUTE_TABLE_BASE = 20000;
 
+    /** The lock a route table is applied under, by root's shell and the helper alike: this, the table, ".lock". */
+    public static final String ROUTE_LOCK = "/run/hohenheim-network-route-";
+
     /**
      * One app on the network.
      *
@@ -378,9 +381,17 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
      * them: the routes are replaced in place before the rules are touched, so the bridge never falls to the main
      * table while a gateway changes; with no gateway the rules go first, then the table. A second run leaves the same.
      *
-     * AIDEV-NOTE: the rules are read once and each kind counted on that read, its blanks folded: added where there is
-     * none, deleted down to one where an earlier apply left more (2026-12-19: the owner's server held four of each),
-     * and a read that fails stops the script rather than reading as none.
+     * AIDEV-NOTE: the rules are read once and each kind found on that read, its blanks folded: added where there is
+     * none, and where an earlier apply left more, the later copies taken away by their priority, so the first one, the
+     * one in force, stays where it is (2026-12-19: the owner's server held eleven where three belong, some in front of
+     * NetBird's rules and some behind). A read that fails stops the script rather than reading as none: the old check
+     * piped
+     * {@code ip rule show} into {@code grep -q}, whose early exit killed {@code ip} with SIGPIPE about once in a
+     * hundred reads, which the helper's pipefail turned into "no such rule" and a copy.
+     *
+     * AIDEV-NOTE: the whole of it holds the table's lock ({@link #ROUTE_LOCK}), as the helper's arm does: two applies at
+     * once (two members starting, a save beside the sweep) otherwise both add where there is none, and both delete
+     * where there are two, leaving none, so the bridge falls to the main table.
      *
      * AIDEV-NOTE: besides what arrives on the bridge, the table takes the server's own DNS questions sent from the
      * bridge's address (the forwarder's, {@link #dnsmasqLines}), so the network's other names leave through the
@@ -393,26 +404,63 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
      */
     public static @NonNull String routeScript(@NonNull String bridge, int table, @Nullable String gateway,
                                               @NonNull String own, @NonNull String block) {
+        String locked = "exec 9>" + ROUTE_LOCK + table + ".lock && flock -w 15 9";
         if (gateway == null) {
-            return "while ip rule del lookup " + table + " 2>/dev/null; do :; done; ip route flush table " + table
-                + " 2>/dev/null; true";
+            return locked + " && { while ip rule del lookup " + table + " 2>/dev/null; do :; done; ip route flush table "
+                + table + " 2>/dev/null; true; }";
         }
-        StringBuilder script = new StringBuilder("ip route replace default via " + gateway + " dev " + bridge
-            + " table " + table + " && ip route replace unreachable default metric 4000 table " + table
+        StringBuilder script = new StringBuilder(locked + " && ip route replace default via " + gateway + " dev "
+            + bridge + " table " + table + " && ip route replace unreachable default metric 4000 table " + table
             + " && ip route replace " + block + " dev " + bridge + " table " + table
             + " && r=\"$(ip rule show)\"");
-        for (String rule : List.of("iif " + bridge, "from " + own + " ipproto udp dport 53",
-                "from " + own + " ipproto tcp dport 53")) {
-            String shown = (rule.startsWith("iif ") ? "from all " + rule : rule) + " lookup " + table;
+        for (String rule : routeRules(bridge, own)) {
             String selected = rule + " lookup " + table;
-            script.append(" && n=\"$(printf '%s\\n' \"$r\" | awk -v want='").append(shown)
-                .append(" ' '{ line = $0; gsub(/[[:space:]]+/, \" \", line); sub(/^[0-9]+: /, \"\", line) }")
-                .append(" index(line \" \", want) == 1 { n++ }")
-                .append(" END { print n + 0 }')\" && { [ \"$n\" -gt 0 ] || ip rule add ").append(selected)
-                .append("; } && while [ \"$n\" -gt 1 ] && ip rule del ").append(selected)
-                .append("; do n=$((n - 1)); done && [ \"$n\" -le 1 ]");
+            script.append(" && p=\"$(printf '%s\\n' \"$r\" | awk -v want='").append(shownRule(rule, table))
+                .append(" ' '{ line = $0; gsub(/[[:space:]]+/, \" \", line); pref = line; sub(/:.*/, \"\", pref);")
+                .append(" sub(/^[0-9]+: /, \"\", line) } index(line \" \", want) == 1 { print pref }')\"")
+                .append(" && { [ -n \"$p\" ] || ip rule add ").append(selected)
+                .append("; } && for q in $(printf '%s\\n' \"$p\" | sed 1d); do ip rule del pref \"$q\" ")
+                .append(selected).append(" || exit 1; done");
         }
         return script.toString();
+    }
+
+    /** Whether the machine's rules, as {@code ip rule show} printed them, are the ones this network's route keeps. */
+    public boolean routeHolds(@NonNull String shown) {
+        return routeHolds(shown, this.bridge(), this.routeTable(), this.routeGateway() == null ? null : this.gateway());
+    }
+
+    /**
+     * Whether rules as {@code ip rule show} printed them are the ones a route keeps: one of each kind where it leaves
+     * through an app, none of its table otherwise; read the way the scripts read them.
+     *
+     * @param own the bridge's own address where the network leaves through an app, null where it does not
+     */
+    public static boolean routeHolds(@NonNull String shown, @NonNull String bridge, int table, @Nullable String own) {
+        List<String> lines = shown.lines()
+            .map(line -> line.replaceAll("\\s+", " ").trim().replaceFirst("^[0-9]+: ", "") + " ").toList();
+        if (own == null) {
+            String lookup = " lookup " + table + " ";
+            return lines.stream().noneMatch(line -> line.contains(lookup));
+        }
+        for (String rule : routeRules(bridge, own)) {
+            String want = shownRule(rule, table) + " ";
+            if (lines.stream().filter(line -> line.startsWith(want)).count() != 1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @return the selectors of the route's rules, as {@code ip rule add} takes them */
+    private static @NonNull List<String> routeRules(@NonNull String bridge, @NonNull String own) {
+        return List.of("iif " + bridge, "from " + own + " ipproto udp dport 53", "from " + own
+            + " ipproto tcp dport 53");
+    }
+
+    /** @return a rule as {@code ip rule show} prints it, without its priority ({@code from all iif ...}) */
+    private static @NonNull String shownRule(@NonNull String rule, int table) {
+        return (rule.startsWith("iif ") ? "from all " + rule : rule) + " lookup " + table;
     }
 
     /** @return the subnet's block, as a text an IPv4 member address is checked against */

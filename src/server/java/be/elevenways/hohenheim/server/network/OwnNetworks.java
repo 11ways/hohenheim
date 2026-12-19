@@ -2008,6 +2008,10 @@ public final class OwnNetworks {
      * forgets the kernel's rules while its Incus network and its guests come back, so a network is never trusted to
      * still carry them.
      *
+     * AIDEV-NOTE: a network counts as enforced only when its chains AND its route's rules hold (one of each kind, none
+     * of a table with no way out through an app): copies an earlier apply left are taken away at the next sweep, not
+     * at the next change. Rules that cannot be read are no answer: the network is said unverifiable and nothing runs.
+     *
      * @param stop stops one app that cannot be isolated, by its id
      */
     public static @NonNull List<Swept> sweep(@NonNull IntConsumer stop) {
@@ -2023,7 +2027,8 @@ public final class OwnNetworks {
             OwnNetworkMachine machine = OwnNetworkMachine.of(server);
             boolean enforcedNow;
             try {
-                enforcedNow = machine.policy().isEnforcedOwn(state.bridge(), state.forwardRules(), state.inputRules());
+                enforcedNow = machine.policy().isEnforcedOwn(state.bridge(), state.forwardRules(), state.inputRules())
+                    && state.routeHolds(machine.shell().read("ip rule show", "the rules of " + state.bridge()));
             } catch (IOException unreadable) {
                 swept.add(new Swept(named, false, List.of(), List.of(), List.of(),
                     List.of(named + ": " + unreadable.getMessage())));

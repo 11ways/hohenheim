@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.server.runtime.GuestSwap;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 
 import org.junit.jupiter.api.Test;
@@ -116,7 +117,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("68 970f8578d57a9a08fe218fa81ed3abfeace27bb534883a88ff28f0a15a051f6e");
+            .isEqualTo("69 7b8c1673a262fdc1738259b82a8ae7a03b51b2127309a05cbb056d3ff03e96ed");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -890,10 +891,22 @@ class PrivilegedHelperDriftTest {
         int routeArm = body.indexOf("    network-route)\n");
         int rulesRead = body.indexOf("rules=\"$(ip rule show)\" || refuse", routeArm);
         int added = body.indexOf("ip rule add $rule lookup \"$table\"", rulesRead);
-        int deleted = body.indexOf("ip rule del $rule lookup \"$table\"", added);
+        int deleted = body.indexOf("ip rule del pref \"$pref\" $rule lookup \"$table\"", added);
         assertThat(List.of(routeArm > 0, rulesRead > routeArm, added > rulesRead, deleted > added,
                 body.indexOf("ip rule show | grep", routeArm) < 0, PrivilegedHelper.VERSION >= 68))
             .as("step 46: one read that refuses, then each kind added or deleted down to one, and the helper raised")
             .containsExactly(true, true, true, true, true, true);
+
+        // 47. (2026-12-19) Helper 69: network-route holds its table's lock, the one root's shell takes in
+        //     OwnNetworkState.routeScript, before it reads the rules (two applies at once deleted both copies, leaving
+        //     none), and takes the later copies away by their priority so the first, the one in force, stays.
+        int locked = body.indexOf("exec 9>\"" + OwnNetworkState.ROUTE_LOCK + "$table.lock\"", routeArm);
+        int waited = body.indexOf("flock -w 15 9 || refuse", locked);
+        assertThat(List.of(locked > routeArm, waited > locked, waited < rulesRead,
+                OwnNetworkState.routeScript("habcdefghijklmn", 20001, "10.10.0.2", "10.10.0.1", "10.10.0.0/24")
+                    .startsWith("exec 9>" + OwnNetworkState.ROUTE_LOCK + "20001.lock && flock -w 15 9 && "),
+                PrivilegedHelper.VERSION >= 69))
+            .as("step 47: both forms lock the table before they read its rules, and the helper raised")
+            .containsExactly(true, true, true, true, true);
     }
 }

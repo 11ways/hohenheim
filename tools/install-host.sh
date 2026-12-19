@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=68
+HELPER_VERSION=69
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -7978,6 +7978,10 @@ case "$verb" in
         [[ "$table" =~ ^[0-9]{5,10}$ ]] && (( table > 20000 && table <= 2147503647 )) \
             || refuse "'$table' is not a network's route table"
         [ -d "/sys/class/net/$bridge" ] || refuse "there is no bridge '$bridge' on this machine"
+        # The table's lock (since 69), the root shell's form's too: two applies at once both add where there is none
+        # and both delete where there are two, leaving none, so the bridge falls to the main table.
+        exec 9>"/run/hohenheim-network-route-$table.lock" || refuse "the lock of route table $table cannot be opened"
+        flock -w 15 9 || refuse "another apply of route table $table works on this machine now; nothing was written"
         if [ "$gateway" != none ]; then
             [ $# -eq 5 ] || usage
             own="$4"; block="$5"
@@ -7994,25 +7998,27 @@ case "$verb" in
                 && ip route replace "$block" dev "$bridge" table "$table" \
                 || refuse "the route through $gateway could not be written"
             # One rule of each kind (since 68): the rules are read once, a read that fails refuses rather than reading
-            # as none, each kind is counted on the lines as read, their blanks folded and the priority taken off, as
-            # the kernel shows it ("from all iif ..."), added when there is none and deleted down to one where an
-            # earlier apply left more (the same selector and table: only its own).
+            # as none (a reader that stops early kills ip with SIGPIPE, which pipefail turns into a failed read), each
+            # kind found on the lines as read, their blanks folded and the priority taken off, as the kernel shows it
+            # ("from all iif ..."), and added when there is none. Where an earlier apply left more (the same selector
+            # and table: only its own), the later copies go by their priority (since 69), so the first, the one in
+            # force, stays where it is.
             rules="$(ip rule show)" || refuse "the rules of this machine could not be read, so none was written"
             for rule in "iif $bridge" "from $own ipproto udp dport 53" "from $own ipproto tcp dport 53"; do
                 shown="$rule"
                 [ "${rule%% *}" != iif ] || shown="from all $rule"
-                count="$(printf '%s\n' "$rules" | awk -v want="$shown lookup $table " \
-                    '{ line = $0; gsub(/[[:space:]]+/, " ", line); sub(/^[0-9]+: /, "", line) }
-                    index(line " ", want) == 1 { n++ } END { print n + 0 }')" \
+                prefs="$(printf '%s\n' "$rules" | awk -v want="$shown lookup $table " \
+                    '{ line = $0; gsub(/[[:space:]]+/, " ", line); pref = line; sub(/:.*/, "", pref)
+                    sub(/^[0-9]+: /, "", line) } index(line " ", want) == 1 { print pref }')" \
                     || refuse "the rules of this machine could not be counted, so none was written"
-                if [ "$count" -eq 0 ]; then
+                if [ -z "$prefs" ]; then
                     # shellcheck disable=SC2086 # the rule's words are its selectors
                     ip rule add $rule lookup "$table" || refuse "the rule '$rule' of $bridge could not be written"
                 fi
-                while [ "$count" -gt 1 ]; do
+                for pref in $(printf '%s\n' "$prefs" | sed 1d); do
                     # shellcheck disable=SC2086 # the rule's words are its selectors
-                    ip rule del $rule lookup "$table" || refuse "a second rule '$rule' of $bridge could not be taken away"
-                    count=$((count - 1))
+                    ip rule del pref "$pref" $rule lookup "$table" \
+                        || refuse "a second rule '$rule' of $bridge could not be taken away"
                 done
             done
         else
