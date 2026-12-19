@@ -123,8 +123,9 @@ public final class BackupPathRestores {
         if (appId == null) {
             throw Violations.ofForm(words("backup_not_restorable").withArg("id", backupId));
         }
-        // The list is read before the app is claimed: a long read never keeps the app's other work refused.
-        if (BorgRestores.inRepository(backup)) {
+        // The list is read before the app is claimed: a long read never keeps the app's other work refused. A row that
+        // claims a guest is refused without it (checked), so no Borg call is made for it.
+        if (BorgRestores.inRepository(backup) && !BorgBackupTree.claimsGuest(backup)) {
             try {
                 BorgLists.await(backup);
             } catch (IOException unread) {
@@ -264,6 +265,11 @@ public final class BackupPathRestores {
             .withArg("kept", kept).withArg("fetched", fetched).withArg("reason", reason));
     }
 
+    /** @return the refusal of a path put back from a backup holding a guest whole */
+    private static @NonNull Violations guestWhole(@NonNull Row backup) {
+        return Violations.ofForm(words("borg_path_guest_whole").withArg("at", InstanceBackupModel.title(backup)));
+    }
+
     /** Every check of one path, refused in words before anything is fetched. */
     private static @NonNull Target checked(int backupId, @NonNull String path) {
         Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
@@ -278,6 +284,12 @@ public final class BackupPathRestores {
         // Ruling B5: nothing is destroyed, so backups and files.write, not the whole restore's destroy authority.
         HohenheimAccess.requireOperationCapability(appId, HohenheimCapabilities.BACKUPS);
         HohenheimAccess.requireOperationCapability(appId, HohenheimCapabilities.FILES_WRITE);
+        // A guest held whole comes back whole: nothing is written into a running system from outside it, whatever
+        // its paths are named. A row's claim refuses before the list is read, so no failed read says otherwise; the
+        // archive's own list judges a row that claims nothing, a found one's untrusted manifest too.
+        if (BorgBackupTree.claimsGuest(backup)) {
+            throw guestWhole(backup);
+        }
         BorgLists.Listed listed;
         try {
             listed = BorgLists.await(backup);
@@ -286,8 +298,6 @@ public final class BackupPathRestores {
         } catch (IOException unread) {
             throw Violations.ofForm(words("borg_path_list_unread").withArg("reason", String.valueOf(unread.getMessage())));
         }
-        // A guest held whole comes back whole: nothing is written into a running system from outside it, whatever
-        // its paths are named. Judged by the archive's own list and its claim, a found one's untrusted manifest too.
         String guest;
         try {
             guest = BorgBackupTree.guestOf(backup, listed);
@@ -295,7 +305,7 @@ public final class BackupPathRestores {
             throw new UncheckedIOException(unread);
         }
         if (guest != null) {
-            throw Violations.ofForm(words("borg_path_guest_whole").withArg("at", InstanceBackupModel.title(backup)));
+            throw guestWhole(backup);
         }
         if (!namesAPath(path)) {
             throw Violations.ofForm(words("borg_path_not_inside_folder").withArg("path", path));

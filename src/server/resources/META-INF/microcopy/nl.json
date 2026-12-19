@@ -27880,7 +27880,7 @@
   "back_up_run_open_backups": {"text": "De back-ups van {$record} openen", "scope": "instance"},
   "borg_backup_stop_unknown": {"text": "Gevraagd om te stoppen, maar of Borg stopte is niet bekend: Hohenheim verloor het uit het oog. Het wordt opnieuw gevolgd wanneer Hohenheim start, of gezocht bij de volgende back-up naar deze opslag. {$reason}", "scope": "violations"},
   "backup_stopped": [{"text": "Back-up gestopt", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} stopte de back-up van {$subject}", "scope": "hohenheim", "target": "happened"}],
-  "backup_holds_container": {"text": "De hele systeemcontainer, zijn bestanden gelezen als bestanden", "scope": "instance_backup"},
+  "backup_holds_guest": {"text": "Een hele gast", "scope": "instance_backup"},
   "backup_holds_machine": {"text": "De hele virtuele machine, zijn schijven gelezen als schijfkopieen", "scope": "instance_backup"},
   "backup_holds_disks": {"text": ".match {$count :integer}\none {{{$held}, met zijn gegevensschijf {$disks}}}\n* {{{$held}, met zijn gegevensschijven {$disks}}}", "scope": "instance_backup"},
   "backup_holds_state": {"text": "{$held}; zijn firmwarevariabelen en TPM-toestand zitten erin", "scope": "instance_backup"},
@@ -27896,7 +27896,7 @@
   "borg_files_guest_container": {"text": "Deze back-up bevat de hele systeemcontainer: zijn bestanden bekijkt en downloadt u hier. Hier terugzetten is voor mappen van apps: Hohenheim schrijft niets in een draaiend systeem van buitenaf, dus de container komt in zijn geheel terug met Terugzetten.", "scope": "instance_files"},
   "borg_files_guest_machine": {"text": "Deze back-up bevat de hele virtuele machine: zijn schijven staan in de lijst, maar bestanden in een schijf worden niet gelezen en niets ervan wordt gedownload; zijn firmwarevariabelen en TPM-toestand bevatten zijn sleutels. De machine komt in zijn geheel terug met Terugzetten.", "scope": "instance_files"},
   "borg_files_machine_disk_short": {"text": "Niet gelezen: een schijf van de machine", "scope": "instance_files"},
-  "borg_files_machine_keys_short": {"text": "Niet gedownload: bevat de sleutels van de machine", "scope": "instance_files"},
+  "borg_files_machine_keys_short": {"text": "Niet gedownload: ligt bij de sleutels van de machine", "scope": "instance_files"},
   "borg_files_machine_disk": {"text": "{$path} hoort bij de schijven van een virtuele machine: Hohenheim leest niets in een schijf en geeft er geen uit. De machine komt in zijn geheel terug met Terugzetten.", "scope": "violations"},
   "borg_files_machine_keys": {"text": "{$path} ligt bij de firmwarevariabelen en TPM-toestand van de virtuele machine, die zijn sleutels bevatten: het wordt nooit gedownload. Het komt alleen terug binnen de hele machine.", "scope": "violations"},
   "borg_path_guest_whole": {"text": "De back-up van {$at} bevat een hele gast: hier terugzetten is voor mappen van apps, en Hohenheim schrijft niets in een draaiend systeem van buitenaf. De gast komt in zijn geheel terug met Terugzetten.", "scope": "violations"}

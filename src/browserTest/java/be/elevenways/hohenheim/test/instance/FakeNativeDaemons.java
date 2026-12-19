@@ -301,6 +301,8 @@ public final class FakeNativeDaemons {
         public boolean ran = true;
         /** The state files of a machine its hold lacks, as a test plants them: none by default. */
         public final Set<String> stateLeftOut = ConcurrentHashMap.newKeySet();
+        /** Files a test plants beside the guest in its hold, as an archive no hold of Incus makes: none by default. */
+        public final Set<String> heldBeside = ConcurrentHashMap.newKeySet();
         /** A machine's state files found in its folder at its last start, as Incus would have found them. */
         public final List<String> stateAtStart = new java.util.concurrent.CopyOnWriteArrayList<>();
     }
@@ -1194,6 +1196,9 @@ public final class FakeNativeDaemons {
                 }
             }
             Files.writeString(folder.resolve("backup.yaml"), "name: " + spec.handle() + "\n");
+            for (String beside : workload.heldBeside) {
+                Files.writeString(folder.resolve(beside), beside);
+            }
             return backupHoldOf(spec, name);
         }
 

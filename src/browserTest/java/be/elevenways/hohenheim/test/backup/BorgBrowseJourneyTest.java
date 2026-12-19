@@ -421,7 +421,7 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
     }
 
     /**
-     * Steps 13 to 15 (BG8 wave 5): guests held whole, browsed in the Files mechanism as an app's folders are; a system
+     * Steps 13 to 17 (BG8 wave 5): guests held whole, browsed in the Files mechanism as an app's folders are; a system
      * container's files read, a virtual machine's listed and nothing of it read; restore this here refused for both.
      */
     private void guests(BorgRepositoryJourneyTest.@NonNull Attached world, @NonNull InstanceBackups backups,
@@ -430,7 +430,8 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
         int guest = BorgRepositoryJourneyTest.guestApp(guestName, world.storageId());
         try {
             // 13. A system container: its tree under its root, a file of it downloaded byte for byte, the tab's line
-            //     and its row and read saying it holds the whole guest; restore this here refused in words.
+            //     saying it holds the whole container, its row and read a whole guest (no list read for them);
+            //     restore this here refused in words.
             Row container = row(backups.backupNow(guest));
             int containerId = container.get(InstanceBackupModel.ID);
             BorgLists.await(container);
@@ -441,7 +442,7 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
             assertThat(new String(tree.readFile(tree.handle(), "/guest/rootfs/hostname", 1024),
                 StandardCharsets.UTF_8)).as("step 13: THE ASSERTION, a file of the guest, downloaded")
                 .isEqualTo(guestName);
-            String containerHeld = "The whole system container, its files read as files";
+            String containerHeld = "A whole guest";
             assertThat(world.admin().call("read", Map.of("codes", List.of(McpCalls.code(InstanceBackupModel.MODEL_ID,
                 containerId, reader)))).text()).as("step 13: its read").contains(containerHeld);
             navigateToApp(files(containerId, "/guest/rootfs"));
@@ -503,7 +504,7 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[data-hh-backup-file='root.img'] [data-hh-backup-file-refused]").textContent())
                 .as("step 14: the disk's row").isEqualTo("Not read: a disk of the machine");
             assertThat(page.locator("[data-hh-backup-file='tpm.hohtpm'] [data-hh-backup-file-refused]").textContent())
-                .as("step 14: the TPM's row").isEqualTo("Not downloaded: it holds the machine's keys");
+                .as("step 14: the TPM's row").isEqualTo("Not downloaded: it lies with the machine's keys");
             assertThat(page.locator("[data-hh-backup-file-download]").count()).as("step 14: no download offered")
                 .isZero();
             shootAll("14-guest-machine");
@@ -524,6 +525,60 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
                 containerId, "/guest/rootfs/hostname", () -> { }));
             assertThat(reader.text(HohenheimViolations.wordsOf(unclaimedHere)))
                 .as("step 15: THE ASSERTION, judged by its own list").contains("holds a whole guest");
+
+            // 16. A found machine's archive whose manifest claims a container: the Files tab's judgement (its list)
+            //     and the words drawn without the list (read, page, row) cannot disagree; a claimed guest is refused
+            //     put back here and as a copy before any list is read, its kept list gone and none read again.
+            Map<String, Object> lyingMachine = new LinkedHashMap<>(RawValues.map(
+                machine.get(InstanceBackupModel.SUMMARY)));
+            lyingMachine.put(InstanceBackupModel.SUMMARY_GUEST, BackupManifest.GuestEntry.TYPE_CONTAINER);
+            lyingMachine.put(InstanceBackupModel.SUMMARY_FOUND, true);
+            Row found = row(machineId);
+            found.set(InstanceBackupModel.SUMMARY, lyingMachine);
+            Models.get(InstanceBackupModel.class).save(found);
+            assertThat(BorgBackupTree.of(row(machineId)).guest()).as("step 16: the Files tab judges a machine")
+                .isEqualTo(BackupManifest.GuestEntry.TYPE_MACHINE);
+            assertThat(reader.text(Objects.requireNonNull(InstanceBackups.heldWords(row(machineId)))))
+                .as("step 16: THE ASSERTION, the words without the list name no container").isEqualTo("A whole guest");
+            BorgLists.drop(machineId);
+            Path machineList = InstanceBackups.stagingRoot().resolve("borg-lists").resolve("bk" + machineId);
+            Throwable foundHere = catchThrowable(() -> BackupPathRestores.here(new InstanceService(), backups,
+                machineId, "/guest/root.img", () -> { }));
+            Throwable foundCopy = catchThrowable(() -> BackupPathRestores.copy(machineId, "/guest/root.img"));
+            assertThat(List.of(reader.text(HohenheimViolations.wordsOf(foundHere)),
+                reader.text(HohenheimViolations.wordsOf(foundCopy)))).as("step 16: refused in the guest's words")
+                .allMatch(said -> said.contains("holds a whole guest: restore this here is for folders of apps"));
+            assertThat(BorgLists.stopReading(machineId)).as("step 16: no list read started").isFalse();
+            assertThat(machineList).as("step 16: none kept again").doesNotExist();
+
+            // 17. A system container's archive whose folder holds more than a container's (six entries beside its
+            //     root): judged by the machine's rules, nothing of it read, its tab drawn, never an error page, and
+            //     restore this here refused in the guest's words.
+            vm.machine = false;
+            vm.heldBeside.addAll(List.of("one.txt", "two.txt", "three.txt", "four.txt"));
+            Row crowded = row(backups.backupNow(guest));
+            int crowdedId = crowded.get(InstanceBackupModel.ID);
+            BorgLists.await(crowded);
+            BorgBackupTree crowdedTree = BorgBackupTree.of(crowded);
+            assertThat(crowdedTree.listed().childrenOf("/guest")).as("step 17: six entries").isEqualTo(6);
+            assertThat(crowdedTree.guest()).as("step 17: a machine's rules")
+                .isEqualTo(BackupManifest.GuestEntry.TYPE_MACHINE);
+            assertThat(crowdedTree.roots()).as("step 17: browsing starts at its folder").containsExactly("/guest");
+            Throwable crowdedRead = catchThrowable(() -> crowdedTree.readFile(crowdedTree.handle(),
+                "/guest/rootfs/hostname", 1024));
+            assertThat(reader.text(HohenheimViolations.wordsOf(crowdedRead))).as("step 17: THE ASSERTION, nothing read")
+                .startsWith("/guest/rootfs/hostname lies with the virtual machine's firmware variables");
+            navigateToApp(files(crowdedId, "/guest"));
+            waitForHydration();
+            assertThat(page.locator("[data-hh-backup-files-guest]").textContent()).as("step 17: the tab's line")
+                .contains("files inside a disk are not read");
+            assertThat(page.locator("[data-hh-backup-file='one.txt'] [data-hh-backup-file-refused]").textContent())
+                .as("step 17: a planted file's row").isEqualTo("Not downloaded: it lies with the machine's keys");
+            Throwable crowdedHere = catchThrowable(() -> BackupPathRestores.here(new InstanceService(), backups,
+                crowdedId, "/guest/rootfs/hostname", () -> { }));
+            assertThat(reader.text(HohenheimViolations.wordsOf(crowdedHere))).as("step 17: restore this here")
+                .contains("holds a whole guest: restore this here is for folders of apps");
+            vm.heldBeside.clear();
         } finally {
             BorgRepositoryJourneyTest.removeGuest(guest);
         }

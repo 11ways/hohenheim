@@ -80,41 +80,73 @@ public final class BorgBackupTree implements InstanceFileSupport {
      *
      * AIDEV-NOTE: a found archive's claim is its manifest's, untrusted input, and its list is the archive's own; either
      * naming a guest makes it one, and only a claim of a container its folder bears out (its root a directory, nothing
-     * a container's folder does not hold) is browsed as one. Everything else that holds or claims a guest, a machine
-     * or a kind no one names, is judged by the machine's rules, which read nothing of it: unknown fails closed.
+     * a container's folder does not hold, no more data disk folders than a manifest may name) is browsed as one.
+     * Everything else that holds or claims a guest, a machine or a kind no one names, is judged by the machine's
+     * rules, which read nothing of it: unknown fails closed. A folder is counted before it is listed, so one holding
+     * more than it may is judged too, never an error.
      *
      * @return null for an archive of an app's folders, {@code GuestEntry.TYPE_CONTAINER} or {@code TYPE_MACHINE}
      */
     public static @Nullable String guestOf(@NonNull Row backup, BorgLists.@NonNull Listed listed) throws IOException {
-        Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
-        Object claimed = summary.get(InstanceBackupModel.SUMMARY_GUEST);
         BorgLists.Item folder = listed.stat(GUEST);
-        if (claimed == null && folder == null
-                && !BackupManifest.PAYLOAD_BORG_GUEST.equals(summary.get(BackupManifest.PAYLOAD_KEY))) {
+        if (folder == null && !claimsGuest(backup)) {
             return null;
         }
         BorgLists.Item root = listed.stat(GUEST + "/rootfs");
-        if (BackupManifest.GuestEntry.TYPE_CONTAINER.equals(claimed) && folder != null
+        if (BackupManifest.GuestEntry.TYPE_CONTAINER.equals(claimOf(backup)) && folder != null
                 && folder.kind() == FilesystemNodeKind.DIRECTORY && root != null
-                && root.kind() == FilesystemNodeKind.DIRECTORY) {
-            List<BorgLists.Item> held = listed.list(GUEST, CONTAINER_FOLDER.size() + 1);
-            if (held.size() <= CONTAINER_FOLDER.size()
-                    && held.stream().allMatch(item -> CONTAINER_FOLDER.contains(item.name()))) {
-                return BackupManifest.GuestEntry.TYPE_CONTAINER;
-            }
+                && root.kind() == FilesystemNodeKind.DIRECTORY
+                && listed.childrenOf(GUEST) <= CONTAINER_FOLDER.size() && listed.childrenOf(DISKS) <= MOST_DISKS
+                && listed.list(GUEST, CONTAINER_FOLDER.size()).stream()
+                    .allMatch(item -> CONTAINER_FOLDER.contains(item.name()))) {
+            return BackupManifest.GuestEntry.TYPE_CONTAINER;
         }
         return BackupManifest.GuestEntry.TYPE_MACHINE;
     }
 
-    /** @return whether a path of a machine's archive is one of its disks: a data disk's folder, or an image of its own */
-    public static boolean isMachineDisk(@NonNull String path) {
+    /** @return whether a backup's row claims a guest held whole: a kind of guest named, or a guest's payload */
+    public static boolean claimsGuest(@NonNull Row backup) {
+        return claimOf(backup) != null || BackupManifest.PAYLOAD_BORG_GUEST.equals(
+            RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY)).get(BackupManifest.PAYLOAD_KEY));
+    }
+
+    /**
+     * The kind of guest a backup's row establishes before its list is read: only a claimed machine, as every other
+     * claim is borne out or overturned by the list ({@link #guestOf}), so no word drawn without the list names it.
+     *
+     * @return {@code GuestEntry.TYPE_MACHINE} for a claimed machine, null for every other row
+     */
+    public static @Nullable String establishedGuest(@NonNull Row backup) {
+        return BackupManifest.GuestEntry.TYPE_MACHINE.equals(claimOf(backup))
+            ? BackupManifest.GuestEntry.TYPE_MACHINE : null;
+    }
+
+    /** @return the kind of guest a backup's row names, untrusted for a found one; null for none */
+    private static @Nullable Object claimOf(@NonNull Row backup) {
+        return RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_GUEST);
+    }
+
+    /**
+     * @return whether a path of a machine's archive is one of its disks: a data disk's folder, or an image of its own;
+     *         never a firmware variables or TPM state file its row names, whatever it is called
+     */
+    public static boolean isMachineDisk(@NonNull Row backup, @NonNull String path) {
+        if (RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY))
+                .get(InstanceBackupModel.SUMMARY_GUEST_STATE) instanceof List<?> state) {
+            for (Object file : state) {
+                String named = GUEST + "/" + file;
+                if (named.equals(path) || named.startsWith(path + "/") || path.startsWith(named + "/")) {
+                    return false;
+                }
+            }
+        }
         return path.equals(DISKS) || path.startsWith(DISKS + "/") || path.startsWith(GUEST + "/")
             && path.endsWith(".img") && path.indexOf('/', GUEST.length() + 1) < 0;
     }
 
     /** @return why a machine's archive reads nothing of a path: its disks', or its keys' for everything else */
-    public static @NonNull Microcopy machineRefusal(@NonNull String path) {
-        return HohenheimMicrocopy.VIOLATIONS.of(isMachineDisk(path) ? "borg_files_machine_disk"
+    public static @NonNull Microcopy machineRefusal(@NonNull Row backup, @NonNull String path) {
+        return HohenheimMicrocopy.VIOLATIONS.of(isMachineDisk(backup, path) ? "borg_files_machine_disk"
             : "borg_files_machine_keys").withArg("path", path);
     }
 
@@ -124,8 +156,9 @@ public final class BorgBackupTree implements InstanceFileSupport {
     }
 
     /**
-     * @return where browsing starts: a system container's root or a machine's folder, then each data disk's folder;
-     *         an app's folders as its list names them
+     * @return where browsing starts: a system container's root or a machine's folder, then each data disk's folder,
+     *         or the disks' own folder when it holds more than a manifest may name; an app's folders as its list names
+     *         them
      */
     public @NonNull List<String> roots() throws IOException {
         if (this.guest == null) {
@@ -133,7 +166,9 @@ public final class BorgBackupTree implements InstanceFileSupport {
         }
         List<String> roots = new ArrayList<>();
         roots.add(BackupManifest.GuestEntry.TYPE_CONTAINER.equals(this.guest) ? GUEST + "/rootfs" : GUEST);
-        if (this.listed.stat(DISKS) != null) {
+        if (this.listed.stat(DISKS) != null && this.listed.childrenOf(DISKS) > MOST_DISKS) {
+            roots.add(DISKS);
+        } else if (this.listed.stat(DISKS) != null) {
             for (BorgLists.Item disk : this.listed.list(DISKS, MOST_DISKS)) {
                 if (disk.kind() == FilesystemNodeKind.DIRECTORY) {
                     roots.add(disk.path());
@@ -146,7 +181,7 @@ public final class BorgBackupTree implements InstanceFileSupport {
     /** Refuses every read of a machine's archive in words, before Borg is asked anything. */
     private void requireReadable(@NonNull String path) {
         if (this.guest != null && !BackupManifest.GuestEntry.TYPE_CONTAINER.equals(this.guest)) {
-            throw Violations.ofForm(machineRefusal(path));
+            throw Violations.ofForm(machineRefusal(this.backup, path));
         }
     }
 

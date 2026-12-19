@@ -55,6 +55,7 @@ import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackupTree;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
@@ -2452,27 +2453,28 @@ public final class InstanceBackups {
     }
 
     /**
-     * What a backup holding a guest whole holds, as its read, its page and its Backups tab row say it: the guest's
-     * kind, its data disks and, for a machine, whether its firmware variables and TPM state are inside.
+     * What a backup holding a guest whole holds, as its read, its page and its Backups tab row say it: a guest, its
+     * data disks and, for a machine, whether its firmware variables and TPM state are inside.
      *
-     * @return null for a backup of an app's folders, or of a guest of a kind no words name: an unknown kind is never
-     *         said as one it is not
+     * AIDEV-NOTE: drawn without the archive's list (a row among many costs no repository read), so it names a kind only
+     * where the row establishes it ({@link BorgBackupTree#establishedGuest}): a claimed container may be overturned by
+     * the list the Files tab judges by, so it is said only as a guest held whole, never as a container.
+     *
+     * @return null for a backup of an app's folders
      */
     public static @Nullable Microcopy heldWords(@NonNull Row backup) {
-        Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
-        Object type = summary.get(InstanceBackupModel.SUMMARY_GUEST);
-        boolean machine = BackupManifest.GuestEntry.TYPE_MACHINE.equals(type);
-        if (!machine && !BackupManifest.GuestEntry.TYPE_CONTAINER.equals(type)) {
+        if (!BorgBackupTree.claimsGuest(backup)) {
             return null;
         }
-        Microcopy held = HohenheimMicrocopy.INSTANCE_BACKUP.of(machine ? "backup_holds_machine"
-            : "backup_holds_container");
+        boolean machine = BorgBackupTree.establishedGuest(backup) != null;
+        Microcopy held = HohenheimMicrocopy.INSTANCE_BACKUP.of(machine ? "backup_holds_machine" : "backup_holds_guest");
         List<String> disks = InstanceBackupModel.dataDisksOf(backup);
         if (!disks.isEmpty()) {
             held = HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_holds_disks").withArg("held", held)
                 .withArg("count", disks.size()).withArg("disks", String.join(", ", disks));
         }
         // A machine's backup written before its state files were noted says nothing of them, never "none".
+        Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
         if (machine && summary.get(InstanceBackupModel.SUMMARY_GUEST_STATE) instanceof List<?> state) {
             boolean firmware = state.contains(NativeSnapshotSupport.FIRMWARE_VARIABLES);
             boolean tpm = state.stream().anyMatch(file -> !NativeSnapshotSupport.FIRMWARE_VARIABLES.equals(file));
@@ -2488,6 +2490,9 @@ public final class InstanceBackups {
     /**
      * The restore step of a run putting a guest held whole back, named by what its backup holds (FO144 5b's named
      * steps), as a new guest or over the one it came from.
+     *
+     * AIDEV-NOTE: it names the restore's act, not the archive's list: a restore makes the kind its manifest names
+     * (the row's claim is that manifest's), so the claim is what it goes by, unlike {@link #heldWords}.
      *
      * @return null for a backup of anything but a guest of a kind the words name, which keeps the declared step
      */

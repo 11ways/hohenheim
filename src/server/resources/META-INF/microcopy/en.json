@@ -27880,7 +27880,7 @@
   "back_up_run_open_backups": {"text": "Open {$record}'s backups", "scope": "instance"},
   "borg_backup_stop_unknown": {"text": "Asked to stop, but whether Borg ended is not known: Hohenheim lost sight of it. It is followed again when Hohenheim starts, or looked for at the next backup to this storage. {$reason}", "scope": "violations"},
   "backup_stopped": [{"text": "Backup stopped", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} stopped the backup of {$subject}", "scope": "hohenheim", "target": "happened"}],
-  "backup_holds_container": {"text": "The whole system container, its files read as files", "scope": "instance_backup"},
+  "backup_holds_guest": {"text": "A whole guest", "scope": "instance_backup"},
   "backup_holds_machine": {"text": "The whole virtual machine, its disks read as disk images", "scope": "instance_backup"},
   "backup_holds_disks": {"text": ".match {$count :integer}\none {{{$held}, with its data disk {$disks}}}\n* {{{$held}, with its data disks {$disks}}}", "scope": "instance_backup"},
   "backup_holds_state": {"text": "{$held}; its firmware variables and TPM state are inside", "scope": "instance_backup"},
@@ -27896,7 +27896,7 @@
   "borg_files_guest_container": {"text": "This backup holds the whole system container: its files are browsed and downloaded here. Restore this here is for folders of apps: Hohenheim writes nothing into a running system from outside it, so the container comes back whole with Restore.", "scope": "instance_files"},
   "borg_files_guest_machine": {"text": "This backup holds the whole virtual machine: its disks are listed, but files inside a disk are not read and nothing of it is downloaded; its firmware variables and TPM state hold its keys. The machine comes back whole with Restore.", "scope": "instance_files"},
   "borg_files_machine_disk_short": {"text": "Not read: a disk of the machine", "scope": "instance_files"},
-  "borg_files_machine_keys_short": {"text": "Not downloaded: it holds the machine's keys", "scope": "instance_files"},
+  "borg_files_machine_keys_short": {"text": "Not downloaded: it lies with the machine's keys", "scope": "instance_files"},
   "borg_files_machine_disk": {"text": "{$path} belongs to a virtual machine's disks: Hohenheim reads nothing inside a disk and hands none out. The machine comes back whole with Restore.", "scope": "violations"},
   "borg_files_machine_keys": {"text": "{$path} lies with the virtual machine's firmware variables and TPM state, which hold its keys: it is never downloaded. It comes back only inside the whole machine.", "scope": "violations"},
   "borg_path_guest_whole": {"text": "The backup from {$at} holds a whole guest: restore this here is for folders of apps, and Hohenheim writes nothing into a running system from outside it. The guest comes back whole with Restore.", "scope": "violations"}

@@ -223,9 +223,12 @@ final class BackupFilesTab {
 
         BorgLists.Listed listed;
         String guest;
+        List<String> roots;
         try {
-            listed = BorgLists.open(backup);
-            guest = BorgBackupTree.guestOf(backup, listed);
+            BorgBackupTree tree = BorgBackupTree.of(backup);
+            listed = tree.listed();
+            guest = tree.guest();
+            roots = tree.roots();
         } catch (BorgLists.BeingRead reading) {
             return view(vars, new BackupFilesView(List.of(), "", List.of(), null, reading.words(), null, null,
                 storageHref, readers, "", null));
@@ -244,7 +247,7 @@ final class BackupFilesTab {
         try {
             listing = new InstanceFiles().list(root, requested);
         } catch (Violations refused) {
-            return view(vars, new BackupFilesView(folders(panel, backup, listed.roots(), ""), "", List.of(), null,
+            return view(vars, new BackupFilesView(folders(panel, backup, roots, ""), "", List.of(), null,
                 null, null, null, storageHref, readers, HandlerSupport.messageOf(conduit, refused), null));
         }
         String pageUrl = browse(panel, backup, listing.path()).toUrl();
@@ -268,7 +271,7 @@ final class BackupFilesTab {
             boolean restorable = guest == null && BackupPathRestores.namesAPath(entry.path());
             // A machine's archive is listed and nothing of it read (BorgBackupTree.requireReadable): each row says why.
             boolean machine = guest != null && !BackupManifest.GuestEntry.TYPE_CONTAINER.equals(guest);
-            Microcopy refused = !machine ? null : words(BorgBackupTree.isMachineDisk(entry.path())
+            Microcopy refused = !machine ? null : words(BorgBackupTree.isMachineDisk(backup, entry.path())
                 ? "borg_files_machine_disk_short" : "borg_files_machine_keys_short");
             InvokeActionState here = !restorable ? null : CmsSupport.tabAction(request, RESTORE_HERE,
                 HohenheimSlugs.INSTANCE_BACKUPS, backup, HohenheimSlugs.Tab.FILES, entry.path(), pageUrl);

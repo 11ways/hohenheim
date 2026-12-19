@@ -480,14 +480,18 @@ public final class BorgLists {
             return null;
         }
 
+        /** @return how many immediate children a directory has, listed and implied; none for a path that is none */
+        public int childrenOf(@NonNull String directory) {
+            Totals totals = this.directories.get(directory);
+            return totals == null ? 0 : totals.childCount + (totals.implied == null ? 0 : totals.implied.size());
+        }
+
         /**
          * @return a directory's immediate children, listed and implied
          * @throws IOException when it holds more than {@code most}: a list cut short would read like a whole one
          */
         public @NonNull List<Item> list(@NonNull String directory, int most) throws IOException {
-            Totals totals = this.directories.get(directory);
-            int count = totals == null ? 0 : totals.childCount + (totals.implied == null ? 0 : totals.implied.size());
-            if (count > most) {
+            if (this.childrenOf(directory) > most) {
                 throw new IOException("directory " + directory + " holds more than " + most + " entries");
             }
             return this.childrenOrEmpty(directory);
