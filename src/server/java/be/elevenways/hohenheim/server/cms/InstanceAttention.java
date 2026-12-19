@@ -378,8 +378,8 @@ public final class InstanceAttention {
     }
 
     /**
-     * One quiet line naming how many apps keep files in folders of their own while no schedule backs them up
-     * (BackupSchedules.unscheduled), leading to the apps; never an alert and never a line per app, and an app a person
+     * One quiet line naming how many apps hold data (kept folders, or a guest's own disk) while no schedule backs them
+     * up (BackupSchedules.unscheduled), leading to the apps; never an alert and never a line per app, and an app a person
      * said needs no backup is not counted. Gobelijn was found on 2026-12-17 with 1 of 24 apps backed up nightly and
      * nothing saying so.
      */

@@ -4,6 +4,8 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
@@ -89,22 +91,18 @@ public final class BackupSchedules {
     }
 
     /**
-     * The apps that keep files in a folder of their own and that no schedule backs up: a person's own (no generated
-     * row), not trashed, of which nobody said it needs no backup ({@link InstanceModel#BACKUP_NOT_NEEDED}).
+     * The apps that hold data worth a backup ({@link #holdingData}) and that no schedule backs up: a person's own (no
+     * generated row), not trashed, of which nobody said it needs no backup ({@link InstanceModel#BACKUP_NOT_NEEDED}).
      *
-     * @return those apps, in id order; four reads whatever the number of apps
+     * @return those apps, in id order; five reads whatever the number of apps
      */
     public static @NonNull List<Row> unscheduled() {
-        Set<Integer> keeping = new LinkedHashSet<>();
-        for (Row volume : Models.get(InstanceVolumeModel.class).find()
-                .where(InstanceVolumeModel.KEPT.eq(true)).all()) {
-            keeping.add(volume.get(InstanceVolumeModel.INSTANCE_ID));
-        }
-        if (keeping.isEmpty()) {
+        Set<Integer> holding = holdingData(null);
+        if (holding.isEmpty()) {
             return List.of();
         }
         List<Row> apps = Models.get(InstanceModel.class).find()
-            .where(InstanceModel.ID.in(List.copyOf(keeping)))
+            .where(InstanceModel.ID.in(List.copyOf(holding)))
             .where(InstanceModel.GENERATED_BY.isNull())
             .where(InstanceModel.BACKUP_NOT_NEEDED.eq(false))
             .orderBy(InstanceModel.ID, SortOrder.ASC)
@@ -113,14 +111,42 @@ public final class BackupSchedules {
         return apps.stream().filter(app -> !backed.containsKey((Integer) app.get(InstanceModel.ID))).toList();
     }
 
+    /**
+     * The apps among these (every app for null) that hold data worth a backup: kept folders of their own, or a disk
+     * of their own, as a guest's kind says ({@link InstanceKindHandler#keepsOwnDisk}) whatever its storage.
+     *
+     * @return their ids; two reads whatever the number of apps, one when no kind keeps a disk of its own
+     */
+    private static @NonNull Set<Integer> holdingData(@Nullable List<Integer> among) {
+        Set<Integer> holding = new LinkedHashSet<>();
+        var kept = Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.KEPT.eq(true));
+        if (among != null) {
+            kept.where(InstanceVolumeModel.INSTANCE_ID.in(among));
+        }
+        for (Row volume : kept.all()) {
+            holding.add(volume.get(InstanceVolumeModel.INSTANCE_ID));
+        }
+        List<String> diskKinds = InstanceKinds.kindsWhere(InstanceKindHandler::keepsOwnDisk);
+        if (!diskKinds.isEmpty()) {
+            var guests = Models.get(InstanceModel.class).find().where(InstanceModel.KIND.in(diskKinds));
+            if (among != null) {
+                guests.where(InstanceModel.ID.in(among));
+            }
+            for (Row guest : guests.all()) {
+                holding.add(guest.get(InstanceModel.ID));
+            }
+        }
+        return holding;
+    }
+
     /** The name of an app's read line saying whether its backups come in time. */
     public static final String DUE_LINE = "backups due";
 
     /**
      * What an app's read says of its backups beyond where they go: told overdue since when, said to need none, or
-     * keeping folders that no schedule backs up.
+     * holding data that no schedule backs up ({@link #holdingData}).
      *
-     * @return per key of such an app, its line in the reader's words; three reads whatever the number of apps
+     * @return per key of such an app, its line in the reader's words; four reads whatever the number of apps
      */
     public static @NonNull Map<String, RecordReadLines.Line> lines(@NonNull List<Row> apps,
                                                                   @NonNull AccessContext access) {
@@ -142,15 +168,10 @@ public final class BackupSchedules {
         if (open.isEmpty()) {
             return lines;
         }
-        Set<Integer> keeping = new LinkedHashSet<>();
-        for (Row volume : Models.get(InstanceVolumeModel.class).find()
-                .where(InstanceVolumeModel.INSTANCE_ID.in(open))
-                .where(InstanceVolumeModel.KEPT.eq(true)).all()) {
-            keeping.add(volume.get(InstanceVolumeModel.INSTANCE_ID));
-        }
-        Map<Integer, List<Row>> backed = of(List.copyOf(keeping));
-        for (Integer id : keeping) {
-            if (!backed.containsKey(id)) {
+        Set<Integer> holding = holdingData(open);
+        Map<Integer, List<Row>> backed = of(List.copyOf(holding));
+        for (Integer id : open) {
+            if (holding.contains(id) && !backed.containsKey(id)) {
                 lines.put(String.valueOf(id), new RecordReadLines.Line(DUE_LINE, access.text(
                     HohenheimMicrocopy.INSTANCE.of("backup_unscheduled_line"))));
             }

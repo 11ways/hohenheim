@@ -879,8 +879,9 @@ public class InstanceModel extends Model {
         DateTimeField.builder().name("backup_overdue_at").filterable(false).build());
 
     /**
-     * A person's statement that the app needs no backup: an app that keeps folders and has no schedule backing it up
-     * is then not counted among those that should have one (InstanceAttention.unscheduledApps).
+     * A person's statement that the app needs no backup: an app that holds data (kept folders, or a disk of its own)
+     * and has no schedule backing it up is then not counted among those that should have one
+     * (InstanceAttention.unscheduledApps).
      */
     public static final BooleanField BACKUP_NOT_NEEDED = SCHEMA.addField(BooleanField.builder("backup_not_needed")
         .defaultValue(false)

@@ -72,9 +72,13 @@ class InstanceAttentionTest {
     }
 
     private static int instance(String name, String status) {
+        return instance(name, status, "hohenheim:docker_container");
+    }
+
+    private static int instance(String name, String status, String kind) {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, name);
-        row.set(InstanceModel.KIND, "hohenheim:docker_container");
+        row.set(InstanceModel.KIND, kind);
         row.set(InstanceModel.SETTINGS,
             new LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest")));
         row.set(InstanceModel.STATUS, status);
@@ -360,9 +364,10 @@ class InstanceAttentionTest {
     }
 
     /**
-     * Apps that keep files in folders of their own while no switched-on schedule backs them up stand as ONE quiet line
-     * leading to the apps, however many there are; an app whose schedule backs it up, an app without a folder and an
-     * app a person said needs no backup are not counted, and the line costs the same reads as apps grow.
+     * Apps that hold data (kept folders of their own, or a guest's own disk) while no switched-on schedule backs them
+     * up stand as ONE quiet line leading to the apps, however many there are; an app whose schedule backs it up, an
+     * app without a folder or disk and an app a person said needs no backup are not counted, and the line costs the
+     * same reads as apps and guests grow.
      */
     @Test
     void appsNoScheduleBacksUpAreOneQuietLineUntilScheduledOrSaidToNeedNone() {
@@ -395,14 +400,29 @@ class InstanceAttentionTest {
                 .assign(InstanceModel.BACKUP_NOT_NEEDED, true).updateAll();
             assertThat(unscheduledIds()).as("step 4: needs none").doesNotContain(second).contains(kept);
 
-            // 5. Flat reads as apps grow.
+            // 5. A virtual machine and a system container, no folder and no schedule: counted, by their kind's own
+            //    disk whatever its storage; scheduled, or said to need none, they are not; the folderless app still not.
+            int vm = instance("unscheduled-vm", InstanceModel.STATUS_STOPPED, "hohenheim:vm");
+            int container = instance("unscheduled-container", InstanceModel.STATUS_RUNNING,
+                "hohenheim:system_container");
+            assertThat(unscheduledIds()).as("step 5: THE ASSERTION, guests counted").contains(vm, container)
+                .doesNotContain(bare);
+            assertThat(raised(InstanceAttention::unscheduledApps)).as("step 5: still one line").hasSize(1);
+            BackupLaneFixture.schedule(vm, "unscheduled vm nightly", StepFailurePolicy.ABORT, false);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(container))
+                .assign(InstanceModel.BACKUP_NOT_NEEDED, true).updateAll();
+            assertThat(unscheduledIds()).as("step 5: scheduled, or needing none").doesNotContain(vm, container)
+                .contains(kept);
+
+            // 6. Flat reads as apps and guests grow.
             DatasourceProbe probe = DatasourceProbe.on(datasource);
             try (DatasourceProbe.Armed only = probe.measuringOnlyThisThread()) {
                 DatasourceProbe.Statements few = probe.statementsOf(BackupSchedules::unscheduled);
                 for (int i = 0; i < 3; i++) {
                     folder(instance("unscheduled-more-" + i, InstanceModel.STATUS_RUNNING));
+                    instance("unscheduled-vm-" + i, InstanceModel.STATUS_STOPPED, "hohenheim:vm");
                 }
-                few.requireFlat(probe.statementsOf(BackupSchedules::unscheduled), "step 5: flat as apps grow");
+                few.requireFlat(probe.statementsOf(BackupSchedules::unscheduled), "step 6: flat as apps grow");
             }
         });
     }
