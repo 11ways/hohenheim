@@ -27900,5 +27900,8 @@
   "borg_files_machine_keys_short": {"text": "Not downloaded: it lies with the machine's keys", "scope": "instance_files"},
   "borg_files_machine_disk": {"text": "{$path} belongs to a virtual machine's disks: Hohenheim reads nothing inside a disk and hands none out. The machine comes back whole with Restore.", "scope": "violations"},
   "borg_files_machine_keys": {"text": "{$path} lies with the virtual machine's firmware variables and TPM state, which hold its keys: it is never downloaded. It comes back only inside the whole machine.", "scope": "violations"},
-  "borg_path_guest_whole": {"text": "The backup from {$at} holds a whole guest: restore this here is for folders of apps, and Hohenheim writes nothing into a running system from outside it. The guest comes back whole with Restore.", "scope": "violations"}
+  "borg_path_guest_whole": {"text": "The backup from {$at} holds a whole guest: restore this here is for folders of apps, and Hohenheim writes nothing into a running system from outside it. The guest comes back whole with Restore.", "scope": "violations"},
+  "back_up_step_send_stopped": {"text": "Stop {$app}, send its Docker volumes to {$storage} and start it again", "scope": "instance"},
+  "borg_volumes_stop": {"text": ".match {$count :integer}\none {{{$app} stands stopped while its Docker volume {$volumes} is sent. Moved to a Hohenheim folder, it is backed up without a stop.}}\n* {{{$app} stands stopped while its Docker volumes {$volumes} are sent. Moved to Hohenheim folders, they are backed up without a stop.}}", "scope": "instance_backup"},
+  "backup_holds_volumes": {"text": ".match {$count :integer}\none {{Its Docker volume: {$volumes}}}\n* {{Its Docker volumes: {$volumes}}}", "scope": "instance_backup"}
 }

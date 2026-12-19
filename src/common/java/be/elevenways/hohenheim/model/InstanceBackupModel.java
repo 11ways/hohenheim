@@ -189,6 +189,12 @@ public class InstanceBackupModel extends Model {
     /** The summary key naming the host-directory volumes a backup carries, written by the manifest's summary. */
     public static final String SUMMARY_HOST_VOLUMES = "host_volumes";
 
+    /**
+     * The summary key naming where the app mounts each Docker volume a backup carries (an image's volume has no name a
+     * person chose), written by the manifest's summary; absent for none.
+     */
+    public static final String SUMMARY_VOLUMES = "volumes";
+
     /** The summary key naming the folders the app owns that a backup carries; absent when it carries none. */
     public static final String SUMMARY_FOLDERS = "folders";
 

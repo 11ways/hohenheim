@@ -235,7 +235,7 @@ final class BorgBackupsTab {
         Instant next = silent == null ? null : BackupSchedules.nextOf(app, Now.instant());
         return new BorgBackupsLead(words("borg_backups_go_to"), name, href,
             words("borg_backups_keep").withArg("rule", BorgKeepWords.rule(BorgBackups.keepOf(settings), true)),
-            removes,
+            removes, InstanceBackups.stopWordsOf(instance),
             silent == null ? null : words("borg_silent_title").withArg("storage", name),
             silent == null ? null : words("borg_silent_body").withArg("host", hostName).withArg("since", silent)
                 .withArg("app", appName),

@@ -1512,6 +1512,13 @@ public final class BorgBackups {
             return;
         }
         if (there) {
+            if (BackupManifest.PAYLOAD_BORG_VOLUMES.equals(RawValues.map(row.get(InstanceBackupModel.SUMMARY))
+                    .get(BackupManifest.PAYLOAD_KEY))) {
+                // AIDEV-NOTE: a container's Docker volumes are read while it stands stopped; the boot's settle of the
+                // app starts it again (instances.capture_restart), so what this helper reads from then on is no
+                // stopped app's: it is stopped and its archive, never finished, is not found.
+                BorgHelper.stop(server, helper);
+            }
             OperationCall.StopListening listening = run.onStop(() -> BorgHelper.stop(server, helper));
             try {
                 outcome = BorgHelper.follow(server, helper, SEND_WAIT, watch(REPORTING.computeIfAbsent(backupId,

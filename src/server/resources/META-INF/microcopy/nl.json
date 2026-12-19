@@ -27900,5 +27900,8 @@
   "borg_files_machine_keys_short": {"text": "Niet gedownload: ligt bij de sleutels van de machine", "scope": "instance_files"},
   "borg_files_machine_disk": {"text": "{$path} hoort bij de schijven van een virtuele machine: Hohenheim leest niets in een schijf en geeft er geen uit. De machine komt in zijn geheel terug met Terugzetten.", "scope": "violations"},
   "borg_files_machine_keys": {"text": "{$path} ligt bij de firmwarevariabelen en TPM-toestand van de virtuele machine, die zijn sleutels bevatten: het wordt nooit gedownload. Het komt alleen terug binnen de hele machine.", "scope": "violations"},
-  "borg_path_guest_whole": {"text": "De back-up van {$at} bevat een hele gast: hier terugzetten is voor mappen van apps, en Hohenheim schrijft niets in een draaiend systeem van buitenaf. De gast komt in zijn geheel terug met Terugzetten.", "scope": "violations"}
+  "borg_path_guest_whole": {"text": "De back-up van {$at} bevat een hele gast: hier terugzetten is voor mappen van apps, en Hohenheim schrijft niets in een draaiend systeem van buitenaf. De gast komt in zijn geheel terug met Terugzetten.", "scope": "violations"},
+  "back_up_step_send_stopped": {"text": "{$app} stoppen, de Docker-volumes ervan naar {$storage} sturen en de app weer starten", "scope": "instance"},
+  "borg_volumes_stop": {"text": ".match {$count :integer}\none {{{$app} staat stil terwijl de Docker-volume {$volumes} verstuurd wordt. Verplaatst u die naar een Hohenheim-map, dan gaat de back-up zonder stilstand.}}\n* {{{$app} staat stil terwijl de Docker-volumes {$volumes} verstuurd worden. Verplaatst u die naar Hohenheim-mappen, dan gaat de back-up zonder stilstand.}}", "scope": "instance_backup"},
+  "backup_holds_volumes": {"text": ".match {$count :integer}\none {{De Docker-volume ervan: {$volumes}}}\n* {{De Docker-volumes ervan: {$volumes}}}", "scope": "instance_backup"}
 }

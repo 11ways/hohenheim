@@ -725,7 +725,12 @@ public record BackupManifest(int version,
         // nothing of volume bytes then (LE9: BK5 read "volume_bytes 0" while it held 3.7 GB of folders), and what its
         // folders hold under folder_bytes.
         if (!this.volumes.isEmpty()) {
-            summary.put("volume_bytes", this.totalVolumeBytes());
+            // A volume read by name into a Borg archive has no size before it is read: the sum stays unknown then.
+            if (this.volumes.stream().allMatch(volume -> volume.size() >= 0)) {
+                summary.put("volume_bytes", this.totalVolumeBytes());
+            }
+            summary.put(InstanceBackupModel.SUMMARY_VOLUMES,
+                this.volumes.stream().map(VolumeEntry::containerPath).toList());
         }
         // A folder whose size its storage could not say leaves the sum unknown: never said as a smaller number.
         Long hostBytes = this.totalHostVolumeBytes();

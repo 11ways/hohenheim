@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.borg.BorgAddress;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackupTree;
 import be.elevenways.hohenheim.server.backup.borg.BorgChecks;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
@@ -39,6 +40,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.task.CheckBackupsDue;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
@@ -114,6 +116,7 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1072,6 +1075,196 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /**
+     * An app whose image keeps a Docker volume (redis keeps /data; BG8 wave 4): what a person reads first says it
+     * stands stopped while the volume is sent; the volume is read by its daemon name while the app stands stopped, the
+     * app runs again on every way out (sent, Stop, a killed helper) and one that did not run stays stopped; the
+     * archive browses as its volume's folder, its restore is refused in words, and a helper asking for a volume its
+     * app's definition does not name is refused.
+     */
+    @Test
+    void anAppsDockerVolumesGoWhileItStandsStoppedAndItRunsAgainOnEveryWayOut() throws Exception {
+        long began = System.nanoTime();
+        Attached world = attach("volumes");
+        DockerClient docker = new HostService().clientFor(SERVER);
+        LiveLane.requireImage(docker, "redis:7-alpine");
+        String appName = "bg8-volumes-" + world.tag();
+        int app = volumeApp(appName, world.storageId());
+        world.apps().add(app);
+        String volume = null;
+        try {
+            new InstanceService().deploy(app);
+            String handle = new InstanceService().resolve(app).spec().handle();
+            volume = DockerInstanceRuntime.keptImageVolumeName(handle, "/data");
+            String kept = volume;
+            InstanceBackups backups = new InstanceBackups();
+            var operator = TenantConduits.operator();
+            Row appRow = Objects.requireNonNull(Models.get(InstanceModel.class).findById(app));
+            inVolume(docker, handle, "head -c 8388608 /dev/urandom > /data/big.bin && echo one > /data/notes.txt");
+
+            // 0. Read before it is backed up: the Backups tab's lead and the run's send step say it stands stopped.
+            String lead = operator.text(Objects.requireNonNull(InstanceBackups.stopWordsOf(appRow)));
+            String step = operator.text(Objects.requireNonNull(InstanceBackups.sendStepOf(appRow)));
+            System.out.println("BG8V READ BEFORE: " + lead + " | " + step);
+            assertThat(lead).as("step 0: the lead").isEqualTo(appName + " stands stopped while its Docker volume /data"
+                + " is sent. Moved to a Hohenheim folder, it is backed up without a stop.");
+            assertThat(step).as("step 0: the run's step").isEqualTo("Stop " + appName
+                + ", send its Docker volumes to " + world.name() + " and start it again");
+
+            // 1. Running: stopped, sent, found, and it RUNS again; its row says how long it stood stopped.
+            Recorded sent = new Recorded(false);
+            Row first = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(backups.backupNow(app,
+                sent)));
+            Map<String, Object> firstSummary = RawValues.map(first.get(InstanceBackupModel.SUMMARY));
+            String outcome = operator.text(InstanceBackups.doneOutcome(first, appName, null));
+            String held = operator.text(Objects.requireNonNull(InstanceBackups.heldWords(first)));
+            System.out.println("BG8V 1 (" + millisSince(began) + " ms): " + outcome + " | " + held + " | "
+                + firstSummary);
+            assertThat((String) first.get(InstanceBackupModel.STATUS)).as("step 1: found").isEqualTo("complete");
+            assertThat(firstSummary.get(BackupManifest.PAYLOAD_KEY)).as("step 1: its volumes")
+                .isEqualTo(BackupManifest.PAYLOAD_BORG_VOLUMES);
+            assertThat(running(docker, handle)).as("step 1: THE ASSERTION, it runs again").isTrue();
+            assertThat(firstSummary.get(InstanceBackupModel.SUMMARY_STOPPED_MS)).as("step 1: how long it stood")
+                .isInstanceOf(Number.class);
+            assertThat(outcome).as("step 1: its read says it").contains(appName + " stood stopped for ");
+            assertThat(sent.lines.get(sent.lines.size() - 1)).as("step 1: the run's last word says it")
+                .startsWith("outcome: ").contains(appName + " stood stopped for ");
+            assertThat(held).as("step 1: what it holds").isEqualTo("Its Docker volume: /data");
+
+            // 2. One file changed inside the volume: the second backup adds far less than the first.
+            inVolume(docker, handle, "echo two > /data/notes.txt");
+            Row second = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(backups.backupNow(app)));
+            long addedFirst = ((Number) firstSummary.get(InstanceBackupModel.SUMMARY_ADDED_BYTES)).longValue();
+            long addedSecond = ((Number) RawValues.map(second.get(InstanceBackupModel.SUMMARY))
+                .get(InstanceBackupModel.SUMMARY_ADDED_BYTES)).longValue();
+            System.out.println("BG8V 2 (" + millisSince(began) + " ms): added " + addedFirst + " then " + addedSecond);
+            assertThat(addedFirst).as("step 2: the first holds the 8 MB").isGreaterThan(7_000_000L);
+            assertThat(addedSecond).as("step 2: THE ASSERTION, the second far less").isLessThan(1_000_000L);
+            assertThat(running(docker, handle)).as("step 2: it runs again").isTrue();
+            // Browsed read only as its volume's folder, the file in it.
+            BorgBackupTree tree = Retry.of(Backoff.fixed(Duration.ofMillis(200)), 600).run(() -> {
+                BorgBackupTree read = BorgBackupTree.of(second);
+                read.roots();
+                return read;
+            });
+            assertThat(tree.roots()).as("step 2: browsed as its volume's folder").containsExactly("/volumes/1");
+            assertThat(tree.listed().stat("/volumes/1/notes.txt")).as("step 2: its file").isNotNull();
+
+            // 3. Stop pressed during the sending: the helper ends, the app runs again, no complete backup row.
+            inVolume(docker, handle, "head -c 67108864 /dev/urandom > /data/big.bin");
+            long complete = completeOf(app);
+            Recorded stopping = new Recorded(true);
+            Throwable stopped = catchThrowable(() -> backups.backupNow(app, stopping));
+            System.out.println("BG8V 3 (" + millisSince(began) + " ms): " + stopping.lines);
+            assertThat(stopped).as("step 3: stopped").isNotNull()
+                .satisfies(end -> assertThat(OperationRuns.stoppedBy(end)).as("step 3: " + end).isTrue());
+            assertThat(BorgHelper.exists(SERVER, Objects.requireNonNull(stopping.helper))).as("step 3: its helper ended")
+                .isEqualTo(Boolean.FALSE);
+            assertThat(running(docker, handle)).as("step 3: THE ASSERTION, it runs again").isTrue();
+            assertThat(completeOf(app)).as("step 3: no complete row of it").isEqualTo(complete);
+
+            // 4. The helper killed mid-run: failed, the app runs again, nothing owes it a start, no helper.
+            CompletableFuture<Integer> killed = inBackground(() -> backups.backupNow(app));
+            String helper = Retry.of(Backoff.fixed(Duration.ofMillis(100)), 1800).run(() -> runningHelper(app));
+            docker.stopContainer(helper, 0);
+            assertThat(catchThrowable(killed::join)).as("step 4: killed").isNotNull();
+            assertThat(latestStatus(app)).as("step 4: failed").isEqualTo("failed");
+            assertThat(running(docker, handle)).as("step 4: THE ASSERTION, it runs again").isTrue();
+            assertThat((Boolean) Objects.requireNonNull(Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.ID.eq(app)).first()).get(InstanceModel.CAPTURE_RESTART))
+                .as("step 4: no start owed").isNotEqualTo(Boolean.TRUE);
+            assertThat(BorgHelper.exists(SERVER, helper)).as("step 4: no helper").isEqualTo(Boolean.FALSE);
+            System.out.println("BG8V 4 (" + millisSince(began) + " ms)");
+
+            // 5. Its restore, as new and in place, is refused in words: nothing made, nothing stopped.
+            int firstId = first.get(InstanceBackupModel.ID);
+            long apps = Models.get(InstanceModel.class).find().noCache().count();
+            for (Throwable refused : List.of(
+                    catchThrowable(() -> backups.restoreToNew(firstId, "bg8-new-" + world.tag(), null)),
+                    catchThrowable(() -> backups.restoreInPlace(firstId, () -> { })))) {
+                String told = refused instanceof Violations violations ? operator.text(Objects.requireNonNull(
+                    StoredRefusalWords.read(StoredRefusalWords.store(violations)))) : String.valueOf(refused);
+                assertThat(told).as("step 5: THE ASSERTION, refused in words").isEqualTo("The backup of " + appName
+                    + " holds its Docker volumes: putting them back from a Borg repository comes next. Its files can"
+                    + " be downloaded from its Files tab meanwhile.");
+            }
+            assertThat(Models.get(InstanceModel.class).find().noCache().count()).as("step 5: nothing made")
+                .isEqualTo(apps);
+            assertThat(running(docker, handle)).as("step 5: nothing stopped").isTrue();
+
+            // 6. An app that was NOT running: backed up, and it stays stopped.
+            new InstanceService().stop(app);
+            Row cold = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(backups.backupNow(app)));
+            assertThat((String) cold.get(InstanceBackupModel.STATUS)).as("step 6: found").isEqualTo("complete");
+            assertThat(running(docker, handle)).as("step 6: THE ASSERTION, it stays stopped").isFalse();
+            assertThat(RawValues.map(cold.get(InstanceBackupModel.SUMMARY)))
+                .as("step 6: it never stood stopped for it").doesNotContainKey(InstanceBackupModel.SUMMARY_STOPPED_MS);
+
+            // 7. The guard: a helper asking for a volume its app's definition does not name is refused, as is its
+            //    own volume for a backup that is not sending.
+            Row sending = Models.get(InstanceBackupModel.class).createEmptyRow();
+            sending.set(InstanceBackupModel.INSTANCE_ID, app);
+            sending.set(InstanceBackupModel.TARGET_ID, world.storageId());
+            sending.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_UPLOADING);
+            sending.set(InstanceBackupModel.SUMMARY, Map.of(BackupManifest.PAYLOAD_KEY,
+                BackupManifest.PAYLOAD_BORG_VOLUMES));
+            Models.get(InstanceBackupModel.class).save(sending);
+            int sendingId = sending.get(InstanceBackupModel.ID);
+            Map<String, String> asked = new LinkedHashMap<>();
+            asked.put("bg8-not-its-volume-" + world.tag(), "/volumes/1");
+            Throwable foreign = catchThrowable(() -> helperReading(world, app, sendingId, asked));
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(sendingId)).delete();
+            Throwable notSending = catchThrowable(() -> helperReading(world, app, firstId,
+                Map.of(kept, "/volumes/1")));
+            assertThat(foreign).as("step 7: THE ASSERTION, another volume refused")
+                .hasStackTraceContaining("which is no volume of its own app's definition");
+            assertThat(notSending).as("step 7: its own for a backup not sending refused")
+                .hasStackTraceContaining("which is no volume of its own app's definition");
+            System.out.println("BG8C COST anAppsDockerVolumesGoWhileItStandsStopped: " + millisSince(began) + " ms");
+        } finally {
+            detach(world);
+            if (volume != null) {
+                try {
+                    docker.removeVolume(volume, true);
+                } catch (IOException gone) {
+                    System.out.println("BG8V CLEANUP: " + volume + " " + gone.getMessage());
+                }
+            }
+        }
+    }
+
+    /** Starts a helper of the app reading the Docker volumes asked, labelled with the backup it would send. */
+    private static void helperReading(@NonNull Attached world, int app, int backupId,
+                                      @NonNull Map<String, String> volumes) throws IOException {
+        BorgServer repositories = server();
+        BorgHelper.start(SERVER, BorgAddress.parse(repositories.address("root", world.path())),
+            InetAddress.getByName(repositories.host()), new BorgHelper.Secrets(Objects.requireNonNull(testKey)
+                .privateKey(), Objects.requireNonNull(hostKey), world.passphrase(), null),
+            List.of("list", BorgHelper.REPOSITORY), new BorgHelper.Launch(app, "borg-" + backupId, Map.of(), Map.of(),
+                backupId, null, volumes), null);
+    }
+
+    /** Runs a shell line in the app's running container, where its Docker volume is mounted at /data. */
+    private static void inVolume(@NonNull DockerClient docker, @NonNull String handle, @NonNull String line)
+            throws IOException {
+        DockerClient.ExecResult ran = docker.exec(handle, List.of("sh", "-c", line));
+        if (ran.exitCode() != 0) {
+            throw new IOException(line + ": " + ran.output());
+        }
+    }
+
+    /** @return whether the daemon says the container runs */
+    private static boolean running(@NonNull DockerClient docker, @NonNull String handle) throws IOException {
+        return docker.inspectContainer(handle).get("State") instanceof Map<?, ?> state
+            && Boolean.TRUE.equals(state.get("Running"));
+    }
+
+    /** @return how many complete backups the app has */
+    private static long completeOf(int app) {
+        return Models.get(InstanceBackupModel.class).find().noCache().where(InstanceBackupModel.INSTANCE_ID.eq(app))
+            .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE)).count();
+    }
+
+    /**
      * A guest held whole (design BG8 wave 1): a system container on a btrfs pool, held as a snapshot of its own whose
      * folder the helper binds read only, goes as one archive, is COMPLETE once found in the whole list and its hold is
      * let go; its restore names the way back by hand; a run a dead process left is settled and its hold goes, as does
@@ -1721,6 +1914,8 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         private volatile boolean asked;
         private volatile int backup;
         volatile String inspected = "";
+        /** The helper the stop was asked of, once asked. */
+        volatile @Nullable String helper;
         /** Run once at the first step's end, the app's folders held and nothing sent yet; null for none. */
         volatile @Nullable Work beforeSending;
 
@@ -1781,8 +1976,8 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             // Asked as soon as the helper runs: what it was given is read first, then it is stopped.
             if (this.stops && !this.asked && this.backup != 0) {
                 try {
-                    Map<String, Object> helper = new HostService().clientFor(SERVER).inspectContainer(
-                        Objects.requireNonNull(runningHelper(this.backupApp())));
+                    this.helper = runningHelper(this.backupApp());
+                    Map<String, Object> helper = new HostService().clientFor(SERVER).inspectContainer(this.helper);
                     this.inspected = String.valueOf(helper.get("Config"));
                 } catch (IOException unread) {
                     this.inspected = "unread: " + unread.getMessage();
@@ -1805,11 +2000,20 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
 
     /** @return a docker app on this server sleeping in alpine, backing up to the storage */
     static int dockerApp(@NonNull String name, int storageId) {
+        return containerApp(name, storageId, Map.of("image", "alpine", "tag", "latest",
+            "command", "/bin/sh -c \"trap 'exit 0' TERM; while true; do sleep 1; done\""));
+    }
+
+    /** @return a docker app on this server running redis, whose image keeps /data as a Docker volume, backing up to it */
+    static int volumeApp(@NonNull String name, int storageId) {
+        return containerApp(name, storageId, Map.of("image", "redis", "tag", "7-alpine"));
+    }
+
+    private static int containerApp(@NonNull String name, int storageId, @NonNull Map<String, Object> settings) {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
-        row.set(InstanceModel.SETTINGS, new java.util.LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest",
-            "command", "/bin/sh -c \"trap 'exit 0' TERM; while true; do sleep 1; done\"")));
+        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(settings));
         row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
         row.set(InstanceModel.HOST_ID, HostModel.localHostId());
         row.set(InstanceModel.BACKUP_TARGET_ID, storageId);

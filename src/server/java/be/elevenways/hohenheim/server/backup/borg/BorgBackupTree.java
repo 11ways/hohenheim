@@ -69,6 +69,12 @@ public final class BorgBackupTree implements InstanceFileSupport {
     /** Where an archive holds a guest's data disks, one folder each. */
     private static final String DISKS = "/disks";
 
+    /**
+     * Where an archive of a container's Docker volumes holds each of them, by its position in the manifest; its helper
+     * binds them there.
+     */
+    public static final String VOLUMES = "/volumes";
+
     /** A system container's own folder in its archive: its root, Incus's definition of it and its templates. */
     private static final Set<String> CONTAINER_FOLDER = Set.of("rootfs", "backup.yaml", "metadata.yaml", "templates");
 
@@ -165,11 +171,21 @@ public final class BorgBackupTree implements InstanceFileSupport {
     /**
      * @return where browsing starts: a system container's root or a machine's folder, then each data disk's folder,
      *         or the disks' own folder when it holds more than a manifest may name; an app's folders as its list names
-     *         them
+     *         them, then each Docker volume's folder ({@code /volumes/<position>}) of an archive of its volumes
      */
     public @NonNull List<String> roots() throws IOException {
         if (this.guest == null) {
-            return this.listed.roots();
+            if (!BackupManifest.PAYLOAD_BORG_VOLUMES.equals(RawValues.map((Object) this.backup.get(
+                    InstanceBackupModel.SUMMARY)).get(BackupManifest.PAYLOAD_KEY)) || this.listed.stat(VOLUMES) == null) {
+                return this.listed.roots();
+            }
+            List<String> roots = new ArrayList<>(this.listed.stat("/data") != null ? this.listed.roots() : List.of());
+            for (BorgLists.Item volume : this.listed.list(VOLUMES, MOST_DISKS)) {
+                if (volume.kind() == FilesystemNodeKind.DIRECTORY) {
+                    roots.add(volume.path());
+                }
+            }
+            return roots;
         }
         List<String> roots = new ArrayList<>();
         roots.add(BackupManifest.GuestEntry.TYPE_CONTAINER.equals(this.guest) ? GUEST + "/rootfs" : GUEST);

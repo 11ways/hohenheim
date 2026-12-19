@@ -483,6 +483,10 @@ public final class InstanceBackups {
                             () -> capture(instanceId, owner, repository.storageId(), null, attempt))) {
                         return null;
                     }
+                    if (attempt.sent != null) {
+                        // Sent inside the claim, its app stopped for its Docker volumes: nothing is left to send.
+                        return attempt.sent;
+                    }
                     // The claim is let go: a deploy may run while the copies are sent.
                     return BorgBackups.send(Objects.requireNonNull(attempt.borg, "the capture handed its copies"),
                         run, keepsFailed);
@@ -941,7 +945,8 @@ public final class InstanceBackups {
             // stopped, so the sending runs HERE, inside the claim and the stop; the finally below starts the app again
             // however it ended (sent, failed, Stop). Its failure is thrown once the app was started.
             boolean sendsStopped = attempt.begun != null && cold;
-            Violations notSent = null;
+            RuntimeException notSent = null;
+            Instant restartedAt = null;
             InstanceVolumes.Held[] held = new InstanceVolumes.Held[1];
             this.instances.leases().requireFence(resolved.serverId());
             ImageIdentity knownImage = applicationImage;
@@ -975,17 +980,27 @@ public final class InstanceBackups {
                 if (sendsStopped) {
                     attempt.held = held[0];
                     Map<String, String> named = new LinkedHashMap<>();
-                    support.daemonVolumeNames(resolved.spec(), volumes).values()
-                        .forEach(daemonName -> named.put(daemonName, VOLUMES_BOUND + "/" + (named.size() + 1)));
+                    support.daemonVolumeNames(resolved.spec(), volumes).values().forEach(daemonName ->
+                        named.put(daemonName, BorgBackupTree.VOLUMES + "/" + (named.size() + 1)));
                     try {
                         handOverToRepository(attempt, instanceId, owner, imageHolder.get(0), applicationEntry,
-                            applicationFiles, staging, started, pause == null ? null
-                                : SnapshotInstant.Taken.of(owner, pause, true, null),
+                            applicationFiles, staging, started, null,
                             null, new BorgVolumes(volumes, named));
                         attempt.sent = BorgBackups.send(Objects.requireNonNull(attempt.borg), attempt.run,
                             attempt.keepsFailed);
-                    } catch (Violations refused) {
-                        notSent = refused;
+                    } catch (RuntimeException ended) {
+                        // However the sending ended (refused, stopped, let go, not followed), its helper is stopped
+                        // before the app starts again: what it read from then on would be no stopped app's, and an
+                        // archive a later follower finds must never hold that. Said once the app was started again.
+                        if (attempt.borg != null) {
+                            try {
+                                BorgHelper.stop(Objects.requireNonNull(attempt.repository).serverName(),
+                                    attempt.borg.begun().helper());
+                            } catch (RuntimeException notStopped) {
+                                ended.addSuppressed(notStopped);
+                            }
+                        }
+                        notSent = ended;
                     }
                 }
             } catch (IOException | RuntimeException error) {
@@ -1004,6 +1019,7 @@ public final class InstanceBackups {
                         // Since BG2d (2026-12-17) not even a new container where its driver can tell how it was
                         // made (Docker): the one it was stopped in is started (startCaptured), a release's too.
                         TenantWrites.inAuthorizedOperation(() -> this.instances.startCaptured(runtimeId));
+                        restartedAt = Now.instant();
                     }
                 } catch (RuntimeException restartFailed) {
                     release(held[0]);
@@ -1043,6 +1059,10 @@ public final class InstanceBackups {
                 throw notSent;
             }
             if (attempt.sent != null) {
+                // How long it stood stopped is known only once it runs again: its row says so from then on.
+                recordTaken(attempt.sent, SnapshotInstant.Taken.of(owner, pause, true, stoppedAt == null
+                    || restartedAt == null ? null : Duration.between(stoppedAt, restartedAt)), attempt.run,
+                    String.valueOf((Object) owner.get(InstanceModel.NAME)));
                 return attempt.sent;
             }
             taken = pause == null && !holds ? null : SnapshotInstant.Taken.of(owner, pause, cold,
@@ -2493,11 +2513,12 @@ public final class InstanceBackups {
      * where the row establishes it ({@link BorgBackupTree#establishedGuest}): a found archive's claimed container may be
      * overturned by the list the Files tab judges by, so it is said only as a guest held whole, never as a container.
      *
-     * @return null for a backup of an app's folders
+     * @return null for a backup of an app's folders, and for a found backup of Docker volumes (its names are its
+     *         manifest's, untrusted)
      */
     public static @Nullable Microcopy heldWords(@NonNull Row backup) {
         if (!BorgBackupTree.claimsGuest(backup)) {
-            return null;
+            return volumesHeld(backup);
         }
         String established = BorgBackupTree.establishedGuest(backup);
         boolean machine = BackupManifest.GuestEntry.TYPE_MACHINE.equals(established);
@@ -4112,13 +4133,23 @@ public final class InstanceBackups {
             Row backup = Models.get(InstanceBackupModel.class).find().noCache()
                 .where(InstanceBackupModel.ID.eq(backupId)).first();
             if (backup == null || !Integer.valueOf(instanceId).equals(backup.get(InstanceBackupModel.INSTANCE_ID))
-                    || !InstanceBackupModel.STATUS_UPLOADING.equals(backup.get(InstanceBackupModel.STATUS))) {
+                    || !InstanceBackupModel.STATUS_UPLOADING.equals(backup.get(InstanceBackupModel.STATUS))
+                    || !BackupManifest.PAYLOAD_BORG_VOLUMES.equals(RawValues.map((Object) backup.get(
+                        InstanceBackupModel.SUMMARY)).get(BackupManifest.PAYLOAD_KEY))) {
+                Blast.log("BORG: volume", source, "refused: backup", backupId, "of app", instanceId, "is",
+                    backup == null ? "not there" : backup.get(InstanceBackupModel.STATUS));
                 return false;
             }
             Resolved resolved = new InstanceService().resolve(instanceId);
-            return resolved.runtime() instanceof VolumeSnapshotSupport support && support.daemonVolumeNames(
-                resolved.spec(), InstanceSnapshots.logicalVolumes(resolved)).containsValue(source);
+            Map<String, String> named = resolved.runtime() instanceof VolumeSnapshotSupport support
+                ? support.daemonVolumeNames(resolved.spec(), InstanceSnapshots.logicalVolumes(resolved)) : Map.of();
+            if (!named.containsValue(source)) {
+                Blast.log("BORG: volume", source, "refused: app", instanceId, "names", List.copyOf(named.values()));
+            }
+            return named.containsValue(source);
         } catch (IOException | RuntimeException unjudged) {
+            // Said, since a refusal here stops a backup: what could not be read is the operator's to see.
+            Blast.log("BORG: volume", source, "of app", instanceId, "not judged -", unjudged.toString());
             return false;
         }
     }
@@ -4181,9 +4212,6 @@ public final class InstanceBackups {
      */
     private record BorgVolumes(@NonNull Map<String, String> logical, @NonNull Map<String, String> named) {
     }
-
-    /** Where a container's Docker volumes are bound inside its backup's helper, the archive's {@code volumes/}. */
-    private static final String VOLUMES_BOUND = "/volumes";
 
     /** Where a guest's hold is bound inside its backup's helper, the archive's {@code guest/}. */
     private static final String GUEST_BOUND = "/guest";
@@ -5219,11 +5247,83 @@ public final class InstanceBackups {
             : HohenheimMicrocopy.INSTANCE.of("back_up_step_snapshot_of").withArg("count", folders);
     }
 
-    /** @return the send step of a backup run as it starts, naming the storage it goes to; null when none resolves */
+    /**
+     * @return the send step of a backup run as it starts, naming the storage it goes to, and the app's stop around it
+     *         where it sends Docker volumes to a Borg repository; null when none resolves
+     */
     public static @Nullable Microcopy sendStepOf(@NonNull Row app) {
         Target target = targetOf(app);
-        return target == null ? null
-            : HohenheimMicrocopy.INSTANCE.of("back_up_step_send_to").withArg("storage", target.name());
+        if (target == null) {
+            return null;
+        }
+        return volumesSentStopped(app).isEmpty()
+            ? HohenheimMicrocopy.INSTANCE.of("back_up_step_send_to").withArg("storage", target.name())
+            : HohenheimMicrocopy.INSTANCE.of("back_up_step_send_stopped").withArg("storage", target.name())
+                .withArg("app", String.valueOf((Object) app.get(InstanceModel.NAME)));
+    }
+
+    /**
+     * @return what a person reads before backing the app up: that it stands stopped while its Docker volumes are sent
+     *         to its Borg repository, and that moving them to kept folders backs it up without a stop; null for an app
+     *         that sends none that way
+     */
+    public static @Nullable Microcopy stopWordsOf(@NonNull Row app) {
+        List<String> volumes = volumesSentStopped(app);
+        return volumes.isEmpty() ? null : HohenheimMicrocopy.INSTANCE_BACKUP.of("borg_volumes_stop")
+            .withArg("app", String.valueOf((Object) app.get(InstanceModel.NAME))).withArg("count", volumes.size())
+            .withArg("volumes", String.join(", ", volumes));
+    }
+
+    /**
+     * @return where the app mounts the Docker volumes a backup of the app to its Borg repository sends while the app
+     *         stands stopped, as its capture would find them; empty for none, another storage, or a definition its
+     *         daemon could not read (then nothing is said, never a stop that may not come)
+     */
+    static @NonNull List<String> volumesSentStopped(@NonNull Row app) {
+        if (borgStorageOf(app) == null || InstanceKinds.isReleaseManaged(app.get(InstanceModel.KIND))) {
+            return List.of();
+        }
+        try {
+            Resolved resolved = new InstanceService().resolve(app.get(InstanceModel.ID));
+            return List.copyOf(captureVolumes(resolved, false, resolved.runtime() instanceof NativeSnapshotSupport)
+                .values());
+        } catch (RuntimeException unread) {
+            Blast.log("BACKUP: could not read which Docker volumes app", app.get(InstanceModel.ID), "sends while"
+                + " stopped -", unread.toString());
+            return List.of();
+        }
+    }
+
+    /** @return "Its Docker volumes: data" for a backup of Docker volumes this Hohenheim made itself, else null */
+    private static @Nullable Microcopy volumesHeld(@NonNull Row backup) {
+        Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
+        if (!BackupManifest.PAYLOAD_BORG_VOLUMES.equals(summary.get(BackupManifest.PAYLOAD_KEY))
+                || Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_FOUND))
+                || !(summary.get(InstanceBackupModel.SUMMARY_VOLUMES) instanceof List<?> names) || names.isEmpty()) {
+            return null;
+        }
+        return HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_holds_volumes").withArg("count", names.size())
+            .withArg("volumes", String.join(", ", names.stream().map(String::valueOf).toList()));
+    }
+
+    /**
+     * Writes how the app was held still for a backup sent inside its stop into the backup's row, says it, and says the
+     * run's outcome again with it: the sending said its outcome before the app ran again.
+     */
+    private static void recordTaken(int backupId, SnapshotInstant.@NonNull Taken taken, @NonNull BackupRun run,
+                                    @NonNull String appName) {
+        Row row = Models.get(InstanceBackupModel.class).find().noCache().where(InstanceBackupModel.ID.eq(backupId))
+            .first();
+        if (row == null) {
+            return;
+        }
+        Map<String, Object> summary = new LinkedHashMap<>(RawValues.map((Object) row.get(
+            InstanceBackupModel.SUMMARY)));
+        taken.into(summary);
+        row.set(InstanceBackupModel.SUMMARY, summary);
+        Models.get(InstanceBackupModel.class).save(row);
+        OperationTold.tell(taken.words());
+        run.outcome(doneOutcome(row, appName, run.took()));
     }
 
     /** @return a backup run's heading as it starts ("Backing up Shop to Offsite"); null when no storage resolves */

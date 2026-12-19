@@ -38,6 +38,7 @@
     <pl-page-header class="hh-borg-backups-lead" data-hh-borg-backups-lead>
         <p data-hh-borg-goes-to>{{ borg.before }} {% if borg.storageHref != "" %}<a href={% borg.storageHref %}>{{ borg.storage }}</a>{% else %}{{ borg.storage }}{% /if %}{{ borg.after }}</p>
         {% if borg.removes != null %}<pl-page-header-lead data-hh-borg-removes>{{ borg.removes }}</pl-page-header-lead>{% /if %}
+        {% if borg.stops != null %}<pl-page-header-lead data-hh-borg-stops>{{ borg.stops }}</pl-page-header-lead>{% /if %}
         {% if section.hasHeaderActions %}
         <pl-page-header-actions data-hh-borg-backups-actions>
             {% render "zenitcms:child-list-section-actions" var:section=section %}
