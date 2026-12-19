@@ -516,7 +516,13 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
 
         // 5. A file changed, then the same backup IN PLACE: a stand-in filled beside the running guest and swapped
         //    in, the file as backed up, the same MAC, running; how long it took and how long the guest stood still.
-        remote.exec(handle, "echo three > /root/one.txt && sync");
+        //    The file is changed in place to other content of its size, its modification time put back to the
+        //    backup's: Incus's refresh (rsync's quick check) would keep it, so only a swap that brings every file in
+        //    gives the backup's content back (helper 72: the container's subvolume, no refresh line in the run).
+        remote.hostCommand("sh", "-c", HostShell.quote("cd " + HostShell.quote(root + "/root") + " && cp -p one.txt"
+            + " /tmp/bg8-ref-" + tag + " && printf 'TWO\\n' > one.txt && touch -r /tmp/bg8-ref-" + tag + " one.txt"
+            + " && rm -f /tmp/bg8-ref-" + tag + " && sync"));
+        assertThat(remote.exec(handle, "cat /root/one.txt").strip()).as("step 5: changed in place").isEqualTo("TWO");
         // The MAC as the running guest's own interface has it: its definition may name it under another key.
         String mac = remote.exec(handle, "cat /sys/class/net/eth0/address").strip();
         String marker = "/tmp/bg8-watch-" + tag;
@@ -533,9 +539,10 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
             + " guest stood still " + stoodStill(watched) + "; not restored " + inPlace.notRestored());
         assertThat(List.of(remote.exec(handle, "cat /root/one.txt").strip(),
                 remote.exec(handle, "cat /sys/class/net/eth0/address").strip(), guestStatus(id),
-                remote.hostCommand("incus", "list", handle + "-", "-c", "n", "-f", "csv")))
-            .as("step 5: THE ASSERTION, the file as backed up, the same MAC, running, no stand-in")
-            .containsExactly("two", mac, InstanceModel.STATUS_RUNNING, "");
+                remote.hostCommand("incus", "list", handle + "-", "-c", "n", "-f", "csv"),
+                inPlace.notRestored().contains(InstanceBackups.REFRESH_UNCOMPARED)))
+            .as("step 5: THE ASSERTION, the backup's content, the same MAC, running, no stand-in, by its subvolume")
+            .containsExactly("two", mac, InstanceModel.STATUS_RUNNING, "", false);
 
         // 6. A fill killed half way (its helper running, then stopped): refused, the guest as it was and running,
         //    no stand-in and no helper left.

@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=71
+HELPER_VERSION=72
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3138,6 +3138,7 @@ usage() {
     printf '       hohenheim-helper machine-firmware <machine>\n' >&2
     printf '       hohenheim-helper guest-swap probe|reflink <machine> <pool> [<device>@<pool>...] [<state file>...]\n' >&2
     printf '       hohenheim-helper guest-swap measure <container> <pool>\n' >&2
+    printf '       hohenheim-helper guest-swap subvolume|drop <container> <pool>\n' >&2
     exit 64
 }
 
@@ -5841,6 +5842,8 @@ SWAP_SAID='swap '
 SWAP_REFLINK=reflink
 SWAP_REFRESH=refresh
 SWAP_WRITTEN=written
+SWAP_SUBVOLUME=subvolume
+SWAP_DROPPED=dropped
 SWAP_TPM_DEVICE='[A-Za-z0-9][A-Za-z0-9_-]{0,62}'
 
 verb="${1:-}"
@@ -9225,7 +9228,7 @@ case "$verb" in
         # name, which must be a controller's instance; its stand-in is that name and SWAP_STAND_IN.
         [ $# -ge 3 ] || usage
         swap_mode="$1"; swap_guest="$2"; swap_pool="$3"; shift 3
-        [ "$swap_mode" = probe ] || [ "$swap_mode" = reflink ] || [ "$swap_mode" = measure ] || usage
+        case "$swap_mode" in probe|reflink|measure|subvolume|drop) ;; *) usage ;; esac
         [[ "$swap_guest" =~ $SWAP_GUEST ]] || refuse "'$swap_guest' is no machine of a controller"
         [[ "$swap_pool" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "'$swap_pool' is no pool name"
         swap_stand_in="$swap_guest$SWAP_STAND_IN"
@@ -9253,6 +9256,115 @@ case "$verb" in
                 | sed -n 's/^Total transferred file size: \([0-9,]*\) bytes$/\1/p' | tr -d ,)"
             [[ "$swap_bytes" =~ ^[0-9]+$ ]] || refuse "rsync's dry run of $swap_guest named no bytes"
             printf '%s%s %s\n' "$SWAP_SAID" "$SWAP_WRITTEN" "$swap_bytes"
+            exit 0
+        fi
+        # A system container's swap by its subvolume (since 72): on btrfs the container's folder is one subvolume
+        # (rootfs, metadata.yaml, templates/, backup.yaml, credentials/; its root size the referenced limit of its
+        # qgroup), so the stand-in's is snapshotted beside it (SWAP_PART), given the container's own backup.yaml and
+        # credentials and its qgroup limits, and exchanged with it in one rename (renameat2 RENAME_EXCHANGE): the
+        # container's folder is at no moment missing, its snapshots, definition and ID mapping stay its own, and no file
+        # is skipped by a size and time check as the refresh skips it (measured on Daystrom 2026-12-19, Incus 7.3).
+        # probe (no further arguments, the container's folder standing) says SWAP_SUBVOLUME or SWAP_REFRESH and why;
+        # subvolume does it with both stopped, a failure before the exchange removing the part, exit 5, the container
+        # as it was; drop removes the part left aside afterwards, the container's old subvolume, and says
+        # SWAP_DROPPED (also when none stands).
+        swap_folder="$MACHINE_POOLS/$swap_pool/containers/$swap_guest"
+        swap_source="$MACHINE_POOLS/$swap_pool/containers/$swap_stand_in"
+        swap_aside="$swap_folder$SWAP_PART"
+        swap_subvolume() {
+            # Whether $1 is a subvolume's own root holding a non-empty rootfs and no subvolume below it (a snapshot
+            # takes none of those along), said in swap_why where not.
+            if [ -L "$1" ] || [ ! -d "$1" ] || [ "$(stat -c %i -- "$1" 2>/dev/null || true)" != 256 ]; then
+                swap_why="$1 is no subvolume"; return 1
+            fi
+            if [ -L "$1/rootfs" ] || [ ! -d "$1/rootfs" ] || [ -z "$(ls -A -- "$1/rootfs")" ]; then
+                swap_why="$1 holds no root"; return 1
+            fi
+            if [ -n "$(btrfs subvolume list -o -- "$1" 2>/dev/null || echo unread)" ]; then
+                swap_why="$1 holds subvolumes of its own"; return 1
+            fi
+        }
+        swap_btrfs() {
+            [ ! -L "$MACHINE_POOLS/$swap_pool" ] \
+                && [ "$(stat -f -c %T -- "$MACHINE_POOLS/$swap_pool" 2>/dev/null || true)" = btrfs ]
+        }
+        if [ "$swap_mode" = drop ]; then
+            [ $# -eq 0 ] || usage
+            if [ -e "$swap_aside" ] || [ -L "$swap_aside" ]; then
+                { [ ! -L "$swap_aside" ] && [ "$(stat -c %i -- "$swap_aside" 2>/dev/null || true)" = 256 ]; } \
+                    || refuse "$swap_aside is no subvolume"
+                btrfs subvolume delete -- "$swap_aside" >/dev/null || refuse "$swap_aside could not be removed"
+            fi
+            printf '%s%s\n' "$SWAP_SAID" "$SWAP_DROPPED"
+            exit 0
+        fi
+        if [ "$swap_mode" = probe ] && [ -d "$swap_folder" ] && [ ! -L "$swap_folder" ]; then
+            [ $# -eq 0 ] || usage
+            swap_way="$SWAP_SUBVOLUME"
+            if ! swap_btrfs; then
+                swap_way="$SWAP_REFRESH pool '$swap_pool' is no btrfs pool"
+            elif ! mv --help 2>/dev/null | grep -q -- '--exchange'; then
+                swap_way="$SWAP_REFRESH mv cannot exchange two folders"
+            elif ! swap_subvolume "$swap_folder"; then
+                swap_way="$SWAP_REFRESH $swap_why"
+            elif [ -e "$swap_aside" ] || [ -L "$swap_aside" ]; then
+                swap_way="$SWAP_REFRESH $swap_aside stands"
+            elif ! btrfs qgroup show -re --raw -f -- "$swap_folder" >/dev/null 2>&1 \
+                    && btrfs qgroup show -- "$MACHINE_POOLS/$swap_pool" >/dev/null 2>&1; then
+                swap_way="$SWAP_REFRESH the root size limit of $swap_guest was not read"
+            elif { [ -e "$swap_source" ] || [ -L "$swap_source" ]; } && ! swap_subvolume "$swap_source"; then
+                swap_way="$SWAP_REFRESH $swap_why"
+            fi
+            printf '%s%s\n' "$SWAP_SAID" "$swap_way"
+            exit 0
+        fi
+        if [ "$swap_mode" = subvolume ]; then
+            [ $# -eq 0 ] || usage
+            swap_btrfs || refuse "pool '$swap_pool' is no btrfs pool"
+            for swap_name in "$swap_guest" "$swap_stand_in"; do
+                swap_state="$(incus query "/1.0/instances/$swap_name/state" 2>/dev/null)" \
+                    || refuse "Incus did not say whether $swap_name runs"
+                [[ "$swap_state" == *'"status": "Stopped"'* ]] || refuse "$swap_name is not stopped"
+            done
+            swap_parted=""
+            swap_untouched() {
+                if [ -n "$swap_parted" ]; then btrfs subvolume delete -- "$swap_aside" >/dev/null 2>&1 || true; fi
+                printf 'hohenheim-helper: %s; %s was left as it was\n' "$1" "$swap_guest" >&2
+                exit 5
+            }
+            swap_subvolume "$swap_folder" || swap_untouched "$swap_why"
+            swap_subvolume "$swap_source" || swap_untouched "$swap_why"
+            { [ ! -e "$swap_aside" ] && [ ! -L "$swap_aside" ]; } || swap_untouched "$swap_aside stands"
+            # The referenced and exclusive limits of the container's qgroup, read before anything is made: none
+            # where quotas are off; a pool with quotas whose limits are not read is refused.
+            swap_limits=""
+            if btrfs qgroup show -- "$MACHINE_POOLS/$swap_pool" >/dev/null 2>&1; then
+                swap_limits="$(btrfs qgroup show -re --raw -f -- "$swap_folder" 2>/dev/null \
+                    | awk 'NR > 2 {print $4, $5}')"
+                [[ "$swap_limits" =~ ^([0-9]+|none)\ ([0-9]+|none)$ ]] \
+                    || swap_untouched "the root size limit of $swap_guest was not read"
+            fi
+            btrfs subvolume snapshot -- "$swap_source" "$swap_aside" >/dev/null \
+                || swap_untouched "$swap_stand_in could not be snapshotted"
+            swap_parted=1
+            for swap_kept in backup.yaml credentials; do
+                rm -rf -- "${swap_aside:?}/$swap_kept" || swap_untouched "$swap_aside/$swap_kept could not be removed"
+                if [ -e "$swap_folder/$swap_kept" ] || [ -L "$swap_folder/$swap_kept" ]; then
+                    cp -a -- "$swap_folder/$swap_kept" "$swap_aside/$swap_kept" \
+                        || swap_untouched "$swap_kept of $swap_guest could not be carried over"
+                fi
+            done
+            if [ -n "$swap_limits" ]; then
+                read -r swap_rfer swap_excl <<< "$swap_limits"
+                for swap_limit in "$swap_rfer" "-e $swap_excl"; do
+                    [[ "$swap_limit" == *none ]] && continue
+                    # shellcheck disable=SC2086
+                    btrfs qgroup limit $swap_limit -- "$swap_aside" \
+                        || swap_untouched "the root size limit of $swap_guest could not be given"
+                done
+            fi
+            mv --exchange -T -- "$swap_aside" "$swap_folder" || swap_untouched "the subvolumes were not exchanged"
+            printf '%s%s\n' "$SWAP_SAID" "$SWAP_SUBVOLUME"
             exit 0
         fi
         swap_folder="$MACHINE_POOLS/$swap_pool/virtual-machines/$swap_guest"

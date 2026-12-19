@@ -538,6 +538,24 @@ public final class FakeNativeDaemons {
     /** While set, a system container's refresh is not measured (a helper older than 71, a pool not btrfs). */
     public static final AtomicBoolean REFRESH_UNMEASURED = new AtomicBoolean();
 
+    /** While set, a system container's pool is btrfs and its helper (since 72) offers the swap by its subvolume. */
+    public static final AtomicBoolean SUBVOLUME_SWAP = new AtomicBoolean();
+
+    /**
+     * Consumed by the next swap by subvolume: {@code before} fails it before the exchange (the guest as it was, as the
+     * helper's exit 5), {@code after} once the exchange was made.
+     */
+    public static final AtomicReference<String> FAIL_SUBVOLUME = new AtomicReference<>();
+
+    /**
+     * The entries Incus's refresh finds alike by their size and modification time, as its rsync's quick check does:
+     * a refresh leaves the guest's own content in each, whatever the stand-in holds.
+     */
+    public static final Set<String> QUICK_CHECK_ALIKE = ConcurrentHashMap.newKeySet();
+
+    /** The handles of the containers whose old subvolume a swap left aside and no drop removed yet. */
+    public static final Set<String> ASIDE = ConcurrentHashMap.newKeySet();
+
     /**
      * The disk whose size the daemon does not answer, {@code root} or a data disk's device; null for none.
      */
@@ -558,7 +576,10 @@ public final class FakeNativeDaemons {
      */
     public static final AtomicReference<String> FAIL_REFLINK = new AtomicReference<>();
 
-    /** Each swap as the daemon or helper did it: {@code reflink <file>} per file cloned in, {@code refresh <guest>}. */
+    /**
+     * Each swap as the daemon or helper did it: {@code reflink <file>} per file cloned in, {@code refresh <guest>},
+     * {@code subvolume <guest>}, and {@code drop <guest>} for the old subvolume removed.
+     */
     public static final List<String> SWAPS = new CopyOnWriteArrayList<>();
 
     /** Consumed by the next {@code copyFrom}: run once the copy's disks and machine exist, on the caller's thread. */
@@ -1384,13 +1405,30 @@ public final class FakeNativeDaemons {
             }
             switch (way) {
                 case REFLINK -> reflinkFrom(spec.handle(), standInFolder, stateFiles, diskImages);
-                case REFRESH -> SWAPS.add("refresh " + spec.handle());
+                case REFRESH -> {
+                    SWAPS.add("refresh " + spec.handle());
+                    QUICK_CHECK_ALIKE.forEach(name -> {
+                        if (workload.data.containsKey(name) && filled.containsKey(name)) {
+                            filled.put(name, workload.data.get(name));
+                        }
+                    });
+                }
+                case SUBVOLUME -> {
+                    if ("before".equals(FAIL_SUBVOLUME.get())) {
+                        FAIL_SUBVOLUME.set(null);
+                        throw new IOException("hohenheim-helper: the subvolumes were not exchanged; " + spec.handle()
+                            + " was left as it was (exit " + GuestSwap.UNTOUCHED_EXIT + ")");
+                    }
+                    ASIDE.add(spec.handle());
+                    SWAPS.add("subvolume " + spec.handle());
+                }
             }
             disks.forEach((target, data) -> {
                 target.data.clear();
                 target.data.putAll(data);
             });
-            String failing = way == GuestSwap.Way.REFLINK ? FAIL_REFLINK.getAndSet(null) : null;
+            String failing = way == GuestSwap.Way.REFLINK ? FAIL_REFLINK.getAndSet(null)
+                : way == GuestSwap.Way.SUBVOLUME ? FAIL_SUBVOLUME.getAndSet(null) : null;
             if (way == GuestSwap.Way.REFRESH && FAIL_SWAP.getAndSet(false) || "after".equals(failing)) {
                 Map.Entry<String, String> first = filled.entrySet().iterator().next();
                 workload.data.put(first.getKey(), first.getValue());
@@ -1459,7 +1497,8 @@ public final class FakeNativeDaemons {
                                              @NonNull Collection<String> stateFiles) throws IOException {
             FakeWorkload workload = require(spec.handle());
             if (!workload.machine) {
-                return GuestSwap.Way.REFRESH;
+                return SUBVOLUME_SWAP.get() ? GuestSwap.answered(spec.handle(), true, GuestSwap.SAID
+                    + GuestSwap.Way.SUBVOLUME.word(), GuestSwap.Way.SUBVOLUME) : GuestSwap.Way.REFRESH;
             }
             String pool = workload.storagePool == null ? FAKE_POOL : workload.storagePool;
             Long root = GuestSwap.sizeOf(spec.handle(), "root disk", () -> {
@@ -1493,19 +1532,27 @@ public final class FakeNativeDaemons {
             String refused = REFUSED_STATE.get();
             String beside = STAND_IN_REFUSED.get();
             if (PROBE_UNANSWERED.get()) {
-                return GuestSwap.answered(spec.handle(), false, "the helper did not answer");
+                return GuestSwap.answered(spec.handle(), false, "the helper did not answer", GuestSwap.Way.REFLINK);
             }
             if (refused != null && stateFiles.contains(refused)) {
                 return GuestSwap.answered(spec.handle(), false, "'" + refused + "' is no data disk or state file a"
-                    + " machine's archive carries");
+                    + " machine's archive carries", GuestSwap.Way.REFLINK);
             }
             if (beside != null && Files.isDirectory(Path.of(guestFolder(spec.handle()
                     + NativeSnapshotSupport.STAND_IN_SUFFIX)))) {
                 return GuestSwap.answered(spec.handle(), true, GuestSwap.SAID + GuestSwap.Way.REFRESH.word() + " "
-                    + beside);
+                    + beside, GuestSwap.Way.REFLINK);
             }
             return GuestSwap.answered(spec.handle(), true, GuestSwap.SAID + (CANNOT_REFLINK.get()
-                ? GuestSwap.Way.REFRESH.word() + " " + pool : GuestSwap.Way.REFLINK.word()));
+                ? GuestSwap.Way.REFRESH.word() + " " + pool : GuestSwap.Way.REFLINK.word()), GuestSwap.Way.REFLINK);
+        }
+
+        /** As the helper's drop: the old subvolume a swap left aside removed, none being nothing to do. */
+        @Override
+        public void dropSwapAside(@NonNull String handle) {
+            if (ASIDE.remove(handle)) {
+                SWAPS.add("drop " + handle);
+            }
         }
 
         /** @return the entries a machine's image holds as a hold writes them: one {@code key=value} per block */
@@ -1645,7 +1692,8 @@ public final class FakeNativeDaemons {
          */
         @Override
         public void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive,
-                                      @NonNull Map<String, Path> disks, boolean extraNics, @NonNull Made made)
+                                      @NonNull Map<String, Path> disks, boolean extraNics, @NonNull Made made,
+                                      GuestSwap.@NonNull Way way)
                 throws IOException {
             FakeWorkload workload = require(spec.handle());
             String cutOff = CUT_OFF_AFTER.getAndSet(null);

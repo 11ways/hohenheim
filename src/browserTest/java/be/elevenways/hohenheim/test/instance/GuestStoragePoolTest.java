@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.GuestSwap;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
@@ -215,7 +216,8 @@ class GuestStoragePoolTest extends HohenheimHttpTestBase {
         daemon.instances.put("pool-vm-restoring", strangerStandIn);
         Noted standInNotes = new Noted();
         Throwable replaced = catchThrowable(() -> incus.replaceFromBackup(spec("pool-vm",
-            FakeIncusTransport.SECOND_POOL, 20), Path.of("never-read.tar"), Map.of(), false, standInNotes));
+            FakeIncusTransport.SECOND_POOL, 20), Path.of("never-read.tar"), Map.of(), false, standInNotes,
+            GuestSwap.Way.REFRESH));
         incus.returnTo(spec("pool-vm", FakeIncusTransport.SECOND_POOL, 20), "never-kept");
         assertThat(List.of(String.valueOf(replaced == null ? null : replaced.getMessage())
                     .contains("'pool-vm-restoring' already exists"), String.valueOf(standInNotes.workload),

@@ -208,9 +208,11 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * keeps the way back first.
      *
      * @param disks the exported data disks by device name, each one the workload attaches
+     * @param way   how the swap writes, as {@link #swapOf} decided it before anything stopped: a system container's
+     *              by its subvolume or a refresh, anything else a refresh
      */
     void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
-                           boolean extraNics, @NonNull Made made) throws IOException;
+                           boolean extraNics, @NonNull Made made, GuestSwap.@NonNull Way way) throws IOException;
 
     /**
      * The second half of {@link #replaceFromBackup}: the STOPPED workload's machine and the data disks named replaced
@@ -231,11 +233,12 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * Decides, before anything of the workload stops, how the swap of {@link #replaceFromStandIn} will write a
      * stand-in filled from an archive of these sizes and state files into it: by reflink only for a machine whose
      * root and every data disk the stand-in's lie beside on a pool its server's helper says clones without writing,
-     * each of the archive's size, every state file named one the helper's reflink takes; a refresh for anything
-     * else, a system container included. Asked again once the stand-in is filled, before the workload stops, the
-     * helper judges the stand-in's own files too.
+     * each of the archive's size, every state file named one the helper's reflink takes; by its subvolume only for a
+     * system container on a btrfs pool whose server's helper says its folder can be exchanged; a refresh for anything
+     * else. Asked again once the stand-in is filled, before the workload stops, the helper judges the stand-in's own
+     * files too.
      *
-     * @param rootBytes  the archive's root disk size
+     * @param rootBytes  the archive's root disk size; a system container's is not judged
      * @param disksGb    the archive's data disks by device, each in GiB
      * @param stateFiles the state files the archive names ({@link GuestFacts#stateFiles})
      */
@@ -251,6 +254,14 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * @throws IOException where {@code spec} is no system container, or its definition could not be read
      */
     @Nullable Long refreshBytes(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
+     * Removes the old subvolume a swap by subvolume left aside of the system container {@code handle}, once the
+     * restore's outcome stands; none standing is nothing to do.
+     *
+     * @throws IOException where it could not be removed: it stays, a leftover of the restore
+     */
+    void dropSwapAside(@NonNull String handle) throws IOException;
 
     /**
      * The blocks the swap of {@link #replaceFromStandIn} writes a machine's disk image in: each one holding any data

@@ -634,7 +634,8 @@ final class IncusArchiveLane {
      * (InstanceSnapshots.replaceInPlace); the operator raises the size first.
      */
     void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
-                           boolean extraNics, LandingSupport.@NonNull Made made) throws IOException {
+                           boolean extraNics, LandingSupport.@NonNull Made made, GuestSwap.@NonNull Way way)
+            throws IOException {
         Map<String, Object> before = this.incus.instance(spec.handle());
         requireAttached(spec, before, disks.keySet());
         InstanceSpec standIn = NativeSnapshotSupport.standInOf(spec);
@@ -643,7 +644,11 @@ final class IncusArchiveLane {
         try {
             // The first half lands the stand-in (the export imported); the second replaces from it, as a filled one.
             importBackup(standIn, archive, disks, extraNics, notes);
-            replaceFrom(spec, before, standIn, disks.keySet());
+            if (way == GuestSwap.Way.SUBVOLUME) {
+                GuestSwap.subvolume(this.runtime.serverName(), spec.handle(), rootPoolOf(before));
+            } else {
+                replaceFrom(spec, before, standIn, disks.keySet());
+            }
         } catch (IOException | RuntimeException thrown) {
             failed = thrown;
             throw thrown;
@@ -688,6 +693,12 @@ final class IncusArchiveLane {
                 GuestSwap.reflink(this.runtime.serverName(), spec.handle(), rootPoolOf(before), diskPools,
                     stateFiles);
             }
+            case SUBVOLUME -> {
+                if (!NativeSnapshotSupport.standInOf(spec).handle().equals(standIn)) {
+                    throw new IOException("'" + standIn + "' is not the stand-in of '" + spec.handle() + "'");
+                }
+                GuestSwap.subvolume(this.runtime.serverName(), spec.handle(), rootPoolOf(before));
+            }
             case REFRESH -> replaceFrom(spec, before, spec.asStandIn(standIn), devices);
         }
     }
@@ -695,10 +706,23 @@ final class IncusArchiveLane {
     /**
      * How the swap of a stand-in filled from an archive of these sizes and state files writes into {@code spec}'s
      * workload: by reflink only for a machine that passes {@link GuestSwap#refreshWhy} and whose helper says every
-     * pool clones without writing and every state file is one its reflink takes (GuestSwap).
+     * pool clones without writing and every state file is one its reflink takes; by its subvolume only for a system
+     * container on a btrfs pool whose helper says its folder (and its stand-in's, once that stands) can be exchanged
+     * (GuestSwap).
+     *
+     * @param rootBytes a machine's archived root disk size; a container's is not judged
      */
     GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes, @NonNull Map<String, Integer> disksGb,
                                   @NonNull Collection<String> stateFiles) throws IOException {
+        if (this.type == IncusWorkloadType.CONTAINER) {
+            String pool = rootPoolOf(this.incus.instance(spec.handle()));
+            if (!IncusPools.BTRFS.equals(IncusPools.driverOf(this.incus, pool))) {
+                Blast.log("GUEST SWAP: guest", spec.handle(), "swaps by refresh - pool", pool, "is not btrfs");
+                return GuestSwap.Way.REFRESH;
+            }
+            return GuestSwap.probe(this.runtime.serverName(), spec.handle(), pool, Map.of(), List.of(),
+                GuestSwap.Way.SUBVOLUME);
+        }
         if (this.type != IncusWorkloadType.VIRTUAL_MACHINE) {
             return GuestSwap.Way.REFRESH;
         }
@@ -729,7 +753,13 @@ final class IncusArchiveLane {
         }
         Map<String, String> diskPools = new LinkedHashMap<>();
         disksGb.keySet().forEach(device -> diskPools.put(device, attached.get(device).pool()));
-        return GuestSwap.probe(this.runtime.serverName(), spec.handle(), pool, diskPools, stateFiles);
+        return GuestSwap.probe(this.runtime.serverName(), spec.handle(), pool, diskPools, stateFiles,
+            GuestSwap.Way.REFLINK);
+    }
+
+    /** Removes the old subvolume a swap by subvolume left aside of the container {@code handle} (GuestSwap#drop). */
+    void dropSwapAside(@NonNull String handle) throws IOException {
+        GuestSwap.drop(this.runtime.serverName(), handle, rootPoolOf(this.incus.instance(handle)));
     }
 
     /**

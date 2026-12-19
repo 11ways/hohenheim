@@ -64,6 +64,7 @@ import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
+import be.elevenways.hohenheim.server.runtime.GuestSwap;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
@@ -2294,7 +2295,7 @@ class InstanceBackupsTest {
             support.keepWayBack(spec, wayBack);
             if (!"way back".equals(cut)) {
                 FakeNativeDaemons.CUT_OFF_AFTER.set(cut);
-                support.replaceFromBackup(spec, export, disks, false, standInNotes(standIn));
+                support.replaceFromBackup(spec, export, disks, false, standInNotes(standIn), GuestSwap.Way.REFRESH);
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);

@@ -1962,8 +1962,9 @@ public final class IncusInstanceRuntime
 
     @Override
     public void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
-                                  boolean extraNics, @NonNull Made made) throws IOException {
-        this.archive.replaceFromBackup(spec, archive, disks, extraNics, made);
+                                  boolean extraNics, @NonNull Made made, GuestSwap.@NonNull Way way)
+            throws IOException {
+        this.archive.replaceFromBackup(spec, archive, disks, extraNics, made, way);
     }
 
     @Override
@@ -1983,6 +1984,11 @@ public final class IncusInstanceRuntime
     @Override
     public @Nullable Long refreshBytes(@NonNull InstanceSpec spec) throws IOException {
         return this.archive.refreshBytes(spec);
+    }
+
+    @Override
+    public void dropSwapAside(@NonNull String handle) throws IOException {
+        this.archive.dropSwapAside(handle);
     }
 
     @Override

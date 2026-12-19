@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.instance.RootDisk;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.GuestSwap;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusRootDiskCount;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
@@ -849,12 +850,12 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                 HostShell.SHELLS.install(row -> unelevated(PrivilegedHelper.TOO_OLD));
                 Map<String, Object> held = daemon.instances.get(bare);
                 lxc.replaceFromBackup(pooled(bare, FakeIncusTransport.SECOND_POOL, 2), export, Map.of(), false,
-                    NativeSnapshotSupport.Made.UNNOTED);
+                    NativeSnapshotSupport.Made.UNNOTED, GuestSwap.Way.REFRESH);
                 HostShell.SHELLS.install(row -> (script, timeout) -> pool.answer(script));
                 pool.state = "running yes\nconsistent no\n";
                 Map<String, Object> once = daemon.instances.get(bare);
                 lxc.replaceFromBackup(pooled(bare, FakeIncusTransport.SECOND_POOL, 2), export, Map.of(), false,
-                    NativeSnapshotSupport.Made.UNNOTED);
+                    NativeSnapshotSupport.Made.UNNOTED, GuestSwap.Way.REFRESH);
                 pool.state = "running no\nconsistent yes\n";
                 assertThat(List.of(daemon.instances.get(bare) != once, once != held, pool.reads - reads,
                         daemon.instances.containsKey(standIn), rootSize(daemon, bare)))
@@ -862,7 +863,8 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                         + " nothing read").containsExactly(true, true, 0, false, "2GiB");
                 Map<String, Object> kept = daemon.instances.get(bare);
                 Throwable tooBig = catchThrowable(() -> lxc.replaceFromBackup(pooled(bare,
-                    FakeIncusTransport.SECOND_POOL, 2), lowered, Map.of(), false, NativeSnapshotSupport.Made.UNNOTED));
+                    FakeIncusTransport.SECOND_POOL, 2), lowered, Map.of(), false, NativeSnapshotSupport.Made.UNNOTED,
+                    GuestSwap.Way.REFRESH));
                 assertThat(say(violationsIn(tooBig).all().get(0).message())).as("step 13: THE ASSERTION, refused")
                     .isEqualTo("What is put back holds 2.5 GB, more than this app's root disk of 2 GB holds with room"
                         + " to spare: raise its size to 3 GB at the least first, then restore again");
@@ -872,7 +874,7 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                         "2GiB");
                 pool.referencedOf.put(standIn, 418L * MIB);
                 lxc.replaceFromBackup(pooled(bare, FakeIncusTransport.SECOND_POOL, 2), lowered, Map.of(), false,
-                    NativeSnapshotSupport.Made.UNNOTED);
+                    NativeSnapshotSupport.Made.UNNOTED, GuestSwap.Way.REFRESH);
                 assertThat(List.of(daemon.instances.get(bare) == kept, daemon.instances.containsKey(standIn),
                         rootSize(daemon, bare)))
                     .as("step 13: a lowered one that fits is put back, its size kept").containsExactly(false, false,
@@ -1463,7 +1465,7 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
 
         void restore(Path backup, int size) throws IOException {
             this.lxc.replaceFromBackup(pooled(this.ct, this.storagePool, size), backup, Map.of(), false,
-                NativeSnapshotSupport.Made.UNNOTED);
+                NativeSnapshotSupport.Made.UNNOTED, GuestSwap.Way.REFRESH);
         }
 
         String standIn() {

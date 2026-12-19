@@ -593,15 +593,20 @@ public final class InstanceSnapshots {
      * @param unpacked     each host volume put back by the copy unpacked beside it; they keep their journal lines and
      *                     are removed before the restore's record ends
      * @param backupBefore the backup taken of the machine just before, named when its way back cannot be put back
+     * @param way          how a system container's swap writes, decided before it stopped; a machine's is a refresh
      * @throws Violations {@code instance_restore_undone} naming why, the app as it was
      */
     static void replaceMachine(@NonNull InstanceService instances, @NonNull Resolved resolved,
                                @NonNull NativeSnapshotSupport support, @NonNull Path export,
                                @NonNull Map<String, Path> disks, boolean extraNics,
-                               @NonNull Map<String, String> unpacked, boolean wasRunning, int backupBefore) {
+                               @NonNull Map<String, String> unpacked, boolean wasRunning, int backupBefore,
+                               GuestSwap.@NonNull Way way) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         replaceInPlace(instances, resolved, new MachineContent(support, "hib-restore-" + UtcStamp.now(), instanceId,
-                spec -> support.replaceFromBackup(spec, export, disks, extraNics, notingStandIn(instanceId))),
+                spec -> {
+                    notingAside(instanceId, spec, way);
+                    support.replaceFromBackup(spec, export, disks, extraNics, notingStandIn(instanceId), way);
+                }, new ArrayList<>()),
             Map.of(), unpacked, wasRunning, backupBefore, true);
     }
 
@@ -629,6 +634,7 @@ public final class InstanceSnapshots {
         int instanceId = resolved.row().get(InstanceModel.ID);
         replaceInPlace(instances, resolved, new MachineContent(support, "hib-restore-" + UtcStamp.now(), instanceId,
                 spec -> {
+                    notingAside(instanceId, spec, way);
                     support.replaceFromStandIn(spec, standIn, devices, stateFiles, way);
                     Row stored = Models.get(InstanceModel.class).find().noCache()
                         .where(InstanceModel.ID.eq(instanceId)).first();
@@ -638,8 +644,38 @@ public final class InstanceSnapshots {
                     LandingSupport.Made notes = notingStandIn(instanceId);
                     notes.notWorkload(standIn);
                     volumes.forEach(notes::notVolume);
-                }),
+                }, new ArrayList<>()),
             Map.of(), unpacked, wasRunning, backupBefore, true);
+    }
+
+    /**
+     * Notes, before a swap by subvolume, that the container's old subvolume is left aside under its handle
+     * ({@link #SWAP_ASIDE}): a restart before its end finds it by this line, never by its name.
+     */
+    private static void notingAside(int instanceId, @NonNull InstanceSpec spec, GuestSwap.@NonNull Way way) {
+        if (way == GuestSwap.Way.SUBVOLUME) {
+            RecordJournal.append(instanceId, InstanceModel.RESTORE_MADE, SWAP_ASIDE, spec.handle());
+        }
+    }
+
+    /**
+     * Removes the old subvolume a container's swap by subvolume left aside, as its journal line names it.
+     *
+     * @param aside the handle the line names, null for none
+     * @return the line that outlives the restore where it could not be removed ({@link #LEFT_STUCK}); none otherwise
+     */
+    private static @NonNull List<String> dropAside(@NonNull NativeSnapshotSupport support, @Nullable String aside) {
+        if (aside == null) {
+            return List.of();
+        }
+        try {
+            support.dropSwapAside(aside);
+            return List.of();
+        } catch (IOException | RuntimeException stuck) {
+            Blast.log("SNAPSHOT: could not remove the subvolume the swap of", aside, "left aside -",
+                stuck.getMessage());
+            return List.of(LEFT_STUCK + " " + SWAP_ASIDE + " " + aside);
+        }
     }
 
     /**
@@ -1089,7 +1125,8 @@ public final class InstanceSnapshots {
      * is noted in the restore's journal as it is made, and only what was noted is ever taken back.
      */
     private record MachineContent(@NonNull NativeSnapshotSupport support, @NonNull String wayBack, int instanceId,
-                                  @NonNull Replacing replacing) implements ReplacedContent {
+                                  @NonNull Replacing replacing, @NonNull List<String> stuck)
+            implements ReplacedContent {
 
         @Override
         public void keep(@NonNull InstanceSpec spec) throws IOException {
@@ -1111,9 +1148,28 @@ public final class InstanceSnapshots {
             }
         }
 
+        /**
+         * Lets go of the way back and of the old subvolume a container's swap by subvolume left aside: after the
+         * container was seen running on what came in, or handed back stopped, as its way back goes.
+         */
         @Override
         public void forget(@NonNull InstanceSpec spec) {
             forgetQuietly(this.support, spec, this.wayBack);
+            Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(this.instanceId))
+                .first();
+            try {
+                this.stuck.addAll(dropAside(this.support, row == null ? null : Journal.of(row).swapAside()));
+            } catch (IOException unread) {
+                // Its line is gone with the restore's record: the drop is tried by the handle, one left recorded.
+                Blast.log("SNAPSHOT: the restore journal of", spec.handle(), "was not read, what its swap may have"
+                    + " left aside is dropped by its handle -", unread.getMessage());
+                this.stuck.addAll(dropAside(this.support, spec.handle()));
+            }
+        }
+
+        @Override
+        public @NonNull List<String> left() {
+            return List.copyOf(this.stuck);
         }
     }
 
@@ -1168,6 +1224,12 @@ public final class InstanceSnapshots {
     private static final String SWAPPED = "swapped";
 
     /**
+     * A line of the restore's journal: a system container's swap by subvolume leaves its old subvolume aside,
+     * "swap_aside HANDLE", written before the swap (GuestSwap#subvolume).
+     */
+    private static final String SWAP_ASIDE = "swap_aside";
+
+    /**
      * A line of an app's restore journal that outlives its restore, "left_kept LINE": what a restore made and kept on
      * purpose, the only copy of what the app held because the restored data was not established; LINE is the
      * restore's own line. Every restore's journal carries it on ({@link #beginRestore}); only a person removes it
@@ -1193,7 +1255,8 @@ public final class InstanceSnapshots {
     record Journal(@NonNull Map<String, String> folders, @NonNull Map<String, Path> began,
                            @Nullable String standIn, @NonNull List<LandingSupport.MadeVolume> standInVolumes,
                            @NonNull Map<String, String> copying, @NonNull Map<String, String> volumeCopies,
-                           @NonNull List<String> swapping, @NonNull Set<String> swapped) {
+                           @NonNull List<String> swapping, @NonNull Set<String> swapped,
+                           @Nullable String swapAside) {
 
         /**
          * @throws IOException for a line it cannot read, or a begun volume or a Docker volume whose swap began without
@@ -1210,6 +1273,7 @@ public final class InstanceSnapshots {
             Map<String, String> volumeCopies = new LinkedHashMap<>();
             List<String> swapping = new ArrayList<>();
             Set<String> swapped = new LinkedHashSet<>();
+            String swapAside = null;
             for (RecordJournal.Line line : RecordJournal.lines(row.get(InstanceModel.RESTORE_MADE))) {
                 List<String> values = line.values(2);
                 LandingSupport.MadeVolume volume = STAND_IN_VOLUME.equals(line.kind())
@@ -1232,6 +1296,8 @@ public final class InstanceSnapshots {
                     swapping.add(values.getFirst());
                 } else if (SWAPPED.equals(line.kind()) && values.size() == 1) {
                     swapped.add(values.getFirst());
+                } else if (SWAP_ASIDE.equals(line.kind()) && values.size() == 1) {
+                    swapAside = values.getFirst();
                 } else if (InstanceVolumes.UNPACKING.equals(line.kind()) || InstanceVolumes.UNPACKED.equals(line.kind())
                         || InstanceVolumes.UNPACKING_ON.equals(line.kind())
                         || InstanceVolumes.UNPACKED_ON.equals(line.kind())
@@ -1258,7 +1324,7 @@ public final class InstanceSnapshots {
                 }
             }
             return new Journal(folders, began, standIn, standInVolumes, copying, volumeCopies, List.copyOf(swapping),
-                Set.copyOf(swapped));
+                Set.copyOf(swapped), swapAside);
         }
 
         /** @return whether a swap of Docker volumes began and the app was not seen running on every one of them */
@@ -1453,8 +1519,20 @@ public final class InstanceSnapshots {
         Map<String, String> made = new LinkedHashMap<>();
         left.forEach(line -> made.put(RecordJournal.lines(line).getFirst().rest(), line));
         String serverName = HostModel.canonicalNameOf(row.get(InstanceModel.HOST_ID));
-        String journal = String.join("\n", made.keySet());
-        List<String> stays = new ArrayList<>(InstanceVolumes.removeUnpacked(instanceId, serverName, journal));
+        // A subvolume a container's swap left aside goes by its server's helper; the rest by the lanes that made it.
+        List<String> stays = new ArrayList<>();
+        List<String> others = new ArrayList<>();
+        for (String each : made.keySet()) {
+            RecordJournal.Line line = RecordJournal.lines(each).getFirst();
+            if (SWAP_ASIDE.equals(line.kind()) && line.values(1).size() == 1) {
+                stays.addAll(runtime.get() instanceof NativeSnapshotSupport support
+                    ? dropAside(support, line.values(1).getFirst()) : List.of(LEFT_STUCK + " " + each));
+            } else {
+                others.add(each);
+            }
+        }
+        String journal = String.join("\n", others);
+        stays.addAll(InstanceVolumes.removeUnpacked(instanceId, serverName, journal));
         stays.addAll(takeBackVolumeNotes(instanceId, serverName, runtime, journal, false));
         stays.replaceAll(line -> made.getOrDefault(RecordJournal.lines(line).getFirst().rest(), line));
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
@@ -1471,6 +1549,10 @@ public final class InstanceSnapshots {
         List<String> names = new ArrayList<>();
         for (String each : left) {
             RecordJournal.Line made = RecordJournal.lines(RecordJournal.lines(each).getFirst().rest()).getFirst();
+            if (SWAP_ASIDE.equals(made.kind())) {
+                names.add(made.values(1).getFirst() + GuestSwap.PART);
+                continue;
+            }
             boolean on = InstanceVolumes.UNPACKING_ON.equals(made.kind())
                 || InstanceVolumes.UNPACKED_ON.equals(made.kind());
             LandingSupport.MadeVolume volume = BESIDE_VOLUME.equals(made.kind()) || COPY_VOLUME.equals(made.kind())
@@ -1568,6 +1650,7 @@ public final class InstanceSnapshots {
         Map<String, String> folders = Map.of();
         Map<String, String> volumeCopies = Map.of();
         Map<String, String> unconfirmed = Map.of();
+        String aside = null;
         markPutBack(instanceId, true);
         try {
             Journal journal = Journal.of(row);
@@ -1581,6 +1664,7 @@ public final class InstanceSnapshots {
                 }
                 endFillers(resolved, journal);
                 journal.takeBackStandIn(support);
+                aside = journal.swapAside();
             } else if (!journal.began().isEmpty()) {
                 putBackNamed(instances, instanceId, journal.began());
             }
@@ -1595,7 +1679,11 @@ public final class InstanceSnapshots {
                 folders, "kept, tried again at the next start -", notPutBack.getMessage());
             return false;
         }
-        endRestore(instanceId, forgetRecorded(resolved, wayBack, folders, unconfirmed, false));
+        List<String> left = new ArrayList<>(forgetRecorded(resolved, wayBack, folders, unconfirmed, false));
+        if (resolved.runtime() instanceof NativeSnapshotSupport support) {
+            left.addAll(dropAside(support, aside));
+        }
+        endRestore(instanceId, left);
         InstanceOperationGuard.stampSettled(instances.leases(), instanceId, resolved.serverId(), settled, name);
         History.event(Models.get(InstanceModel.class), instanceId,
             Change.fact(HohenheimActivityAction.RESTORE_UNDONE, Map.of()));
@@ -1680,6 +1768,7 @@ public final class InstanceSnapshots {
         Map<String, String> folders = Map.of();
         Map<String, String> unconfirmed = Map.of();
         Journal journal = null;
+        List<String> left = new ArrayList<>();
         // The copies of its Docker volumes go only by a journal read whole: an unreadable one may hide a swap half
         // done, whose copies then hold the only old contents; they are kept, its outcome unknown.
         boolean keepCopies = true;
@@ -1695,6 +1784,7 @@ public final class InstanceSnapshots {
             if (resolved.runtime() instanceof NativeSnapshotSupport support) {
                 endFillers(resolved, journal);
                 journal.takeBackStandIn(support);
+                left.addAll(dropAside(support, journal.swapAside()));
             }
         } catch (IOException unread) {
             if (journal != null && journal.standIn() != null) {
@@ -1708,8 +1798,9 @@ public final class InstanceSnapshots {
                 ? "and the copies of its Docker volumes are kept, whether its restore stands unknown -" : "-",
                 unread.getMessage());
         }
-        endRestore(row.get(InstanceModel.ID), forgetRecorded(resolved, row.get(InstanceModel.RESTORE_WAY_BACK),
-            folders, unconfirmed, keepCopies));
+        left.addAll(forgetRecorded(resolved, row.get(InstanceModel.RESTORE_WAY_BACK), folders, unconfirmed,
+            keepCopies));
+        endRestore(row.get(InstanceModel.ID), left);
         return !restart || !InstanceModel.STATUS_STOPPED.equals(row.get(InstanceModel.STATUS))
             || startAfterRestore(instances, resolved);
     }

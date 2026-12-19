@@ -278,8 +278,8 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                     daemon.containsKey(standIn), Files.exists(standInFolder), inPlace.notRestored()))
                 .as("step 4: THE ASSERTION, the same guest running, its files as held, no stand-in, the lines")
                 .containsExactly(true, Map.of("hostname", guestName), true, InstanceModel.STATUS_RUNNING, false,
-                    false, List.of("the guest's own snapshots were kept as they were: each holds it as it stood before"
-                        + " this restore, none comes from the backup"));
+                    false, List.of(InstanceBackups.REFRESH_UNCOMPARED, "the guest's own snapshots were kept as they"
+                        + " were: each holds it as it stood before this restore, none comes from the backup"));
             assertThat(List.copyOf(FakeNativeDaemons.SWAPS)).as("step 4: swapped by Incus's refresh")
                 .containsExactly("refresh " + guestHandle);
             pools.daemon.poolUsedBytes = 0;
@@ -338,8 +338,8 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 .as("step 7: THE ASSERTION, with the whole restore's room: refreshed in, the run saying so")
                 .containsExactly(Map.of("hostname", guestName), true, InstanceModel.STATUS_RUNNING, false, List.of(
                     "the room its swap writes could not be measured, so it was counted as the whole restore written"
-                        + " once more", "the guest's own snapshots were kept as they were: each holds it as it stood"
-                        + " before this restore, none comes from the backup"));
+                        + " once more", InstanceBackups.REFRESH_UNCOMPARED, "the guest's own snapshots were kept as"
+                        + " they were: each holds it as it stood before this restore, none comes from the backup"));
 
             System.out.println("BG8 COST aGuestComesBackAsANewGuestAndInPlace: "
                 + (System.nanoTime() - began) / 1_000_000 + " ms");
@@ -353,6 +353,112 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                         .delete();
                     Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(made)).delete();
                 }
+                BorgRepositoryJourneyTest.removeGuest(guest);
+                ContainerFolderRemoval.remove(FakeNativeDaemons.GUEST_FOLDERS.resolve(incusName));
+                pools.close();
+            } finally {
+                BorgRepositoryJourneyTest.detach(world);
+            }
+        }
+    }
+
+    /**
+     * A system container restored in place on a btrfs pool whose helper offers it swaps its subvolume (helper 72): the
+     * backup's every file comes back, one the refresh's size and time check would skip included, with the room of one
+     * restore; a failure before the exchange leaves it untouched and one after puts it back, the old subvolume
+     * dropped each time.
+     */
+    @Test
+    void aContainerInPlaceSwapsItsSubvolume() throws Exception {
+        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "guestsub");
+        String guestName = "bg8-sub-" + world.tag();
+        int guest = BorgRepositoryJourneyTest.guestApp(guestName, world.storageId());
+        int incus = Objects.requireNonNull(Models.get(InstanceModel.class).findById(guest)).get(InstanceModel.HOST_ID);
+        String incusName = HostModel.nameOf(incus);
+        Map<String, FakeNativeDaemons.FakeWorkload> daemon = FakeNativeDaemons.daemonOf(incus);
+        InstanceBackups backups = new InstanceBackups();
+        long began = System.nanoTime();
+        FakeIncusSocket pools = FakeIncusSocket.start();
+        Row incusRow = Objects.requireNonNull(Models.get(HostModel.class).findById(incus));
+        incusRow.set(HostModel.MODE, HostModel.MODE_LOCAL);
+        incusRow.set(HostModel.INCUS_URL, pools.url());
+        Models.get(HostModel.class).save(incusRow);
+        String guestHandle = FakeNativeDaemons.handleOf(guest);
+        String standIn = guestHandle + NativeSnapshotSupport.STAND_IN_SUFFIX;
+        String kept = "the guest's own snapshots were kept as they were: each holds it as it stood before this"
+            + " restore, none comes from the backup";
+        try {
+            int backup = backups.backupNow(guest);
+            FakeNativeDaemons.FakeWorkload live = daemon.get(guestHandle);
+            live.running = true;
+            live.storagePool = "default-pool";
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(guest))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+            List<String> snapshots = List.copyOf(live.snapshots);
+            BorgRestores.Opened opened = BorgRestores.open(Objects.requireNonNull(
+                Models.get(InstanceBackupModel.class).findById(backup)));
+            long once = RestoreCapacity.withHeadroom(opened.restoreBytes());
+            FakeNativeDaemons.SUBVOLUME_SWAP.set(true);
+            // The guest's hostname differs from the backup's where Incus's quick check finds it alike (its size and
+            // time equal): a refresh would keep it, so only a swap that brings every file in passes this row.
+            FakeNativeDaemons.QUICK_CHECK_ALIKE.add("hostname");
+
+            // 1. Room for ONE restore and nothing beside once the stand-in stands (a refresh's room would be refused):
+            //    swapped by its subvolume, the old one dropped once the guest runs, the backup's hostname back, the
+            //    same guest running with its own snapshots, no stand-in, nothing recorded, no refresh.
+            live.data.put("hostname", "changed");
+            pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes - once;
+            FakeNativeDaemons.AFTER_EMPTY.set(() -> pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes);
+            FakeNativeDaemons.SWAPS.clear();
+            long swapping = System.nanoTime();
+            InstanceBackups.InPlace inPlace = backups.restoreInPlace(backup, () -> { });
+            System.out.println("BG8 SUBVOLUME STEP 1: in place in " + (System.nanoTime() - swapping) / 1_000_000
+                + " ms");
+            assertThat(List.of(daemon.get(guestHandle) == live, live.data, live.running, guestStatus(guest),
+                    List.copyOf(live.snapshots), daemon.containsKey(standIn), String.valueOf(restoreRecorded(guest)),
+                    List.copyOf(FakeNativeDaemons.SWAPS), List.copyOf(FakeNativeDaemons.ASIDE), inPlace.notRestored()))
+                .as("step 1: THE ASSERTION, the backup's every file by the subvolume, one restore's room, dropped")
+                .containsExactly(true, Map.of("hostname", guestName), true, InstanceModel.STATUS_RUNNING, snapshots,
+                    false, "null", List.of("subvolume " + guestHandle, "drop " + guestHandle), List.of(),
+                    List.of(kept));
+            pools.daemon.poolUsedBytes = 0;
+            FakeNativeDaemons.AFTER_EMPTY.set(null);
+
+            // 2. The exchange fails (helper exit 5): undone in words, the guest as it was and running, nothing aside.
+            live.data.put("hostname", "changed again");
+            FakeNativeDaemons.SWAPS.clear();
+            FakeNativeDaemons.FAIL_SUBVOLUME.set("before");
+            Throwable before = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
+            assertThat(List.of(before instanceof Violations told ? told.all().getFirst().message().key()
+                    : String.valueOf(before), live.data, live.running, guestStatus(guest), daemon.containsKey(standIn),
+                    String.valueOf(restoreRecorded(guest)), List.copyOf(FakeNativeDaemons.SWAPS),
+                    List.copyOf(FakeNativeDaemons.ASIDE)))
+                .as("step 2: THE ASSERTION, refused before the exchange, untouched and running, nothing aside")
+                .containsExactly("instance_restore_undone", Map.of("hostname", "changed again"), true,
+                    InstanceModel.STATUS_RUNNING, false, "null", List.of(), List.of());
+
+            // 3. A failure once the exchange was made: put back from the way back, running again, the old subvolume
+            //    dropped, the guest's snapshots its own.
+            FakeNativeDaemons.FAIL_SUBVOLUME.set("after");
+            Throwable after = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
+            assertThat(List.of(after instanceof Violations told ? told.all().getFirst().message().key()
+                    : String.valueOf(after), live.data, live.running, guestStatus(guest), List.copyOf(live.snapshots),
+                    daemon.containsKey(standIn), String.valueOf(restoreRecorded(guest)),
+                    List.copyOf(FakeNativeDaemons.SWAPS), List.copyOf(FakeNativeDaemons.ASIDE)))
+                .as("step 3: THE ASSERTION, failed after the exchange: put back whole, the old subvolume dropped")
+                .containsExactly("instance_restore_undone", Map.of("hostname", "changed again"), true,
+                    InstanceModel.STATUS_RUNNING, snapshots, false, "null",
+                    List.of("subvolume " + guestHandle, "drop " + guestHandle), List.of());
+
+            System.out.println("BG8 COST aContainerInPlaceSwapsItsSubvolume: "
+                + (System.nanoTime() - began) / 1_000_000 + " ms");
+        } finally {
+            FakeNativeDaemons.SUBVOLUME_SWAP.set(false);
+            FakeNativeDaemons.FAIL_SUBVOLUME.set(null);
+            FakeNativeDaemons.QUICK_CHECK_ALIKE.clear();
+            FakeNativeDaemons.ASIDE.clear();
+            FakeNativeDaemons.AFTER_EMPTY.set(null);
+            try {
                 BorgRepositoryJourneyTest.removeGuest(guest);
                 ContainerFolderRemoval.remove(FakeNativeDaemons.GUEST_FOLDERS.resolve(incusName));
                 pools.close();

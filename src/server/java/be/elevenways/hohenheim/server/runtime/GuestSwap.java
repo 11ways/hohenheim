@@ -39,8 +39,19 @@ public final class GuestSwap {
         REFLINK("reflink", 0),
 
         /**
+         * A system container's folder on btrfs, one subvolume, exchanged with a snapshot of the stand-in's carrying the
+         * container's own backup.yaml, credentials and qgroup limits ({@link #subvolume}): no data written again, and
+         * every file the stand-in holds comes in, never one skipped by a size and time check.
+         */
+        SUBVOLUME("subvolume", 0),
+
+        /**
          * Incus refreshes the guest from the stand-in: a machine's every image written once more beside the way back's,
-         * a system container's every file that differs ({@link #refreshBytes}).
+         * a system container's every file whose size or modification time differs ({@link #refreshBytes}).
+         *
+         * AIDEV-NOTE: a container's refresh is rsync without --checksum (measured, Incus 7.3): a file whose content
+         * differs from the stand-in's at equal size and modification time keeps the guest's content. Incus offers no
+         * switch for it, so a container that swaps this way is told so in its run's lines.
          */
         REFRESH("refresh", 1);
 
@@ -70,8 +81,10 @@ public final class GuestSwap {
     public static final String PART = ".hohenheim-part";
     /** What the helper's measure says, after {@link #SAID}, before the bytes a container's refresh writes. */
     public static final String WRITTEN = "written";
+    /** What the helper's drop says, after {@link #SAID}, once no subvolume is left aside. */
+    public static final String DROPPED = "dropped";
 
-    /** The helper's exit when a reflink swap failed before its first rename: every part removed, the guest as it was. */
+    /** The helper's exit when a reflink or subvolume swap failed before its first rename: the guest as it was. */
     public static final int UNTOUCHED_EXIT = 5;
 
     /** How long the helper may take: a few clones, which write no data, and two daemon reads. */
@@ -167,16 +180,21 @@ public final class GuestSwap {
      *
      * AIDEV-NOTE: a helper older than 67 refuses any state file named to its probe (exit 77), so it answers a machine
      * that ran as a refresh; it answers a reflink only for a machine without state files, where no name is judged.
+     * For a system container (no disks, no state files) a helper since 72 answers a subvolume swap; an older one
+     * finds no machine's folder and answers a refresh.
      *
+     * @param offered    the way the guest's kind swaps by when its helper agrees: a machine's reflink, a container's
+     *                   subvolume; any other answer is a refresh
      * @param diskPools  each data disk's pool by device, beside the guest's root pool
      * @param stateFiles the state files the machine's archive names (NativeSnapshotSupport.GuestFacts#stateFiles)
      */
     static @NonNull Way probe(@Nullable String serverName, @NonNull String guest, @NonNull String pool,
-                              @NonNull Map<String, String> diskPools, @NonNull Collection<String> stateFiles) {
+                              @NonNull Map<String, String> diskPools, @NonNull Collection<String> stateFiles,
+                              @NonNull Way offered) {
         List<String> arguments = arguments("probe", guest, pool, diskPools, stateFiles);
         try {
             HostShell.Result result = helper(serverName, arguments);
-            return answered(guest, result.ok(), PrivilegedHelper.saidBy(result.text()));
+            return answered(guest, result.ok(), PrivilegedHelper.saidBy(result.text()), offered);
         } catch (IOException | RuntimeException unasked) {
             Blast.log("GUEST SWAP: guest", guest, "swaps by refresh, its helper was not asked -", unasked.getMessage());
         }
@@ -184,14 +202,15 @@ public final class GuestSwap {
     }
 
     /**
-     * @param ok   whether the probe ended well
-     * @param said its last line, a refusal's reason without its prefix
-     * @return the way a probe's answer leaves the swap: a reflink only for the helper's own word for it, anything
-     *         else (a pool that does not clone, a name refused, its reason logged) a refresh
+     * @param ok      whether the probe ended well
+     * @param said    its last line, a refusal's reason without its prefix
+     * @param offered the way the guest's kind swaps by when its helper agrees
+     * @return the way a probe's answer leaves the swap: {@code offered} only for the helper's own word for it,
+     *         anything else (a pool that does not clone, a name refused, its reason logged) a refresh
      */
-    public static @NonNull Way answered(@NonNull String guest, boolean ok, @NonNull String said) {
-        if (ok && said.equals(SAID + Way.REFLINK.word())) {
-            return Way.REFLINK;
+    public static @NonNull Way answered(@NonNull String guest, boolean ok, @NonNull String said, @NonNull Way offered) {
+        if (ok && offered != Way.REFRESH && said.equals(SAID + offered.word())) {
+            return offered;
         }
         Blast.log("GUEST SWAP: guest", guest, "swaps by refresh -", said);
         return Way.REFRESH;
@@ -214,6 +233,38 @@ public final class GuestSwap {
                 + PrivilegedHelper.saidBy(result.text()));
         }
         Blast.log("GUEST SWAP: guest", guest, "-", PrivilegedHelper.saidBy(result.text()));
+    }
+
+    /**
+     * Exchanges the stopped system container's subvolume with a snapshot of its stopped stand-in's by the server's
+     * helper, the container's backup.yaml, credentials and qgroup limits carried into it; its old subvolume is left
+     * aside under its folder's name and {@link #PART} until {@link #drop}.
+     *
+     * @throws IOException naming what the helper said; {@link #UNTOUCHED_EXIT} says the container is as it was
+     */
+    static void subvolume(@Nullable String serverName, @NonNull String guest, @NonNull String pool)
+            throws IOException {
+        HostShell.Result result = helper(serverName, List.of(Way.SUBVOLUME.word(), guest, pool));
+        if (!result.ok() || !PrivilegedHelper.saidBy(result.text()).equals(SAID + Way.SUBVOLUME.word())) {
+            throw new IOException("The swap of " + guest + " by its subvolume failed (exit " + result.exitCode()
+                + (result.exitCode() == UNTOUCHED_EXIT ? ", nothing of it replaced" : "") + "): "
+                + PrivilegedHelper.saidBy(result.text()));
+        }
+        Blast.log("GUEST SWAP: guest", guest, "-", PrivilegedHelper.saidBy(result.text()));
+    }
+
+    /**
+     * Removes the old subvolume a {@link #subvolume} swap left aside of the container, by the server's helper; none
+     * standing is nothing to do.
+     *
+     * @throws IOException naming what the helper said: the subvolume may still stand
+     */
+    static void drop(@Nullable String serverName, @NonNull String guest, @NonNull String pool) throws IOException {
+        HostShell.Result result = helper(serverName, List.of("drop", guest, pool));
+        if (!result.ok() || !PrivilegedHelper.saidBy(result.text()).equals(SAID + DROPPED)) {
+            throw new IOException("The subvolume " + guest + PART + " left aside by its swap was not removed (exit "
+                + result.exitCode() + "): " + PrivilegedHelper.saidBy(result.text()));
+        }
     }
 
     /**

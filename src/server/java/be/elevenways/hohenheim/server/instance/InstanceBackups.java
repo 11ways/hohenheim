@@ -2842,17 +2842,17 @@ public final class InstanceBackups {
                 }
                 // What the guest writes once into the stand-in, and for a machine once more where the swap is a
                 // refresh, which writes every image anew beside the way back's snapshot (IncusArchiveLane.replaceFrom);
-                // a swap by reflink writes nothing again (GuestSwap). Decided here, before anything stops, the state
-                // files the manifest names judged by the helper as its reflink would judge them. A refreshed machine's
-                // swap, and a system container's refresh (which writes only the files that differ, so its figure is
-                // known only once its stand-in stands), are judged from the filled stand-in before it stops
-                // (requireSwapRoom, requireRefreshRoom).
+                // a swap by reflink or by a container's subvolume writes nothing again (GuestSwap). Decided here,
+                // before anything stops, the state files the manifest names judged by the helper as its reflink would
+                // judge them. A refreshed machine's swap, and a system container's refresh (which writes only the files
+                // that differ, so its figure is known only once its stand-in stands), are judged from the filled
+                // stand-in before it stops (requireSwapRoom, requireRefreshRoom).
                 BackupManifest.GuestEntry heldGuest = Objects.requireNonNull(manifest.guest());
                 Long heldRoot = heldGuest.rootBytes();
                 try {
-                    swapWay = heldMachine && heldRoot != null ? Objects.requireNonNull(machine).swapOf(
-                        resolved.spec(), heldRoot, diskSizesOf(heldGuest), heldGuest.stateFiles())
-                        : GuestSwap.Way.REFRESH;
+                    swapWay = !heldMachine ? Objects.requireNonNull(machine).swapOf(resolved.spec(), 0, Map.of(),
+                        List.of()) : heldRoot != null ? Objects.requireNonNull(machine).swapOf(resolved.spec(),
+                        heldRoot, diskSizesOf(heldGuest), heldGuest.stateFiles()) : GuestSwap.Way.REFRESH;
                 } catch (IOException unread) {
                     throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), unread);
                 }
@@ -2909,10 +2909,25 @@ public final class InstanceBackups {
             // Read whole and judged: its copy goes before the swap stages the way back beside the files.
             read.close();
             FileTrees.deleteQuietly(pinnedCopyIn(staging));
+            List<String> notRestored = new ArrayList<>();
             if (machine != null) {
+                // A system container swaps by its subvolume where its helper says it can, decided before it stops.
+                GuestSwap.Way way;
+                boolean container;
+                try {
+                    container = !machine.guestFacts(current.spec()).machine();
+                    way = container ? machine.swapOf(current.spec(), 0, Map.of(), List.of()) : GuestSwap.Way.REFRESH;
+                } catch (IOException unread) {
+                    InstanceVolumes.deleteSnapshots(serverName, copies.values());
+                    endFailedFetch(instanceId, serverName);
+                    throw HohenheimViolations.instanceRefusal("instance_restore_failed", current.row(), unread);
+                }
                 InstanceSnapshots.replaceMachine(this.instances, current, machine,
                     Objects.requireNonNull(machineExport), disks, manifest.mayCarryExtraNics(), copies, live.running(),
-                    before);
+                    before, way);
+                if (container && way == GuestSwap.Way.REFRESH) {
+                    notRestored.add(REFRESH_UNCOMPARED);
+                }
             } else {
                 InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, tars, Map.of(), copies,
                     credentials, live.running(), before, true);
@@ -2921,7 +2936,8 @@ public final class InstanceBackups {
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored backup", backupId, "in place onto instance", instanceId,
                 "after backup", before);
-            return new InPlace(before, live.running(), null, List.of(), null, List.of(), List.of(), List.of());
+            return new InPlace(before, live.running(), null, List.of(), null, List.copyOf(notRestored), List.of(),
+                List.of());
         } finally {
             if (pinned != null) {
                 pinned.close();
@@ -3132,7 +3148,7 @@ public final class InstanceBackups {
                     requireSwapRoom(repository, current, support, standIn);
                 }
             } else {
-                // Both against the archive: the stand-in's, and the guest's own, whose definition the swap puts back.
+                // Both against the archive: the stand-in's, and the guest's own, whose definition the swap keeps.
                 Microcopy idmap = idmapRefusal("borg_restore_idmap_in_place", current.row(),
                     support.guestFacts(standIn).idmap(), manifest);
                 if (idmap == null) {
@@ -3143,7 +3159,15 @@ public final class InstanceBackups {
                     throw Violations.ofForm(idmap);
                 }
                 fillGuest(repository, instanceId, current.row(), support, standIn, notRestored);
-                requireRefreshRoom(repository, current, support, notRestored);
+                // The filled stand-in's own subvolume is judged once it stands, still before the container stops:
+                // one the exchange would refuse makes the swap a refresh here, which writes what differs.
+                if (way == GuestSwap.Way.SUBVOLUME) {
+                    way = support.swapOf(current.spec(), 0, Map.of(), List.of());
+                }
+                if (way == GuestSwap.Way.REFRESH) {
+                    requireRefreshRoom(repository, current, support, notRestored);
+                    notRestored.add(REFRESH_UNCOMPARED);
+                }
             }
         } catch (IOException | RuntimeException notFilled) {
             endFailedFill(support, standIn, instanceId, serverName, copies, notFilled);
@@ -3211,6 +3235,13 @@ public final class InstanceBackups {
         Blast.log("BACKUP: the swap of guest", instanceId, "writes", perPool, "(bytes per pool)");
         perPool.forEach((pool, bytes) -> RestoreCapacity.require(current.serverId(), pool, bytes));
     }
+
+    /**
+     * The line of a run whose system container was swapped by Incus's refresh, which skips a file whose size and
+     * modification time match (GuestSwap.Way#REFRESH): what it did not establish.
+     */
+    public static final String REFRESH_UNCOMPARED = "files whose size and modification time matched the backup's were"
+        + " not compared, so such a file may still hold the guest's own content instead of the backup's";
 
     /**
      * Judges, once a system container's stand-in is filled and before the container stops, that its root pool has

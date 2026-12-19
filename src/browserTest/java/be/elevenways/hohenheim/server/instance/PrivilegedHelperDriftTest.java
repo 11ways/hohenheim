@@ -117,7 +117,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("71 11bdcb6e6efe4d78abcf9e49892703c69bf230026fd0ebcb03e435b6263252e9");
+            .isEqualTo("72 e7ba02f3e1c5b7edd6703e30a6ebe50d18eb89c1b27242303e8ba19b14966078");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -847,7 +847,9 @@ class PrivilegedHelperDriftTest {
             .contains("\nSWAP_PART=" + GuestSwap.PART + "\n")
             .contains("\nSWAP_SAID='" + GuestSwap.SAID + "'\n")
             .contains("\nSWAP_REFLINK=" + GuestSwap.Way.REFLINK.word() + "\n")
-            .contains("\nSWAP_REFRESH=" + GuestSwap.Way.REFRESH.word() + "\n");
+            .contains("\nSWAP_REFRESH=" + GuestSwap.Way.REFRESH.word() + "\n")
+            .contains("\nSWAP_SUBVOLUME=" + GuestSwap.Way.SUBVOLUME.word() + "\n")
+            .contains("\nSWAP_DROPPED=" + GuestSwap.DROPPED + "\n");
         int swapArm = body.indexOf("    guest-swap)\n");
         int untouched = body.indexOf("rm -f -- ${swap_parts[@]+\"${swap_parts[@]}\"}", swapArm);
         int cloned = body.indexOf("cp --reflink=always --preserve=mode -- \"$swap_file\" \"$swap_part\"", swapArm);
@@ -950,5 +952,33 @@ class PrivilegedHelperDriftTest {
                 PrivilegedHelper.VERSION >= 71))
             .as("step 49: roots judged, the pool synced, the refresh's own rsync run dry, said in GuestSwap's words")
             .containsExactly(true, true, true, true, true, true, 50335124L, "null", true);
+
+        // 50. (2026-12-19) Helper 72: guest-swap subvolume exchanges a stopped system container's subvolume with a
+        //     snapshot of its stopped stand-in's (measured on Daystrom: no file skipped by size and time, its root size
+        //     limit, snapshots, MAC and ID mapping kept). Both stopped and both whole subvolumes are judged before the
+        //     part is made, the container's limits read before it too, its backup.yaml and credentials and limits
+        //     carried into the part, and only then the one exchange; a failure before it removes the part (exit 5).
+        //     drop removes only a subvolume, and says so in GuestSwap's words.
+        int subvolumeArm = body.indexOf("        if [ \"$swap_mode\" = subvolume ]; then\n", swapArm);
+        int bothStopped = body.indexOf("|| refuse \"$swap_name is not stopped\"", subvolumeArm);
+        int bothJudged = body.indexOf("swap_subvolume \"$swap_source\" || swap_untouched \"$swap_why\"", subvolumeArm);
+        int limits = body.indexOf("swap_limits=\"$(btrfs qgroup show -re --raw -f -- \"$swap_folder\"", subvolumeArm);
+        int snapshot = body.indexOf("btrfs subvolume snapshot -- \"$swap_source\" \"$swap_aside\"", subvolumeArm);
+        int carriedOver = body.indexOf("for swap_kept in backup.yaml credentials; do", snapshot);
+        int limited = body.indexOf("btrfs qgroup limit $swap_limit -- \"$swap_aside\"", carriedOver);
+        int exchange = body.indexOf("mv --exchange -T -- \"$swap_aside\" \"$swap_folder\" || swap_untouched", limited);
+        int dropArm = body.indexOf("        if [ \"$swap_mode\" = drop ]; then\n", swapArm);
+        assertThat(List.of(subvolumeArm > swapArm, bothStopped > subvolumeArm, bothJudged > bothStopped,
+                limits > bothJudged,
+                snapshot > limits, carriedOver > snapshot, limited > carriedOver, exchange > limited,
+                body.indexOf("printf '%s%s\\n' \"$SWAP_SAID\" \"$SWAP_SUBVOLUME\"", exchange) > exchange,
+                dropArm > swapArm && body.indexOf("|| refuse \"$swap_aside is no subvolume\"", dropArm) > dropArm,
+                body.indexOf("printf '%s%s\\n' \"$SWAP_SAID\" \"$SWAP_DROPPED\"", dropArm) > dropArm,
+                GuestSwap.answered("g", true, GuestSwap.SAID + "subvolume", GuestSwap.Way.SUBVOLUME),
+                GuestSwap.answered("g", true, GuestSwap.SAID + "subvolume", GuestSwap.Way.REFLINK),
+                PrivilegedHelper.VERSION >= 72))
+            .as("step 50: stopped and whole judged, limits read, part made, carried, limited, then one exchange")
+            .containsExactly(true, true, true, true, true, true, true, true, true, true, true,
+                GuestSwap.Way.SUBVOLUME, GuestSwap.Way.REFRESH, true);
     }
 }

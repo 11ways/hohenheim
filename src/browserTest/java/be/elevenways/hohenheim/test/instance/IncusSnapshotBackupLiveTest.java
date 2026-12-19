@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.RootDisk;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.GuestSwap;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
@@ -469,7 +470,7 @@ class IncusSnapshotBackupLiveTest {
                     service.stop(id);
                     machine.keepWayBack(resolved.spec(), "hib-restore-crash");
                     machine.replaceFromBackup(resolved.spec(), crashExport, Map.of(), false,
-                        NativeSnapshotSupport.Made.UNNOTED);
+                        NativeSnapshotSupport.Made.UNNOTED, GuestSwap.Way.REFRESH);
                 } catch (IOException e) {
                     throw new RuntimeException(e);
                 } finally {

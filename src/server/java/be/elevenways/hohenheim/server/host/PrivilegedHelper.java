@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 71;
+    public static final int VERSION = 72;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -803,7 +803,10 @@ public final class PrivilegedHelper {
          * clones the stopped stand-in's image, each data disk's and each state file named into the stopped machine,
          * every part checked before any is renamed over its file. Both folders are derived from the machine's name
          * below {@link #INCUS_POOLS}. Asked only by an in-place restore from a repository, so an older helper leaves
-         * that swap a refresh (since 66).
+         * that swap a refresh (since 66). {@code measure|subvolume|drop <container> <pool>}: what a system
+         * container's refresh writes (since 71); its folder's subvolume exchanged with a snapshot of its stopped
+         * stand-in's carrying its backup.yaml, credentials and qgroup limits, and the old one dropped once the restore
+         * stands (since 72; probe answers a container a subvolume swap, an older one a refresh).
          */
         GUEST_SWAP("guest-swap", 66, false, true);
 
