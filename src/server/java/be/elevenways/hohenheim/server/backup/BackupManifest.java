@@ -13,6 +13,7 @@ import java.util.Set;
 
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.hohenheim.source.GitSourceSchema;
@@ -923,9 +924,11 @@ public record BackupManifest(int version,
                 || number.longValue() < 0)) {
             throw new IOException("Backup manifest 'guest.root_bytes' is not a size");
         }
+        // Only the one chunker a machine's archive is made with, and none for a system container's.
         Object chunker = entry.get("chunker");
-        if (chunker != null && !(chunker instanceof String)) {
-            throw new IOException("Backup manifest 'guest.chunker' is not a text");
+        if (chunker != null && !(GuestEntry.TYPE_MACHINE.equals(type)
+                && BorgBackups.MACHINE_CHUNKER.equals(chunker))) {
+            throw new IOException("Backup manifest 'guest.chunker' is not the chunker of its guest's type");
         }
         List<String> stateFiles = new ArrayList<>();
         Object files = entry.get("state_files");

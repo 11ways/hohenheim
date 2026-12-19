@@ -1256,21 +1256,28 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
      * What a repository refuses a guest by, one row per fact (BG8 waves 1 and 3a): every pool driver whose snapshots
      * are no folder (btrfs alone is one: the journey above), an unknown one too, whether the root or a data disk lies
      * in that pool: the refusal names the pool; disks on btrfs too are taken. A machine is taken unless one of its
-     * disks has no declared size or is larger than the helper's memory lets Borg read as one file (BG8 2f).
+     * disks has no declared size or is larger than the helper's memory lets Borg read as one file (BG8 2f), its
+     * root or its data disk ({@code data}, 200 GiB, whenever it has one).
      */
     @ParameterizedTest(name = "{0} machine={1} disk={2} root={3} GiB")
-    @CsvSource({"btrfs,true,,1", "btrfs,true,,200", "btrfs,true,,", "btrfs,true,zfs,1", "zfs,false,,",
-        "lvm,false,,", "dir,false,,", "ceph,false,,", "lvmcluster,false,,", "a-driver-not-born-yet,false,,",
-        "btrfs,false,zfs,", "btrfs,false,a-driver-not-born-yet,", "btrfs,false,btrfs,"})
+    @CsvSource({"btrfs,true,,1", "btrfs,true,,200", "btrfs,true,,", "btrfs,true,zfs,1", "btrfs,true,btrfs,1",
+        "zfs,false,,", "lvm,false,,", "dir,false,,", "ceph,false,,", "lvmcluster,false,,",
+        "a-driver-not-born-yet,false,,", "btrfs,false,zfs,", "btrfs,false,a-driver-not-born-yet,",
+        "btrfs,false,btrfs,"})
     void aGuestIsRefusedByWhatItsPoolAndKindAre(String driver, boolean machine, String diskDriver, Integer rootGb) {
         Row app = Models.get(InstanceModel.class).createEmptyRow();
         app.set(InstanceModel.NAME, "bg8 guest");
+        List<NativeSnapshotSupport.SizedDisk> disks = new ArrayList<>();
+        if (machine) {
+            disks.add(new NativeSnapshotSupport.SizedDisk("root", rootGb == null ? null : (long) rootGb << 30));
+            if (diskDriver != null) {
+                disks.add(new NativeSnapshotSupport.SizedDisk("data", 200L << 30));
+            }
+        }
         Microcopy refusal = BorgBackups.captureRefusal(app, new NativeSnapshotSupport.GuestFacts(machine, "default",
-            driver, null, diskDriver == null ? Map.of() : Map.of("fast", diskDriver), machine
-            ? List.of(new NativeSnapshotSupport.SizedDisk("root", rootGb == null ? null : (long) rootGb << 30))
-            : List.of(), List.of()), false);
+            driver, null, diskDriver == null ? Map.of() : Map.of("fast", diskDriver), disks, List.of()), false);
         String said = refusal == null ? null : TenantConduits.operator().text(refusal);
-        if ("btrfs".equals(driver) && "btrfs".equals(diskDriver) || machine && diskDriver == null
+        if (!machine && "btrfs".equals(driver) && "btrfs".equals(diskDriver) || machine && diskDriver == null
                 && Integer.valueOf(1).equals(rootGb)) {
             assertThat(said).as("a data disk on btrfs, and a machine of 1 GiB, are held whole").isNull();
             return;
@@ -1280,10 +1287,10 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
                 + " bg8 guest, so the memory Borg needs to read it cannot be judged: nothing was held or sent.");
             return;
         }
-        if (machine && diskDriver == null) {
-            assertThat(said).as("larger than the memory lets Borg read").startsWith("bg8 guest has the disk root of ")
-                .endsWith(", more than backup_borg_memory_mb (1024 MB) allows. Raise the setting, then back up"
-                    + " again; nothing was held or sent.");
+        if (machine && (diskDriver == null || "btrfs".equals(diskDriver))) {
+            assertThat(said).as("larger than the memory lets Borg read").startsWith("bg8 guest has the disk "
+                + (diskDriver == null ? "root" : "data") + " of ").endsWith(", more than backup_borg_memory_mb"
+                + " (1024 MB) allows. Raise the setting, then back up again; nothing was held or sent.");
             return;
         }
         String pool = diskDriver == null ? "default" : "fast";

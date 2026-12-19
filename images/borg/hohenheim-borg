@@ -374,8 +374,9 @@ hohenheim-swap)
     ;;
 hohenheim-carrying)
     # hohenheim-carrying PATH... -- BORG-ARGS: a machine's sending (BorgBackups). Each PATH, a firmware variables or
-    # TPM state file below the hold bound at /guest, must be there (a link followed to its file) before Borg reads
-    # the hold: one missing ends it with "hohenheim-missing: PATH" and no archive, never one lacking it silently.
+    # TPM state file below the hold bound at /guest, must be there as a file, a link resolving to one inside /guest
+    # (Incus links qemu.nvram to its OVMF_VARS file) included, before Borg reads the hold: one missing ends it with
+    # "hohenheim-missing: PATH" and no archive, never one lacking it silently.
     shift
     while [ $# -gt 0 ] && [ "$1" != "--" ]; do
         case "$1" in
@@ -385,7 +386,8 @@ hohenheim-carrying)
         case "$1/" in
             */./*|*/../*) echo "hohenheim-read-back: $1 is not inside the guest bound" >&2; exit 2 ;;
         esac
-        if [ ! -e "$1" ]; then
+        resolved="$(readlink -f -- "$1" || true)"
+        if [ ! -f "$1" ] || case "$resolved" in /guest/?*) false ;; *) true ;; esac; then
             echo "hohenheim-missing: ${1#/guest/}" >&2
             exit 2
         fi
