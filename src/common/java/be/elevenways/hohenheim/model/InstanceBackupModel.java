@@ -179,6 +179,13 @@ public class InstanceBackupModel extends Model {
     /** The summary key naming the type of a guest a backup held whole (a container), absent for any other backup. */
     public static final String SUMMARY_GUEST = "guest";
 
+    /**
+     * The summary key naming the firmware variables and TPM state files a machine's backup holds below its guest
+     * ({@code qemu.nvram}, {@code tpm.<device>/...}); absent for any other backup and for one written before it was
+     * kept, which says nothing of them.
+     */
+    public static final String SUMMARY_GUEST_STATE = "guest_state";
+
     /** The summary key naming the host-directory volumes a backup carries, written by the manifest's summary. */
     public static final String SUMMARY_HOST_VOLUMES = "host_volumes";
 

@@ -116,7 +116,9 @@ final class BorgBackupsTab {
         }
         String error = backup.get(InstanceBackupModel.ERROR);
         if (error == null || error.isBlank() || access.conduit() == null) {
-            return null;
+            // A guest held whole says so under its time (its kind, its disks, its machine's state).
+            Microcopy held = InstanceBackups.heldWords(backup);
+            return held == null ? null : access.text(held);
         }
         String shown = WithheldFailure.of(Objects.requireNonNull(access.conduit())).shown(error);
         return shown.isEmpty() ? null : shown;

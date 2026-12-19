@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackupTree;
 import be.elevenways.hohenheim.server.backup.borg.BorgLists;
 import be.elevenways.hohenheim.server.backup.borg.BorgRestores;
 import be.elevenways.hohenheim.server.files.FileRoot;
@@ -277,9 +278,6 @@ public final class BackupPathRestores {
         // Ruling B5: nothing is destroyed, so backups and files.write, not the whole restore's destroy authority.
         HohenheimAccess.requireOperationCapability(appId, HohenheimCapabilities.BACKUPS);
         HohenheimAccess.requireOperationCapability(appId, HohenheimCapabilities.FILES_WRITE);
-        if (!namesAPath(path)) {
-            throw Violations.ofForm(words("borg_path_not_inside_folder").withArg("path", path));
-        }
         BorgLists.Listed listed;
         try {
             listed = BorgLists.await(backup);
@@ -287,6 +285,20 @@ public final class BackupPathRestores {
             throw Violations.ofForm(unread.body());
         } catch (IOException unread) {
             throw Violations.ofForm(words("borg_path_list_unread").withArg("reason", String.valueOf(unread.getMessage())));
+        }
+        // A guest held whole comes back whole: nothing is written into a running system from outside it, whatever
+        // its paths are named. Judged by the archive's own list and its claim, a found one's untrusted manifest too.
+        String guest;
+        try {
+            guest = BorgBackupTree.guestOf(backup, listed);
+        } catch (IOException unread) {
+            throw new UncheckedIOException(unread);
+        }
+        if (guest != null) {
+            throw Violations.ofForm(words("borg_path_guest_whole").withArg("at", InstanceBackupModel.title(backup)));
+        }
+        if (!namesAPath(path)) {
+            throw Violations.ofForm(words("borg_path_not_inside_folder").withArg("path", path));
         }
         BorgLists.Item item;
         try {

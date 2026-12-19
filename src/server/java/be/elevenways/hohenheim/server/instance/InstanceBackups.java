@@ -2452,6 +2452,58 @@ public final class InstanceBackups {
     }
 
     /**
+     * What a backup holding a guest whole holds, as its read, its page and its Backups tab row say it: the guest's
+     * kind, its data disks and, for a machine, whether its firmware variables and TPM state are inside.
+     *
+     * @return null for a backup of an app's folders, or of a guest of a kind no words name: an unknown kind is never
+     *         said as one it is not
+     */
+    public static @Nullable Microcopy heldWords(@NonNull Row backup) {
+        Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
+        Object type = summary.get(InstanceBackupModel.SUMMARY_GUEST);
+        boolean machine = BackupManifest.GuestEntry.TYPE_MACHINE.equals(type);
+        if (!machine && !BackupManifest.GuestEntry.TYPE_CONTAINER.equals(type)) {
+            return null;
+        }
+        Microcopy held = HohenheimMicrocopy.INSTANCE_BACKUP.of(machine ? "backup_holds_machine"
+            : "backup_holds_container");
+        List<String> disks = InstanceBackupModel.dataDisksOf(backup);
+        if (!disks.isEmpty()) {
+            held = HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_holds_disks").withArg("held", held)
+                .withArg("count", disks.size()).withArg("disks", String.join(", ", disks));
+        }
+        // A machine's backup written before its state files were noted says nothing of them, never "none".
+        if (machine && summary.get(InstanceBackupModel.SUMMARY_GUEST_STATE) instanceof List<?> state) {
+            boolean firmware = state.contains(NativeSnapshotSupport.FIRMWARE_VARIABLES);
+            boolean tpm = state.stream().anyMatch(file -> !NativeSnapshotSupport.FIRMWARE_VARIABLES.equals(file));
+            String key = firmware ? (tpm ? "backup_holds_state" : "backup_holds_firmware")
+                : tpm ? null : "backup_holds_no_state";
+            if (key != null) {
+                held = HohenheimMicrocopy.INSTANCE_BACKUP.of(key).withArg("held", held);
+            }
+        }
+        return held;
+    }
+
+    /**
+     * The restore step of a run putting a guest held whole back, named by what its backup holds (FO144 5b's named
+     * steps), as a new guest or over the one it came from.
+     *
+     * @return null for a backup of anything but a guest of a kind the words name, which keeps the declared step
+     */
+    public static @Nullable Microcopy guestRestoreStepOf(@NonNull Row backup, boolean inPlace) {
+        Object type = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY))
+            .get(InstanceBackupModel.SUMMARY_GUEST);
+        boolean machine = BackupManifest.GuestEntry.TYPE_MACHINE.equals(type);
+        if (!machine && !BackupManifest.GuestEntry.TYPE_CONTAINER.equals(type)) {
+            return null;
+        }
+        return HohenheimMicrocopy.INSTANCE_BACKUP.of(machine
+            ? (inPlace ? "restore_in_place_step_machine" : "restore_new_step_machine")
+            : (inPlace ? "restore_in_place_step_container" : "restore_new_step_container"));
+    }
+
+    /**
      * What a restore of an application's backup into a new app brings and what it does not, said before the choice:
      * its confirmation's body and the backup's read.
      *
@@ -5056,12 +5108,18 @@ public final class InstanceBackups {
     }
 
     /**
-     * The snapshot step of a backup run as it starts (board FO144 5a), counting the folders a backup reads: the app's
-     * kept folders ({@link InstanceVolumes#keptFor}) and the shared folders it owns.
+     * The snapshot step of a backup run as it starts (board FO144 5a): for a guest held whole (its kind keeps a disk of
+     * its own), the whole system container or virtual machine, as its kind's root says; else counting the folders a
+     * backup reads: the app's kept folders ({@link InstanceVolumes#keptFor}) and the shared folders it owns.
      *
      * @return null for an app with no folder (its disks or its image alone), which keeps the declared words
      */
     public static @Nullable Microcopy snapshotStepOf(@NonNull Row app) {
+        InstanceKindHandler kind = InstanceKinds.handlerOf(app);
+        if (kind != null && kind.keepsOwnDisk()) {
+            return HohenheimMicrocopy.INSTANCE.of(kind.rootIsPoolFolder() ? "back_up_step_snapshot_container"
+                : "back_up_step_snapshot_machine");
+        }
         int instanceId = app.get(InstanceModel.ID);
         int folders = InstanceVolumes.keptFor(instanceId).size()
             + Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId)).size();

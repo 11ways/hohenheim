@@ -565,7 +565,7 @@ final class IncusArchiveLane {
     }
 
     /** A machine's firmware variables, as its daemon links them in its folder. */
-    private static final String FIRMWARE_VARIABLES = "qemu.nvram";
+    private static final String FIRMWARE_VARIABLES = NativeSnapshotSupport.FIRMWARE_VARIABLES;
 
     /** The file swtpm keeps a TPM 2.0's whole state in, inside the folder its daemon gives it. */
     private static final String TPM_STATE = "tpm2-00.permall";

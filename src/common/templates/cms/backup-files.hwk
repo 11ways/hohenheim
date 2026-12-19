@@ -60,6 +60,7 @@
         <span class="font-mono text-muted" data-hh-backup-files-path>{{ view.path }}</span>
     </div>
     {% /if %}
+    {% if view.guest != null %}<p class="hh-backup-files-line" data-hh-backup-files-guest>{{ view.guest }}</p>{% /if %}
     {% if view.reading != null || view.footer != null %}
     <pl-card data-hh-backup-files-list>
         <pl-card-content>
@@ -77,7 +78,7 @@
                 <pl-table-body>
                     {% each view.items as item key item.name %}
                     <pl-table-row attr:data-hh-backup-file={% item.name %}>
-                        <pl-table-cell breakAnywhere={% true %}>{% if item.directory %}<a href={% item.openHref %} class="font-mono">{{ item.name }}/</a>{% else %}<span class="font-mono">{{ item.name }}</span>{% /if %}</pl-table-cell>
+                        <pl-table-cell breakAnywhere={% true %}>{% if item.directory %}<a href={% item.openHref %} class="font-mono">{{ item.name }}/</a>{% else %}<span class="font-mono">{{ item.name }}</span>{% /if %}{% if item.refused != null %} <span class="text-muted" data-hh-backup-file-refused>{{ item.refused }}</span>{% /if %}</pl-table-cell>
                         <pl-table-cell nowrap={% true %} class="hh-backup-files-number" data-hh-backup-file-size>{{ item.size }}</pl-table-cell>
                         <pl-table-cell nowrap={% true %} class="hh-backup-files-number" data-hh-backup-file-modified>{{ item.modified }}</pl-table-cell>
                         {#- A plain cell in its own column, as the Backups tab's row menu: an endAction cell is drawn

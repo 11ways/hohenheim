@@ -233,7 +233,14 @@ public final class InstanceBackupParts {
      */
     private static @Nullable WidgetInstance contents(@NonNull Row backup, @NonNull Conduit conduit) {
         List<WidgetFact> facts = new ArrayList<>();
-        String disks = dataDisksText(backup);
+        // A guest held whole says what it holds, its data disks among it; another backup names its data disks alone.
+        Microcopy held = InstanceBackups.heldWords(backup);
+        if (held != null) {
+            facts.add(WidgetFact.of(HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_holds_fact")
+                .resolve(conduit.getLocales(), conduit.getMessageResolver()),
+                held.resolve(conduit.getLocales(), conduit.getMessageResolver())));
+        }
+        String disks = held != null ? null : dataDisksText(backup);
         if (disks != null) {
             facts.add(WidgetFact.of(HohenheimMicrocopy.INSTANCE_BACKUP.of(DATA_DISKS_COLUMN)
                 .resolve(conduit.getLocales(), conduit.getMessageResolver()), disks));

@@ -1178,12 +1178,14 @@ public final class InstanceFiles {
                     throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_found"));
                 }
                 BorgBackupTree tree;
+                List<String> roots;
                 try {
                     tree = BorgBackupTree.of(row);
+                    roots = tree.roots();
                 } catch (IOException unread) {
                     throw failure(unread);
                 }
-                yield new Opened(tree, Handle.of(tree.handle()), Map.of(), tree.listed().roots());
+                yield new Opened(tree, Handle.of(tree.handle()), Map.of(), roots);
             }
         };
     }

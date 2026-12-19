@@ -66,6 +66,9 @@ public final class InstanceBackupOperationHandlers {
                     HohenheimCapabilities.FILES_WRITE)
                 : InstanceBackupOperationHandlers.<RestoreInput>onBackupInstance(HohenheimCapabilities.BACKUPS))
                 .refuse(backup, input, access))
+            // A guest's restore names what comes back, whole (FO144 5b's named steps).
+            .namesStep("restore", (backup, input) -> backup == null ? null
+                : InstanceBackups.guestRestoreStepOf(backup, false))
             .handle(InstanceBackupOperationHandlers::restore);
         OperationHandlers.attach(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE)
             .applies(backup -> InstanceBackupModel.isRestorable(backup)
@@ -77,6 +80,8 @@ public final class InstanceBackupOperationHandlers {
                 : InstanceBackupOperationHandlers.<InstanceBackupOperations.InPlaceInput>onBackupInstance(
                     HohenheimCapabilities.DESTROY, HohenheimCapabilities.BACKUPS))
                 .refuse(backup, input, access))
+            .namesStep("restore", (backup, input) -> backup == null ? null
+                : InstanceBackups.guestRestoreStepOf(backup, true))
             .handle(InstanceBackupOperationHandlers::restoreInPlace);
         OperationHandlers.attach(InstanceBackupOperations.DELETE_BACKUP)
             .handle(InstanceBackupOperationHandlers::delete);
@@ -127,6 +132,10 @@ public final class InstanceBackupOperationHandlers {
                 (Object) backup.get(InstanceBackupModel.SUMMARY)));
             if (taken != null) {
                 said.add(new RecordReadLines.Line("snapshot", reader.text(taken.words())));
+            }
+            Microcopy held = InstanceBackups.heldWords(backup);
+            if (held != null) {
+                said.add(new RecordReadLines.Line("holds", reader.text(held)));
             }
             List<String> notKept = InstanceBackupModel.notKeptOf(backup);
             if (!notKept.isEmpty()) {

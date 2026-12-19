@@ -811,7 +811,10 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
         }
     }
 
-    /** Step 8 (board FO144 screen 6): the recovery archive's pick and a virtual machine's backup pick. */
+    /**
+     * Step 8 (board FO144 screen 6): the recovery archive's pick, and an app's backup pick judged by the same facts the
+     * backup is (a virtual machine on btrfs a choice like any other, a guest on another pool off with its reason).
+     */
     private void eighth(BorgRepositoryJourneyTest.@NonNull Attached world, int storageId) throws Exception {
         Row borgRow = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(storageId));
         Map<String, Object> kept = new LinkedHashMap<>(RawValues.map(borgRow.get(BackupTargetModel.REPOSITORY)));
@@ -820,7 +823,9 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
         Models.get(BackupTargetModel.class).save(borgRow);
         String recoveryBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET);
         String recoveryWords = "Not for the recovery archive yet";
-        String machineWords = "is a virtual machine or a whole system";
+        // AIDEV-NOTE: the board's "a virtual machine is backed up as one disk image" refusal is gone: machines go to
+        // a repository since BG8 wave 3; a guest on a pool whose snapshots are no folder is what stays off.
+        String poolWords = "keeps its guests where Hohenheim cannot hold a copy of one instant";
         FakeNativeDaemons.register();
         // What an earlier run left (killed, or failed before this cleanup was whole) goes first: its virtual machine,
         // live or trashed, and its server.
@@ -834,7 +839,7 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             vm.set(InstanceModel.HOST_ID, vmHost);
             Models.get(InstanceModel.class).save(vm);
             int vmId = vm.get(InstanceModel.ID);
-            // Its daemon knows it as a virtual machine: what a repository refuses it by, in the old words (BG8 wave 1).
+            // Its daemon knows it as a virtual machine on btrfs, the pool the repository takes guests from.
             FakeNativeDaemons.FakeWorkload machine = new FakeNativeDaemons.FakeWorkload();
             machine.machine = true;
             FakeNativeDaemons.daemonOf(vmHost).put(FakeNativeDaemons.handleOf(vmId), machine);
@@ -898,28 +903,44 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
                 HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET)).as("step 8c: and it stays")
                 .isEqualTo(world.name());
 
-            // 8d. A virtual machine's "Backups go to": the Borg storage off, its kind its line, the backup's own
-            //     refusal under it.
+            // 8d. A virtual machine on btrfs: its "Backups go to" offers the Borg storage as a choice, its kind its line,
+            //     no refusal under it (the facts the backup itself judges: InstanceBackups.borgJudge).
             String form = CmsRoutes.detail(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, vmId).toUrl();
+            navigateToApp(form);
+            waitForHydration();
+            page.locator("pl-select[name='backup_target_id'] .pl-select-field").click();
+            Locator vmChoice = page.locator("[role='listbox'] div[role='option']:visible")
+                .filter(new Locator.FilterOptions().setHasText(world.name())).first();
+            vmChoice.waitFor();
+            assertThat(vmChoice.getAttribute("aria-disabled")).as("step 8d: a choice").isNotEqualTo("true");
+            assertThat(vmChoice.textContent()).as("step 8d: its kind, no refusal").contains("Borg repository")
+                .doesNotContain(poolWords);
+            assertThat(page.locator("text='Backups go to'").count()).as("step 8d: the pick's label, the board's")
+                .isPositive();
+            shootOpen("6-app-pick-machine", page.locator("pl-select[name='backup_target_id'] .pl-select-field"));
+            page.keyboard().press("Escape");
+
+            // 8d'. The same machine on a zfs pool: the Borg storage off, the pool's refusal under it, whole.
+            machine.poolDriver = "zfs";
             navigateToApp(form);
             waitForHydration();
             page.locator("pl-select[name='backup_target_id'] .pl-select-field").click();
             Locator vmBorg = page.locator("[role='listbox'] div[role='option']:visible")
                 .filter(new Locator.FilterOptions().setHasText(world.name())).first();
             vmBorg.waitFor();
-            assertThat(vmBorg.getAttribute("aria-disabled")).as("step 8d: off").isEqualTo("true");
-            assertThat(vmBorg.textContent()).as("step 8d: its reason").contains(machineWords);
-            assertThat(vmBorg.textContent()).as("step 8d: its kind").contains("Borg repository");
+            assertThat(vmBorg.getAttribute("aria-disabled")).as("step 8d': off").isEqualTo("true");
+            assertThat(vmBorg.textContent()).as("step 8d': its reason").contains("win-build-" + world.tag()
+                + " lies in the storage pool default, whose driver zfs " + poolWords
+                + ": a Borg repository takes guests on btrfs pools only.");
+            assertThat(vmBorg.textContent()).as("step 8d': its kind").contains("Borg repository");
             assertThat(vmBorg.locator(".pl-select-item-reason").evaluate("e => getComputedStyle(e).webkitLineClamp"))
-                .as("step 8d: the reason whole, never cut, on a phone too").isEqualTo("none");
-            assertThat(page.locator("text='Backups go to'").count()).as("step 8d: the pick's label, the board's")
-                .isPositive();
+                .as("step 8d': the reason whole, never cut, on a phone too").isEqualTo("none");
             shootOpen("6-app-pick", page.locator("pl-select[name='backup_target_id'] .pl-select-field"));
 
             // 8e. Posted by hand it is refused in those words; the app keeps no storage.
             String submit = CmsRoutes.updateSubmit(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, vmId).toUrl();
             HttpResponse<String> chosen = adminPostEdit(form, submit, "backup_target_id=" + storageId);
-            assertThat(Pattern.compile(FIELD_ERROR + Pattern.quote(machineWords), Pattern.DOTALL).matcher(
+            assertThat(Pattern.compile(FIELD_ERROR + Pattern.quote(poolWords), Pattern.DOTALL).matcher(
                 rendered(chosen.body())).find()).as("step 8e: the hand-posted form, refused in the rule's words as the "
                 + "field's error").isTrue();
             assertThat((Object) Objects.requireNonNull(Models.get(InstanceModel.class).findById(vmId))
@@ -932,7 +953,7 @@ class BorgScreensJourneyTest extends HohenheimTestBase {
             navigateToApp(form);
             waitForHydration();
             assertThat(page.locator(".zf-chosen-refused").textContent()).as("step 8f: its reason under the picker")
-                .contains(machineWords);
+                .contains(poolWords);
             shootAt("6-app-stored-light", page.locator(".zf-chosen-refused"));
             HttpResponse<String> leaving = adminPostEdit(form, submit, "backup_target_id=" + storageId);
             assertThat(leaving.statusCode()).as("step 8f: an unchanged save is not refused").isIn(302, 303);

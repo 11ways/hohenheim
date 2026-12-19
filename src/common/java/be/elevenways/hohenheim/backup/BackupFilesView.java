@@ -22,6 +22,7 @@ import java.util.List;
  * @param storageHref the storage's page, empty for a reader who may not open it
  * @param readers     the reads of the repository running now that this reader may stop
  * @param error       a refusal of the directory asked, empty for none
+ * @param guest       for an archive holding a guest whole, what of it is browsed, read and put back; null otherwise
  * @author Jelle De Loecker
  * @since 0.10.0
  */
@@ -29,7 +30,7 @@ import java.util.List;
 public record BackupFilesView(@NonNull List<Folder> folders, @NonNull String path, @NonNull List<Item> items,
                               @Nullable Microcopy footer, @Nullable Microcopy reading, @Nullable Microcopy failed,
                               @Nullable Microcopy failedBody, @NonNull String storageHref,
-                              @NonNull List<Reader> readers, @NonNull String error) {
+                              @NonNull List<Reader> readers, @NonNull String error, @Nullable Microcopy guest) {
 
     /**
      * One folder of the backup.
@@ -48,11 +49,13 @@ public record BackupFilesView(@NonNull List<Folder> folders, @NonNull String pat
      * @param downloadLabel Download, or Download as an archive for a directory
      * @param here          Restore this here, null when this reader is not offered it
      * @param copy          Restore as a copy, null when this reader is not offered it
+     * @param refused       why nothing of it is read or downloaded (a machine's disk or keys), null when it is
      */
     @HawkeyeClass
     public record Item(@NonNull String name, boolean directory, @NonNull String size, @NonNull Microcopy modified,
                        @NonNull String openHref, @NonNull String downloadHref, @NonNull Microcopy downloadLabel,
-                       @Nullable InvokeActionState here, @Nullable InvokeActionState copy) {
+                       @Nullable InvokeActionState here, @Nullable InvokeActionState copy,
+                       @Nullable Microcopy refused) {
     }
 
     /**

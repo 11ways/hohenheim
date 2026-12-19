@@ -331,6 +331,12 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
     record SizedDisk(@NonNull String device, @Nullable Long bytes) {
     }
 
+    /**
+     * A machine's firmware variables among its state files ({@link GuestFacts#stateFiles}), as its daemon links them
+     * in its folder; every other state file is a TPM's.
+     */
+    String FIRMWARE_VARIABLES = "qemu.nvram";
+
     /** @return the guest's facts a backup to a repository is judged by */
     @NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException;
 

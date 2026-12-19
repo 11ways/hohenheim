@@ -1,9 +1,11 @@
 package be.elevenways.hohenheim.server.backup.borg;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.StreamRead;
@@ -11,6 +13,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -27,6 +30,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.LongConsumer;
@@ -51,10 +55,99 @@ public final class BorgBackupTree implements InstanceFileSupport {
 
     private final @NonNull Row backup;
     private final BorgLists.@NonNull Listed listed;
+    private final @Nullable String guest;
 
-    private BorgBackupTree(@NonNull Row backup, BorgLists.@NonNull Listed listed) {
+    private BorgBackupTree(@NonNull Row backup, BorgLists.@NonNull Listed listed, @Nullable String guest) {
         this.backup = backup;
         this.listed = listed;
+        this.guest = guest;
+    }
+
+    /** Where an archive holds a guest held whole: its own folder, a container's {@code rootfs} below it. */
+    private static final String GUEST = "/guest";
+
+    /** Where an archive holds a guest's data disks, one folder each. */
+    private static final String DISKS = "/disks";
+
+    /** A system container's own folder in its archive: its root, Incus's definition of it and its templates. */
+    private static final Set<String> CONTAINER_FOLDER = Set.of("rootfs", "backup.yaml", "metadata.yaml", "templates");
+
+    /** The most data disk folders browsing starts at, as many as a guest's manifest may name. */
+    private static final int MOST_DISKS = 64;
+
+    /**
+     * What an archive holds as a guest held whole, judged from its own list and its row's claim together.
+     *
+     * AIDEV-NOTE: a found archive's claim is its manifest's, untrusted input, and its list is the archive's own; either
+     * naming a guest makes it one, and only a claim of a container its folder bears out (its root a directory, nothing
+     * a container's folder does not hold) is browsed as one. Everything else that holds or claims a guest, a machine
+     * or a kind no one names, is judged by the machine's rules, which read nothing of it: unknown fails closed.
+     *
+     * @return null for an archive of an app's folders, {@code GuestEntry.TYPE_CONTAINER} or {@code TYPE_MACHINE}
+     */
+    public static @Nullable String guestOf(@NonNull Row backup, BorgLists.@NonNull Listed listed) throws IOException {
+        Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
+        Object claimed = summary.get(InstanceBackupModel.SUMMARY_GUEST);
+        BorgLists.Item folder = listed.stat(GUEST);
+        if (claimed == null && folder == null
+                && !BackupManifest.PAYLOAD_BORG_GUEST.equals(summary.get(BackupManifest.PAYLOAD_KEY))) {
+            return null;
+        }
+        BorgLists.Item root = listed.stat(GUEST + "/rootfs");
+        if (BackupManifest.GuestEntry.TYPE_CONTAINER.equals(claimed) && folder != null
+                && folder.kind() == FilesystemNodeKind.DIRECTORY && root != null
+                && root.kind() == FilesystemNodeKind.DIRECTORY) {
+            List<BorgLists.Item> held = listed.list(GUEST, CONTAINER_FOLDER.size() + 1);
+            if (held.size() <= CONTAINER_FOLDER.size()
+                    && held.stream().allMatch(item -> CONTAINER_FOLDER.contains(item.name()))) {
+                return BackupManifest.GuestEntry.TYPE_CONTAINER;
+            }
+        }
+        return BackupManifest.GuestEntry.TYPE_MACHINE;
+    }
+
+    /** @return whether a path of a machine's archive is one of its disks: a data disk's folder, or an image of its own */
+    public static boolean isMachineDisk(@NonNull String path) {
+        return path.equals(DISKS) || path.startsWith(DISKS + "/") || path.startsWith(GUEST + "/")
+            && path.endsWith(".img") && path.indexOf('/', GUEST.length() + 1) < 0;
+    }
+
+    /** @return why a machine's archive reads nothing of a path: its disks', or its keys' for everything else */
+    public static @NonNull Microcopy machineRefusal(@NonNull String path) {
+        return HohenheimMicrocopy.VIOLATIONS.of(isMachineDisk(path) ? "borg_files_machine_disk"
+            : "borg_files_machine_keys").withArg("path", path);
+    }
+
+    /** @return what the archive holds as a guest ({@link #guestOf}), null for an app's folders */
+    public @Nullable String guest() {
+        return this.guest;
+    }
+
+    /**
+     * @return where browsing starts: a system container's root or a machine's folder, then each data disk's folder;
+     *         an app's folders as its list names them
+     */
+    public @NonNull List<String> roots() throws IOException {
+        if (this.guest == null) {
+            return this.listed.roots();
+        }
+        List<String> roots = new ArrayList<>();
+        roots.add(BackupManifest.GuestEntry.TYPE_CONTAINER.equals(this.guest) ? GUEST + "/rootfs" : GUEST);
+        if (this.listed.stat(DISKS) != null) {
+            for (BorgLists.Item disk : this.listed.list(DISKS, MOST_DISKS)) {
+                if (disk.kind() == FilesystemNodeKind.DIRECTORY) {
+                    roots.add(disk.path());
+                }
+            }
+        }
+        return roots;
+    }
+
+    /** Refuses every read of a machine's archive in words, before Borg is asked anything. */
+    private void requireReadable(@NonNull String path) {
+        if (this.guest != null && !BackupManifest.GuestEntry.TYPE_CONTAINER.equals(this.guest)) {
+            throw Violations.ofForm(machineRefusal(path));
+        }
     }
 
     /**
@@ -62,7 +155,8 @@ public final class BorgBackupTree implements InstanceFileSupport {
      * @throws IOException {@link BorgLists.BeingRead} while its list is read, {@link BorgLists.NotRead} when that failed
      */
     public static @NonNull BorgBackupTree of(@NonNull Row backup) throws IOException {
-        return new BorgBackupTree(backup, BorgLists.open(backup));
+        BorgLists.Listed listed = BorgLists.open(backup);
+        return new BorgBackupTree(backup, listed, guestOf(backup, listed));
     }
 
     /** @return its list */
@@ -133,6 +227,7 @@ public final class BorgBackupTree implements InstanceFileSupport {
     public <T> T readFileThrough(@NonNull String handle, @NonNull String path, long maxBytes,
                                  @NonNull StreamRead<T> reading) throws IOException {
         PipedInputStream in = new PipedInputStream(PIPE_BYTES);
+        this.requireReadable(path);
         PipedOutputStream out = new PipedOutputStream(in);
         CompletableFuture<Long> extract = new CompletableFuture<>();
         READS.startBlockingThread(() -> {
@@ -172,6 +267,7 @@ public final class BorgBackupTree implements InstanceFileSupport {
     public long readFileInto(@NonNull String handle, @NonNull String path, long maxBytes, @NonNull OutputStream out)
             throws IOException {
         BorgLists.Item item = this.listed.stat(path);
+        this.requireReadable(path);
         if (item == null) {
             throw new FileNotFoundException(path);
         }
@@ -216,6 +312,7 @@ public final class BorgBackupTree implements InstanceFileSupport {
     public void writeTar(@NonNull String handle, @NonNull String directory, @NonNull OutputStream out)
             throws IOException {
         BorgLists.Item item = this.listed.stat(directory);
+        this.requireReadable(directory);
         if (item == null || item.kind() != FilesystemNodeKind.DIRECTORY || "/".equals(directory)) {
             throw new FileNotFoundException(directory);
         }

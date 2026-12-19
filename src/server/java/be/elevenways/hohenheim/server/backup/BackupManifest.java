@@ -730,6 +730,9 @@ public record BackupManifest(int version,
             : this.disks.stream().map(DiskEntry::device).toList());
         if (this.guest != null) {
             summary.put(InstanceBackupModel.SUMMARY_GUEST, this.guest.type());
+            if (GuestEntry.TYPE_MACHINE.equals(this.guest.type())) {
+                summary.put(InstanceBackupModel.SUMMARY_GUEST_STATE, this.guest.stateFiles());
+            }
         }
         summary.put(InstanceBackupModel.SUMMARY_HOST_VOLUMES,
             this.hostVolumes.stream().map(volume -> volume.declaration().name()).toList());

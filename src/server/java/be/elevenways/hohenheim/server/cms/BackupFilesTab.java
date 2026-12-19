@@ -13,6 +13,8 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackupTree;
 import be.elevenways.hohenheim.server.backup.borg.BorgLists;
 import be.elevenways.hohenheim.server.backup.borg.BorgRestores;
 import be.elevenways.hohenheim.server.backup.borg.BorgRuns;
@@ -220,19 +222,21 @@ final class BackupFilesTab {
         List<BackupFilesView.Reader> readers = readers(access, backup);
 
         BorgLists.Listed listed;
+        String guest;
         try {
             listed = BorgLists.open(backup);
+            guest = BorgBackupTree.guestOf(backup, listed);
         } catch (BorgLists.BeingRead reading) {
             return view(vars, new BackupFilesView(List.of(), "", List.of(), null, reading.words(), null, null,
-                storageHref, readers, ""));
+                storageHref, readers, "", null));
         } catch (BorgLists.NotRead failed) {
             return view(vars, new BackupFilesView(List.of(), "", List.of(), null, null, failed.title(), failed.body(),
-                storageHref, readers, ""));
+                storageHref, readers, "", null));
         } catch (IOException | Violations unread) {
             String said = unread instanceof Violations refused ? HandlerSupport.messageOf(conduit, refused)
                 : String.valueOf(unread.getMessage());
             return view(vars, new BackupFilesView(List.of(), "", List.of(), null, null, null, null, storageHref,
-                readers, said));
+                readers, said, null));
         }
 
         String panel = request.panelSlug();
@@ -241,7 +245,7 @@ final class BackupFilesTab {
             listing = new InstanceFiles().list(root, requested);
         } catch (Violations refused) {
             return view(vars, new BackupFilesView(folders(panel, backup, listed.roots(), ""), "", List.of(), null,
-                null, null, null, storageHref, readers, HandlerSupport.messageOf(conduit, refused)));
+                null, null, null, storageHref, readers, HandlerSupport.messageOf(conduit, refused), null));
         }
         String pageUrl = browse(panel, backup, listing.path()).toUrl();
         String top = topOf(listing);
@@ -259,8 +263,13 @@ final class BackupFilesTab {
             Microcopy modified = words("borg_files_modified").withArg("at", Instant.ofEpochSecond(entry.modified()));
             Microcopy what = words("borg_files_from").withArg("backup", InstanceBackupModel.title(backup))
                 .withArg("bytes", bytes);
-            // A path inside one of the app's folders alone is put back; a found archive's other paths are browsed.
-            boolean restorable = BackupPathRestores.namesAPath(entry.path());
+            // A path inside one of the app's folders alone is put back; a found archive's other paths are browsed, and
+            // nothing of a guest held whole is put back here: it comes back whole.
+            boolean restorable = guest == null && BackupPathRestores.namesAPath(entry.path());
+            // A machine's archive is listed and nothing of it read (BorgBackupTree.requireReadable): each row says why.
+            boolean machine = guest != null && !BackupManifest.GuestEntry.TYPE_CONTAINER.equals(guest);
+            Microcopy refused = !machine ? null : words(BorgBackupTree.isMachineDisk(entry.path())
+                ? "borg_files_machine_disk_short" : "borg_files_machine_keys_short");
             InvokeActionState here = !restorable ? null : CmsSupport.tabAction(request, RESTORE_HERE,
                 HohenheimSlugs.INSTANCE_BACKUPS, backup, HohenheimSlugs.Tab.FILES, entry.path(), pageUrl);
             InvokeActionState copy = !restorable ? null : CmsSupport.tabAction(request, RESTORE_COPY,
@@ -269,8 +278,9 @@ final class BackupFilesTab {
             String beside = entry.path().substring(0, entry.path().lastIndexOf('/'));
             items.add(new BackupFilesView.Item(name, directory, size, modified,
                 directory ? browse(panel, backup, entry.path()).toUrl() : "",
-                directory || file ? HohenheimEndpoints.BACKUP_FILE_DOWNLOAD.with(HohenheimEndpoints.BACKUP_ID, backupId)
-                    .with(HohenheimParams.FILES_PATH, entry.path()).toUrl() : "",
+                (directory || file) && refused == null ? HohenheimEndpoints.BACKUP_FILE_DOWNLOAD
+                    .with(HohenheimEndpoints.BACKUP_ID, backupId).with(HohenheimParams.FILES_PATH, entry.path()).toUrl()
+                    : "",
                 words(directory ? "borg_files_download_archive" : "borg_files_download"),
                 here == null ? null : confirmed(here, words("borg_files_here_title").withArg("name", name),
                     words("borg_files_here_confirm").withArg("name", name),
@@ -285,14 +295,16 @@ final class BackupFilesTab {
                     List.of(words("borg_files_copy_to").withArg("storage", storageName)
                             .withArg("path", beside + "/" + BackupPathRestores.copyName(name, backup)),
                         words("borg_files_copy_keeps").withArg("app", appName).withArg("name", name),
-                        words("borg_files_copy_left")))));
+                        words("borg_files_copy_left"))), refused));
         }
         Long held = listed.bytesBelow(top);
         Microcopy footer = words("borg_files_footer").withArg("folder", top.substring(top.lastIndexOf('/') + 1))
             .withArg("bytes", held == null ? 0L : held).withArg("storage", storageName)
             .withArg("at", listed.readAt());
         return view(vars, new BackupFilesView(folders(panel, backup, listing.volumeRoots(), top), listing.path(),
-            items, footer, null, null, null, storageHref, readers, ""));
+            items, footer, null, null, null, storageHref, readers, "", guest == null ? null
+                : words(BackupManifest.GuestEntry.TYPE_CONTAINER.equals(guest) ? "borg_files_guest_container"
+                    : "borg_files_guest_machine")));
     }
 
     private static @NonNull ActionResult<?> view(@NonNull Map<String, Object> vars, @NonNull BackupFilesView view) {
