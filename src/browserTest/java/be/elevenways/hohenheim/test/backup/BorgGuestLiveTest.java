@@ -64,6 +64,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
@@ -124,6 +125,11 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
     private static final String FACTS = "facts";
     private static final String FIRMWARE = "firmware";
     private static final String CHANGED = "changed";
+    private static final String IDENTITY = "identity";
+    private static final String SNAPSHOTS = "snapshots";
+
+    /** The snapshot phase 3 gives the kept machine, which an in-place restore keeps. */
+    private static final String KEPT_SNAPSHOT = "bg8-kept";
 
     @Test
     void aContainerIsSentWholeThenOnlyItsChangeAndAKilledRunLeavesNoSnapshot() throws Exception {
@@ -135,12 +141,19 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         live(this::machineSteps, Run.WHOLE);
     }
 
-    /** Phase 1 of the kept Windows world: made, sent while it runs, and left standing. */
+    /** Phase 1a of the kept Windows world: made with a marker and a key its TPM holds, and left running. */
     @Test
-    void aRunningWindowsMachineIsSentAndKept() throws Exception {
+    void aRunningWindowsMachineIsMade() throws Exception {
         assertThat(WORLD).as("setup: no kept Windows world stands; aKeptWindowsWorldIsTornDown removes one")
             .doesNotExist();
-        live(this::windowsSent, new Run(WORLD_CLIENT, false, true, true, null));
+        live(this::windowsMade, new Run(WORLD_CLIENT, false, true, true, null));
+    }
+
+    /** Phase 1b: the kept machine sent while it runs, and left standing. */
+    @Test
+    void aRunningWindowsMachineIsSentAndKept() throws Exception {
+        live(this::windowsSent, new Run(WORLD_CLIENT, true, true, true,
+            world(FACTS, "aRunningWindowsMachineIsMade")));
     }
 
     /** Phase 2: another Hohenheim restores the kept world's backup as a new machine, then removes it. */
@@ -791,16 +804,25 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         + "'keys=' + @(Get-ChildItem Cert:\\LocalMachine\\My | Where-Object Subject -eq 'CN=bg8-tpm-key').Count";
 
     /**
-     * Phase 1: a Windows machine with a TPM from the prepared template, holding a marker file and a key its TPM holds,
-     * sent while it runs; left running, its state file saying what the later phases need.
+     * Who the guest is, as {@code NAME=VALUE} lines: the MAC address of its network adapter, its SMBIOS uuid and
+     * Windows' machine GUID.
+     */
+    private static final String WINDOWS_IDENTITY = "'mac=' + (Get-CimInstance Win32_NetworkAdapterConfiguration"
+        + " -Filter 'IPEnabled = True' | Select-Object -First 1).MACAddress\n"
+        + "'smbios=' + (Get-CimInstance Win32_ComputerSystemProduct).UUID\n"
+        + "'machineguid=' + (Get-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Cryptography).MachineGuid";
+
+    /**
+     * Phase 1a: a Windows machine with a TPM from the prepared template, holding a marker file and a key its TPM holds;
+     * left running, its state file naming each thing as soon as it is established.
      *
      * AIDEV-NOTE: measured on Daystrom 2026-12-19: the template's 24 GiB image (7.9 GB written) asked 30.9 GB of the
      * pool's 20 GB while a restore counted the image's declared size; it now counts what the image writes (the
      * manifest's written bytes), so a refusal here is a failure. Secure Boot reads off there: no Microsoft-keys firmware.
-     * The whole proof is longer than one run's wall (run 289: deploy and first boot 255 s, backup 119 s, restore and
-     * boot about 200 s more), hence the phases.
+     * The whole proof is longer than one run's wall (run 311: deploy and first boot 253 s, backup 212 s, restore and
+     * boot about 200 s more), hence the phases, the deploy and the backup in two.
      */
-    private void windowsSent(@NonNull Repo repo) throws Exception {
+    private void windowsMade(@NonNull Repo repo) throws Exception {
         LiveIncusHost remote = repo.remote();
         long began = repo.began();
         assertThat(remote.query("/1.0/images/aliases/" + WINDOWS_IMAGE)).as("setup: the prepared Windows image")
@@ -818,6 +840,15 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
         assertThat(repo.service().deploy(id).running()).as("setup: the machine runs").isTrue();
         long deployed = System.nanoTime();
+        Row made = Objects.requireNonNull(Models.get(InstanceModel.class).findById(id));
+        Map<String, Object> machine = new LinkedHashMap<>();
+        machine.put("id", id);
+        machine.put("handle", handle);
+        machine.put("name", made.get(InstanceModel.NAME));
+        machine.put("kind", made.get(InstanceModel.KIND));
+        machine.put("settings", new LinkedHashMap<>(RawValues.map((Object) made.get(InstanceModel.SETTINGS))));
+        machine.put("image_fingerprint", made.get(InstanceModel.IMAGE_FINGERPRINT));
+        remember(Map.of(MACHINE, machine));
         String venv = venv(remote, repo.tag());
         String ip = windowsAnswering(remote, venv, handle, Duration.ofMinutes(6));
         System.out.println("BG8 LIVE WIN " + handle + " deployed in " + millisSince(began) + " ms, WinRM at " + ip
@@ -826,10 +857,31 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
             .isEqualTo("made");
         Map<String, String> source = windowsFacts(remote, venv, ip);
         String firmware = firmwareFile(remote, handle);
-        System.out.println("BG8 LIVE WIN source " + source + ", firmware variables " + firmware);
+        Map<String, String> identity = identity(remote, venv, ip, handle);
+        System.out.println("BG8 LIVE WIN source " + source + ", firmware variables " + firmware + ", identity "
+            + identity);
         assertThat(List.of(source.get("marker"), source.get("provider"), source.get("tpm")))
             .as("setup: its marker, a key in its TPM, its TPM ready").containsExactly("bg8-kept",
                 "Microsoft Platform Crypto Provider", "True,True,IBM");
+        assertThat(identity).as("setup: who it is, every fact read").containsOnlyKeys("mac", "smbios", "machineguid",
+            "hwaddr", "uuid").doesNotContainValue("");
+        remember(Map.of(FACTS, source, FIRMWARE, firmware, IDENTITY, identity));
+        System.out.println("BG8 COST aRunningWindowsMachineIsMade: " + millisSince(began) + " ms");
+    }
+
+    /** Phase 1b: the kept machine, running as phase 1a left it, sent while it runs; left running. */
+    private void windowsSent(@NonNull Repo repo) throws Exception {
+        Map<String, Object> world = Objects.requireNonNull(repo.run().world());
+        LiveIncusHost remote = repo.remote();
+        long began = repo.began();
+        String venv = venv(remote, repo.tag());
+        String handle = keptHandle(world);
+        int id = keptMachine(repo, world, InstanceModel.STATUS_RUNNING);
+        String ip = windowsAnswering(remote, venv, handle, Duration.ofMinutes(2));
+        String booted = strings(world.get(FACTS)).get("booted");
+        Map<String, String> source = windowsFacts(remote, venv, ip);
+        assertThat(List.of(source.remove("booted"), source)).as("setup: as phase 1a left it, not booted since")
+            .containsExactly(booted, keptFacts(world));
 
         // 1. Sent while it runs: complete, and Windows ran on through it without a boot.
         long sending = System.nanoTime();
@@ -839,7 +891,9 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         assertThat(List.of(String.valueOf((Object) sent.get(InstanceBackupModel.STATUS)), guestStatus(id),
                 windowsFacts(remote, venv, ip).get("booted")))
             .as("step 1: complete, and the machine ran on through it").containsExactly("complete",
-                InstanceModel.STATUS_RUNNING, source.get("booted"));
+                InstanceModel.STATUS_RUNNING, booted);
+        // Written as soon as it is complete: the later phases restore it.
+        remember(Map.of(ARCHIVE, sent.get(InstanceBackupModel.REMOTE_KEY)));
         // 1a. Its manifest says what a sparse restore of its image writes, below its declared size; the restore's
         //     room is judged on that.
         BorgRestores.Opened opened = BorgRestores.open(sent);
@@ -851,17 +905,6 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         assertThat(Objects.requireNonNull(held.written(), "the manifest's written bytes").get("root"))
             .as("step 1a: what its image writes, below its declared size").isPositive()
             .isLessThan(Objects.requireNonNull(held.rootBytes()));
-
-        Row made = Objects.requireNonNull(Models.get(InstanceModel.class).findById(id));
-        Map<String, Object> machine = new LinkedHashMap<>();
-        machine.put("id", id);
-        machine.put("handle", handle);
-        machine.put("name", made.get(InstanceModel.NAME));
-        machine.put("kind", made.get(InstanceModel.KIND));
-        machine.put("settings", new LinkedHashMap<>(RawValues.map((Object) made.get(InstanceModel.SETTINGS))));
-        machine.put("image_fingerprint", made.get(InstanceModel.IMAGE_FINGERPRINT));
-        remember(Map.of(MACHINE, machine, ARCHIVE, sent.get(InstanceBackupModel.REMOTE_KEY), FACTS, source,
-            FIRMWARE, firmware));
         System.out.println("BG8 COST aRunningWindowsMachineIsSentAndKept: " + millisSince(began) + " ms");
     }
 
@@ -877,9 +920,8 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         long began = repo.began();
         String venv = venv(remote, repo.tag());
         String handle = keptHandle(world);
-        System.out.println("BG8 LIVE WIN AS NEW: the kept machine stopped -> " + remote.hostCommand(180, "sh", "-c",
-            HostShell.quote("incus stop --timeout 90 " + handle + " 2>&1 || incus stop --force " + handle
-                + " 2>&1 || true; incus list " + handle + " -c ns -f csv")) + "; " + room(remote));
+        System.out.println("BG8 LIVE WIN AS NEW: the kept machine stopped -> " + stopKept(remote, handle) + "; "
+            + room(remote));
 
         // 1. This Hohenheim never made the backup: its first read of the repository finds it, of no app here.
         Row found = foundArchive(repo, world);
@@ -921,8 +963,9 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * Phase 3: the kept machine's own Hohenheim starts it again: it holds what it held (a stop and start keeps its
-     * TPM's key and firmware variables); then its marker is removed, a file added and its TPM's key deleted.
+     * Phase 3: the kept machine's own Hohenheim stops it, it gets a snapshot, and it starts again holding what it held
+     * (a stop and start keeps its TPM's key and firmware variables); then its marker is removed, a file added and its
+     * TPM's key deleted.
      */
     private void windowsChanged(@NonNull Repo repo) throws Exception {
         Map<String, Object> world = Objects.requireNonNull(repo.run().world());
@@ -930,6 +973,13 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         long began = repo.began();
         String venv = venv(remote, repo.tag());
         String handle = keptHandle(world);
+        assertThat(stopKept(remote, handle)).as("setup: the kept machine stopped").contains(",STOPPED");
+        // Stopped, it gets a snapshot of its own (made once, a phase run again finds it): an in-place restore keeps it.
+        remote.hostCommand("sh", "-c", HostShell.quote("incus query /1.0/instances/" + handle + "/snapshots/"
+            + KEPT_SNAPSHOT + " >/dev/null 2>&1 || incus snapshot create " + handle + " " + KEPT_SNAPSHOT));
+        String snapshots = snapshots(remote, handle);
+        assertThat(snapshots).as("setup: its snapshot").contains("/snapshots/" + KEPT_SNAPSHOT);
+        remember(Map.of(SNAPSHOTS, snapshots));
         int id = keptMachine(repo, world, InstanceModel.STATUS_STOPPED);
 
         // 1. Started again: Windows holding its marker, its TPM's key and endorsement key, its firmware variables file.
@@ -955,7 +1005,8 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
     /**
      * Phase 4: the changed machine's own Hohenheim finds its archive as its app's and restores it IN PLACE: it boots
      * to Windows with its marker back, the added file gone, its TPM's deleted key back and signing as before, its
-     * endorsement key and firmware variables file the same. The machine goes with the run, the whole world with it.
+     * endorsement key and firmware variables file the same, the same MAC address, SMBIOS uuid and machine GUID, its
+     * snapshot kept, no stand-in left. The machine goes with the run, the whole world with it.
      */
     private void windowsInPlace(@NonNull Repo repo) throws Exception {
         Map<String, Object> world = Objects.requireNonNull(repo.run().world());
@@ -974,27 +1025,48 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         assertThat((Object) found.get(InstanceBackupModel.INSTANCE_ID)).as("step 1: found as the kept machine's")
             .isEqualTo(id);
 
-        // 2. Restored IN PLACE: what it held at the backup, its TPM's key back, its firmware variables file the same.
+        // 2. Restored IN PLACE: what it held at the backup, its TPM's key back, its firmware variables file the same,
+        //    who it is the same, its snapshot kept; how long it took and how long the machine stood still.
         System.out.println("BG8 LIVE WIN IN PLACE: before the restore " + room(remote));
+        String marker = "/tmp/bg8-watch-win-" + repo.tag();
+        Racers.Running<String> watch = BorgLiveMachine.background(APP.database(), "the Windows machine watched",
+            () -> remote.hostCommand(900, "sh", "-c", HostShell.quote("while [ ! -e " + marker + " ]; do"
+                + " echo \"$(date +%s%3N) $(incus list " + handle + " -c s -f csv)\"; sleep 0.2; done; rm -f "
+                + marker)));
         long restoring = System.nanoTime();
-        InstanceBackups.InPlace inPlace = repo.backups().restoreInPlace(found.get(InstanceBackupModel.ID), () -> { });
-        long restoredMs = millisSince(restoring);
+        InstanceBackups.InPlace inPlace;
+        long restoredMs;
+        String back;
+        long answeredMs;
+        try {
+            inPlace = repo.backups().restoreInPlace(found.get(InstanceBackupModel.ID), () -> { });
+            restoredMs = millisSince(restoring);
+            back = windowsAnswering(remote, venv, handle, Duration.ofMinutes(4));
+            answeredMs = millisSince(restoring);
+        } finally {
+            remote.hostCommand("touch", marker);
+        }
+        String watched = Objects.requireNonNull(watch.await(Duration.ofMinutes(1)).value(), "the machine's watch");
         Row before = BorgLiveMachine.row(inPlace.before());
-        String back = windowsAnswering(remote, venv, handle, Duration.ofMinutes(4));
-        long answeredMs = millisSince(restoring);
         Map<String, String> facts = windowsFacts(remote, venv, back);
         Map<String, String> changes = facts(remote, venv, back, WINDOWS_CHANGED);
+        Map<String, String> identity = identity(remote, venv, back, handle);
+        String snapshots = snapshots(remote, handle);
+        String firmware = firmwareFile(remote, handle);
         System.out.println("BG8 LIVE WIN IN PLACE STEP 2 (" + millisSince(began) + " ms): restored in " + restoredMs
             + " ms (" + inPlace + "), WinRM answered " + answeredMs + " ms after the restore began at "
-            + Now.instant() + "; the backup taken first " + BorgLiveMachine.facts(before) + " started "
-            + before.get(InstanceBackupModel.STARTED_AT) + " finished " + before.get(InstanceBackupModel.FINISHED_AT)
-            + "; " + facts + ", " + changes + "; " + room(remote));
+            + Now.instant() + ", the machine stood still " + stoodStill(watched) + "; the backup taken first "
+            + BorgLiveMachine.facts(before) + " started " + before.get(InstanceBackupModel.STARTED_AT) + " finished "
+            + before.get(InstanceBackupModel.FINISHED_AT) + "; " + facts + ", " + changes + ", firmware variables "
+            + firmware + ", identity " + identity + " (was " + world.get(IDENTITY) + "), snapshots " + snapshots
+            + "; " + room(remote));
         facts.remove("booted");
-        assertThat(List.of(guestStatus(id), facts, changes, firmwareFile(remote, handle)))
+        assertThat(List.of(guestStatus(id), facts, changes, firmware, identity, snapshots, standInLeft(remote, handle)))
             .as("step 2: THE ASSERTION, in place it boots as backed up: its marker, no added file, its TPM's key"
-                + " back and its endorsement key, its firmware variables file").containsExactly(
-                InstanceModel.STATUS_RUNNING, keptFacts(world), Map.of("marker", "True", "added", "False", "keys",
-                    "1"), String.valueOf(world.get(FIRMWARE)));
+                + " back and its endorsement key, its firmware variables file, who it is, its snapshot, no stand-in")
+            .containsExactly(InstanceModel.STATUS_RUNNING, keptFacts(world), Map.of("marker", "True", "added",
+                "False", "keys", "1"), String.valueOf(world.get(FIRMWARE)), strings(world.get(IDENTITY)),
+                String.valueOf(world.get(SNAPSHOTS)), List.of());
         System.out.println("BG8 COST theKeptWindowsMachineComesBackInPlace: " + millisSince(began) + " ms");
     }
 
@@ -1042,10 +1114,16 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
 
     /** @return what the kept machine held at its backup, its boot time left out */
     private static @NonNull Map<String, String> keptFacts(@NonNull Map<String, Object> world) {
-        Map<String, String> facts = new LinkedHashMap<>();
-        RawValues.map(world.get(FACTS)).forEach((name, value) -> facts.put(name, String.valueOf(value)));
+        Map<String, String> facts = strings(world.get(FACTS));
         facts.remove("booted");
         return facts;
+    }
+
+    /** @return a map the state file holds, its values as text */
+    private static @NonNull Map<String, String> strings(@Nullable Object held) {
+        Map<String, String> strings = new LinkedHashMap<>();
+        RawValues.map(held).forEach((name, value) -> strings.put(name, String.valueOf(value)));
+        return strings;
     }
 
     /** @return the kept world's state, holding {@code member}; fails naming the phase to run first when it does not */
@@ -1283,6 +1361,31 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
     private static @NonNull String snapshots(@NonNull LiveIncusHost remote, @NonNull String handle)
             throws IOException {
         return remote.hostCommand("incus", "query", "/1.0/instances/" + handle + "/snapshots");
+    }
+
+    /**
+     * @return who the Windows guest is: {@link #WINDOWS_IDENTITY} as read in it, and the MAC address and uuid its
+     *         daemon gives it
+     *
+     * AIDEV-NOTE: the MAC address is read where the product keeps it (IncusDefinitions.heldMacAddress): pinned on the
+     * eth0 device, else the daemon's minted volatile key. An in-place restore pins it and leaves the volatile key
+     * empty (run 315: hwaddr blank, Windows still saw the same address).
+     */
+    private static @NonNull Map<String, String> identity(@NonNull LiveIncusHost remote, @NonNull String venv,
+                                                         @NonNull String ip, @NonNull String handle)
+            throws IOException {
+        Map<String, String> identity = facts(remote, venv, ip, WINDOWS_IDENTITY);
+        identity.put("hwaddr", remote.hostCommand("sh", "-c", HostShell.quote("incus config device get " + handle
+            + " eth0 hwaddr 2>/dev/null | grep . || incus config get " + handle + " volatile.eth0.hwaddr"))
+            .strip().toLowerCase(Locale.ROOT));
+        identity.put("uuid", remote.hostCommand("incus", "config", "get", handle, "volatile.uuid").strip());
+        return identity;
+    }
+
+    /** @return the kept machine's guest stopped, as its daemon lists it after ({@code NAME,STATUS}) */
+    private static @NonNull String stopKept(@NonNull LiveIncusHost remote, @NonNull String handle) throws IOException {
+        return remote.hostCommand(180, "sh", "-c", HostShell.quote("incus stop --timeout 90 " + handle
+            + " 2>&1 || incus stop --force " + handle + " 2>&1 || true; incus list " + handle + " -c ns -f csv"));
     }
 
     /**
