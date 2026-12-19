@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 66;
+    public static final int VERSION = 67;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -795,10 +795,12 @@ public final class PrivilegedHelper {
         /**
          * {@code probe|reflink <machine> <pool> [<device>@<pool>...] [<state file>...]}: an in-place restore's swap
          * of a machine's images from its stand-in (GuestSwap). probe says whether each pool named clones a file
-         * without writing its data; reflink clones the stopped stand-in's image, each data disk's and each state
-         * file named into the stopped machine, every part checked before any is renamed over its file. Both
-         * folders are derived from the machine's name below {@link #INCUS_POOLS}. Asked only by an in-place restore
-         * from a repository, so an older helper leaves that swap a refresh (since 66).
+         * without writing its data, refusing a state file reflink would refuse and, once the stand-in stands,
+         * judging its files as reflink does (since 67; an older probe refuses every state file, a refresh); reflink
+         * clones the stopped stand-in's image, each data disk's and each state file named into the stopped machine,
+         * every part checked before any is renamed over its file. Both folders are derived from the machine's name
+         * below {@link #INCUS_POOLS}. Asked only by an in-place restore from a repository, so an older helper leaves
+         * that swap a refresh (since 66).
          */
         GUEST_SWAP("guest-swap", 66, false, true);
 

@@ -91,12 +91,8 @@ public final class BorgRestores {
     /** The longest ID mapping a guest's manifest may carry, in characters. */
     private static final int MOST_IDMAP = 16 * 1024;
 
-    /** What a machine's state file below {@code guest/} may be named: its firmware variables, or one TPM's state. */
-    private static final Pattern MACHINE_STATE = Pattern.compile(
-        "qemu\\.nvram|tpm\\.[A-Za-z0-9][A-Za-z0-9_-]{0,62}/tpm2-00\\.permall");
-
     /** What a machine's data disk device may be named, as Hohenheim's device names are. */
-    private static final Pattern DEVICE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,62}");
+    private static final Pattern DEVICE_NAME = Pattern.compile(NativeSnapshotSupport.DEVICE_SHAPE);
 
     /** The most data disks a machine's manifest may name. */
     private static final int MOST_DISKS = 64;
@@ -155,7 +151,7 @@ public final class BorgRestores {
             return "it names more state files than a machine keeps";
         }
         for (String file : guest.stateFiles()) {
-            if (!MACHINE_STATE.matcher(file).matches()) {
+            if (!NativeSnapshotSupport.STATE_FILE.matcher(file).matches()) {
                 return "it names a state file that is no machine's firmware variables or TPM state";
             }
         }

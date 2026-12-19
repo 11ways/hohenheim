@@ -693,47 +693,39 @@ final class IncusArchiveLane {
     }
 
     /**
-     * How the swap of a stand-in filled from an archive of these sizes writes into {@code spec}'s workload: by reflink
-     * only for a machine whose root pool keeps it as a folder, the root of the archive's size, and each data disk the
-     * archive carries a volume of the archive's size under the name and on the pool its stand-in's will have (so both
-     * lie on one pool), every such pool saying through the helper that it clones without writing (GuestSwap).
+     * How the swap of a stand-in filled from an archive of these sizes and state files writes into {@code spec}'s
+     * workload: by reflink only for a machine that passes {@link GuestSwap#refreshWhy} and whose helper says every
+     * pool clones without writing and every state file is one its reflink takes (GuestSwap).
      */
-    GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes, @NonNull Map<String, Integer> disksGb)
-            throws IOException {
+    GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes, @NonNull Map<String, Integer> disksGb,
+                                  @NonNull Collection<String> stateFiles) throws IOException {
         if (this.type != IncusWorkloadType.VIRTUAL_MACHINE) {
             return GuestSwap.Way.REFRESH;
         }
         Map<String, Object> instance = this.incus.instance(spec.handle());
         String pool = rootPoolOf(instance);
         Long root = this.incus.volumeTotalBytes(pool, this.type.apiType(), spec.handle());
-        String why = !IncusPools.snapshotIsFolder(IncusPools.driverOf(this.incus, pool)) ? "its pool keeps no folder"
-            : root == null || root != rootBytes ? "its root disk is not the archive's size" : null;
-        Map<String, String> diskPools = new LinkedHashMap<>();
         String standInPool = disksGb.isEmpty() ? pool : IncusPools.poolFor(this.incus, spec.storagePool());
-        Map<String, DataDisk> attached = new LinkedHashMap<>();
-        dataDisks(instance).forEach(disk -> attached.put(disk.device(), disk));
-        for (Map.Entry<String, Integer> held : disksGb.entrySet()) {
-            if (why != null) {
-                break;
+        Map<String, GuestSwap.HeldDisk> attached = new LinkedHashMap<>();
+        for (DataDisk disk : dataDisks(instance)) {
+            if (!disksGb.containsKey(disk.device())) {
+                continue;
             }
-            DataDisk disk = attached.get(held.getKey());
-            Map<String, Object> volume = disk == null ? null : this.incus.customVolume(disk.pool(), disk.volume());
+            Map<String, Object> volume = this.incus.customVolume(disk.pool(), disk.volume());
             Object size = volume != null && volume.get("config") instanceof Map<?, ?> config ? config.get("size") : null;
-            Long bytes = size == null ? null : IncusDefinitions.parseSizeBytes(String.valueOf(size).trim());
-            if (disk == null || !disk.pool().equals(standInPool)
-                    || !disk.volume().equals(IncusInstanceRuntime.volumeNameOf(spec, disk.device()))) {
-                why = "data disk " + held.getKey() + " lies elsewhere than its stand-in's";
-            } else if (bytes == null || bytes != ((long) held.getValue() << 30)) {
-                why = "data disk " + held.getKey() + " is not the archive's size";
-            } else {
-                diskPools.put(disk.device(), disk.pool());
-            }
+            attached.put(disk.device(), new GuestSwap.HeldDisk(disk.pool(),
+                disk.volume().equals(IncusInstanceRuntime.volumeNameOf(spec, disk.device())),
+                size == null ? null : IncusDefinitions.parseSizeBytes(String.valueOf(size).trim())));
         }
+        String why = GuestSwap.refreshWhy(IncusPools.snapshotIsFolder(IncusPools.driverOf(this.incus, pool)), root,
+            rootBytes, disksGb, attached, standInPool);
         if (why != null) {
             Blast.log("GUEST SWAP: guest", spec.handle(), "swaps by refresh -", why);
             return GuestSwap.Way.REFRESH;
         }
-        return GuestSwap.probe(this.runtime.serverName(), spec.handle(), pool, diskPools);
+        Map<String, String> diskPools = new LinkedHashMap<>();
+        disksGb.keySet().forEach(device -> diskPools.put(device, attached.get(device).pool()));
+        return GuestSwap.probe(this.runtime.serverName(), spec.handle(), pool, diskPools, stateFiles);
     }
 
     /**

@@ -15,7 +15,6 @@ import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * How the swap of an in-place restore writes a filled stand-in's images into its STOPPED machine
@@ -77,24 +76,84 @@ public final class GuestSwap {
     }
 
     /**
-     * Asks the server's helper whether every pool the swap writes into clones a file without writing its data. An
-     * older helper, or one that does not answer, leaves the swap a refresh: never an unknown taken as a clone.
+     * One data disk of the machine as its daemon declares it, beside the one the archive carries for its device.
      *
-     * @param diskPools each data disk's pool by device, beside the guest's root pool
+     * @param pool  the pool its volume lies in
+     * @param named whether its volume has the name the stand-in's is derived from (IncusInstanceRuntime#volumeNameOf)
+     * @param bytes its declared size, null where it declares none
+     */
+    public record HeldDisk(@NonNull String pool, boolean named, @Nullable Long bytes) {
+    }
+
+    /**
+     * Judges what a swap by reflink needs of the machine itself before its helper is asked: its root pool keeps it as
+     * a folder, its root disk is the archive's size, and each data disk the archive carries is attached under the
+     * name and on the pool its stand-in's will have (so both lie on one pool), of the archive's size.
+     *
+     * @param keepsFolders whether the machine's root pool keeps it as a folder
+     * @param root         the machine's root disk size as its daemon declares it, null for none
+     * @param rootBytes    the archive's root disk size
+     * @param disksGb      the archive's data disks by device, each in GiB
+     * @param attached     the machine's data disks by device
+     * @param standInPool  the pool the stand-in's data disks are made in
+     * @return why the swap is a refresh, null when the helper's probe decides it
+     */
+    public static @Nullable String refreshWhy(boolean keepsFolders, @Nullable Long root, long rootBytes,
+                                              @NonNull Map<String, Integer> disksGb,
+                                              @NonNull Map<String, HeldDisk> attached, @NonNull String standInPool) {
+        if (!keepsFolders) {
+            return "its pool keeps no folder";
+        }
+        if (root == null || root != rootBytes) {
+            return "its root disk is not the archive's size";
+        }
+        for (Map.Entry<String, Integer> held : disksGb.entrySet()) {
+            HeldDisk disk = attached.get(held.getKey());
+            if (disk == null || !disk.named() || !disk.pool().equals(standInPool)) {
+                return "data disk " + held.getKey() + " lies elsewhere than its stand-in's";
+            }
+            if (disk.bytes() == null || disk.bytes() != ((long) held.getValue() << 30)) {
+                return "data disk " + held.getKey() + " is not the archive's size";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Asks the server's helper whether every pool the swap writes into clones a file without writing its data, and
+     * whether it takes every state file the archive names, as its reflink will be asked them (once the stand-in
+     * stands, also whether the stand-in's files are the ones its reflink clones). An older helper, or one that does
+     * not answer, leaves the swap a refresh: never an unknown taken as a clone.
+     *
+     * AIDEV-NOTE: a helper older than 67 refuses any state file named to its probe (exit 77), so it answers a machine
+     * that ran as a refresh; it answers a reflink only for a machine without state files, where no name is judged.
+     *
+     * @param diskPools  each data disk's pool by device, beside the guest's root pool
+     * @param stateFiles the state files the machine's archive names (NativeSnapshotSupport.GuestFacts#stateFiles)
      */
     static @NonNull Way probe(@Nullable String serverName, @NonNull String guest, @NonNull String pool,
-                              @NonNull Map<String, String> diskPools) {
-        List<String> arguments = arguments("probe", guest, pool, diskPools);
+                              @NonNull Map<String, String> diskPools, @NonNull Collection<String> stateFiles) {
+        List<String> arguments = arguments("probe", guest, pool, diskPools, stateFiles);
         try {
             HostShell.Result result = helper(serverName, arguments);
-            String said = PrivilegedHelper.saidBy(result.text());
-            if (result.ok() && said.equals(SAID + Way.REFLINK.word())) {
-                return Way.REFLINK;
-            }
-            Blast.log("GUEST SWAP: guest", guest, "swaps by refresh -", said);
+            return answered(guest, result.ok(), PrivilegedHelper.saidBy(result.text()));
         } catch (IOException | RuntimeException unasked) {
             Blast.log("GUEST SWAP: guest", guest, "swaps by refresh, its helper was not asked -", unasked.getMessage());
         }
+        return Way.REFRESH;
+    }
+
+    /**
+     * @param ok   whether the probe ended well
+     * @param said its last line, a refusal's reason without its prefix
+     * @return the way a probe's answer leaves the swap: a reflink only for the helper's own word for it, anything
+     *         else (a pool that does not clone, a name refused, its reason logged) a refresh
+     */
+    public static @NonNull Way answered(@NonNull String guest, boolean ok, @NonNull String said) {
+        if (ok && said.equals(SAID + Way.REFLINK.word())) {
+            return Way.REFLINK;
+        }
+        Blast.log("GUEST SWAP: guest", guest, "swaps by refresh -", said);
         return Way.REFRESH;
     }
 
@@ -108,10 +167,7 @@ public final class GuestSwap {
     static void reflink(@Nullable String serverName, @NonNull String guest, @NonNull String pool,
                         @NonNull Map<String, String> diskPools, @NonNull Collection<String> stateFiles)
             throws IOException {
-        List<String> arguments = arguments("reflink", guest, pool, diskPools);
-        Set<String> states = new LinkedHashSet<>(stateFiles);
-        arguments.addAll(states);
-        HostShell.Result result = helper(serverName, arguments);
+        HostShell.Result result = helper(serverName, arguments("reflink", guest, pool, diskPools, stateFiles));
         if (!result.ok()) {
             throw new IOException("The swap of " + guest + " by reflink failed (exit " + result.exitCode()
                 + (result.exitCode() == UNTOUCHED_EXIT ? ", nothing of it replaced" : "") + "): "
@@ -120,10 +176,13 @@ public final class GuestSwap {
         Blast.log("GUEST SWAP: guest", guest, "-", PrivilegedHelper.saidBy(result.text()));
     }
 
+    /** @return the helper's arguments, the same names for its probe as for its reflink */
     private static @NonNull List<String> arguments(@NonNull String mode, @NonNull String guest, @NonNull String pool,
-                                                   @NonNull Map<String, String> diskPools) {
+                                                   @NonNull Map<String, String> diskPools,
+                                                   @NonNull Collection<String> stateFiles) {
         List<String> arguments = new ArrayList<>(List.of(mode, guest, pool));
         diskPools.forEach((device, diskPool) -> arguments.add(device + "@" + diskPool));
+        arguments.addAll(new LinkedHashSet<>(stateFiles));
         return arguments;
     }
 

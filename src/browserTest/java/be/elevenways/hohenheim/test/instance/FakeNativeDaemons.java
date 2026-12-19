@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.HostPreparation;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
@@ -527,6 +528,18 @@ public final class FakeNativeDaemons {
 
     /** While set, the helper says a machine's pools cannot clone without writing, so its swap is a refresh. */
     public static final AtomicBoolean CANNOT_REFLINK = new AtomicBoolean();
+
+    /** While set, the helper's probe does not answer (a helper older than the verb, a host unreached). */
+    public static final AtomicBoolean PROBE_UNANSWERED = new AtomicBoolean();
+
+    /** A state file the helper's probe refuses, as a helper whose list lacks it would (exit 77); null for none. */
+    public static final AtomicReference<String> REFUSED_STATE = new AtomicReference<>();
+
+    /**
+     * Why the helper's probe says a refresh once the machine's stand-in stands (as for a stand-in whose firmware
+     * variables link names no firmware variables file), null for none: the stand-in's files fit its reflink.
+     */
+    public static final AtomicReference<String> STAND_IN_REFUSED = new AtomicReference<>();
 
     /**
      * Consumed by the next swap by reflink: {@code before} fails it before the first rename (every part removed, the
@@ -1347,11 +1360,46 @@ public final class FakeNativeDaemons {
             }
         }
 
+        /**
+         * Decides by the controller's own rules (GuestSwap#refreshWhy) from the machine as this daemon holds it, then
+         * answers as the helper's probe would from what it was given: unanswered, a state file refused, the stand-in's
+         * files refused once it stands, a pool that does not clone, else a reflink.
+         */
         @Override
         public GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes,
-                                             @NonNull Map<String, Integer> disksGb) throws IOException {
-            return require(spec.handle()).machine && !CANNOT_REFLINK.get() ? GuestSwap.Way.REFLINK
-                : GuestSwap.Way.REFRESH;
+                                             @NonNull Map<String, Integer> disksGb,
+                                             @NonNull Collection<String> stateFiles) throws IOException {
+            FakeWorkload workload = require(spec.handle());
+            if (!workload.machine) {
+                return GuestSwap.Way.REFRESH;
+            }
+            String pool = workload.storagePool == null ? "default" : workload.storagePool;
+            Map<String, GuestSwap.HeldDisk> attached = new LinkedHashMap<>();
+            workload.disks.forEach((device, name) -> {
+                FakeVolume volume = this.volumes.get(name);
+                attached.put(device, new GuestSwap.HeldDisk(pool, name.equals(spec.handle() + "-" + device),
+                    volume == null ? null : (long) volume.sizeGb << 30));
+            });
+            if (GuestSwap.refreshWhy(IncusPools.snapshotIsFolder(workload.poolDriver), workload.rootBytes, rootBytes,
+                    disksGb, attached, pool) != null) {
+                return GuestSwap.Way.REFRESH;
+            }
+            String refused = REFUSED_STATE.get();
+            String beside = STAND_IN_REFUSED.get();
+            if (PROBE_UNANSWERED.get()) {
+                return GuestSwap.answered(spec.handle(), false, "the helper did not answer");
+            }
+            if (refused != null && stateFiles.contains(refused)) {
+                return GuestSwap.answered(spec.handle(), false, "'" + refused + "' is no data disk or state file a"
+                    + " machine's archive carries");
+            }
+            if (beside != null && Files.isDirectory(Path.of(guestFolder(spec.handle()
+                    + NativeSnapshotSupport.STAND_IN_SUFFIX)))) {
+                return GuestSwap.answered(spec.handle(), true, GuestSwap.SAID + GuestSwap.Way.REFRESH.word() + " "
+                    + beside);
+            }
+            return GuestSwap.answered(spec.handle(), true, GuestSwap.SAID + (CANNOT_REFLINK.get()
+                ? GuestSwap.Way.REFRESH.word() + " " + pool : GuestSwap.Way.REFLINK.word()));
         }
 
         /** @return the entries a machine's image holds as a hold writes them: one {@code key=value} per block */

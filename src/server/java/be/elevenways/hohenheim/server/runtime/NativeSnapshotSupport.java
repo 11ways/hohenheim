@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * The NATIVE snapshot half of the driver seam, for runtimes whose persistent state is
@@ -228,15 +229,18 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
 
     /**
      * Decides, before anything of the workload stops, how the swap of {@link #replaceFromStandIn} will write a
-     * stand-in filled from an archive of these sizes into it: by reflink only for a machine whose root and every
-     * data disk the stand-in's lie beside on a pool its server's helper says clones without writing, each of the
-     * archive's size; a refresh for anything else, a system container included.
+     * stand-in filled from an archive of these sizes and state files into it: by reflink only for a machine whose
+     * root and every data disk the stand-in's lie beside on a pool its server's helper says clones without writing,
+     * each of the archive's size, every state file named one the helper's reflink takes; a refresh for anything
+     * else, a system container included. Asked again once the stand-in is filled, before the workload stops, the
+     * helper judges the stand-in's own files too.
      *
-     * @param rootBytes the archive's root disk size
-     * @param disksGb   the archive's data disks by device, each in GiB
+     * @param rootBytes  the archive's root disk size
+     * @param disksGb    the archive's data disks by device, each in GiB
+     * @param stateFiles the state files the archive names ({@link GuestFacts#stateFiles})
      */
-    GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes, @NonNull Map<String, Integer> disksGb)
-        throws IOException;
+    GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes, @NonNull Map<String, Integer> disksGb,
+                                  @NonNull Collection<String> stateFiles) throws IOException;
 
     /**
      * The blocks the swap of {@link #replaceFromStandIn} writes a machine's disk image in: each one holding any data
@@ -369,6 +373,16 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
 
     /** The file swtpm keeps a TPM 2.0's whole state in, inside the folder {@code tpm.<device>} its daemon gives it. */
     String TPM_STATE = "tpm2-00.permall";
+
+    /** What a machine's device may be named, in its definition and in a TPM's state folder {@code tpm.<device>}. */
+    String DEVICE_SHAPE = "[A-Za-z0-9][A-Za-z0-9_-]{0,62}";
+
+    /**
+     * What a machine's state file may be named in its archive's manifest: its firmware variables or one TPM's state,
+     * nothing else (the helper's guest-swap takes the same list, PrivilegedHelperDriftTest binds the two).
+     */
+    Pattern STATE_FILE = Pattern.compile(Pattern.quote(FIRMWARE_VARIABLES) + "|tpm\\." + DEVICE_SHAPE + "/"
+        + Pattern.quote(TPM_STATE));
 
     /** @return the guest's facts a backup to a repository is judged by */
     @NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException;

@@ -2842,13 +2842,15 @@ public final class InstanceBackups {
                 }
                 // What the guest writes once into the stand-in, and once more where the swap is a refresh, which
                 // writes every byte anew beside the way back's snapshot (IncusArchiveLane.replaceFromBackup); a swap
-                // by reflink writes nothing again (GuestSwap). Decided here, before anything stops; a refreshed
-                // machine's swap is judged again from its filled stand-in before it stops (requireSwapRoom).
+                // by reflink writes nothing again (GuestSwap). Decided here, before anything stops, the state files
+                // the manifest names judged by the helper as its reflink would judge them; a refreshed machine's swap
+                // is judged again from its filled stand-in before it stops (requireSwapRoom).
                 BackupManifest.GuestEntry heldGuest = Objects.requireNonNull(manifest.guest());
                 Long heldRoot = heldGuest.rootBytes();
                 try {
                     swapWay = heldMachine && heldRoot != null ? Objects.requireNonNull(machine).swapOf(
-                        resolved.spec(), heldRoot, diskSizesOf(heldGuest)) : GuestSwap.Way.REFRESH;
+                        resolved.spec(), heldRoot, diskSizesOf(heldGuest), heldGuest.stateFiles())
+                        : GuestSwap.Way.REFRESH;
                 } catch (IOException unread) {
                     throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), unread);
                 }
@@ -3109,6 +3111,7 @@ public final class InstanceBackups {
         List<String> notRestored = new ArrayList<>();
         InstanceSnapshots.beginRestore(instanceId, null, before, live.running());
         Map<String, String> copies = Map.of();
+        GuestSwap.Way way = swapWay;
         try {
             if (!folders.isEmpty()) {
                 copies = InstanceVolumes.unpackBeside(instanceId, serverName, folders,
@@ -3117,7 +3120,13 @@ public final class InstanceBackups {
             support.createEmpty(standIn, InstanceSnapshots.notingStandIn(instanceId));
             if (machine) {
                 fillMachine(repository, instanceId, current.row(), support, standIn);
-                if (swapWay == GuestSwap.Way.REFRESH) {
+                // The filled stand-in's own files (where its firmware variables link) are judged once they stand,
+                // still before the machine stops: one the reflink would refuse makes the swap a refresh here.
+                if (way == GuestSwap.Way.REFLINK) {
+                    way = support.swapOf(current.spec(), Objects.requireNonNull(held.rootBytes()),
+                        diskSizesOf(held), held.stateFiles());
+                }
+                if (way == GuestSwap.Way.REFRESH) {
                     requireSwapRoom(repository, current, support, standIn);
                 }
             } else {
@@ -3138,7 +3147,7 @@ public final class InstanceBackups {
             throw HohenheimViolations.instanceRefusal("instance_restore_undone", current.row(), notFilled);
         }
         InstanceSnapshots.replaceGuest(this.instances, current, support, standIn.handle(),
-            machine ? diskSizesOf(held).keySet() : List.of(), held.stateFiles(), swapWay, copies, live.running(),
+            machine ? diskSizesOf(held).keySet() : List.of(), held.stateFiles(), way, copies, live.running(),
             before);
         notRestored.add(machine ? "the machine's own snapshots were kept as they were: each holds it as it stood"
             + " before this restore, none comes from the backup; its data disks were put back with it"

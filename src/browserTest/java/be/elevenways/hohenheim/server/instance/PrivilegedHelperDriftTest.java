@@ -116,7 +116,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("66 6c571e13439b0a265deadc91602f2e93d1655d4f3a6b42d0375f236e1b76946e");
+            .isEqualTo("67 3c133d7427744cc9121017766617f91bc1ac34e5a4d84c442976f1f5e17b333d");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -857,5 +857,31 @@ class PrivilegedHelperDriftTest {
                 cloned > 0 && cloned < body.indexOf("mv -f -T -- \"${swap_parts[$swap_at]}\"", swapArm)))
             .as("step 44: a failure before the renames removes every part, each part's length is checked, and the"
                 + " renames come after every clone").containsExactly(true, true, true, true, true);
+
+        // 45. (2026-12-19) Helper 67: guest-swap's probe is given the state files its reflink will be given and judges
+        //     them by the SAME list (swap_carried), which is the controller's STATE_FILE composed of the same facts;
+        //     once the stand-in stands the probe judges its files by the same function reflink reads (swap_sources),
+        //     so a name the reflink would refuse after the stop is a refresh decided before it.
+        int carried = body.indexOf("        swap_carried() {\n", swapArm);
+        int sources = body.indexOf("        swap_sources() {\n", swapArm);
+        int probeArm = body.indexOf("        if [ \"$swap_mode\" = probe ]; then\n", swapArm);
+        int probeSaid = body.indexOf("printf '%s%s\\n' \"$SWAP_SAID\" \"$swap_way\"", probeArm);
+        int stopped = body.indexOf("|| refuse \"$swap_name is not stopped\"", probeArm);
+        assertThat(NativeSnapshotSupport.STATE_FILE.pattern()).as("step 45: the controller's list of state files")
+            .isEqualTo(Pattern.quote(NativeSnapshotSupport.FIRMWARE_VARIABLES) + "|tpm\\."
+                + NativeSnapshotSupport.DEVICE_SHAPE + "/" + Pattern.quote(NativeSnapshotSupport.TPM_STATE));
+        assertThat(body).as("step 45: the helper's list is composed of the same facts")
+            .contains("\nSWAP_TPM_DEVICE='" + NativeSnapshotSupport.DEVICE_SHAPE + "'\n")
+            .contains("            [ \"$1\" = \"$SWAP_VARIABLES\" ] \\\n                || [[ \"$1\" =~"
+                + " ^tpm\\.$SWAP_TPM_DEVICE/(.+)$ && \"${BASH_REMATCH[1]}\" == \"$SWAP_TPM_STATE\" ]]\n");
+        int itemTaken = body.indexOf("            elif swap_carried \"$item\"; then\n", sources);
+        int standInJudged = body.indexOf("                elif ! swap_sources; then\n", probeArm);
+        int reflinkJudged = body.indexOf("        swap_sources || swap_untouched \"$swap_why\"\n", stopped);
+        assertThat(List.of(carried > swapArm, sources > carried, probeArm > sources,
+                itemTaken > sources && itemTaken < probeArm, body.indexOf("swap_mode\" = reflink ] &&", swapArm) < 0,
+                standInJudged > probeArm && standInJudged < probeSaid, stopped > probeSaid && reflinkJudged > stopped,
+                PrivilegedHelper.VERSION >= 67))
+            .as("step 45: one list read by both arms before either acts, the stand-in judged by the probe as by the"
+                + " reflink, and the helper raised").containsExactly(true, true, true, true, true, true, true, true);
     }
 }
