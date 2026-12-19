@@ -617,7 +617,11 @@ final class IncusArchiveLane {
      * (measured on Incus 7.3: the start then fails on a MAC "already defined on another NIC"), so the definition read
      * before is put back whole, volatile keys included; the target keeps its own snapshots through the refresh, which
      * is what the way back kept before this stands on (IncusSnapshotBackupLiveTest step 12 is the proof, Incus 7.3,
-     * btrfs). The stand-in lands only under names nothing holds (importWithDisks): an instance or volume at its name
+     * btrfs). That is why the swap is a refresh and never a rename of the stand-in into the workload's name: the
+     * workload's snapshots (the way back, its operator's snapshots, a backup's hold) belong to the Incus instance and
+     * no daemon call moves them to another one. The refresh writes the image again ({@link
+     * NativeSnapshotSupport#SWAP_BLOCK}); its room is judged before the workload stops (InstanceBackups). The stand-in
+     * lands only under names nothing holds (importWithDisks): an instance or volume at its name
      * that this replace did not note is a stranger, which refuses the replace naming it and is left as it is. A
      * stand-in an earlier replace left is in that restore's journal and was taken back by it before this one began.
      * AIDEV-NOTE: on a btrfs pool the refresh rsyncs into the target's root under the target's own limit (measured on
@@ -736,6 +740,7 @@ final class IncusArchiveLane {
             return NativeSnapshotSupport.GuestFolder.container(folder, stopped);
         }
         Map<String, String> disks = new LinkedHashMap<>();
+        Map<String, String> diskPools = new LinkedHashMap<>();
         for (DataDisk disk : dataDisks(instance)) {
             String diskDriver = IncusPools.driverOf(this.incus, disk.pool());
             if (!IncusPools.snapshotIsFolder(diskDriver)) {
@@ -743,6 +748,7 @@ final class IncusArchiveLane {
                     + " storage pool " + disk.pool() + " (" + diskDriver + "), which keeps no volume as a folder");
             }
             disks.put(disk.device(), IncusStores.volumeFolder(server, disk.pool(), disk.volume()));
+            diskPools.put(disk.device(), disk.pool());
         }
         List<String> tpms = new ArrayList<>();
         Map<?, ?> expanded = instance.get("expanded_devices") instanceof Map<?, ?> map ? map : Map.of();
@@ -752,7 +758,7 @@ final class IncusArchiveLane {
             }
         }
         return new NativeSnapshotSupport.GuestFolder(folder, stopped, Collections.unmodifiableMap(disks),
-            List.copyOf(tpms));
+            List.copyOf(tpms), Collections.unmodifiableMap(diskPools));
     }
 
     /** @throws IOException naming a data disk the stand-in carries that the workload no longer attaches */

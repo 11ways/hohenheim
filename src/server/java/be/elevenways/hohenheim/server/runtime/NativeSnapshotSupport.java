@@ -222,6 +222,16 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
     void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn,
                             @NonNull Collection<String> devices) throws IOException;
 
+    /**
+     * The blocks the swap of {@link #replaceFromStandIn} writes a machine's disk image in: each one holding any data
+     * is written whole, as new extents beside the way back's (InstanceBackups judges its room before the guest stops).
+     *
+     * AIDEV-NOTE: measured on Daystrom 2026-12-19 (run 302, Incus 7.3, btrfs): the refresh copies a machine's image
+     * with {@code dd bs=16M conv=nocreat,sparse}, and the way back's snapshot holds every old extent, so the swap
+     * needs the room of a second copy at this granularity (8.05 GB written before the pool was full).
+     */
+    long SWAP_BLOCK = 16L << 20;
+
     /** The handle suffix of the stand-in an in-place restore lands or fills beside its workload ({@link #standInOf}). */
     String STAND_IN_SUFFIX = "-restoring";
 
@@ -247,18 +257,19 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * Where a guest's own files lie on its server and whether its daemon says it is stopped now, computed from its
      * definition and its daemon's folder (IncusStores), never taken from a caller.
      *
-     * @param folder  the guest's folder, holding a system container's {@code rootfs} or a machine's {@code root.img}
-     * @param stopped whether the daemon answers that it is stopped
-     * @param disks   a machine's data disks by device name, in definition order, each to its volume's folder holding
-     *                its {@code root.img}; none for a system container
-     * @param tpms    a machine's TPM devices by name as its definition expands them; none for a system container
+     * @param folder    the guest's folder, holding a system container's {@code rootfs} or a machine's {@code root.img}
+     * @param stopped   whether the daemon answers that it is stopped
+     * @param disks     a machine's data disks by device name, in definition order, each to its volume's folder holding
+     *                  its {@code root.img}; none for a system container
+     * @param tpms      a machine's TPM devices by name as its definition expands them; none for a system container
+     * @param diskPools a machine's data disks by device name, each to the pool its volume lies in
      */
     record GuestFolder(@NonNull String folder, boolean stopped, @NonNull Map<String, String> disks,
-                       @NonNull List<String> tpms) {
+                       @NonNull List<String> tpms, @NonNull Map<String, String> diskPools) {
 
         /** @return the folder of a system container, which has no data disks or TPM */
         public static @NonNull GuestFolder container(@NonNull String folder, boolean stopped) {
-            return new GuestFolder(folder, stopped, Map.of(), List.of());
+            return new GuestFolder(folder, stopped, Map.of(), List.of(), Map.of());
         }
     }
 

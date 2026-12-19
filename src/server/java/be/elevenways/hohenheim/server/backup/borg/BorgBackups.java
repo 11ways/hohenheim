@@ -296,28 +296,30 @@ public final class BorgBackups {
     private static final String WRITTEN = "hohenheim-written: ";
 
     /**
-     * Reads what a sparse restore of each image of a machine's hold writes, and each image's length, by a helper
-     * binding the hold as its sending will: the image's allocated extents, counted in the fixed blocks its archive is
-     * cut into ({@link #MACHINE_BLOCK}), each at most its length.
+     * Reads what a sparse writer of each image of a machine writes, counted in the blocks it writes whole, and each
+     * image's length, by a helper reading the image's allocated extents.
+     *
+     * A backup reads its hold's images as Borg's extract will write them ({@link #MACHINE_BLOCK}); an in-place restore
+     * reads its filled stand-in's as the swap will copy them (NativeSnapshotSupport.SWAP_BLOCK).
      *
      * AIDEV-NOTE: not the file's allocated bytes alone: Borg's sparse extract writes every block of the fixed chunker
      * that holds any data whole, so a guest that wrote 4 KiB here and there writes 64 KiB for each. A figure the
      * helper does not give for every image leaves none: the restore then counts the images' lengths, as Borg lists
      * them. Never bounded by the declared size: an image may be longer than that (run 291).
      *
-     * @param binds the hold's binds, host path to the path inside
+     * @param launch the helper binding the images at the paths {@code images} name
+     * @param block  the blocks the writer of the images writes whole
      * @return each image's device to its bytes and length, null when not every image was read
      */
     public static @Nullable HeldBytes writtenBytes(@NonNull Repository repository, int instanceId,
-                                                   @NonNull String holdLabel, @NonNull Map<String, String> binds,
-                                                   @NonNull List<HeldImage> images) {
-        List<String> arguments = new ArrayList<>(List.of("hohenheim-written", String.valueOf(MACHINE_BLOCK)));
+                                                   BorgHelper.@NonNull Launch launch,
+                                                   @NonNull List<HeldImage> images, long block) {
+        List<String> arguments = new ArrayList<>(List.of("hohenheim-written", String.valueOf(block)));
         images.forEach(image -> arguments.add(image.inside()));
         BorgHelper.Outcome outcome;
         try {
             outcome = BorgHelper.run(repository.serverName(), repository.address(), repository.pinned(),
-                repository.secrets(), arguments, BorgHelper.Launch.measuring(instanceId, holdLabel, binds),
-                WRITTEN_WAIT);
+                repository.secrets(), arguments, launch, WRITTEN_WAIT);
         } catch (IOException unread) {
             Blast.log("BORG: the images of app", instanceId, "were not read, its restore counts their lengths -",
                 unread.getMessage());

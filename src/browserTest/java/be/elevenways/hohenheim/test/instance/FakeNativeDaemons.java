@@ -257,7 +257,7 @@ public final class FakeNativeDaemons {
 
     public static final class FakeWorkload {
         public final Map<String, String> data = new LinkedHashMap<>();
-        final List<String> snapshots = new ArrayList<>();
+        public final List<String> snapshots = new ArrayList<>();
         public boolean running;
         boolean statusUnavailable;
         /** How many coming status reads go unanswered (UNREACHABLE) before the daemon answers again. */
@@ -516,6 +516,12 @@ public final class FakeNativeDaemons {
 
     /** Consumed by the next {@code returnTo}: the daemon refuses to put the way back. */
     static final AtomicBoolean FAIL_RETURN = new AtomicBoolean();
+
+    /**
+     * Consumed by the next {@code replaceFromStandIn}: the copy fails half way as a full pool fails Incus's refresh,
+     * the workload holding the stand-in's first entry over its own.
+     */
+    public static final AtomicBoolean FAIL_SWAP = new AtomicBoolean();
 
     /** Consumed by the next {@code copyFrom}: run once the copy's disks and machine exist, on the caller's thread. */
     static final AtomicReference<Runnable> DURING_COPY = new AtomicReference<>();
@@ -1273,6 +1279,12 @@ public final class FakeNativeDaemons {
                     }
                 }
             }
+            if (FAIL_SWAP.getAndSet(false)) {
+                Map.Entry<String, String> first = filled.entrySet().iterator().next();
+                workload.data.put(first.getKey(), first.getValue());
+                throw new IOException("Refresh instance: dd: error writing '" + spec.handle() + "/root.img': No space"
+                    + " left on device");
+            }
             workload.data.clear();
             workload.data.putAll(filled);
         }
@@ -1345,7 +1357,7 @@ public final class FakeNativeDaemons {
         public @NonNull GuestFolder guestFolder(@NonNull InstanceSpec spec) throws IOException {
             FakeWorkload workload = require(spec.handle());
             return new GuestFolder(guestFolder(spec.handle()), !workload.running, Map.of(),
-                workload.machine ? List.of("hohtpm") : List.of());
+                workload.machine ? List.of("hohtpm") : List.of(), Map.of());
         }
 
         /** @return where the fake keeps the folder of the guest {@code handle} made empty */

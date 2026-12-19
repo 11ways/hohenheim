@@ -2838,7 +2838,10 @@ public final class InstanceBackups {
                 if (idmap != null) {
                     throw prerequisite(idmap);
                 }
-                long guestBytes = Objects.requireNonNull(repository).restoreBytes();
+                // Twice what the guest writes: once into the stand-in, once more by the swap's refresh, which writes
+                // every byte anew beside the way back's snapshot (IncusArchiveLane.replaceFromBackup); a machine's
+                // swap is judged again from its filled stand-in before the guest stops (requireSwapRoom).
+                long guestBytes = Math.multiplyExact(Objects.requireNonNull(repository).restoreBytes(), 2);
                 checkRestore(() -> RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
                     guestBytes));
             }
@@ -3101,6 +3104,7 @@ public final class InstanceBackups {
             support.createEmpty(standIn, InstanceSnapshots.notingStandIn(instanceId));
             if (machine) {
                 fillMachine(repository, instanceId, current.row(), support, standIn);
+                requireSwapRoom(repository, current, support, standIn);
             } else {
                 // Both against the archive: the stand-in's, and the guest's own, whose definition the swap puts back.
                 Microcopy idmap = idmapRefusal("borg_restore_idmap_in_place", current.row(),
@@ -3131,6 +3135,57 @@ public final class InstanceBackups {
         return new InPlace(before, live.running(), null, List.of(), null, List.copyOf(notRestored), List.of(),
             List.of());
     }
+
+    /**
+     * Judges, once a machine's stand-in is filled and before the machine stops, that each pool the swap writes into
+     * has room for it: every {@link NativeSnapshotSupport#SWAP_BLOCK} of the stand-in's images that holds data,
+     * measured by a helper reading their extents (bound as its fill bound them, under the same permit), its root
+     * image on the machine's root pool, each data disk's on the pool of the machine's own disk it is copied onto.
+     *
+     * @throws IOException when an image could not be measured or a data disk's pool is not known: an unknown room is
+     *                     not judged as room
+     * @throws Violations {@code restore_capacity} naming the pool's shortfall
+     */
+    private static void requireSwapRoom(BorgRestores.@NonNull Opened opened, @NonNull Resolved current,
+                                        @NonNull NativeSnapshotSupport support, @NonNull InstanceSpec standIn)
+            throws IOException {
+        int instanceId = current.row().get(InstanceModel.ID);
+        NativeSnapshotSupport.GuestFolder filled = support.guestFolder(standIn);
+        NativeSnapshotSupport.GuestFolder target = support.guestFolder(current.spec());
+        String rootPool = support.guestFacts(current.spec()).pool();
+        BackupManifest.GuestEntry held = Objects.requireNonNull(opened.manifest().guest(), "a machine's archive");
+        List<BorgBackups.HeldImage> images = new ArrayList<>();
+        images.add(new BorgBackups.HeldImage(ROOT_IMAGE, GUEST_BOUND + "/root.img"));
+        Map<String, String> poolOf = new LinkedHashMap<>();
+        poolOf.put(ROOT_IMAGE, rootPool);
+        List<String> diskFolders = new ArrayList<>();
+        for (BackupManifest.GuestDisk disk : held.disks()) {
+            String folder = filled.disks().get(disk.device());
+            String pool = target.diskPools().get(disk.device());
+            if (folder == null || pool == null) {
+                throw new IOException("data disk '" + disk.device() + "' of '" + current.spec().handle() + "' or of"
+                    + " its stand-in is not known, so the room its swap writes is not judged");
+            }
+            diskFolders.add(folder);
+            images.add(new BorgBackups.HeldImage(disk.device(), "/disks/" + diskFolders.size() + "/root.img"));
+            poolOf.put(disk.device(), pool);
+        }
+        BorgBackups.HeldBytes measured = BorgBackups.writtenBytes(BorgBackups.repositoryOf(opened.storage(),
+                BorgBackups.serverOf(current.row())), instanceId,
+            BorgHelper.Launch.fillingMachine(instanceId, standIn.handle(), filled.folder(), diskFolders), images,
+            NativeSnapshotSupport.SWAP_BLOCK);
+        if (measured == null) {
+            throw new IOException("the images of the filled stand-in " + standIn.handle() + " could not be measured,"
+                + " so the room its swap writes is not judged");
+        }
+        Map<String, Long> perPool = new LinkedHashMap<>();
+        measured.written().forEach((device, bytes) -> perPool.merge(poolOf.get(device), bytes, Math::addExact));
+        Blast.log("BACKUP: the swap of guest", instanceId, "writes", perPool, "(bytes per pool)");
+        perPool.forEach((pool, bytes) -> RestoreCapacity.require(current.serverId(), pool, bytes));
+    }
+
+    /** The device a machine's root image is measured under ({@link #requireSwapRoom}). */
+    private static final String ROOT_IMAGE = "root";
 
     /**
      * Ends the record of an in-place restore of a guest cut off before its swap, once no helper is left writing into
@@ -4657,8 +4712,8 @@ public final class InstanceBackups {
             held.put(disk.folder(), binds.get(disk.folder()));
             images.add(new BorgBackups.HeldImage(disk.device(), binds.get(disk.folder()) + "/root.img"));
         }
-        return BorgBackups.writtenBytes(Objects.requireNonNull(attempt.repository), instanceId, begun.label(), held,
-            images);
+        return BorgBackups.writtenBytes(Objects.requireNonNull(attempt.repository), instanceId,
+            BorgHelper.Launch.measuring(instanceId, begun.label(), held), images, BorgBackups.MACHINE_BLOCK);
     }
 
     /** @return a declared folder as a manifest carries it */
