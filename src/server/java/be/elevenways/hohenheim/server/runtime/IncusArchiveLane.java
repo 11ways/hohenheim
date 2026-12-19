@@ -704,18 +704,22 @@ final class IncusArchiveLane {
         }
         Map<String, Object> instance = this.incus.instance(spec.handle());
         String pool = rootPoolOf(instance);
-        Long root = this.incus.volumeTotalBytes(pool, this.type.apiType(), spec.handle());
+        Long root = GuestSwap.sizeOf(spec.handle(), "root disk",
+            () -> this.incus.volumeTotalBytes(pool, this.type.apiType(), spec.handle()));
         String standInPool = disksGb.isEmpty() ? pool : IncusPools.poolFor(this.incus, spec.storagePool());
         Map<String, GuestSwap.HeldDisk> attached = new LinkedHashMap<>();
         for (DataDisk disk : dataDisks(instance)) {
             if (!disksGb.containsKey(disk.device())) {
                 continue;
             }
-            Map<String, Object> volume = this.incus.customVolume(disk.pool(), disk.volume());
-            Object size = volume != null && volume.get("config") instanceof Map<?, ?> config ? config.get("size") : null;
+            Long bytes = GuestSwap.sizeOf(spec.handle(), "data disk " + disk.device(), () -> {
+                Map<String, Object> volume = this.incus.customVolume(disk.pool(), disk.volume());
+                Object size = volume != null && volume.get("config") instanceof Map<?, ?> config ? config.get("size")
+                    : null;
+                return size == null ? null : IncusDefinitions.parseSizeBytes(String.valueOf(size).trim());
+            });
             attached.put(disk.device(), new GuestSwap.HeldDisk(disk.pool(),
-                disk.volume().equals(IncusInstanceRuntime.volumeNameOf(spec, disk.device())),
-                size == null ? null : IncusDefinitions.parseSizeBytes(String.valueOf(size).trim())));
+                disk.volume().equals(IncusInstanceRuntime.volumeNameOf(spec, disk.device())), bytes));
         }
         String why = GuestSwap.refreshWhy(IncusPools.snapshotIsFolder(IncusPools.driverOf(this.incus, pool)), root,
             rootBytes, disksGb, attached, standInPool);

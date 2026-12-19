@@ -532,6 +532,9 @@ public final class FakeNativeDaemons {
     /** While set, the helper's probe does not answer (a helper older than the verb, a host unreached). */
     public static final AtomicBoolean PROBE_UNANSWERED = new AtomicBoolean();
 
+    /** While set, the daemon does not answer what size the machine's root disk is. */
+    public static final AtomicBoolean SIZE_UNREAD = new AtomicBoolean();
+
     /** A state file the helper's probe refuses, as a helper whose list lacks it would (exit 77); null for none. */
     public static final AtomicReference<String> REFUSED_STATE = new AtomicReference<>();
 
@@ -1380,7 +1383,13 @@ public final class FakeNativeDaemons {
                 attached.put(device, new GuestSwap.HeldDisk(pool, name.equals(spec.handle() + "-" + device),
                     volume == null ? null : (long) volume.sizeGb << 30));
             });
-            if (GuestSwap.refreshWhy(IncusPools.snapshotIsFolder(workload.poolDriver), workload.rootBytes, rootBytes,
+            Long root = GuestSwap.sizeOf(spec.handle(), "root disk", () -> {
+                if (SIZE_UNREAD.get()) {
+                    throw new IOException("the daemon did not answer the root volume's state");
+                }
+                return workload.rootBytes;
+            });
+            if (GuestSwap.refreshWhy(IncusPools.snapshotIsFolder(workload.poolDriver), root, rootBytes,
                     disksGb, attached, pool) != null) {
                 return GuestSwap.Way.REFRESH;
             }

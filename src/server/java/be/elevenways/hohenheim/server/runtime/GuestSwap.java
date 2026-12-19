@@ -104,7 +104,10 @@ public final class GuestSwap {
         if (!keepsFolders) {
             return "its pool keeps no folder";
         }
-        if (root == null || root != rootBytes) {
+        if (root == null) {
+            return "its root disk's size is not known";
+        }
+        if (root != rootBytes) {
             return "its root disk is not the archive's size";
         }
         for (Map.Entry<String, Integer> held : disksGb.entrySet()) {
@@ -112,11 +115,43 @@ public final class GuestSwap {
             if (disk == null || !disk.named() || !disk.pool().equals(standInPool)) {
                 return "data disk " + held.getKey() + " lies elsewhere than its stand-in's";
             }
-            if (disk.bytes() == null || disk.bytes() != ((long) held.getValue() << 30)) {
+            if (disk.bytes() == null) {
+                return "data disk " + held.getKey() + "'s size is not known";
+            }
+            if (disk.bytes() != ((long) held.getValue() << 30)) {
                 return "data disk " + held.getKey() + " is not the archive's size";
             }
         }
         return null;
+    }
+
+    /** One disk's size as its daemon is asked for it. */
+    @FunctionalInterface
+    public interface SizeRead {
+
+        /** @return the size in bytes, null where it declares none */
+        @Nullable Long read() throws IOException;
+    }
+
+    /**
+     * Reads one disk's size for {@link #refreshWhy}, a read its daemon does not answer taken as unknown.
+     *
+     * AIDEV-NOTE: an unknown size is neither a reflink nor a refusal: it makes the swap a refresh, decided before
+     * anything stops. The refresh needs no disk's declared size (its room is measured from the filled stand-in,
+     * InstanceBackups.requireSwapRoom), so refusing the restore here would only cost the operator the proven way.
+     *
+     * @param guest the guest's handle in the log line
+     * @param disk  the disk's name in the log line
+     * @param read  the daemon's answer
+     * @return the size, null where it declares none or was not read
+     */
+    public static @Nullable Long sizeOf(@NonNull String guest, @NonNull String disk, @NonNull SizeRead read) {
+        try {
+            return read.read();
+        } catch (IOException unread) {
+            Blast.log("GUEST SWAP: guest", guest, "has no known size of its", disk, "-", unread.getMessage());
+            return null;
+        }
     }
 
     /**
