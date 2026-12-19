@@ -596,8 +596,9 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .as("step 8: no volume to read").isTrue();
             McpHttpSession.Answer appRead = admin.call("read", Map.of("codes", List.of(appCode)));
             assertThat(appRead.text()).as("step 8: the app's read says how files get in, here that SFTP is off and"
-                + " where an administrator switches it on, never a settings key")
+                + " where an administrator switches it on, never a settings key, and that one file goes in by tool")
                 .contains("files: SFTP is off on this server")
+                .contains("then file_write with upload")
                 .contains("An administrator switches SFTP on, at once: on local's page, or with server_set serves_sftp"
                     + " true.")
                 .doesNotContain(HohenheimSettings.Sftp.ENABLED.getPath());
@@ -626,11 +627,11 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 SftpTestClient.startServer(sftpRestore);
                 assertThat(admin.call("read", Map.of("codes", List.of(appCode))).text())
                     .as("step 8c: THE ASSERTION, a key carrying the files' scopes is told it is a password there")
-                    .contains("Large files go in by SFTP").contains("the key you are calling with now is one");
+                    .contains("go in by SFTP").contains("the key you are calling with now is one");
                 assertThat(operator.text(Objects.requireNonNull(HohenheimSftp.waysIn(List.of(String.valueOf(appId)),
                         operator, true).get(String.valueOf(appId)))))
                     .as("step 8c: a caller that is no such key is told the way in, never that it works")
-                    .contains("Large files go in by SFTP").doesNotContain("the key you are calling with now is one");
+                    .contains("go in by SFTP").doesNotContain("the key you are calling with now is one");
                 // 8d. A reader with no address of its own (a service's key, as an assistant on a host calls with)
                 //     has no SFTP sign-in: the way in names whose sign-in it takes, never an empty user (AP26 read
                 //     "user ;" on Gobelijn, 2026-12-16).

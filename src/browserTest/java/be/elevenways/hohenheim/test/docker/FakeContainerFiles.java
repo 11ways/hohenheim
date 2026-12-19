@@ -90,6 +90,8 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
     private long room = Long.MAX_VALUE / 4096;
     /** Whether the container runs no command: every exec is answered 409, as the daemon answers a stopped one's. */
     private boolean stopped;
+    /** A folder the next rename finds made at its target just before it runs ({@link #folderAtNextMove}). */
+    private boolean folderAtNextMove;
 
     public FakeContainerFiles(@NonNull String handle, @NonNull Map<String, String> labels) {
         this.handle = handle;
@@ -326,6 +328,14 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
     /** The container runs no command from now on (stopped), or runs them again; its archive face still answers. */
     public synchronized void stopped(boolean stopped) {
         this.stopped = stopped;
+    }
+
+    /**
+     * The next rename finds a folder made at its target just before it moves, as another writer leaves one between a
+     * caller's check of the target and the move.
+     */
+    public synchronized void folderAtNextMove() {
+        this.folderAtNextMove = true;
     }
 
     // -- the buffered face ----------------------------------------------------
@@ -781,8 +791,22 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
             this.calls.add("exec:mkdir " + path);
             return new ExecOutcome(0, "");
         }
-        if (script.startsWith("mv -- ")) {
+        if (script.startsWith("if [ -d \"$HH_FM_TARGET\" ]; then exit 3; fi;") || script.startsWith("mv -- ")) {
             String to = env.get("HH_FM_TARGET");
+            if (this.folderAtNextMove) {
+                this.folderAtNextMove = false;
+                this.nodes.put(to, new Node(Kind.DIRECTORY, new byte[0], "", 0755));
+                this.calls.add("exec:mkdir " + to);
+            }
+            Node standing = this.nodes.get(to);
+            if (standing != null && standing.kind == Kind.DIRECTORY) {
+                if (script.startsWith("if ")) {
+                    // The test before the move: a folder at the target is refused, nothing moved.
+                    return new ExecOutcome(3, "");
+                }
+                // A plain mv descends into a folder at its target.
+                to = to + "/" + path.substring(path.lastIndexOf('/') + 1);
+            }
             Map<String, Node> moved = new TreeMap<>(this.nodes.subMap(path, true, path + "/￿", true));
             for (Map.Entry<String, Node> entry : moved.entrySet()) {
                 if (entry.getKey().equals(path) || entry.getKey().startsWith(path + "/")) {

@@ -334,7 +334,8 @@ class InstanceFilesContainmentTest {
             // 6f. A tool's write of an uploaded file (file_write upload) streams it into the volume through a part
             //     beside the target: binary bytes land byte for byte, owned and moded as a text write lands there; a
             //     part the daemon kept short, a stream that ends early, a room read too small and a container that
-            //     runs no command each leave the file there byte for byte and no part behind, each in its own words.
+            //     runs no command each leave the file there byte for byte and no part behind, each in its own words; a
+            //     folder made at the target between the check and the move is refused, nothing moved into it.
             byte[] binary = new byte[300_017];
             new Random(7).nextBytes(binary);
             binary[0] = (byte) 0xFF;
@@ -384,6 +385,16 @@ class InstanceFilesContainmentTest {
                 new ByteArrayInputStream(other), other.length, null))))
                 .as("step 6f: a new file kept short is never claimed written").isEqualTo("files_write_cut_short_new");
             daemon.stopped(false);
+            daemon.folderAtNextMove();
+            assertThat(keyOf(catchThrowable(() -> verbs.uploadStreamed(FileRoot.app(id), "/data/late.bin",
+                new ByteArrayInputStream(other), other.length, null))))
+                .as("step 6f: a folder made at the target before the move is refused in words")
+                .isEqualTo("files_not_a_file");
+            assertThat(List.of(Objects.requireNonNull(daemon.kindOf("/data/late.bin")),
+                daemon.holdsAnythingUnder("/data/late.bin")))
+                .as("step 6f: THE ASSERTION, the folder stands untouched, no part inside it")
+                .containsExactly(FakeContainerFiles.Kind.DIRECTORY, false);
+            noPart.run();
 
             // 7. A same-named FOREIGN container refuses EVERY mutating verb, rename and
             //    delete included (they used to carry no owner check at all).

@@ -1811,7 +1811,23 @@ public final class DockerInstanceRuntime
     /** One path's line in the listing's own format ({@link #parseListLine}), what a single stat reads its owner from. */
     private static final String STAT_SCRIPT = "stat -c \"%f %s %Y %u %g %n\" \"$HH_FM_PATH\"";
     private static final String MKDIR_SCRIPT = "mkdir \"$HH_FM_PATH\"";
-    private static final String RENAME_SCRIPT = "mv -- \"$HH_FM_PATH\" \"$HH_FM_TARGET\"";
+    /**
+     * A rename that never moves anything INTO a folder standing at the target: a plain {@code mv} onto a directory (or a
+     * link to one) descends into it, so a folder made there between the caller's check and the move would receive the
+     * file, a streamed write's part included. The script refuses a folder at the target with
+     * {@link #FOLDER_AT_TARGET_EXIT} ({@link FolderAtTarget}).
+     *
+     * AIDEV-NOTE: {@code mv -T} closes that race (rename(2) itself never descends), but BusyBox knows {@code -T} only
+     * since 1.34 (checked 2026-12-19 in containers: 1.30.1 to 1.33.1 print their usage and exit 1, 1.34.1 to 1.38.0 and
+     * GNU coreutils refuse a file over a directory), and an app image may ship an older one. So the test runs in the
+     * same shell right before the move and again after a failed {@code mv -T}, whose fallback is a plain {@code mv}:
+     * where {@code -T} is known the race is closed, elsewhere it is narrowed to the instant between test and move.
+     */
+    private static final String RENAME_SCRIPT = "if [ -d \"$HH_FM_TARGET\" ]; then exit 3; fi;"
+        + " mv -T -- \"$HH_FM_PATH\" \"$HH_FM_TARGET\" 2>/dev/null && exit 0;"
+        + " if [ -d \"$HH_FM_TARGET\" ]; then exit 3; fi; mv -- \"$HH_FM_PATH\" \"$HH_FM_TARGET\"";
+    /** {@link #RENAME_SCRIPT}'s exit for a folder at the target; mv itself exits 1 on any failure. */
+    private static final int FOLDER_AT_TARGET_EXIT = 3;
     private static final String DELETE_SCRIPT = "rm -f -- \"$HH_FM_PATH\"";
     private static final String DELETE_TREE_SCRIPT = "rm -rf -- \"$HH_FM_PATH\"";
     /** uid:gid of a path, used to write a file owned by whoever owns its directory. */
@@ -2402,6 +2418,13 @@ public final class DockerInstanceRuntime
         }
     }
 
+    /** A rename or a streamed write's move refused because a folder stands at the target, nothing moved into it. */
+    public static final class FolderAtTarget extends IOException {
+        FolderAtTarget(String message) {
+            super(message);
+        }
+    }
+
     /** A new file written where no command runs that holds fewer bytes than were sent, left at its path. */
     public static final class NewFileCutShort extends IOException {
 
@@ -2464,6 +2487,10 @@ public final class DockerInstanceRuntime
         if (result.exitCode() == 126 || result.exitCode() == 127) {
             throw new WorkloadLacksToolsException("The workload '" + handle
                 + "' carries no POSIX shell or coreutils, so its files cannot be browsed");
+        }
+        if (result.exitCode() == FOLDER_AT_TARGET_EXIT && RENAME_SCRIPT.equals(script)) {
+            throw new FolderAtTarget("A folder stands at '" + paths.get("HH_FM_TARGET") + "' in '" + handle
+                + "', so nothing is moved there");
         }
         if (result.exitCode() != 0) {
             throw new IOException("File operation failed inside '" + handle + "' (exit "

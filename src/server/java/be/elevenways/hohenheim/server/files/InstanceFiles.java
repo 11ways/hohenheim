@@ -1456,6 +1456,9 @@ public final class InstanceFiles {
         if (error instanceof DockerInstanceRuntime.StoppedReplaceRefused) {
             return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_write_stopped_replace"));
         }
+        if (error instanceof DockerInstanceRuntime.FolderAtTarget) {
+            return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_a_file"));
+        }
         if (error instanceof StoredFileTree.InvalidName) {
             return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_tree_path_refused"));
         }

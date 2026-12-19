@@ -247,9 +247,10 @@ public final class HohenheimSftp {
     }
 
     /**
-     * How files get into an app, as its read tells an assistant: by SFTP when it runs (the address, the port, the
-     * reader's own login, the password an API key of these scopes is), else that it is off and where it is switched
-     * on; a tool's text write is the only other way in, and an upload slot ({@code request_upload_path}) is never one.
+     * How files get into an app, as its read tells an assistant: one file of any size by tool (file_write with an
+     * upload from {@code request_upload_path}), and many files or a folder tree by SFTP when it runs (the address, the
+     * port, the reader's own login, the password an API key of these scopes is), else that it is off and where it is
+     * switched on.
      *
      * AIDEV-NOTE: the words say SFTP is off and where an administrator switches it on (the local server's page, or
      * server_set's serves_sftp), never a settings key: until 2026-12-16 it was the host-only setting
