@@ -136,6 +136,29 @@ public final class AreaStorages {
         return closed(storage, server, HostShell.forHost(server));
     }
 
+    /**
+     * The folder a backup to, or a restore from, a storage does its work in on this machine (a guest's export and
+     * disks, the tars a restore writes): for a storage on a further storage area, that area's own work folder beside
+     * the backups it holds, so the work lands on the drive the backup is written to anyway; else staging_path.
+     *
+     * AIDEV-NOTE: the first area (the volume root) keeps staging_path, the operator's own choice on that drive. An
+     * area's staging folder that cannot be made this process's own (an older helper) falls back to staging_path, as a
+     * dump's staging does, said in the log: a backup is never refused for it.
+     *
+     * @param storage the storage, null for none (a move, a Borg repository)
+     * @throws Violations as {@link #requireThere(Row)}, before anything is made: never under an empty mount point
+     */
+    public static @NonNull Path workRootOf(@Nullable Row storage) {
+        StorageAreas.Area area = storage == null ? null : areaOf(storage);
+        if (area == null || area.first()) {
+            return InstanceBackups.stagingRoot();
+        }
+        requireThere(storage);
+        Path root = Path.of(area.root());
+        return DatabaseBackups.ownsAreaStaging(root) ? DatabaseBackups.areaWorkRoot(root)
+            : InstanceBackups.stagingRoot();
+    }
+
     /** @return {@link #requireThere}'s refusal in words, null for a storage that is there */
     private static @Nullable Microcopy closed(@NonNull Row storage, @NonNull Row server, @NonNull HostShell shell) {
         Path folder = folderOf(storage);

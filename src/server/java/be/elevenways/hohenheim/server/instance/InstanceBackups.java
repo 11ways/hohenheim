@@ -750,6 +750,9 @@ public final class InstanceBackups {
                         ? storage.words() : BackupStorages.unavailable()));
             }
         }
+        // Where its work lies (a guest's export and disks): beside its storage on that storage's area, refused here
+        // while that area is away, else staging_path; a move and a Borg repository stage in staging_path.
+        Path work = attempt.move == null && attempt.repository == null ? workRoot(targetId) : stagingRoot();
         InstanceStatus live = resolved.liveStatus();
         InstanceSnapshots.requirePresent(live, resolved);
         boolean wasRunning = live.running();
@@ -765,7 +768,7 @@ public final class InstanceBackups {
         // is all a backup of an app owning none pays (SharedFolderModel.findOwnedBy).
         List<Row> ownedFolders = Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId));
         String stamp = UtcStamp.now();
-        Path staging = stagingRoot().resolve(BACKUP_STAGING_PREFIX + instanceId + "-" + stamp);
+        Path staging = work.resolve(BACKUP_STAGING_PREFIX + instanceId + "-" + stamp);
         // Where the archive is written: in place on a folder storage of this machine, where it stays, else as the one
         // file staged for its send (an S3 or SFTP storage takes a finished file). A move and a Borg repository write
         // none.
@@ -780,7 +783,7 @@ public final class InstanceBackups {
             : measuredData(instanceId, resolved, support, nativeSupport, volumes, ownedFolders);
         boolean stages = archiveStaged || nativeSupport != null || !volumes.isEmpty() || application;
         long cap = attempt.repository != null || !stages ? Long.MAX_VALUE
-            : captureCap(owner, counted, archiveStaged);
+            : captureCap(owner, work, inPlace, counted, archiveStaged);
         // The storage's own room, judged as well before anything stops: a storage on a drive too small for the backup
         // (a storage area's, say) costs the workload no downtime and leaves no row. A move stores nothing there. What
         // it has past its reserve bounds each folder read into an archive written in place.
@@ -869,13 +872,14 @@ public final class InstanceBackups {
                         holding[0] = nativeSupport.holdForBackup(resolved.spec(), holdName);
                     });
             } catch (IOException | RuntimeException error) {
-                failedRow(attempt, instanceId, targetId, started, null, stored(captureWords(resolved.row(), error)));
+                failedRow(attempt, instanceId, targetId, started, null,
+                    stored(captureWords(resolved.row(), error, work)));
                 if (error instanceof Violations refused) {
                     throw refused;
                 }
                 Violations failed = Violations.ofForm(HohenheimViolations.instanceRefusalText(
                     "instance_backup_failed", resolved.row(), null).withArg("reason", captureWords(resolved.row(),
-                    error)));
+                    error, work)));
                 failed.initCause(error);
                 throw failed;
             }
@@ -911,13 +915,14 @@ public final class InstanceBackups {
                     });
             } catch (IOException | RuntimeException error) {
                 FileTrees.deleteQuietly(staging);
-                failedRow(attempt, instanceId, targetId, started, null, stored(captureWords(resolved.row(), error)));
+                failedRow(attempt, instanceId, targetId, started, null,
+                    stored(captureWords(resolved.row(), error, work)));
                 if (error instanceof Violations refused) {
                     throw refused;
                 }
                 Violations failed = Violations.ofForm(HohenheimViolations.instanceRefusalText(
                     "instance_backup_failed", resolved.row(), null).withArg("reason", captureWords(resolved.row(),
-                    error)));
+                    error, work)));
                 failed.initCause(error);
                 throw failed;
             }
@@ -1007,7 +1012,7 @@ public final class InstanceBackups {
             } catch (IOException | RuntimeException error) {
                 captureFailure = error;
                 Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
-                    "instance_backup_failed", owner, null).withArg("reason", captureWords(owner, error)));
+                    "instance_backup_failed", owner, null).withArg("reason", captureWords(owner, error, work)));
                 refused.initCause(error);
                 throw refused;
             } finally {
@@ -1053,7 +1058,7 @@ public final class InstanceBackups {
                     release(held[0]);
                     FileTrees.deleteQuietly(staging);
                     failedRow(attempt, instanceId, targetId, started, null,
-                        stored(captureWords(owner, captureFailure)));
+                        stored(captureWords(owner, captureFailure, work)));
                 }
             }
             if (notSent != null) {
@@ -1123,12 +1128,12 @@ public final class InstanceBackups {
         List<VolumeSnapshotSupport.CapturedVolume> captured = capturedHolder.get(0);
         ImageIdentity image = imageHolder.get(0);
         try {
-            requireWithinCap(owner, cap, captured, disks, hostVolumes, folders);
+            requireWithinCap(owner, work, cap, captured, disks, hostVolumes, folders);
         } catch (Violations outgrown) {
             release(streamedVolumes);
             release(heldFolders);
             FileTrees.deleteQuietly(staging);
-            failedRow(attempt, instanceId, targetId, started, null, stored(pastRoom(owner)));
+            failedRow(attempt, instanceId, targetId, started, null, stored(pastRoom(owner, work)));
             throw outgrown;
         }
         if (attempt.move != null) {
@@ -1339,9 +1344,10 @@ public final class InstanceBackups {
                                               @Nullable Integer targetId, @NonNull Instant started,
                                               @NonNull Row owner, @NonNull Path staging, @NonNull Exception error) {
         FileTrees.deleteQuietly(staging);
-        failedRow(attempt, instanceId, targetId, started, null, stored(captureWords(owner, error)));
+        Microcopy why = captureWords(owner, error, staging.getParent());
+        failedRow(attempt, instanceId, targetId, started, null, stored(why));
         Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
-            "instance_backup_failed", owner, null).withArg("reason", captureWords(owner, error)));
+            "instance_backup_failed", owner, null).withArg("reason", why));
         refused.initCause(error);
         return refused;
     }
@@ -1678,7 +1684,7 @@ public final class InstanceBackups {
                                                 @Nullable String newName, @Nullable Object serverSpelling,
                                                 @Nullable TenantRestore tenant) {
         String stamp = UtcStamp.now();
-        Path staging = stagingRoot().resolve("restore-" + backup.get(InstanceBackupModel.ID)
+        Path staging = restoreWork(backup, target).resolve("restore-" + backup.get(InstanceBackupModel.ID)
             + "-" + stamp);
         Payload payload = null;
         try {
@@ -1687,7 +1693,7 @@ public final class InstanceBackups {
                 if (target == null) {
                     payload = new RepositoryPayload(openRepository(backup));
                 } else {
-                    requirePinnedRoom(null, backup, target, 0L, 0L, false);
+                    requirePinnedRoom(null, backup, target, staging.getParent(), 0L, 0L, false);
                     payload = new StreamedArchivePayload(pinVerified(backup, target, staging,
                         staging.resolve("kept")));
                 }
@@ -2710,7 +2716,7 @@ public final class InstanceBackups {
         String serverName = HostModel.nameOf(resolved.serverId());
         // Refused before the fresh backup where its folders' storage cannot put one back keeping its other snapshots.
         InstanceVolumes.requireRestorableInPlace(resolved.row(), serverName);
-        Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
+        Path staging = restoreWork(backup, target).resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
         BackupArchive.Pinned pinned = null;
         try {
             VolumeSnapshotSupport support = machine == null ? InstanceSnapshots.requireSupport(resolved) : null;
@@ -2736,7 +2742,7 @@ public final class InstanceBackups {
                 // Its data disks' sizes are not on its row: judged once the read named them, below.
                 Long knownFiles = summary.isEmpty() ? null : folder != null && machine == null ? 0L
                     : summary.get("volume_bytes") instanceof Number volumeBytes ? volumeBytes.longValue() : 0L;
-                requirePinnedRoom(resolved.row(), backup, target, knownFiles, dataBytes, false);
+                requirePinnedRoom(resolved.row(), backup, target, staging.getParent(), knownFiles, dataBytes, false);
                 try {
                     pinned = pinVerified(backup, target, staging, null);
                 } catch (IOException corrupt) {
@@ -2804,7 +2810,7 @@ public final class InstanceBackups {
                 // each: judged on staging beside the copy it holds, before the fresh backup stops anything.
                 long files = Math.addExact(folder != null ? 0 : manifest.totalVolumeBytes(),
                     machine != null ? manifest.totalDiskBytes() : 0);
-                requirePinnedRoom(resolved.row(), backup, target, files, dataBytes, true);
+                requirePinnedRoom(resolved.row(), backup, target, staging.getParent(), files, dataBytes, true);
             }
             if (guest) {
                 // Judged before the fresh backup stops anything: a restore still recorded (its stand-in noted for the
@@ -3218,7 +3224,7 @@ public final class InstanceBackups {
                 + " a restore in place lays them");
         }
         String serverName = HostModel.nameOf(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
-        Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
+        Path staging = restoreWork(backup, target).resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
         BackupArchive.Pinned pinned = null;
         try {
             BorgRestores.Opened repository = null;
@@ -3241,7 +3247,7 @@ public final class InstanceBackups {
                     measured[0] = totalOf(measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved),
                         null, Map.of(), ownedRows));
                 });
-                requirePinnedRoom(app, backup, target, 0L, measured[0], false);
+                requirePinnedRoom(app, backup, target, staging.getParent(), 0L, measured[0], false);
                 try {
                     pinned = pinVerified(backup, target, staging, null);
                 } catch (IOException corrupt) {
@@ -3757,7 +3763,7 @@ public final class InstanceBackups {
      */
     public static void recoverInterrupted() {
         LEDGER.settleInterrupted();
-        DatabaseBackups.sweepLeftovers(stagingRoot(), BACKUP_STAGING_PREFIX);
+        DatabaseBackups.sweepWork(stagingRoot(), BACKUP_STAGING_PREFIX);
         // A Borg backup a stopped Hohenheim left goes on in its helper: followed again, never failed at boot.
         BorgBackups.settleInterrupted();
     }
@@ -5095,24 +5101,29 @@ public final class InstanceBackups {
     }
 
     /**
-     * The most one capture of a backup may write on the staging disk: the room it has, the reserve kept free there
-     * aside, shared by the copies the archive is built through.
+     * The most one capture of a backup may write in its work folder: the room its drive has, the reserve kept free
+     * there aside, shared by the copies the archive is built through.
      *
-     * AIDEV-NOTE: a capture streams to the staging disk (nothing of it sits in the heap), so it is that disk's room
-     * which bounds a backup, never {@code backup_max_archive_mb}, the ceiling of a snapshot's and a move's archives: a
-     * game world many times that size backs up wherever its staging disk can hold it (found 2026-11-29 on Daystrom, a
-     * 4.6 GB world refused by the 1 GB ceiling with no cause named).
+     * AIDEV-NOTE: a capture streams to the work folder's drive (nothing of it sits in the heap), so it is that drive's
+     * room which bounds a backup, never {@code backup_max_archive_mb}, the ceiling of a snapshot's and a move's
+     * archives: a game world many times that size backs up wherever its work folder can hold it (found 2026-11-29 on
+     * Daystrom, a 4.6 GB world refused by the 1 GB ceiling with no cause named). An archive written in place on that
+     * same drive (a storage on the area the work folder is on) is built there beside the captures, so it counts too.
      *
+     * @param work          the work folder ({@link #workRoot})
+     * @param inPlace       the folder the archive is written in place in, null when it is staged or sent elsewhere
      * @param counted       what the capture will write, counted before it ({@link #measuredData}); null when uncounted
-     * @param archiveStaged whether the archive is built on the staging disk (a storage elsewhere) rather than in place
+     * @param archiveStaged whether the archive is built in the work folder (a storage elsewhere) rather than in place
      * @throws Violations {@code instance_backup_no_room} or {@code instance_backup_no_room_for_data} before anything
      *                    stops
      */
-    private static long captureCap(@NonNull Row owner, @Nullable Counted counted, boolean archiveStaged) {
-        Path root = stagingRoot();
+    private static long captureCap(@NonNull Row owner, @NonNull Path work, @Nullable Path inPlace,
+                                   @Nullable Counted counted, boolean archiveStaged) {
         try {
-            Files.createDirectories(root);
-            return captureCap(owner, root, freeOn(root), counted, archiveStaged);
+            Files.createDirectories(work);
+            boolean beside = archiveStaged || inPlace != null && Files.isDirectory(inPlace)
+                && Files.getFileStore(work).equals(Files.getFileStore(inPlace));
+            return captureCap(owner, work, freeOn(work), counted, beside);
         } catch (IOException unreadable) {
             throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, unreadable);
         }
@@ -5123,8 +5134,19 @@ public final class InstanceBackups {
         return Files.getFileStore(folder).getUsableSpace();
     }
 
+    /** @return the work folder of a backup to, or a restore from, a storage by id (AreaStorages.workRootOf) */
+    private static @NonNull Path workRoot(@Nullable Integer storageId) {
+        Row storage = storageId == null ? null : Models.get(BackupTargetModel.class).findById(storageId);
+        return AreaStorages.workRootOf(storage);
+    }
+
+    /** @return the work folder of a restore of a backup read from {@code target}: staging_path for a Borg one's */
+    private static @NonNull Path restoreWork(@NonNull Row backup, @Nullable StorageAdapter target) {
+        return target == null ? stagingRoot() : workRoot(backup.get(InstanceBackupModel.TARGET_ID));
+    }
+
     /**
-     * The DECISION half of {@link #captureCap(Row, Counted, boolean)}, reachable without a disk to measure.
+     * The DECISION half of {@link #captureCap(Row, Path, Path, Counted, boolean)}, reachable without a disk.
      *
      * @param freeBytes     what the staging disk has free
      * @param counted       what the capture will write as counted before it, null when the daemon could not count it
@@ -5331,11 +5353,13 @@ public final class InstanceBackups {
      * (BackupArchive.NotWritten).
      *
      * @param instance the app restored in place, null for a restore to a new app
+     * @param work     the restore's work folder ({@link #restoreWork}), the drive whose room is judged
      * @param files    the bytes it takes whole as files, null when not known
      * @param read     whether the archive was read already: its copy then lies in staging, counted as free before it
      * @throws Violations {@code backup_restore_pinned_no_room} naming the folder, the sizes and what is free
      */
     private void requirePinnedRoom(@Nullable Row instance, @NonNull Row backup, @NonNull StorageAdapter target,
+                                   @NonNull Path work,
                                    @Nullable Long files, @Nullable Long dataBytes, boolean read) {
         Long archive = backup.get(InstanceBackupModel.SIZE_BYTES);
         if (archive == null || files == null || dataBytes == null) {
@@ -5349,7 +5373,7 @@ public final class InstanceBackups {
             // The read's own failure names it, before anything changed.
             return;
         }
-        Path root = stagingRoot();
+        Path root = work;
         long free;
         try {
             Files.createDirectories(root);
@@ -5426,13 +5450,19 @@ public final class InstanceBackups {
     /**
      * Why a capture failed, in words an assistant can act on: the staging disk's room it outgrew, a full disk, a copy
      * that does not hold what was copied ({@link Tar.CopyDiffers}), else the file lanes' own cause ({@link FileFailure}).
+     * A capture of a move staging in staging_path.
      */
     static @NonNull Microcopy captureWords(@NonNull Row owner, @NonNull Throwable failure) {
+        return captureWords(owner, failure, stagingRoot());
+    }
+
+    /** {@link #captureWords(Row, Throwable)} of a capture working in {@code work}. */
+    static @NonNull Microcopy captureWords(@NonNull Row owner, @NonNull Throwable failure, @NonNull Path work) {
         if (failure instanceof Violations refused && !refused.isEmpty()) {
             return refused.all().getFirst().message();
         }
         if (AsyncFailures.first(failure, Http11.BodyCapExceededException.class) != null) {
-            return pastRoom(owner);
+            return pastRoom(owner, work);
         }
         Tar.CopyDiffers differs = AsyncFailures.first(failure, Tar.CopyDiffers.class);
         if (differs != null) {
@@ -5441,9 +5471,9 @@ public final class InstanceBackups {
         return FileFailure.of(failure).words();
     }
 
-    /** @return the words of a capture larger than its staging disk can hold while its backup is built */
-    private static @NonNull Microcopy pastRoom(@NonNull Row owner) {
-        Path root = stagingRoot().toAbsolutePath();
+    /** @return the words of a capture larger than its work folder's drive can hold while its backup is built */
+    private static @NonNull Microcopy pastRoom(@NonNull Row owner, @NonNull Path work) {
+        Path root = work.toAbsolutePath();
         long free;
         try {
             free = freeOn(root);
@@ -5461,13 +5491,13 @@ public final class InstanceBackups {
     }
 
     /**
-     * Refuses a backup whose captures together outgrew their share of the staging disk: each capture alone is bounded
-     * by {@link #captureCap(Row, Counted, boolean)}, which several volumes may each reach, so their sum is judged
-     * before the encrypted archive is built beside them.
+     * Refuses a backup whose captures together outgrew their share of the work folder's drive: each capture alone is
+     * bounded by {@link #captureCap(Row, Path, Path, Counted, boolean)}, which several volumes may each reach, so their
+     * sum is judged before the encrypted archive is built beside them.
      *
      * @throws Violations {@code instance_backup_failed} in the {@code instance_backup_past_room} words
      */
-    private static void requireWithinCap(@NonNull Row owner, long cap,
+    private static void requireWithinCap(@NonNull Row owner, @NonNull Path work, long cap,
                                          @NonNull List<VolumeSnapshotSupport.CapturedVolume> captured,
                                          @NonNull List<NativeSnapshotSupport.ExportedDisk> disks,
                                          @NonNull List<InstanceVolumes.Archived> hostVolumes,
@@ -5479,7 +5509,7 @@ public final class InstanceBackups {
         for (SharedFolders.ArchivedFolder folder : folders) bytes += folder.size();
         if (bytes > cap) {
             throw Violations.ofForm(HohenheimViolations.instanceRefusalText("instance_backup_failed", owner, null)
-                .withArg("reason", pastRoom(owner)));
+                .withArg("reason", pastRoom(owner, work)));
         }
     }
 

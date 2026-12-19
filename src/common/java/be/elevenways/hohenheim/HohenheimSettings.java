@@ -2132,7 +2132,8 @@ public class HohenheimSettings {
             .defaultValue("data/backup-staging")
             .filesystemPath(HohenheimPaths.SERVER_FILES, PathKind.DIRECTORY)
             .description("Working directory for building and verifying backup archives "
-                + "before they are uploaded to their target")
+                + "before they are uploaded to their target; a backup to or restore from a storage on a further "
+                + "storage area of this server works in that area's own staging folder instead")
             .build();
 
         public static final SettingDefinition<Integer> RETENTION = GROUP

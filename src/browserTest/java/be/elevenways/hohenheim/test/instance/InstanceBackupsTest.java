@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.server.backup.BackupCipher;
 import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -3062,18 +3063,22 @@ class InstanceBackupsTest {
      * data). 1. Put on the area by its name: a folder storage whose folder Hohenheim made there, the service's own;
      * an area of shared folders only, a second storage on the same area and an unknown area refused in words, nothing
      * made, and its folder never moved off the area. 2. Two backups land in that folder, and the area keeps it: giving
-     * the area up is refused naming the storage. 3. The area's drive away (its mount point empty, the folder gone from
-     * beneath it): the next backup is refused in words before a row is written, a restore and a retention prune are
-     * refused too, every row kept, and NOTHING is made beneath the mount point; an upload an earlier process left there
-     * stays not known. 4. Its pool closed: refused in the pool's words. 5. The drive back: the next backup lands and
-     * settles that upload, and the first restores as a new app. 6. A storage too small for a backup is refused before
-     * anything stops, naming what is free and what is needed.
+     * the area up is refused naming the storage; their work (the guest's export) lies in the area's own work folder,
+     * never in staging_path, during and after. 3. The area's drive away (its mount point empty, the folders gone from
+     * beneath it): the next backup is refused in words before a row is written or the guest is touched, a restore and
+     * a retention prune are refused too, every row kept, and NOTHING is made beneath the mount point; an upload an
+     * earlier process left there stays not known. 4. Its pool closed: refused in the pool's words. 5. The drive back:
+     * the next backup lands and settles that upload, and the first restores as a new app, both working on the area.
+     * 6. A storage too small for a backup is refused before anything stops, naming what is free and what is needed.
+     * 7. A storage on no area works in staging_path. 8. What a cut-off run left in the area's work folder is swept at
+     * boot; what this process works on there stays.
      */
     @Test
     void aStorageOnAStorageAreaFollowsItsArea() throws Exception {
         Path root = Files.createTempDirectory("b1-rusty");
         Path tardis = Files.createTempDirectory("b1-tardis");
         Path aside = Files.createTempDirectory("b1-aside").resolve("folder");
+        Path stagingAside = Files.createTempDirectory("b1-aside-staging").resolve("folder");
         Db.run(datasource, () -> {
             InstanceService service = new InstanceService();
             InstanceBackups backups = new InstanceBackups();
@@ -3113,20 +3118,37 @@ class InstanceBackupsTest {
                     .as("step 1: (B2) its folder does not leave the area: its backups would stay behind")
                     .isEqualTo("backup_target_area_stays ");
 
-                // 2. Two backups land in that folder; the area keeps the storage, so it is not given up.
+                // 2. Two backups land in that folder; the area keeps the storage, so it is not given up. Their work
+                //    lies in the area's own work folder: none in staging_path while the export is written, nor after.
                 Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
                     .assign(InstanceModel.BACKUP_TARGET_ID, storageId).updateAll();
                 service.deploy(instanceId);
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
+                Path work = DatabaseBackups.areaWorkRoot(root);
+                Path installation = InstanceBackups.stagingRoot();
+                String own = "backup-" + instanceId + "-";
+                List<String> during = new ArrayList<>();
+                FakeNativeDaemons.WORK_PATHS.clear();
+                FakeNativeDaemons.DURING_EXPORT.set(() -> during.add(startingWith(installation, own) + " "
+                    + startingWith(work, own)));
                 int first = backups.backupNow(instanceId);
                 backups.backupNow(instanceId);
                 assertThat(Files.exists(folder.resolve(remoteKeyOf(first)))).as("step 2: in the area's folder").isTrue();
+                assertThat(during).as("step 2: while the export is written, none in staging_path, one on the area")
+                    .containsExactly("0 1");
+                assertThat(FakeNativeDaemons.WORK_PATHS).as("step 2: every export written in the area's work folder")
+                    .isNotEmpty().allMatch(path -> path.startsWith(work) && !path.startsWith(installation));
+                assertThat(startingWith(installation, own) + " " + startingWith(work, own))
+                    .as("step 2: nothing of it left in either after").isEqualTo("0 0");
                 assertThat(violationKeys(catchThrowable(() -> StorageAreas.requireUnused(HostModel.localHostRow(),
                     root.toString())))).as("step 2: the area keeps the storage").isEqualTo("storage_area_backups ");
 
                 // 3. The drive away: its folder gone from beneath the empty mount point. The next backup, a restore and
                 //    a prune are refused in words; every row stays, and nothing is made where the drive was.
+                Path stagingFolder = root.resolve(PrivilegedHelper.STAGING_FOLDER);
                 moved(folder, aside);
+                moved(stagingFolder, stagingAside);
+                FakeNativeDaemons.WORK_PATHS.clear();
                 long rows = Models.get(InstanceBackupModel.class).find()
                     .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId)).count();
                 Throwable away = catchThrowable(() -> backups.backupNow(instanceId));
@@ -3150,6 +3172,8 @@ class InstanceBackupsTest {
                         .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId)).count())
                     .as("step 3: no row written, none pruned").isEqualTo(rows);
                 assertThat(entries(root)).as("step 3: NOTHING beneath the mount point").isEmpty();
+                assertThat(FakeNativeDaemons.WORK_PATHS).as("step 3: the guest never touched: nothing exported")
+                    .isEmpty();
 
                 // 3b. (B2) An upload an earlier process left on it, its copy maybe written: while the storage is closed
                 //     the boot settle cannot read that, so the row stays uploading and says so, never FAILED on absence.
@@ -3169,6 +3193,7 @@ class InstanceBackupsTest {
 
                 // 4. Its pool closed: refused in the pool's words, its folder there or not.
                 moved(aside, folder);
+                moved(stagingAside, stagingFolder);
                 pool.set(DiskPoolModel.SERVER_ID, local);
                 pool.set(DiskPoolModel.NAME, "b1rusty");
                 pool.set(DiskPoolModel.MOUNT_POINT, root.toString());
@@ -3186,6 +3211,7 @@ class InstanceBackupsTest {
                 pool.set(DiskPoolModel.STATE, DiskPools.State.READY.token());
                 Models.get(DiskPoolModel.class).save(pool);
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
+                FakeNativeDaemons.WORK_PATHS.clear();
                 int next = backups.backupNow(instanceId);
                 assertThat(Files.exists(folder.resolve(remoteKeyOf(next)))).as("step 5: the next one lands").isTrue();
                 // 5b. Opened again by that backup, the storage settles the interrupted upload: FAILED, its copy gone.
@@ -3197,6 +3223,8 @@ class InstanceBackupsTest {
                 restored.add(copy);
                 assertThat(copy).as("step 5: the first restored, as a new app").isNotEqualTo(instanceId);
                 assertThat(Models.get(InstanceModel.class).findById(copy)).as("step 5: and there").isNotNull();
+                assertThat(FakeNativeDaemons.WORK_PATHS).as("step 5: the backup's export and the restore's import on"
+                    + " the area's work folder").hasSizeGreaterThanOrEqualTo(2).allMatch(path -> path.startsWith(work));
 
                 // 6. A storage too small for the backup: refused before anything stops, in words.
                 Row owner = Models.get(InstanceModel.class).findById(instanceId);
@@ -3206,6 +3234,30 @@ class InstanceBackupsTest {
                 var said = ((Violations) small).all().getFirst().message().args();
                 assertThat(String.valueOf(said.get("free")) + " " + said.get("needed") + " " + said.get("storage"))
                     .as("step 6: what is free and what is needed").isEqualTo("3221225472 4294967296 b1-on-rusty");
+
+                // 7. A storage on no storage area works in staging_path, as before.
+                FakeNativeDaemons.WORK_PATHS.clear();
+                backups.backupNow(instanceId, targetId, target);
+                assertThat(FakeNativeDaemons.WORK_PATHS).as("step 7: its export written in staging_path")
+                    .isNotEmpty().allMatch(path -> path.startsWith(installation));
+
+                // 8. What a backup cut off in the middle left in the area's work folder is swept by the boot sweep of
+                //    staging_path; what this process works on there now stays.
+                Path cut = work.resolve("backup-" + instanceId + "-cut");
+                Path live = work.resolve("restore-" + instanceId + "-live");
+                try {
+                    Files.createDirectories(cut);
+                    Files.writeString(cut.resolve("instance.tar"), "half an export");
+                    Files.setLastModifiedTime(cut, FileTime.from(Instant.ofEpochMilli(
+                        ManagementFactory.getRuntimeMXBean().getStartTime()).minusSeconds(3600)));
+                    Files.createDirectories(live);
+                } catch (IOException impossible) {
+                    throw new UncheckedIOException(impossible);
+                }
+                InstanceBackups.recoverInterrupted();
+                assertThat(Files.exists(cut) + " " + Files.exists(live))
+                    .as("step 8: the cut-off run's leftover swept, the live one kept").isEqualTo("false true");
+                FileTrees.deleteQuietly(live);
             } finally {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                 restored.forEach(service::destroy);
@@ -3229,6 +3281,14 @@ class InstanceBackupsTest {
         } catch (IOException unread) {
             throw new UncheckedIOException(unread);
         }
+    }
+
+    /** @return how many names in a folder start with {@code prefix}, none for a folder that is not there */
+    private static long startingWith(Path folder, String prefix) {
+        if (!Files.isDirectory(folder)) {
+            return 0;
+        }
+        return entries(folder).stream().filter(name -> name.startsWith(prefix)).count();
     }
 
     /** Moves a folder, as a drive taken away and put back moves what its mount point shows. */

@@ -62,7 +62,6 @@ import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -112,6 +111,12 @@ public final class DatabaseBackups {
 
     /** Subdirectory of the backup path dumps are staged in before upload, never kept. */
     public static final String STAGING_SUBDIRECTORY = "database-staging";
+
+    /**
+     * Subdirectory of a storage area's staging folder an app's backups and restores do their work in (a guest's export
+     * and disks), never kept: AreaStorages.workRootOf picks it for a storage on that area.
+     */
+    public static final String WORK_SUBDIRECTORY = "backup-work";
 
     private static final Retention.InstanceCaptures RETENTION = new Retention.InstanceCaptures(
         DatabaseDumpModel.class, DatabaseDumpModel.ID, DatabaseDumpModel.DATABASE_ID, DatabaseDumpModel.STATUS,
@@ -849,8 +854,20 @@ public final class DatabaseBackups {
      */
     static void sweepStaging() {
         sweepLeftovers(stagingRoot(), "");
-        for (Path root : areaStagingRoots("swept at boot").values()) {
-            sweepLeftovers(root, "");
+        for (Path area : areaRoots("swept at boot")) {
+            sweepLeftovers(areaStagingRoot(area), "");
+        }
+    }
+
+    /**
+     * The boot sweep of an app's backups' and restores' work: every entry starting with {@code prefix} that a previous
+     * process wrote under the installation's {@code root} (which moves and Borg's lists share), and every such entry of
+     * each storage area's work folder ({@link #areaWorkRoot}), which holds nothing else.
+     */
+    public static void sweepWork(@NonNull Path root, @NonNull String prefix) {
+        sweepLeftovers(root, prefix);
+        for (Path area : areaRoots("swept at boot")) {
+            sweepLeftovers(areaWorkRoot(area), "");
         }
     }
 
@@ -932,17 +949,17 @@ public final class DatabaseBackups {
         List<StagingDisk> disks = new ArrayList<>();
         disks.add(new StagingDisk(configured, null, configuredDisk.getUsableSpace()));
         Set<FileStore> seen = new HashSet<>(List.of(configuredDisk));
-        for (Map.Entry<Path, Path> area : areaStagingRoots("a candidate for this dump").entrySet()) {
+        for (Path area : areaRoots("a candidate for this dump")) {
             try {
-                if (!Files.isDirectory(area.getKey())) {
+                if (!Files.isDirectory(area)) {
                     continue;
                 }
-                FileStore disk = Files.getFileStore(area.getKey());
+                FileStore disk = Files.getFileStore(area);
                 if (seen.add(disk)) {
-                    disks.add(new StagingDisk(area.getValue(), area.getKey(), disk.getUsableSpace()));
+                    disks.add(new StagingDisk(areaStagingRoot(area), area, disk.getUsableSpace()));
                 }
             } catch (IOException | RuntimeException unreadable) {
-                Blast.log("STAGING: could not measure the storage area", area.getKey(), ":",
+                Blast.log("STAGING: could not measure the storage area", area, ":",
                     unreadable.getMessage());
             }
         }
@@ -950,16 +967,15 @@ public final class DatabaseBackups {
     }
 
     /**
-     * The staging root of each storage area of this machine, by the area's mount point, in the areas' order.
+     * The mount point of each storage area of this machine, in the areas' order.
      *
      * @param missed what an area left out misses, for the warning when the areas cannot be read
      */
-    private static @NonNull Map<Path, Path> areaStagingRoots(@NonNull String missed) {
-        Map<Path, Path> roots = new LinkedHashMap<>();
+    private static @NonNull List<Path> areaRoots(@NonNull String missed) {
+        List<Path> roots = new ArrayList<>();
         try {
             for (StorageAreas.Area area : StorageAreas.of(HostModel.localHostRow())) {
-                Path root = Path.of(area.root());
-                roots.put(root, areaStagingRoot(root));
+                roots.add(Path.of(area.root()));
             }
         } catch (RuntimeException unreadable) {
             Blast.log("WARNING: STAGING: this machine's storage areas could not be read, so none of their staging"
@@ -973,6 +989,11 @@ public final class DatabaseBackups {
         return area.resolve(PrivilegedHelper.STAGING_FOLDER).resolve(STAGING_SUBDIRECTORY);
     }
 
+    /** @return the work root of an app's backups and restores on a storage area: {@link #WORK_SUBDIRECTORY} there */
+    public static @NonNull Path areaWorkRoot(@NonNull Path area) {
+        return area.resolve(PrivilegedHelper.STAGING_FOLDER).resolve(WORK_SUBDIRECTORY);
+    }
+
     /**
      * Forgets what was decided of a storage area of this machine given up, and sweeps what earlier processes left in
      * its staging root, which no boot sweep reaches once the area is gone.
@@ -980,6 +1001,15 @@ public final class DatabaseBackups {
     public static void areaGivenUp(@NonNull Path area) {
         AREA_FOLDERS.remove(area);
         sweepLeftovers(areaStagingRoot(area), "");
+        sweepLeftovers(areaWorkRoot(area), "");
+    }
+
+    /**
+     * @return whether a storage area's staging folder is this process's own, decided once per area
+     *         ({@link #AREA_FOLDERS}); the caller has established the area is there, since a folder missing is made
+     */
+    public static boolean ownsAreaStaging(@NonNull Path area) {
+        return AREA_FOLDERS.computeIfAbsent(area, DatabaseBackups::ownStagingFolder);
     }
 
     /**
@@ -998,7 +1028,7 @@ public final class DatabaseBackups {
             if (area == null) {
                 return stagingDirectoryIn(disk.root(), prefix);
             }
-            if (AREA_FOLDERS.computeIfAbsent(area, DatabaseBackups::ownStagingFolder)) {
+            if (ownsAreaStaging(area)) {
                 try {
                     return stagingDirectoryIn(disk.root(), prefix);
                 } catch (IOException | RuntimeException failed) {
@@ -1051,7 +1081,7 @@ public final class DatabaseBackups {
         } catch (UncheckedIOException | SecurityException notOwn) {
             // Said below.
         }
-        Blast.log("STAGING: the storage area", area, "has the most room but its staging folder", folder,
+        Blast.log("STAGING: the staging folder", folder, "of the storage area", area,
             "is not this process's own; staging elsewhere:", given.text().trim());
         return false;
     }

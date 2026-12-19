@@ -551,6 +551,12 @@ public final class FakeNativeDaemons {
     /** Consumed by the next {@code importBackup}: run before the import lands, on the caller's thread. */
     static final AtomicReference<Runnable> DURING_IMPORT = new AtomicReference<>();
 
+    /** Where every export, disk export and import of a guest was written or read, in order, for a test to clear. */
+    static final List<Path> WORK_PATHS = new CopyOnWriteArrayList<>();
+
+    /** Consumed by the next {@code exportBackup}: run once its file is written, on the caller's thread. */
+    static final AtomicReference<Runnable> DURING_EXPORT = new AtomicReference<>();
+
     /**
      * handle -> how many times a runtime was asked to destroy it since a workload was last created under it (by create
      * or a backup import, both through {@code land}), so a refusal can prove it touched nothing; handles repeat across
@@ -953,6 +959,11 @@ public final class FakeNativeDaemons {
             workload.disks.forEach((name, volume) ->
                 text.append("disk ").append(name).append('=').append(volume).append('\n'));
             Files.writeString(destination, text.toString());
+            WORK_PATHS.add(destination);
+            Runnable during = DURING_EXPORT.getAndSet(null);
+            if (during != null) {
+                during.run();
+            }
             return Files.size(destination);
         }
 
@@ -971,6 +982,7 @@ public final class FakeNativeDaemons {
                                                        long maxBytes) throws IOException {
             FakeWorkload workload = require(spec.handle());
             List<ExportedDisk> exported = new ArrayList<>();
+            WORK_PATHS.add(directory);
             if (!EXPORTS_DISKS.get()) {
                 return exported;
             }
@@ -998,6 +1010,7 @@ public final class FakeNativeDaemons {
                                                           @NonNull Map<String, Path> disks, boolean extraNics,
                                                           @NonNull Made made)
                 throws IOException {
+            WORK_PATHS.add(archive);
             Consumer<InstanceSpec> before = BEFORE_LANDING.getAndSet(null);
             if (before != null) {
                 before.accept(spec);
