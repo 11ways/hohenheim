@@ -65,6 +65,7 @@ import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.diagnostic.FileTrees;
@@ -384,7 +385,7 @@ class InstanceBackupsTest {
                 .containsEntry("reserve", 2 * GIB);
             assertThat(say(tooBigWords)).as("step 4b: THE ASSERTION, the shortfall said, one full stop before the kept"
                     + " sentence")
-                .contains("20 GB is free there now: 2 GB short.", "(only they can change it). ")
+                .contains("20 GB is free there now: 2 GB short.", "(only they can change either). ")
                 .doesNotContain(".;", "..");
             assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB, new InstanceBackups.Counted(9 * GIB, 0),
                 true)).as("step 4b: data that fits").isEqualTo(9 * GIB);
@@ -630,11 +631,12 @@ class InstanceBackupsTest {
                     Throwable plain = catchThrowable(() -> backups.backupNow(instanceId, targetId, target));
                     assertThat(violationKeys(plain)).as("step 2b: a plain backup too")
                         .isEqualTo("instance_backup_no_room_for_data ");
-                    // (RA1) Its archive is written in place on its folder storage, so the staging disk holds the
-                    // volume's tar alone: the data once and the reserve, never twice the data.
+                    // (RA1) Its archive is written in place on its folder storage, so staging holds the volume's tar
+                    // alone; here that storage's folder lies on the work folder's own drive, where the archive is
+                    // built from the tar while the tar is still there: the data twice and the reserve on that drive.
                     assertThat(((Violations) plain).all().getFirst().message().args().asMap())
                         .as("step 2b: with what it needs").containsEntry("data", 1L << 50)
-                        .containsEntry("needed", (1L << 50) + 2 * GIB);
+                        .containsEntry("needed", 2 * (1L << 50) + 2 * GIB);
                 } finally {
                     counted.countedBytes = null;
                 }
@@ -3070,8 +3072,9 @@ class InstanceBackupsTest {
      * earlier process left there stays not known. 4. Its pool closed: refused in the pool's words. 5. The drive back:
      * the next backup lands and settles that upload, and the first restores as a new app, both working on the area.
      * 6. A storage too small for a backup is refused before anything stops, naming what is free and what is needed.
-     * 7. A storage on no area works in staging_path. 8. What a cut-off run left in the area's work folder is swept at
-     * boot; what this process works on there stays.
+     * 7. A storage on no area works in staging_path. 8. What a cut-off run left in the area's work folder and in
+     * staging_path (a backup's, a restore's as a new app and in place) is swept at boot; what this process works on,
+     * an in-place restore's way back, what a restore still recorded names and a name no restore writes stay.
      */
     @Test
     void aStorageOnAStorageAreaFollowsItsArea() throws Exception {
@@ -3241,23 +3244,43 @@ class InstanceBackupsTest {
                 assertThat(FakeNativeDaemons.WORK_PATHS).as("step 7: its export written in staging_path")
                     .isNotEmpty().allMatch(path -> path.startsWith(installation));
 
-                // 8. What a backup cut off in the middle left in the area's work folder is swept by the boot sweep of
-                //    staging_path; what this process works on there now stays.
+                // 8. What a backup or a restore cut off in the middle left in the area's work folder and in
+                //    staging_path is swept by the boot sweep; what this process works on now, an in-place restore's way
+                //    back (a restart puts back from it), what a restore still recorded names and a name no restore
+                //    writes stay.
                 Path cut = work.resolve("backup-" + instanceId + "-cut");
-                Path live = work.resolve("restore-" + instanceId + "-live");
+                Path live = work.resolve("restore-" + instanceId + "-" + UtcStamp.now());
                 try {
                     Files.createDirectories(cut);
                     Files.writeString(cut.resolve("instance.tar"), "half an export");
-                    Files.setLastModifiedTime(cut, FileTime.from(Instant.ofEpochMilli(
-                        ManagementFactory.getRuntimeMXBean().getStartTime()).minusSeconds(3600)));
                     Files.createDirectories(live);
                 } catch (IOException impossible) {
                     throw new UncheckedIOException(impossible);
                 }
-                InstanceBackups.recoverInterrupted();
-                assertThat(Files.exists(cut) + " " + Files.exists(live))
-                    .as("step 8: the cut-off run's leftover swept, the live one kept").isEqualTo("false true");
-                FileTrees.deleteQuietly(live);
+                leftEarlier(cut);
+                Path cutRestore = leftEarlier(installation.resolve("restore-9-20261201-101010"));
+                Path cutInPlace = leftEarlier(installation.resolve("restore-in-place-9-20261201-101010"));
+                Path wayBack = leftEarlier(installation.resolve("restore-way-back-" + instanceId + "-20261201-101010"));
+                Path recorded = leftEarlier(installation.resolve("restore-in-place-8-20261201-101010"));
+                Path notOne = leftEarlier(installation.resolve("restore-notes"));
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+                    .assign(InstanceModel.RESTORE_SETTLED, InstanceModel.STATUS_STOPPED)
+                    .assign(InstanceModel.RESTORE_MADE, "volume data " + recorded.toAbsolutePath().resolve("data.tar"))
+                    .bypassBehaviours().updateAll();
+                try {
+                    InstanceBackups.recoverInterrupted();
+                } finally {
+                    Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+                        .assign(InstanceModel.RESTORE_SETTLED, (Object) null)
+                        .assign(InstanceModel.RESTORE_MADE, (Object) null).bypassBehaviours().updateAll();
+                }
+                assertThat(Files.exists(cut) + " " + Files.exists(cutRestore) + " " + Files.exists(cutInPlace))
+                    .as("step 8: the cut-off backup's and restores' leftovers swept").isEqualTo("false false false");
+                assertThat(Files.exists(live) + " " + Files.exists(wayBack) + " " + Files.exists(recorded) + " "
+                        + Files.exists(notOne))
+                    .as("step 8: the live one, the way back, the recorded one and another name kept")
+                    .isEqualTo("true true true true");
+                List.of(live, wayBack, recorded, notOne).forEach(FileTrees::deleteQuietly);
             } finally {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                 restored.forEach(service::destroy);
@@ -3298,6 +3321,18 @@ class InstanceBackupsTest {
         } catch (IOException failed) {
             throw new UncheckedIOException(failed);
         }
+    }
+
+    /** @return a folder made as an earlier process left it, written before this one started */
+    private static Path leftEarlier(Path folder) {
+        try {
+            Files.createDirectories(folder);
+            Files.setLastModifiedTime(folder, FileTime.from(Instant.ofEpochMilli(
+                ManagementFactory.getRuntimeMXBean().getStartTime()).minusSeconds(3600)));
+        } catch (IOException impossible) {
+            throw new UncheckedIOException(impossible);
+        }
+        return folder;
     }
 
     // -- fixtures -------------------------------------------------------------

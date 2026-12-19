@@ -1684,8 +1684,7 @@ public final class InstanceBackups {
                                                 @Nullable String newName, @Nullable Object serverSpelling,
                                                 @Nullable TenantRestore tenant) {
         String stamp = UtcStamp.now();
-        Path staging = restoreWork(backup, target).resolve("restore-" + backup.get(InstanceBackupModel.ID)
-            + "-" + stamp);
+        Path staging = restoreStaging(backup, target, RESTORE_STAGING_PREFIX, stamp);
         Payload payload = null;
         try {
             // -- verification, before ANYTHING exists --------------------------
@@ -2716,7 +2715,7 @@ public final class InstanceBackups {
         String serverName = HostModel.nameOf(resolved.serverId());
         // Refused before the fresh backup where its folders' storage cannot put one back keeping its other snapshots.
         InstanceVolumes.requireRestorableInPlace(resolved.row(), serverName);
-        Path staging = restoreWork(backup, target).resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
+        Path staging = restoreStaging(backup, target, RESTORE_IN_PLACE_STAGING_PREFIX, UtcStamp.now());
         BackupArchive.Pinned pinned = null;
         try {
             VolumeSnapshotSupport support = machine == null ? InstanceSnapshots.requireSupport(resolved) : null;
@@ -3224,7 +3223,7 @@ public final class InstanceBackups {
                 + " a restore in place lays them");
         }
         String serverName = HostModel.nameOf(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
-        Path staging = restoreWork(backup, target).resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
+        Path staging = restoreStaging(backup, target, RESTORE_IN_PLACE_STAGING_PREFIX, UtcStamp.now());
         BackupArchive.Pinned pinned = null;
         try {
             BorgRestores.Opened repository = null;
@@ -3757,19 +3756,79 @@ public final class InstanceBackups {
 
     /**
      * Boot recovery: settle every backup row a killed controller left {@code uploading} ({@link UploadLedger}), the
-     * archive it was writing in place on its storage removed with its key (BackupStorages.delete), and sweep the
-     * staging folders its backups left. Rows and folders written by this process (the listener binds before this
-     * sweep runs) are live operations and are left alone; if this process is killed too, the next boot settles them.
+     * archive it was writing in place on its storage removed with its key (BackupStorages.delete), and sweep the work
+     * folders its backups and restores left ({@link #abandonedWork}). Rows and folders written by this process (the
+     * listener binds before this sweep runs) are live operations and are left alone; if this process is killed too,
+     * the next boot settles them.
      */
     public static void recoverInterrupted() {
         LEDGER.settleInterrupted();
-        DatabaseBackups.sweepWork(stagingRoot(), BACKUP_STAGING_PREFIX);
+        List<String> named = namedByUnsettledRestores();
+        DatabaseBackups.sweepWork(stagingRoot(), entry -> abandonedWork(entry, named));
         // A Borg backup a stopped Hohenheim left goes on in its helper: followed again, never failed at boot.
         BorgBackups.settleInterrupted();
     }
 
     /** What every backup's staging folder is named by, its app and stamp following. */
     static final String BACKUP_STAGING_PREFIX = "backup-";
+
+    /** What a restore as a new app's work folder is named by, its backup and stamp following. */
+    private static final String RESTORE_STAGING_PREFIX = "restore-";
+
+    /** What a restore in place's work folder is named by, its backup and stamp following. */
+    private static final String RESTORE_IN_PLACE_STAGING_PREFIX = "restore-in-place-";
+
+    /** @return a restore's work folder, not made yet: {@code prefix}, the backup's id and {@code stamp} */
+    private static @NonNull Path restoreStaging(@NonNull Row backup, @Nullable StorageAdapter target,
+                                               @NonNull String prefix, @NonNull String stamp) {
+        return restoreWork(backup, target).resolve(prefix + backup.get(InstanceBackupModel.ID) + "-" + stamp);
+    }
+
+    /**
+     * Whether a work folder entry an earlier process left is established as abandoned work of this installation's
+     * backups or restores: named as a backup's, or exactly as a restore's ({@link #restoreStaging}), and named by no
+     * restore still recorded.
+     *
+     * AIDEV-NOTE: a positive rule, never a prefix: staging_path also holds an in-place restore's way back
+     * ({@code restore-way-back-}, InstanceSnapshots), which a restart puts back from, and moves', copies' and
+     * migrations' own folders, each swept by its own owner.
+     *
+     * @param named the journals of restores still recorded ({@link #namedByUnsettledRestores})
+     */
+    private static boolean abandonedWork(@NonNull Path entry, @NonNull List<String> named) {
+        String name = entry.getFileName().toString();
+        if (!name.startsWith(BACKUP_STAGING_PREFIX) && !restoreWorkName(name)) {
+            return false;
+        }
+        String path = entry.toAbsolutePath().toString();
+        return named.stream().noneMatch(journal -> journal.contains(path));
+    }
+
+    /** @return whether a name is exactly a restore's work folder's: its prefix, a backup's id and a stamp */
+    private static boolean restoreWorkName(@NonNull String name) {
+        String rest = name.startsWith(RESTORE_IN_PLACE_STAGING_PREFIX)
+            ? name.substring(RESTORE_IN_PLACE_STAGING_PREFIX.length())
+            : name.startsWith(RESTORE_STAGING_PREFIX) ? name.substring(RESTORE_STAGING_PREFIX.length()) : null;
+        int dash = rest == null ? -1 : rest.indexOf('-');
+        return dash > 0 && rest.substring(0, dash).chars().allMatch(Character::isDigit)
+            && UtcStamp.is(rest.substring(dash + 1));
+    }
+
+    /**
+     * @return what every app still recording a restore in place or a landing (a restore as a new app) names: its way
+     *         back and its journals, read whole, trashed apps included
+     */
+    private static @NonNull List<String> namedByUnsettledRestores() {
+        List<String> named = new ArrayList<>();
+        for (Row app : Models.get(InstanceModel.class).find().withTrashed().noCache().all()) {
+            if (app.get(InstanceModel.RESTORE_SETTLED) != null || Boolean.TRUE.equals(app.get(InstanceModel.LANDING))) {
+                named.add(Objects.toString(app.get(InstanceModel.RESTORE_WAY_BACK), "") + "\n"
+                    + Objects.toString(app.get(InstanceModel.RESTORE_MADE), "") + "\n"
+                    + Objects.toString(app.get(InstanceModel.LANDING_MADE), ""));
+            }
+        }
+        return named;
+    }
 
     /**
      * What a restore lands an app from: a verified archive file, or an archive in a Borg repository read where it

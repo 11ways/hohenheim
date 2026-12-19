@@ -124,6 +124,13 @@ public final class PrivilegedHelper {
     public static final String CONFINED = "confined";
 
     /**
+     * The lowest helper version whose {@link Verb#STAGING_OWN} refuses a further area that is not mounted: an older one
+     * would make the staging folder on the system disk beneath the empty mount point of a drive that is away, so an
+     * area not established as there is never asked of it (DatabaseBackups.ownsAreaStaging).
+     */
+    public static final int MOUNT_JUDGED_STAGING = 59;
+
+    /**
      * The lowest helper version whose XFS project-quota branches make a folder: version 4 ended without a word on a
      * folder that had no project yet, so no XFS area ever got one through it (Merlina, 2026-12-04).
      */

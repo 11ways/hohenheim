@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.Retention;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
 import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
@@ -68,6 +69,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -860,14 +862,14 @@ public final class DatabaseBackups {
     }
 
     /**
-     * The boot sweep of an app's backups' and restores' work: every entry starting with {@code prefix} that a previous
-     * process wrote under the installation's {@code root} (which moves and Borg's lists share), and every such entry of
-     * each storage area's work folder ({@link #areaWorkRoot}), which holds nothing else.
+     * The boot sweep of an app's backups' and restores' work: every entry under the installation's {@code root} (which
+     * moves and Borg's lists share) and under each storage area's work folder ({@link #areaWorkRoot}) that a previous
+     * process wrote and {@code abandoned} establishes as that work's, left behind.
      */
-    public static void sweepWork(@NonNull Path root, @NonNull String prefix) {
-        sweepLeftovers(root, prefix);
+    public static void sweepWork(@NonNull Path root, @NonNull Predicate<Path> abandoned) {
+        sweepLeftovers(root, abandoned);
         for (Path area : areaRoots("swept at boot")) {
-            sweepLeftovers(areaWorkRoot(area), "");
+            sweepLeftovers(areaWorkRoot(area), abandoned);
         }
     }
 
@@ -876,12 +878,17 @@ public final class DatabaseBackups {
      * {@code prefix} that a previous process wrote is removed (a move between servers sweeps its own this way).
      */
     public static void sweepLeftovers(@NonNull Path root, @NonNull String prefix) {
+        sweepLeftovers(root, entry -> entry.getFileName().toString().startsWith(prefix));
+    }
+
+    /** {@link #sweepLeftovers(Path, String)} of the entries {@code taken} accepts. */
+    private static void sweepLeftovers(@NonNull Path root, @NonNull Predicate<Path> taken) {
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
         List<Path> entries;
         try (Stream<Path> listed = Files.list(root)) {
-            entries = listed.filter(entry -> entry.getFileName().toString().startsWith(prefix)).toList();
+            entries = listed.filter(taken).toList();
         } catch (IOException | UncheckedIOException unreadable) {
             Blast.log("STAGING: could not read the staging area", root, ":", unreadable.getMessage());
             return;
@@ -985,7 +992,7 @@ public final class DatabaseBackups {
     }
 
     /** @return the dump staging root on a storage area: its staging folder's {@link #STAGING_SUBDIRECTORY} */
-    static @NonNull Path areaStagingRoot(@NonNull Path area) {
+    public static @NonNull Path areaStagingRoot(@NonNull Path area) {
         return area.resolve(PrivilegedHelper.STAGING_FOLDER).resolve(STAGING_SUBDIRECTORY);
     }
 
@@ -1005,25 +1012,57 @@ public final class DatabaseBackups {
     }
 
     /**
-     * @return whether a storage area's staging folder is this process's own, decided once per area
-     *         ({@link #AREA_FOLDERS}); the caller has established the area is there, since a folder missing is made
+     * Whether a storage area's staging folder is this process's own to stage in now, made when missing only where the
+     * area's drive is established there or by the helper, which judges the mount (AreaStorages.stagingFooting).
+     *
+     * AIDEV-NOTE: nothing is ever made beneath the empty mount point of a drive that is away: a decision is reused
+     * only while the area stays established, so a drive taken away after it is judged again. An area away or closed is
+     * asked again at the next use (one helper call each while its drive is away), never remembered as passed over.
      */
     public static boolean ownsAreaStaging(@NonNull Path area) {
-        return AREA_FOLDERS.computeIfAbsent(area, DatabaseBackups::ownStagingFolder);
+        AreaStorages.StagingFooting footing;
+        try {
+            footing = AreaStorages.stagingFooting(area);
+        } catch (RuntimeException unreadable) {
+            Blast.log("STAGING: whether the storage area", area, "is there could not be read; staging elsewhere:",
+                HohenheimViolations.reasonOf(unreadable));
+            return false;
+        }
+        boolean established = footing == AreaStorages.StagingFooting.ESTABLISHED;
+        Boolean decided = AREA_FOLDERS.get(area);
+        if (decided != null && established) {
+            return decided;
+        }
+        AREA_FOLDERS.remove(area);
+        boolean owned = ownStagingFolder(area, footing);
+        if (owned || established) {
+            AREA_FOLDERS.put(area, owned);
+        }
+        return owned;
     }
 
     /**
-     * Whether each storage area's staging folder is this process's own, decided once per area: a sudo call per dump
-     * would ask the same question every time.
+     * Whether each storage area's staging folder is this process's own, decided once per area while it stays
+     * established: a sudo call per dump would ask the same question every time.
      *
-     * AIDEV-NOTE: forgotten when the area is given up ({@link #areaGivenUp}) or its staging fails; an area found not
-     * this process's own (an older helper) stays passed over until then or a restart, which a helper install brings.
+     * AIDEV-NOTE: forgotten when the area is given up ({@link #areaGivenUp}), its staging fails or it is no longer
+     * established; an area found not this process's own (an older helper) stays passed over until then or a restart,
+     * which a helper install brings.
      */
     private static final Map<Path, Boolean> AREA_FOLDERS = new ConcurrentHashMap<>();
 
     /** Creates a fresh owner-only directory under the staging root of the disk with the most free space. */
     public static @NonNull Path stagingDirectory(@NonNull String prefix) throws IOException {
-        for (StagingDisk disk : ranked(measuredStagingDisks())) {
+        return stagingDirectoryOn(ranked(measuredStagingDisks()), prefix);
+    }
+
+    /**
+     * {@link #stagingDirectory} on the disks given, in their order: the first whose staging root this process may
+     * stage in ({@link #ownsAreaStaging} for an area's), else the configured root.
+     */
+    public static @NonNull Path stagingDirectoryOn(@NonNull List<StagingDisk> ranked, @NonNull String prefix)
+            throws IOException {
+        for (StagingDisk disk : ranked) {
             Path area = disk.area();
             if (area == null) {
                 return stagingDirectoryIn(disk.root(), prefix);
@@ -1054,26 +1093,35 @@ public final class DatabaseBackups {
     }
 
     /**
-     * Makes a storage area's staging folder this process's own, owner-only: made here where the process may, else
-     * by the privileged helper ({@code staging-own}), which gives it to the caller sudo names.
+     * Makes a storage area's staging folder this process's own, owner-only: made here where the area's drive is
+     * established there and the process may, else by the privileged helper ({@code staging-own}), which gives it to
+     * the caller sudo names; for an area not established, only a helper that judges the mount (since 59) is asked.
      *
      * @return whether it is this process's own now; why not is logged
      */
-    private static boolean ownStagingFolder(@NonNull Path area) {
+    private static boolean ownStagingFolder(@NonNull Path area, AreaStorages.@NonNull StagingFooting footing) {
         Path folder = area.resolve(PrivilegedHelper.STAGING_FOLDER);
-        try {
-            if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
-                Files.createDirectory(folder);
+        if (footing == AreaStorages.StagingFooting.CLOSED) {
+            Blast.log("STAGING: the storage area", area, "is the place of a pool that is not open; staging elsewhere");
+            return false;
+        }
+        if (footing == AreaStorages.StagingFooting.ESTABLISHED) {
+            try {
+                if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.createDirectory(folder);
+                }
+                if (DurableFiles.restrictDirectoryToOwner(folder) && Files.isWritable(folder)) {
+                    return true;
+                }
+            } catch (IOException | UncheckedIOException | SecurityException notOwn) {
+                // Root's area, or a folder another account made: the helper gives it to this process.
             }
-            if (DurableFiles.restrictDirectoryToOwner(folder) && Files.isWritable(folder)) {
-                return true;
-            }
-        } catch (IOException | UncheckedIOException | SecurityException notOwn) {
-            // Root's area, or a folder another account made: the helper gives it to this process.
         }
         HostShell local = HostShell.local();
-        HostShell.Result given = local.run(PrivilegedHelper.throughHelper(local, PrivilegedHelper.Verb.STAGING_OWN,
-            area.toString()));
+        int since = footing == AreaStorages.StagingFooting.ESTABLISHED ? PrivilegedHelper.Verb.STAGING_OWN.since()
+            : PrivilegedHelper.MOUNT_JUDGED_STAGING;
+        HostShell.Result given = local.run(PrivilegedHelper.throughHelper(local, since,
+            PrivilegedHelper.Verb.STAGING_OWN, area.toString()));
         try {
             if (given.ok() && DurableFiles.restrictDirectoryToOwner(folder) && Files.isWritable(folder)) {
                 return true;
@@ -1081,8 +1129,9 @@ public final class DatabaseBackups {
         } catch (UncheckedIOException | SecurityException notOwn) {
             // Said below.
         }
-        Blast.log("STAGING: the staging folder", folder, "of the storage area", area,
-            "is not this process's own; staging elsewhere:", given.text().trim());
+        Blast.log("STAGING: the staging folder", folder, "of the storage area", area, "is not this process's own"
+            + (footing == AreaStorages.StagingFooting.ESTABLISHED ? "" : " (its drive not established there)")
+            + "; staging elsewhere:", given.text().trim());
         return false;
     }
 

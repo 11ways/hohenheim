@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 
 /**
  * THE {@code yyyyMMdd-HHmmss} UTC stamp that names backups, snapshots, captures and migration artifacts.
@@ -25,6 +26,16 @@ public final class UtcStamp {
     /** @return the current instant ({@link Now}) as a stamp */
     public static @NonNull String now() {
         return FORMAT.format(Now.instant());
+    }
+
+    /** @return whether {@code text} is a stamp as {@link #now} writes one */
+    public static boolean is(@NonNull String text) {
+        try {
+            FORMAT.parse(text);
+            return true;
+        } catch (DateTimeParseException other) {
+            return false;
+        }
     }
 
     /** The stamp a Borg archive's name carries, {@code yyyyMMdd'T'HHmmss'Z'} in UTC (design BG0 2c). */

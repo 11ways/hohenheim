@@ -30,6 +30,8 @@ import be.elevenways.zenit.server.storage.StorageKinds;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -157,6 +159,42 @@ public final class AreaStorages {
         Path root = Path.of(area.root());
         return DatabaseBackups.ownsAreaStaging(root) ? DatabaseBackups.areaWorkRoot(root)
             : InstanceBackups.stagingRoot();
+    }
+
+    /** How far a storage area of this machine is established as there to stage on ({@link #stagingFooting}). */
+    public enum StagingFooting {
+        /** Its drive is there: this process may make its staging folder itself. */
+        ESTABLISHED,
+        /** Not known: the empty mount point of a drive that is away looks the same, so only the helper makes it. */
+        UNKNOWN,
+        /** The place of a pool that is not open: nothing is staged there. */
+        CLOSED
+    }
+
+    /**
+     * How far a storage area of this machine is established as there to stage on: closed on the place of a pool that
+     * is not open ({@link DiskPools#placeAway}), established for the first area or a further one holding a folder only
+     * ever made while its drive was mounted (its storage's, {@link #folderOn}, or its staging folder), else unknown.
+     *
+     * AIDEV-NOTE: unknown is never there. A further area's empty mount point, its drive away, lies on the system disk,
+     * where anything made would land; its staging folder is then made only by a helper that judges the mount
+     * (DatabaseBackups.ownsAreaStaging). As {@link #requireThere}'s own look, a drive taken away right after it is not
+     * caught, nor a staging folder an older build made beneath an empty mount point.
+     *
+     * @param root the area's mount point; one that is no area of this machine is unknown
+     */
+    public static @NonNull StagingFooting stagingFooting(@NonNull Path root) {
+        Row server = HostModel.localHostRow();
+        StorageAreas.Area area = lyingOn(root, StorageAreas.of(server));
+        if (area == null || !area.root().equals(root.toString())) {
+            return StagingFooting.UNKNOWN;
+        }
+        if (DiskPools.placeAway(server, area.root()) != null) {
+            return StagingFooting.CLOSED;
+        }
+        return area.first() || Files.isDirectory(folderOn(area), LinkOption.NOFOLLOW_LINKS)
+            || Files.isDirectory(root.resolve(PrivilegedHelper.STAGING_FOLDER), LinkOption.NOFOLLOW_LINKS)
+            ? StagingFooting.ESTABLISHED : StagingFooting.UNKNOWN;
     }
 
     /** @return {@link #requireThere}'s refusal in words, null for a storage that is there */

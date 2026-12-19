@@ -19,9 +19,11 @@ import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.cms.DatabaseDumpParts;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
@@ -36,10 +38,13 @@ import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.database.RestoreRunWords;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
+import be.elevenways.hohenheim.server.host.pool.SingleDrivePoolType;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.MicrocopyScope;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -1117,6 +1122,60 @@ class DatabaseDumpTargetTest {
             DatabaseBackups.areaGivenUp(scratch.resolve("area"));
             assertThat(areaStale).as("step 1a: the given-up area's leftover is gone").doesNotExist();
             assertThat(areaLive).as("step 1a: this process's staging stays").exists();
+
+            // 1b. A storage area is staged on only while its drive is established there, though it has the most room:
+            //     its empty mount point (its drive away, neither its storage's nor its staging folder beneath it) is
+            //     passed over and NOTHING is made there; its staging folder there (made while it was mounted), the dump
+            //     stages on it; its pool closed, or its drive taken away again, it is passed over again.
+            Path mount = Files.createDirectories(scratch.resolve("b1b-mount"));
+            int area = HostFixtures.plantArea(HostModel.localHostId(), "b1bdumps", mount.toString(),
+                HostFixtures.xfs());
+            Row pool = Models.get(DiskPoolModel.class).createEmptyRow();
+            try {
+                Path configured = DatabaseBackups.stagingRoot();
+                List<DatabaseBackups.StagingDisk> roomiest = List.of(
+                    new DatabaseBackups.StagingDisk(DatabaseBackups.areaStagingRoot(mount), mount, Long.MAX_VALUE),
+                    new DatabaseBackups.StagingDisk(configured, null, 0));
+                Path away = DatabaseBackups.stagingDirectoryOn(roomiest, "dump-");
+                FileTrees.deleteQuietly(away);
+                assertThat(away.getParent()).as("step 1b: its drive away, staged in the configured root")
+                    .isEqualTo(configured);
+                assertThat(mount).as("step 1b: NOTHING beneath the empty mount point").isEmptyDirectory();
+
+                Path folder = Files.createDirectory(mount.resolve(PrivilegedHelper.STAGING_FOLDER));
+                Path there = DatabaseBackups.stagingDirectoryOn(roomiest, "dump-");
+                FileTrees.deleteQuietly(there);
+                assertThat(there.getParent()).as("step 1b: its drive there, staged on the area")
+                    .isEqualTo(DatabaseBackups.areaStagingRoot(mount));
+
+                pool.set(DiskPoolModel.SERVER_ID, HostModel.localHostId());
+                pool.set(DiskPoolModel.NAME, "b1bdumps");
+                pool.set(DiskPoolModel.MOUNT_POINT, mount.toString());
+                pool.set(DiskPoolModel.TYPE, SingleDrivePoolType.ID.getPath());
+                pool.set(DiskPoolModel.STATE, DiskPools.State.NOT_MOUNTED.token());
+                pool.set(DiskPoolModel.PART_MIB, 256L);
+                pool.set(DiskPoolModel.JOURNAL_MIB, 64L);
+                Models.get(DiskPoolModel.class).save(pool);
+                Path closed = DatabaseBackups.stagingDirectoryOn(roomiest, "dump-");
+                FileTrees.deleteQuietly(closed);
+                assertThat(closed.getParent()).as("step 1b: its pool closed, staged in the configured root")
+                    .isEqualTo(configured);
+                HardDeletes.row(Models.get(DiskPoolModel.class), pool);
+
+                Files.move(folder, scratch.resolve("b1b-aside"));
+                Path again = DatabaseBackups.stagingDirectoryOn(roomiest, "dump-");
+                FileTrees.deleteQuietly(again);
+                assertThat(again.getParent()).as("step 1b: its drive taken away again, staged in the configured root")
+                    .isEqualTo(configured);
+                assertThat(mount).as("step 1b: and NOTHING made beneath the empty mount point").isEmptyDirectory();
+            } finally {
+                if (pool.get(DiskPoolModel.ID) != null
+                        && Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID)) != null) {
+                    HardDeletes.row(Models.get(DiskPoolModel.class), pool);
+                }
+                DatabaseBackups.areaGivenUp(mount);
+                Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area)).delete();
+            }
 
             // 2. A staging area that cannot be made fails the dump with its row FAILED, never left uploading.
             Path blocker = Files.writeString(scratch.resolve("not-a-directory"), "x");
