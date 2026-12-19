@@ -111,14 +111,21 @@ public final class BorgBackupTree implements InstanceFileSupport {
     }
 
     /**
-     * The kind of guest a backup's row establishes before its list is read: only a claimed machine, as every other
-     * claim is borne out or overturned by the list ({@link #guestOf}), so no word drawn without the list names it.
+     * The kind of guest a backup's row establishes before its list is read, by who wrote the row: one this Hohenheim
+     * made names the kind its own capture judged when it made it; a found one's claim is its manifest's, untrusted,
+     * so only a claimed machine is established, as every other claim is borne out or overturned by the list
+     * ({@link #guestOf}).
      *
-     * @return {@code GuestEntry.TYPE_MACHINE} for a claimed machine, null for every other row
+     * @return {@code GuestEntry.TYPE_CONTAINER} or {@code TYPE_MACHINE}, null for any other row or kind
      */
     public static @Nullable String establishedGuest(@NonNull Row backup) {
-        return BackupManifest.GuestEntry.TYPE_MACHINE.equals(claimOf(backup))
-            ? BackupManifest.GuestEntry.TYPE_MACHINE : null;
+        Object claim = claimOf(backup);
+        if (BackupManifest.GuestEntry.TYPE_MACHINE.equals(claim)) {
+            return BackupManifest.GuestEntry.TYPE_MACHINE;
+        }
+        return BackupManifest.GuestEntry.TYPE_CONTAINER.equals(claim) && !Boolean.TRUE.equals(RawValues.map(
+            (Object) backup.get(InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_FOUND))
+            ? BackupManifest.GuestEntry.TYPE_CONTAINER : null;
     }
 
     /** @return the kind of guest a backup's row names, untrusted for a found one; null for none */

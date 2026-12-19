@@ -430,8 +430,8 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
         int guest = BorgRepositoryJourneyTest.guestApp(guestName, world.storageId());
         try {
             // 13. A system container: its tree under its root, a file of it downloaded byte for byte, the tab's line
-            //     saying it holds the whole container, its row and read a whole guest (no list read for them);
-            //     restore this here refused in words.
+            //     saying it holds the whole container, its row and read the whole container too (made here, so its
+            //     row establishes its kind; no list read for them); restore this here refused in words.
             Row container = row(backups.backupNow(guest));
             int containerId = container.get(InstanceBackupModel.ID);
             BorgLists.await(container);
@@ -442,7 +442,7 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
             assertThat(new String(tree.readFile(tree.handle(), "/guest/rootfs/hostname", 1024),
                 StandardCharsets.UTF_8)).as("step 13: THE ASSERTION, a file of the guest, downloaded")
                 .isEqualTo(guestName);
-            String containerHeld = "A whole guest";
+            String containerHeld = "The whole system container, its files read as files";
             assertThat(world.admin().call("read", Map.of("codes", List.of(McpCalls.code(InstanceBackupModel.MODEL_ID,
                 containerId, reader)))).text()).as("step 13: its read").contains(containerHeld);
             navigateToApp(files(containerId, "/guest/rootfs"));

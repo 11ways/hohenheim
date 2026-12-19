@@ -27882,6 +27882,7 @@
   "backup_stopped": [{"text": "Backup stopped", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} stopped the backup of {$subject}", "scope": "hohenheim", "target": "happened"}],
   "backup_holds_guest": {"text": "A whole guest", "scope": "instance_backup"},
   "backup_holds_machine": {"text": "The whole virtual machine, its disks read as disk images", "scope": "instance_backup"},
+  "backup_holds_container": {"text": "The whole system container, its files read as files", "scope": "instance_backup"},
   "backup_holds_disks": {"text": ".match {$count :integer}\none {{{$held}, with its data disk {$disks}}}\n* {{{$held}, with its data disks {$disks}}}", "scope": "instance_backup"},
   "backup_holds_state": {"text": "{$held}; its firmware variables and TPM state are inside", "scope": "instance_backup"},
   "backup_holds_firmware": {"text": "{$held}; its firmware variables are inside, it has no TPM", "scope": "instance_backup"},

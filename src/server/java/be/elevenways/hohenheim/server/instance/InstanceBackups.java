@@ -2457,8 +2457,8 @@ public final class InstanceBackups {
      * data disks and, for a machine, whether its firmware variables and TPM state are inside.
      *
      * AIDEV-NOTE: drawn without the archive's list (a row among many costs no repository read), so it names a kind only
-     * where the row establishes it ({@link BorgBackupTree#establishedGuest}): a claimed container may be overturned by
-     * the list the Files tab judges by, so it is said only as a guest held whole, never as a container.
+     * where the row establishes it ({@link BorgBackupTree#establishedGuest}): a found archive's claimed container may be
+     * overturned by the list the Files tab judges by, so it is said only as a guest held whole, never as a container.
      *
      * @return null for a backup of an app's folders
      */
@@ -2466,8 +2466,11 @@ public final class InstanceBackups {
         if (!BorgBackupTree.claimsGuest(backup)) {
             return null;
         }
-        boolean machine = BorgBackupTree.establishedGuest(backup) != null;
-        Microcopy held = HohenheimMicrocopy.INSTANCE_BACKUP.of(machine ? "backup_holds_machine" : "backup_holds_guest");
+        String established = BorgBackupTree.establishedGuest(backup);
+        boolean machine = BackupManifest.GuestEntry.TYPE_MACHINE.equals(established);
+        Microcopy held = HohenheimMicrocopy.INSTANCE_BACKUP.of(machine ? "backup_holds_machine"
+            : BackupManifest.GuestEntry.TYPE_CONTAINER.equals(established) ? "backup_holds_container"
+            : "backup_holds_guest");
         List<String> disks = InstanceBackupModel.dataDisksOf(backup);
         if (!disks.isEmpty()) {
             held = HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_holds_disks").withArg("held", held)

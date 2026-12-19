@@ -27882,6 +27882,7 @@
   "backup_stopped": [{"text": "Back-up gestopt", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} stopte de back-up van {$subject}", "scope": "hohenheim", "target": "happened"}],
   "backup_holds_guest": {"text": "Een hele gast", "scope": "instance_backup"},
   "backup_holds_machine": {"text": "De hele virtuele machine, zijn schijven gelezen als schijfkopieen", "scope": "instance_backup"},
+  "backup_holds_container": {"text": "De hele systeemcontainer, zijn bestanden gelezen als bestanden", "scope": "instance_backup"},
   "backup_holds_disks": {"text": ".match {$count :integer}\none {{{$held}, met zijn gegevensschijf {$disks}}}\n* {{{$held}, met zijn gegevensschijven {$disks}}}", "scope": "instance_backup"},
   "backup_holds_state": {"text": "{$held}; zijn firmwarevariabelen en TPM-toestand zitten erin", "scope": "instance_backup"},
   "backup_holds_firmware": {"text": "{$held}; zijn firmwarevariabelen zitten erin, hij heeft geen TPM", "scope": "instance_backup"},
