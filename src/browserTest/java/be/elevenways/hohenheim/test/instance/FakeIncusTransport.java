@@ -77,7 +77,7 @@ public final class FakeIncusTransport implements IncusTransport {
     public String instanceStatus = "Stopped";
 
     /** The default pool's total size; a restore's capacity probe reads it. */
-    volatile long poolTotalBytes = 100L * 1024 * 1024 * 1024;
+    public volatile long poolTotalBytes = 100L * 1024 * 1024 * 1024;
 
     /** What is used of the default pool. */
     public volatile long poolUsedBytes = 0L;

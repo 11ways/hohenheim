@@ -8,6 +8,7 @@
 #
 # AIDEV-NOTE: the pinned Borg version lives here alone (BORG_VERSION and its two hashes): BorgImage reads nothing of
 # it, the tag follows the content. A newer 1.x is a new version and both hashes, never a floating download.
+# e2fsprogs brings filefrag alone for hohenheim-written: a machine image's extents, read without reading the file.
 FROM debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 ARG SNAPSHOT=20261206T000000Z
@@ -20,7 +21,7 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
       "$SNAPSHOT" "$SNAPSHOT" > /etc/apt/sources.list.d/debian.sources \
  && apt-get -o Acquire::Retries=3 update \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-      ca-certificates curl openssh-client tini \
+      ca-certificates curl e2fsprogs openssh-client tini \
  && rm -rf /var/lib/apt/lists/*
 
 # The build fails here when the download is not the pinned one or Borg cannot start.

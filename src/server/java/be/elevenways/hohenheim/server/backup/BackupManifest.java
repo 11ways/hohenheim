@@ -1,10 +1,13 @@
 package be.elevenways.hohenheim.server.backup;
 
 import org.checkerframework.checker.nullness.qual.NonNull;
+import be.elevenways.hohenheim.server.runtime.IncusDefinitions;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -286,16 +289,63 @@ public record BackupManifest(int version,
      * @param chunker    Borg's {@code --chunker-params} the archive was made with, null for Borg's default
      * @param stateFiles a machine's firmware variables and TPM state files below {@code guest/}, each found in the
      *                   hold before Borg read it; none for a system container or a machine that never ran
+     * @param written    per disk image of a machine ({@link IncusDefinitions#ROOT_DEVICE} for its root, then each data
+     *                   disk's device), the bytes a sparse restore of it writes as read in the hold; null when the
+     *                   archive does not say them (a container's, a machine's made before or not measured)
      */
     public record GuestEntry(@NonNull String type, @NonNull String pool, @NonNull String poolDriver,
                              @Nullable Integer rootDiskGb, @Nullable String idmap, @NonNull List<GuestDisk> disks,
-                             @Nullable Long rootBytes, @Nullable String chunker, @NonNull List<String> stateFiles) {
+                             @Nullable Long rootBytes, @Nullable String chunker, @NonNull List<String> stateFiles,
+                             @Nullable Map<String, Long> written) {
 
         /** {@link #type()} of a system container. */
         public static final String TYPE_CONTAINER = "container";
 
         /** {@link #type()} of a virtual machine. */
         public static final String TYPE_MACHINE = "machine";
+
+        /**
+         * The bytes a restore of the guest writes into its pool, its images counted at what they write where the
+         * archive says so and at their declared size otherwise.
+         *
+         * AIDEV-NOTE: {@code listed} (Borg's list of {@code guest/}) counts root.img at its declared size and no data
+         * disk (they lie under {@code disks/}); with {@link #written} root.img's declared size is taken out and every
+         * image's written bytes put in. Such a figure is untrusted: parsing bounds each by its declared size, and the
+         * fill stops once its images hold more than the room judged from it (hohenheim-machine's BUDGET).
+         *
+         * @param listed the bytes Borg lists under {@code guest/}
+         */
+        public long restoreBytes(long listed) {
+            if (this.written == null || this.rootBytes == null) {
+                // Its data disks lie under disks/, which Borg's list of guest/ leaves out: each at its declared size.
+                long bytes = listed;
+                for (GuestDisk disk : this.disks) {
+                    bytes = Math.addExact(bytes, disk.sizeGb() == null ? 0 : ByteUnit.GIGABYTE.bytes(disk.sizeGb()));
+                }
+                return bytes;
+            }
+            long bytes = Math.max(0, listed - this.rootBytes);
+            for (long image : this.written.values()) {
+                bytes = Math.addExact(bytes, image);
+            }
+            return bytes;
+        }
+
+        /** @return the most bytes the fill's images may hold: what they write, or their declared sizes */
+        public long imageBytes() {
+            long bytes = 0;
+            if (this.written != null) {
+                for (long image : this.written.values()) {
+                    bytes = Math.addExact(bytes, image);
+                }
+                return bytes;
+            }
+            bytes = this.rootBytes == null ? 0 : this.rootBytes;
+            for (GuestDisk disk : this.disks) {
+                bytes = Math.addExact(bytes, disk.sizeGb() == null ? 0 : ByteUnit.GIGABYTE.bytes(disk.sizeGb()));
+            }
+            return bytes;
+        }
     }
 
     /**
@@ -670,6 +720,9 @@ public record BackupManifest(int version,
             if (this.guest.rootBytes() != null) {
                 held.put("root_bytes", this.guest.rootBytes());
             }
+            if (this.guest.written() != null) {
+                held.put(WRITTEN_KEY, new LinkedHashMap<>(this.guest.written()));
+            }
             if (this.guest.chunker() != null) {
                 held.put("chunker", this.guest.chunker());
             }
@@ -905,6 +958,9 @@ public record BackupManifest(int version,
     /** The key of the held guest; present exactly in a {@link #PAYLOAD_BORG_GUEST} manifest. */
     private static final String GUEST_KEY = "guest";
 
+    /** The key of a machine's images' written bytes in its guest section (GuestEntry#written). */
+    private static final String WRITTEN_KEY = "written_bytes";
+
     /** @return the held guest a manifest names, null in one of another payload; anything else refused */
     private static @Nullable GuestEntry guestFrom(@Nullable Object value, boolean whole) throws IOException {
         if (!whole) {
@@ -965,8 +1021,43 @@ public record BackupManifest(int version,
             }
             stateFiles.add(path);
         }
-        return new GuestEntry(type, pool, driver, rootGb, (String) idmap, List.copyOf(disks),
-            rootBytes == null ? null : ((Number) rootBytes).longValue(), (String) chunker, List.copyOf(stateFiles));
+        Long declaredRoot = rootBytes == null ? null : ((Number) rootBytes).longValue();
+        return new GuestEntry(type, pool, driver, rootGb, (String) idmap, List.copyOf(disks), declaredRoot,
+            (String) chunker, List.copyOf(stateFiles), writtenFrom(entry.get(WRITTEN_KEY), type, declaredRoot, disks));
+    }
+
+    /**
+     * @return a machine's images' written bytes as its guest section says them, null for none; refused unless it names
+     *         exactly its root and each data disk, each a whole number of bytes from 0 to that image's declared size
+     */
+    private static @Nullable Map<String, Long> writtenFrom(@Nullable Object value, @NonNull String type,
+                                                           @Nullable Long rootBytes, @NonNull List<GuestDisk> disks)
+            throws IOException {
+        if (value == null) {
+            return null;
+        }
+        if (!GuestEntry.TYPE_MACHINE.equals(type) || !(value instanceof Map<?, ?> given)) {
+            throw new IOException("Backup manifest 'guest." + WRITTEN_KEY + "' is not a machine's map of its images");
+        }
+        Map<String, Long> declared = new LinkedHashMap<>();
+        declared.put(IncusDefinitions.ROOT_DEVICE, rootBytes);
+        for (GuestDisk disk : disks) {
+            declared.put(disk.device(), disk.sizeGb() == null ? null : ByteUnit.GIGABYTE.bytes(disk.sizeGb()));
+        }
+        if (!declared.keySet().equals(given.keySet())) {
+            throw new IOException("Backup manifest 'guest." + WRITTEN_KEY + "' does not name exactly its images");
+        }
+        Map<String, Long> written = new LinkedHashMap<>();
+        for (Map.Entry<String, Long> image : declared.entrySet()) {
+            Object bytes = given.get(image.getKey());
+            if (!(bytes instanceof Number number) || number.doubleValue() != number.longValue()
+                    || number.longValue() < 0 || image.getValue() == null || number.longValue() > image.getValue()) {
+                throw new IOException("Backup manifest 'guest." + WRITTEN_KEY + "' of " + image.getKey()
+                    + " is not a size within its image's declared size");
+            }
+            written.put(image.getKey(), number.longValue());
+        }
+        return Collections.unmodifiableMap(written);
     }
 
     /** @return a size in GiB a manifest gives, null for none; a negative or fractional one refused */

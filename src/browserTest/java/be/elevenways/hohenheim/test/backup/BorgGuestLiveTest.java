@@ -7,10 +7,12 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.backup.borg.BorgKeys;
+import be.elevenways.hohenheim.server.backup.borg.BorgRestores;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
@@ -44,7 +46,6 @@ import be.elevenways.zenit.server.storage.StorageKinds;
 import be.elevenways.zenit.test.support.PrivateNetworkBootFixture;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -644,9 +645,9 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
      * test server holds one 2 GiB Windows guest at a time): it boots to Windows holding its file, its TPM's key that
      * signs as before and its endorsement key, and its firmware variables file as the source's.
      *
-     * AIDEV-NOTE: measured on Daystrom 2026-12-19: the template's 24 GiB image (7.9 GB written) asks 30.9 GB of the
-     * pool's 20 GB, so it is skipped there after deploying, naming the shortfall; the backup while running
-     * was proven there (4.23 GB added in 140 s, no reboot). Secure Boot reads off there: no Microsoft-keys firmware.
+     * AIDEV-NOTE: measured on Daystrom 2026-12-19: the template's 24 GiB image (7.9 GB written) asked 30.9 GB of the
+     * pool's 20 GB while a restore counted the image's declared size; it now counts what the image writes (the
+     * manifest's written bytes), so a refusal here is a failure. Secure Boot reads off there: no Microsoft-keys firmware.
      */
     private void windowsSteps(@NonNull Repo repo) throws Exception {
         LiveIncusHost remote = repo.remote();
@@ -671,19 +672,6 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
             assertThat(service.deploy(id).running()).as("setup: the machine runs").isTrue();
             long deployed = System.nanoTime();
-            // A restore counts the guest at its disk image's full size (RestoreCapacity, the product's own rule): a
-            // pool without that room refuses it, however little of the image Windows wrote. Not a missing live host,
-            // so a skip that names it, also where the run requires the host.
-            long declared = Long.parseLong(remote.hostCommand("stat", "-L", "-c", "%s", "/var/lib/incus/"
-                + "virtual-machines/" + handle + "/root.img"));
-            String noRoom = null;
-            try {
-                RestoreCapacity.require(repo.incus().get(HostModel.ID), declared);
-            } catch (Violations refused) {
-                noRoom = refused.getMessage();
-            }
-            Assumptions.assumeTrue(noRoom == null, "the test server's pool cannot take a restore of a " + declared
-                + "-byte Windows disk image: " + noRoom);
             remote.hostCommand(300, "sh", "-c", HostShell.quote("python3 -m venv " + venv + " && " + venv
                 + "/bin/pip install -q pywinrm"));
             String ip = windowsAnswering(remote, venv, handle, Duration.ofMinutes(6));
@@ -707,6 +695,17 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
                     windowsFacts(remote, venv, ip).get("booted")))
                 .as("step 1: complete, and the machine ran on through it").containsExactly("complete",
                     InstanceModel.STATUS_RUNNING, source.get("booted"));
+            // 1a. Its manifest says what a sparse restore of its image writes, below its declared size; the restore's
+            //     room is judged on that.
+            BorgRestores.Opened opened = BorgRestores.open(sent);
+            BackupManifest.GuestEntry held = Objects.requireNonNull(opened.manifest().guest());
+            System.out.println("BG8 LIVE WIN STEP 1a: root.img declared " + held.rootBytes() + " bytes, writes "
+                + held.written() + "; Borg lists " + opened.guestBytes() + " bytes under guest/; the restore needs "
+                + RestoreCapacity.withHeadroom(opened.restoreBytes()) + " bytes where it needed "
+                + RestoreCapacity.withHeadroom(opened.guestBytes()));
+            assertThat(Objects.requireNonNull(held.written(), "the manifest's written bytes").get("root"))
+                .as("step 1a: what its image writes, below its declared size").isPositive()
+                .isLessThan(Objects.requireNonNull(held.rootBytes()));
 
             // 2. The source stopped, the backup restored as a NEW machine: it boots to Windows holding its marker, its
             //    TPM's key signs as before and its endorsement key is the source's; the same firmware variables file.

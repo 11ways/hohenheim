@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.RestoreCapacity;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.dry.Dry;
@@ -198,6 +199,12 @@ public final class BorgRestores {
                          @NonNull Map<String, Long> entries, @NonNull Map<String, Long> bytes, boolean found,
                          @NonNull Map<String, Long> owned, long guestEntries, long guestBytes,
                          @NonNull Map<String, Long> volumeEntries) {
+
+        /** @return the bytes the guest writes into its pool (BackupManifest.GuestEntry#restoreBytes), 0 for an app */
+        public long restoreBytes() {
+            BackupManifest.GuestEntry guest = this.manifest.guest();
+            return guest == null ? this.guestBytes : guest.restoreBytes(this.guestBytes);
+        }
     }
 
     /** @return whether the backup lies in a Borg repository */
@@ -520,9 +527,11 @@ public final class BorgRestores {
                                    @NonNull String name) {
         BackupManifest.GuestEntry guest = Objects.requireNonNull(opened.manifest().guest(), "a machine's archive");
         BorgBackups.Repository repository = BorgBackups.repositoryOf(opened.storage(), serverName);
+        // The most its images may hold once written: the room judged for them (RestoreCapacity), its reserve with it.
         List<String> arguments = new ArrayList<>(List.of("hohenheim-machine",
             BorgHelper.ARCHIVE_PREFIX + opened.archive(), String.valueOf(opened.guestEntries()),
-            String.valueOf(Objects.requireNonNull(guest.rootBytes(), "a machine's root size"))));
+            String.valueOf(Objects.requireNonNull(guest.rootBytes(), "a machine's root size")),
+            String.valueOf(RestoreCapacity.withHeadroom(guest.imageBytes()))));
         arguments.addAll(guest.stateFiles());
         arguments.add("--");
         List<String> diskFolders = new ArrayList<>();

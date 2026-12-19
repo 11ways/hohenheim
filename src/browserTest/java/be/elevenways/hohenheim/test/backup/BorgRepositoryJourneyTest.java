@@ -1263,7 +1263,8 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
      * let go; its restore names the way back by hand; a run a dead process left is settled and its hold goes, as does
      * a hold whose row is settled; a guest on a pool whose snapshots are no folder is refused before anything is held.
      * A virtual machine (wave 3a) goes the same way, its disk image cut in fixed blocks and its firmware variables and
-     * TPM state found in its hold first: a hold lacking one sends nothing, and its archive's restore is refused.
+     * TPM state found in its hold first: a hold lacking one sends nothing. Its manifest says what a sparse restore of
+     * its image writes, which its restore's room counts; a hostile figure refuses the manifest.
      */
     @Test
     void aGuestIsHeldWholeSentFoundAndLetGo() throws Exception {
@@ -1402,11 +1403,34 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             BackupManifest machineManifest = BackupManifest.fromMap(new Dry().parse(borg(path, passphrase,
                 "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX + machineName, BackupManifest.BORG_MANIFEST_PATH)
                 .output()));
+            // 5a. Its manifest says what a sparse restore of its image writes: each fixed block holding any data (the
+            //     fake writes one data entry per block), read in the hold by a helper, never more than its size.
             assertThat(machineManifest.guest()).as("step 5: the manifest's machine").isNotNull()
                 .extracting(BackupManifest.GuestEntry::type, BackupManifest.GuestEntry::rootBytes,
-                    BackupManifest.GuestEntry::chunker, BackupManifest.GuestEntry::stateFiles)
+                    BackupManifest.GuestEntry::chunker, BackupManifest.GuestEntry::stateFiles,
+                    BackupManifest.GuestEntry::written)
                 .containsExactly(BackupManifest.GuestEntry.TYPE_MACHINE, vm.rootBytes, BorgBackups.MACHINE_CHUNKER,
-                    List.of("qemu.nvram", "tpm.hohtpm/tpm2-00.permall"));
+                    List.of("qemu.nvram", "tpm.hohtpm/tpm2-00.permall"),
+                    Map.of("root", (long) vm.data.size() * BorgBackups.MACHINE_BLOCK));
+            // 5b. A found archive's figure is untrusted: one above the image's declared size, a negative one, or one
+            //     naming a disk the machine lacks makes the manifest refused.
+            Map<String, Object> machineMap = RawValues.map(new Dry().parse(borg(path, passphrase, "extract",
+                "--stdout", BorgHelper.ARCHIVE_PREFIX + machineName, BackupManifest.BORG_MANIFEST_PATH).output()));
+            List<String> hostileWritten = new ArrayList<>();
+            for (Map<String, Object> told : List.of(Map.<String, Object>of("root", vm.rootBytes + 1),
+                    Map.<String, Object>of("root", -1), Map.<String, Object>of("root", 0, "data", 0))) {
+                Map<String, Object> section = new LinkedHashMap<>(RawValues.map(machineMap.get("guest")));
+                section.put("written_bytes", told);
+                Map<String, Object> hostile = new LinkedHashMap<>(machineMap);
+                hostile.put("guest", section);
+                hostileWritten.add(String.valueOf(catchThrowable(() -> BackupManifest.fromMap(hostile))));
+            }
+            assertThat(hostileWritten).as("step 5b: THE ASSERTION, each refused").containsExactly(
+                "java.io.IOException: Backup manifest 'guest.written_bytes' of root is not a size within its image's"
+                    + " declared size",
+                "java.io.IOException: Backup manifest 'guest.written_bytes' of root is not a size within its image's"
+                    + " declared size",
+                "java.io.IOException: Backup manifest 'guest.written_bytes' does not name exactly its images");
             assertThat(daemon.backupHolds(resolved.spec())).as("step 5: no hold left").isEmpty();
 
             // 6. Its hold lacks its TPM state: nothing is sent, in words naming it; no archive, no hold left.
@@ -1422,12 +1446,11 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(Files.exists(holds) ? Files.list(holds).toList() : List.of()).as("step 6: no folder").isEmpty();
             vm.stateLeftOut.clear();
 
-            // 7. The machine's archive is not restored yet, in the words that name the way back by hand.
-            assertThat(operator.text(HohenheimViolations.wordsOf(catchThrowable(() -> BorgRestores.open(
-                machineRow))))).as("step 7: THE ASSERTION, restore refused").startsWith("This backup in ")
-                .contains(" holds a whole virtual machine. Hohenheim does not restore a virtual machine from a Borg"
-                    + " repository yet; that comes next. Until then, restore it with Borg itself, using the address,"
-                    + " the passphrase and the commands on the storage's sheet (archive " + machineName + ").");
+            // 7. The machine's archive is read for its restore: its room counts what its image writes, not its size.
+            BorgRestores.Opened opened = BorgRestores.open(machineRow);
+            assertThat(opened.restoreBytes()).as("step 7: THE ASSERTION, room for what it writes").isEqualTo(
+                opened.guestBytes() - vm.rootBytes + (long) vm.data.size() * BorgBackups.MACHINE_BLOCK)
+                .isLessThan(opened.guestBytes());
             System.out.println("BG8 COST aGuestIsHeldWholeSentFoundAndLetGo: " + millisSince(began) + " ms");
         } finally {
             try {

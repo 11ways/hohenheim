@@ -271,6 +271,13 @@ public final class BorgHelper {
                 volumes, Map.of());
         }
 
+        /** @return a helper reading held copies alone, without the cache: it runs no Borg command */
+        public static @NonNull Launch measuring(int instanceId, @NonNull String holdLabel,
+                                                @NonNull Map<String, String> binds) {
+            return new Launch(instanceId, holdLabel, binds, Map.of(), null, "/", Map.of(), Map.of(), 0, false, null,
+                false, Map.of(), Map.of());
+        }
+
         /** @return a helper that only reads the repository, without the cache, collecting files up to a limit */
         public static @NonNull Launch reading(@NonNull Map<String, Path> collect, long limit) {
             return new Launch(null, null, Map.of(), Map.of(), null, "/", Map.of(), collect, limit, false, null, false,

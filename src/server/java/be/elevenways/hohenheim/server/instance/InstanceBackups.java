@@ -84,6 +84,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
@@ -1976,7 +1977,7 @@ public final class InstanceBackups {
         // The data disks count at their declared size: that is what each restored volume claims on the host, on
         // the pool the copy lands on.
         checkRestore(() -> {
-            // A guest held whole counts at what Borg lists of it: its root lands on the same pool.
+            // A guest held whole counts at what it writes (BorgRestores.Opened#restoreBytes): its root lands there too.
             RestoreCapacity.require(serverId, GuestStoragePool.declaredIn(ports.settings()), Math.addExact(
                 Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()), payload.guestBytes()));
             // Every payload a restore reads is sized: a tar by its file, a Borg archive's folders by Borg's own list.
@@ -2832,7 +2833,7 @@ public final class InstanceBackups {
                 if (idmap != null) {
                     throw prerequisite(idmap);
                 }
-                long guestBytes = Objects.requireNonNull(repository).guestBytes();
+                long guestBytes = Objects.requireNonNull(repository).restoreBytes();
                 checkRestore(() -> RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
                     guestBytes));
             }
@@ -3784,7 +3785,10 @@ public final class InstanceBackups {
         /** @return the daemon volumes' tars, none for a Borg archive (it carries folders alone) */
         @NonNull Map<String, Path> volumes(@NonNull Path directory) throws IOException;
 
-        /** @return the bytes a guest held whole takes, as Borg lists it; 0 for any other payload */
+        /**
+         * @return the bytes a guest held whole writes into its pool (BackupManifest.GuestEntry#restoreBytes over what
+         *         Borg lists of it); 0 for any other payload
+         */
         long guestBytes();
 
         /** @return a machine's data disks, none for a Borg archive */
@@ -3920,7 +3924,7 @@ public final class InstanceBackups {
 
         @Override
         public long guestBytes() {
-            return this.opened.guestBytes();
+            return this.opened.restoreBytes();
         }
 
         @Override
@@ -4517,18 +4521,21 @@ public final class InstanceBackups {
             if (guest != null) {
                 boolean machine = guest.facts().machine();
                 Long rootBytes = null;
+                Map<String, Long> written = null;
                 if (machine) {
                     machineState = new ArrayList<>();
                     for (String file : guest.facts().stateFiles()) {
                         machineState.add(GUEST_BOUND + "/" + file);
                     }
                     rootBytes = guest.facts().disks().isEmpty() ? null : guest.facts().disks().get(0).bytes();
+                    written = rootBytes == null ? null : writtenBytes(attempt, instanceId, begun, binds, guest,
+                        rootBytes);
                 }
                 manifest = manifest.withGuest(new BackupManifest.GuestEntry(machine
                     ? BackupManifest.GuestEntry.TYPE_MACHINE : BackupManifest.GuestEntry.TYPE_CONTAINER,
                     guest.facts().pool(), guest.facts().poolDriver(), guest.rootDiskGb(), guest.facts().idmap(),
                     List.copyOf(guestDisks), rootBytes, machine ? BorgBackups.MACHINE_CHUNKER : null,
-                    guest.facts().stateFiles()));
+                    guest.facts().stateFiles(), written));
             }
             Files.createDirectories(staging);
             Path written = staging.resolve("manifest.json");
@@ -4556,6 +4563,31 @@ public final class InstanceBackups {
         } catch (IOException | RuntimeException error) {
             throw captureFailed(attempt, instanceId, null, started, owner, staging, error);
         }
+    }
+
+    /**
+     * @return what a sparse restore of each image of the machine's hold writes, read by a helper binding only the
+     *         hold; null when not every image could be read (its restore then counts their declared sizes)
+     */
+    private static @Nullable Map<String, Long> writtenBytes(@NonNull Attempt attempt, int instanceId,
+                                                            BorgBackups.@NonNull Begun begun,
+                                                            @NonNull Map<String, String> binds, @NonNull Guest guest,
+                                                            long rootBytes) {
+        Map<String, String> held = new LinkedHashMap<>();
+        List<BorgBackups.HeldImage> images = new ArrayList<>();
+        held.put(guest.hold().guest(), GUEST_BOUND);
+        images.add(new BorgBackups.HeldImage(guest.facts().disks().get(0).device(), GUEST_BOUND + "/root.img",
+            rootBytes));
+        for (NativeSnapshotSupport.HeldDisk disk : guest.hold().disks()) {
+            if (disk.sizeGb() == null) {
+                return null;
+            }
+            held.put(disk.folder(), binds.get(disk.folder()));
+            images.add(new BorgBackups.HeldImage(disk.device(), binds.get(disk.folder()) + "/root.img",
+                ByteUnit.GIGABYTE.bytes(disk.sizeGb())));
+        }
+        return BorgBackups.writtenBytes(Objects.requireNonNull(attempt.repository), instanceId, begun.label(), held,
+            images);
     }
 
     /** @return a declared folder as a manifest carries it */

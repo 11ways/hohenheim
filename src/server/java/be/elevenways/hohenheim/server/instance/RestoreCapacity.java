@@ -149,13 +149,18 @@ public final class RestoreCapacity {
      *         (headroom included) and what is actually free
      */
     public static void judge(int serverId, long availableBytes, long requiredBytes) {
-        long needed = (long) (requiredBytes * HEADROOM_FACTOR);
+        long needed = withHeadroom(requiredBytes);
         if (availableBytes < needed) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_capacity")
                 .withArg("server", HostModel.labelOf(serverId))
                 .withArg("needed", needed)
                 .withArg("available", availableBytes));
         }
+    }
+
+    /** @return what {@code requiredBytes} needs with the extraction headroom on top */
+    public static long withHeadroom(long requiredBytes) {
+        return (long) (requiredBytes * HEADROOM_FACTOR);
     }
 
     /**

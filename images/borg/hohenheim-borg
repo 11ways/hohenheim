@@ -105,6 +105,12 @@ swappable() {
     fi
 }
 
+# What a machine's images being filled hold allocated now, in bytes (hohenheim-machine): root.img and every data
+# disk's, those not there yet as none.
+imagebytes() {
+    du -B1 -c /guest/root.img /disks/*/root.img 2>/dev/null | tail -n 1 | cut -f1
+}
+
 # Hohenheim's own reads of one archive, beside Borg's commands (BorgRestores). Each prints its answer on standard
 # output and exits with Borg's code, or 2 with a line starting "hohenheim-" on standard error.
 #
@@ -125,6 +131,40 @@ hohenheim-measure)
         /usr/local/bin/borg list --lock-wait 600 --format '{size}{NL}' "$archive" "$path" > /tmp/hohenheim-listed
         awk -v p="$path" '{ s += $1; n += 1 } END { printf "hohenheim-measured %s %.0f %.0f\n", p, s, n }' \
             /tmp/hohenheim-listed
+    done
+    exit 0
+    ;;
+hohenheim-written)
+    # hohenheim-written BLOCK IMAGE...: per disk image of a machine's hold (/guest/root.img, /disks/N/root.img) the
+    # bytes a sparse restore of it writes, "hohenheim-written: IMAGE BYTES" (BorgBackups.writtenBytes): every BLOCK
+    # of the archive's fixed chunker that an allocated extent touches, which Borg's extract writes whole, at most the
+    # image's size; a preallocated extent not yet written reads as zeros and is a hole in the archive, so it is not
+    # counted. An image outside the hold or one whose extents cannot be read ends it with 2.
+    block="${2:-}"
+    case "$block" in
+        ''|*[!0-9]*|0*) echo "hohenheim-read-back: '$block' is no block size" >&2; exit 2 ;;
+    esac
+    shift 2
+    for image in "$@"; do
+        disk="${image#/disks/}"
+        disk="${disk%/root.img}"
+        case "$image" in
+            /guest/root.img) ;;
+            /disks/*/root.img) case "$disk" in ''|*[!0-9]*) disk="" ;; esac ;;
+            *) disk="" ;;
+        esac
+        if [ "$image" != /guest/root.img ] && [ -z "$disk" ] || [ -L "$image" ] || [ ! -f "$image" ]; then
+            echo "hohenheim-read-back: $image is no disk image of the hold" >&2
+            exit 2
+        fi
+        filefrag -v -b"$block" -- "$image" > /tmp/hohenheim-extents
+        echo "hohenheim-written: $image $(awk -F: -v block="$block" -v size="$(stat -c %s -- "$image")" '
+            BEGIN { last = -1; n = 0 }
+            /^ *[0-9]+:/ && $NF !~ /unwritten/ { split($2, r, "\\.\\."); s = r[1] + 0; e = r[2] + 0
+                if (s <= last) s = last + 1
+                if (e >= s) n += e - s + 1
+                if (e > last) last = e }
+            END { b = n * block; if (b > size) b = size; printf "%.0f", b }' /tmp/hohenheim-extents)"
     done
     exit 0
     ;;
@@ -262,27 +302,30 @@ hohenheim-guest)
     exit 0
     ;;
 hohenheim-machine)
-    # hohenheim-machine REPO::ARCHIVE ENTRIES ROOT-BYTES STATE... -- DISK...: a virtual machine's archive put into
-    # the folder of a machine Hohenheim made empty and never started, bound at /guest, each data disk's image into
+    # hohenheim-machine REPO::ARCHIVE ENTRIES ROOT-BYTES BUDGET STATE... -- DISK...: a virtual machine's archive put
+    # into the folder of a machine Hohenheim made empty and never started, bound at /guest, each data disk's image into
     # its new volume's folder bound at /disks/N. Only the machine's own content is put back: guest/root.img, its
     # firmware variables (OVMF_VARS*.fd and the qemu.nvram link) and every TPM's state folder (tpm.DEVICE/); the
     # daemon's own files (backup.yaml, agent certificates, config, templates) it makes itself at the first start.
     # ENTRIES is what Hohenheim measured under guest/. Each STATE file the manifest names must be there afterwards as
     # a file inside /guest ("hohenheim-state-confirmed: PATH"), else it is said as "hohenheim-missing: PATH" on
     # standard output and nothing is counted (Hohenheim never starts the machine); every image must hold the size
-    # Borg lists for it, root.img ROOT-BYTES. "hohenheim-machine-counted: N" says all is there,
+    # Borg lists for it, root.img ROOT-BYTES. BUDGET is the most bytes the images may hold allocated, the room the
+    # restore judged for them: Borg is ended once they hold more, read every second while it writes and once after,
+    # since a manifest's written bytes are untrusted. "hohenheim-machine-counted: N" says all is there,
     # and nothing else does. Owners are not kept (ContainerHardening.MACHINE_FILLER has no CHOWN; Borg 1.4 drops a
     # refused chown silently): Incus gives the machine's files their owners at its start.
-    if [ $# -lt 5 ]; then
-        echo "hohenheim-read-back: hohenheim-machine takes ARCHIVE ENTRIES ROOT-BYTES STATE... -- DISK..." >&2
+    if [ $# -lt 6 ]; then
+        echo "hohenheim-read-back: hohenheim-machine takes ARCHIVE ENTRIES ROOT-BYTES BUDGET STATE... -- DISK..." >&2
         exit 2
     fi
     set -o pipefail
     archive="$2"
     measured="$3"
     rootbytes="$4"
-    shift 4
-    for number in "$measured" "$rootbytes"; do
+    budget="$5"
+    shift 5
+    for number in "$measured" "$rootbytes" "$budget"; do
         case "$number" in
             ''|*[!0-9]*) echo "hohenheim-read-back: '$number' is no count" >&2; exit 2 ;;
         esac
@@ -300,7 +343,7 @@ hohenheim-machine)
         shift
     done
     if [ "${1:-}" != "--" ]; then
-        echo "hohenheim-read-back: hohenheim-machine takes ARCHIVE ENTRIES ROOT-BYTES STATE... -- DISK..." >&2
+        echo "hohenheim-read-back: hohenheim-machine takes ARCHIVE ENTRIES ROOT-BYTES BUDGET STATE... -- DISK..." >&2
         exit 2
     fi
     shift
@@ -371,13 +414,39 @@ hohenheim-machine)
         echo "hohenheim-missing: root.img" >&2
         exit 2
     fi
-    status=0
     # Borg takes each path as a prefix: an entry below a picked folder comes with it, and naming it again would be
-    # a pattern that "never matched" (a warning), so only entries whose folder is not picked are named.
-    awk '{ path = substr($0, length($1) + length($2) + 3); type[NR] = $1; at[NR] = path; if ($1 == "d") dir[path] = 1 }
+    # a pattern that "never matched" (a warning), so only entries whose folder is not picked are named. Every picked
+    # path is a plain name the checks above admitted (no blank, no pattern character), so it is one word here.
+    named="$(awk '{ path = substr($0, length($1) + length($2) + 3); type[NR] = $1; at[NR] = path; if ($1 == "d") dir[path] = 1 }
         END { for (n = 1; n <= NR; n++) { parent = at[n]; sub(/\/[^\/]*$/, "", parent);
-              if (!(parent in dir)) print at[n] } }' "$picked" | tr '\n' '\000' \
-        | xargs -0 /usr/local/bin/borg extract --lock-wait 600 --numeric-ids --sparse "$archive" || status=$?
+              if (!(parent in dir)) print at[n] } }' "$picked")"
+    ended=/tmp/hohenheim-machine-ended
+    extractor=/tmp/hohenheim-machine-extractor
+    rm -f "$ended" "$extractor"
+    set -f
+    # shellcheck disable=SC2086
+    (
+        set +e
+        /usr/local/bin/borg extract --lock-wait 600 --numeric-ids --sparse "$archive" $named &
+        echo "$!" > "$extractor"
+        code=0
+        wait "$!" || code=$?
+        echo "$code" > "$ended"
+    ) &
+    set +f
+    over=0
+    while [ ! -s "$ended" ]; do
+        if [ "$over" -eq 0 ] && [ -s "$extractor" ] && [ "$(imagebytes)" -gt "$budget" ]; then
+            over=1
+            kill "$(cat "$extractor")" 2>/dev/null || true
+        fi
+        sleep 1
+    done
+    status="$(cat "$ended")"
+    if [ "$over" -eq 1 ] || [ "$(imagebytes)" -gt "$budget" ]; then
+        echo "hohenheim-read-back: the images hold more than the $budget bytes this restore judged room for" >&2
+        exit 2
+    fi
     [ "$status" -eq 0 ] || exit "$status"
     if [ -L /guest/qemu.nvram ]; then
         case "$(readlink /guest/qemu.nvram)" in

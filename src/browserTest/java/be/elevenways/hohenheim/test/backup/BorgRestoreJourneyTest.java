@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.RestoreCapacity;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
@@ -33,6 +34,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -268,6 +270,26 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             live.data.put("hostname", guestName);
             int machineBackup = backups.backupNow(guest);
             FakeNativeDaemons.EMPTY_MACHINE_BYTES.set(live.rootBytes);
+            // 7a. Its room counts what its image writes, not the image's declared size: a pool short by one byte of
+            //     that refuses it in the room words, nothing made; one short of the declared size but with room for
+            //     what it writes takes it (the restore below, and in place in step 10).
+            BorgRestores.Opened machineOpened = BorgRestores.open(Objects.requireNonNull(
+                Models.get(InstanceBackupModel.class).findById(machineBackup)));
+            long writes = RestoreCapacity.withHeadroom(machineOpened.restoreBytes());
+            long declared = RestoreCapacity.withHeadroom(machineOpened.guestBytes());
+            int workloadsBefore = daemon.size();
+            pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes - (writes - 1);
+            Throwable shortOfRoom = catchThrowable(() -> backups.restoreToNew(machineBackup, guestName + "-vmshort",
+                incus));
+            Violation room = ((Violations) shortOfRoom).all().getFirst();
+            assertThat(List.of(room.message().key(), String.valueOf(room.message().args().get("needed")),
+                    String.valueOf(room.message().args().get("available")), writes < declared - 1, daemon.size(),
+                    String.valueOf(Models.get(InstanceModel.class).find().where(InstanceModel.NAME.eq(guestName
+                        + "-vmshort")).first())))
+                .as("step 7a: THE ASSERTION, refused for room for what it writes, nothing made")
+                .containsExactly("restore_capacity", String.valueOf(writes), String.valueOf(writes - 1), true,
+                    workloadsBefore, "null");
+            pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes - (declared - 1);
             restoring = System.nanoTime();
             InstanceBackups.Restored machine = backups.restoreToNew(machineBackup, guestName + "-vm", incus);
             made.add(machine.instanceId());
@@ -315,6 +337,25 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 .as("step 8: THE ASSERTION, both refused, nothing made")
                 .containsExactly(List.of("borg_restore_manifest_refused", "borg_restore_manifest_refused"),
                     machineWorkloads, "null");
+
+            // 8b. An archive whose figure claims less than its image writes: admitted by that figure, its fill ended
+            //     once the image holds more than the room judged from it, in words; nothing made.
+            Map<String, Object> underSection = new LinkedHashMap<>(RawValues.map(machineManifest.get("guest")));
+            underSection.put("written_bytes", Map.of("root", 0));
+            Map<String, Object> under = new LinkedHashMap<>(machineManifest);
+            under.put("guest", underSection);
+            String underName = "hohenheim-" + ControllerIdentity.token() + "-AP991005-20261201T000000Z-991005";
+            plantMachine(BorgRepositoryJourneyTest.server(), world, machineArchive, underName,
+                new Dry().toJson(under));
+            BorgBackups.read(Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())));
+            Throwable overrun = catchThrowable(() -> backups.restoreToNew(row(underName).get(InstanceBackupModel.ID),
+                guestName + "-vmunder", incus));
+            assertThat(List.of(operator.text(StoredRefusalWords.wordsOf((Violations) overrun)).contains(
+                    "the images hold more than the 0 bytes this restore judged room for"), daemon.size(),
+                    String.valueOf(Models.get(InstanceModel.class).find().where(InstanceModel.NAME.eq(guestName
+                        + "-vmunder")).first())))
+                .as("step 8b: THE ASSERTION, the fill ended in words, nothing made")
+                .containsExactly(true, machineWorkloads, "null");
 
             // 9. An archive of the machine whose TPM state its manifest names but which lacks it (Borg recreates it
             //    without the file): refused in words, the machine never started, nothing kept.
@@ -948,6 +989,21 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             + " && BORG_PASSPHRASE=\"$2\" BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes"
             + " /usr/local/bin/borg create \"$3::$4\" hohenheim " + top, "plant", manifest, world.passphrase(),
             world.path(), name);
+    }
+
+    /**
+     * Makes an archive of that name on the repository's own server from {@code source}'s files, its manifest replaced
+     * by the one given, cut as a machine's archive is.
+     */
+    private static void plantMachine(@NonNull BorgServer repositories, BorgRepositoryJourneyTest.@NonNull Attached world,
+                                     @NonNull String source, @NonNull String name, @NonNull String manifest)
+            throws IOException {
+        repositories.exec("sh", "-c", "set -e; rm -rf /tmp/bg8m && mkdir -p /tmp/bg8m && cd /tmp/bg8m"
+            + " && export BORG_PASSPHRASE=\"$2\" BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes"
+            + " && /usr/local/bin/borg extract --sparse \"$3::$5\" && chmod u+w hohenheim/manifest.json"
+            + " && printf '%s' \"$1\" > hohenheim/manifest.json && /usr/local/bin/borg create --sparse"
+            + " --chunker-params " + BorgBackups.MACHINE_CHUNKER + " \"$3::$4\" hohenheim guest"
+            + " && cd / && rm -rf /tmp/bg8m", "plant", manifest, world.passphrase(), world.path(), name, source);
     }
 
     static @NonNull String remoteKey(int backupId) {

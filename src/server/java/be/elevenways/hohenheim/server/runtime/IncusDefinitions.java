@@ -34,7 +34,7 @@ import java.util.Map;
 public final class IncusDefinitions {
 
     /** The daemon's name for the one device a workload cannot detach. */
-    static final String ROOT_DEVICE = "root";
+    public static final String ROOT_DEVICE = "root";
 
     /** Config-key prefix Incus reserves for arbitrary user metadata. */
     static final String USER_PREFIX = "user.";
