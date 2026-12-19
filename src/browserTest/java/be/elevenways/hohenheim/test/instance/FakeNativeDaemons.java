@@ -297,6 +297,8 @@ public final class FakeNativeDaemons {
         public String idmap = "[]";
         /** A machine's root disk size as its daemon declares it, null for none: its hold's {@code root.img}. */
         public Long rootBytes = 4L << 20;
+        /** Its hold's {@code root.img} length when longer than {@link #rootBytes} (a larger template), null for equal. */
+        public Long imageBytes;
         /** Whether a machine ran once: only then does its hold carry its firmware variables and TPM state. */
         public boolean ran = true;
         /** The state files of a machine its hold lacks, as a test plants them: none by default. */
@@ -1185,7 +1187,7 @@ public final class FakeNativeDaemons {
             Files.createDirectories(folder);
             if (workload.machine) {
                 try (RandomAccessFile image = new RandomAccessFile(folder.resolve("root.img").toFile(), "rw")) {
-                    image.setLength(workload.rootBytes);
+                    image.setLength(workload.imageBytes != null ? workload.imageBytes : workload.rootBytes);
                     long block = 0;
                     for (Map.Entry<String, String> entry : workload.data.entrySet()) {
                         image.seek(block++ * BorgBackups.MACHINE_BLOCK);

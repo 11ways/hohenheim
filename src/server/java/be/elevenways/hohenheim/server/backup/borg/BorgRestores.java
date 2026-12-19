@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.RestoreCapacity;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.server.runtime.IncusDefinitions;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -237,6 +238,9 @@ public final class BorgRestores {
         if (guest) {
             paths.add(GUEST);
         }
+        // A machine's images measured one by one: their lengths are what its room counts, never the declared sizes.
+        Map<String, String> images = imagePaths(manifest.guest());
+        paths.addAll(images.values());
         manifest.hostVolumes().forEach(volume -> paths.add(DATA + volume.declaration().name()));
         manifest.folders().forEach(owned -> paths.add(SHARED + owned.name()));
         // A Docker volume is held at its position alone (BackupManifest checks it): no name of the manifest is a path.
@@ -318,18 +322,67 @@ public final class BorgRestores {
             volumesSized.add(new BackupManifest.VolumeEntry(volume.name(), volume.containerPath(), volume.file(), "",
                 bytes.get(BackupArchive.VOLUME_PREFIX + volume.file())));
         }
+        BackupManifest.GuestEntry guestEntry = manifest.guest();
+        if (!images.isEmpty()) {
+            guestEntry = measuredImages(Objects.requireNonNull(guestEntry), images, bytes, storageName, archive);
+        }
         BackupManifest measuredManifest = new BackupManifest(manifest.version(), manifest.created(),
             manifest.controllerVersion(), manifest.instanceName(), manifest.kind(), manifest.payload(),
             manifest.settings(), manifest.imageReference(), manifest.imageId(), manifest.installMedia(),
             manifest.extraNics(), manifest.ownership(), manifest.containerPort(), manifest.portProtocol(),
             List.copyOf(volumesSized), manifest.disks(), List.copyOf(sized), manifest.profile(), manifest.application(),
-            List.copyOf(ownedSized), manifest.moved(), manifest.notKept(), manifest.guest());
+            List.copyOf(ownedSized), manifest.moved(), manifest.notKept(), guestEntry);
         Map<String, Long> volumeEntries = new LinkedHashMap<>();
         manifest.volumes().forEach(volume -> volumeEntries.put(volume.file(),
             entries.get(BackupArchive.VOLUME_PREFIX + volume.file())));
         return new Opened(storage, archive, measuredManifest, folderEntries, folderBytes,
             Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_FOUND)), ownedEntries,
             guest ? entries.get(GUEST) : 0L, guest ? bytes.get(GUEST) : 0L, volumeEntries);
+    }
+
+    /** @return per disk image of a machine's archive, its device to its path there; none for any other archive */
+    private static @NonNull Map<String, String> imagePaths(BackupManifest.@Nullable GuestEntry guest) {
+        Map<String, String> images = new LinkedHashMap<>();
+        if (guest == null || !BackupManifest.GuestEntry.TYPE_MACHINE.equals(guest.type())) {
+            return images;
+        }
+        images.put(IncusDefinitions.ROOT_DEVICE, GUEST + "/root.img");
+        for (int at = 0; at < guest.disks().size(); at++) {
+            images.put(guest.disks().get(at).device(), "disks/" + (at + 1) + "/root.img");
+        }
+        return images;
+    }
+
+    /**
+     * A machine's guest section with each image's length as Borg lists it.
+     *
+     * AIDEV-NOTE: an archive made before the manifest recorded lengths (2c8bc0c1c up to the repair of run 291) gets
+     * them from this list alone; a recorded one is untrusted and must be the listed one; what an image writes is
+     * refused above its length either way.
+     *
+     * @param listed the bytes Borg lists per measured path
+     * @throws Violations when a recorded length is not the listed one, or a written figure exceeds its image's length
+     */
+    private static BackupManifest.@NonNull GuestEntry measuredImages(BackupManifest.@NonNull GuestEntry guest,
+                                                                    @NonNull Map<String, String> images,
+                                                                    @NonNull Map<String, Long> listed,
+                                                                    @NonNull String storageName,
+                                                                    @NonNull String archive) {
+        Map<String, Long> lengths = new LinkedHashMap<>();
+        images.forEach((device, path) -> lengths.put(device, listed.get(path)));
+        if (guest.lengths() != null && !guest.lengths().equals(lengths)) {
+            throw refused("borg_restore_manifest_refused", storageName, archive, Microcopy.literal("its images'"
+                + " lengths " + guest.lengths() + " are not those Borg lists, " + lengths));
+        }
+        if (guest.written() != null) {
+            for (Map.Entry<String, Long> image : lengths.entrySet()) {
+                if (guest.written().get(image.getKey()) > image.getValue()) {
+                    throw refused("borg_restore_manifest_refused", storageName, archive, Microcopy.literal("what its"
+                        + " image " + image.getKey() + " writes is more than its length Borg lists"));
+                }
+            }
+        }
+        return guest.withLengths(lengths);
     }
 
     /**
@@ -530,7 +583,7 @@ public final class BorgRestores {
         // The most its images may hold once written: the room judged for them (RestoreCapacity), its reserve with it.
         List<String> arguments = new ArrayList<>(List.of("hohenheim-machine",
             BorgHelper.ARCHIVE_PREFIX + opened.archive(), String.valueOf(opened.guestEntries()),
-            String.valueOf(Objects.requireNonNull(guest.rootBytes(), "a machine's root size")),
+            String.valueOf(Objects.requireNonNull(guest.rootLength(), "a machine's opened root image length")),
             String.valueOf(RestoreCapacity.withHeadroom(guest.imageBytes()))));
         arguments.addAll(guest.stateFiles());
         arguments.add("--");

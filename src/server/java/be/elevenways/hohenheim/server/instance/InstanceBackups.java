@@ -4534,21 +4534,21 @@ public final class InstanceBackups {
             if (guest != null) {
                 boolean machine = guest.facts().machine();
                 Long rootBytes = null;
-                Map<String, Long> written = null;
+                BorgBackups.HeldBytes images = null;
                 if (machine) {
                     machineState = new ArrayList<>();
                     for (String file : guest.facts().stateFiles()) {
                         machineState.add(GUEST_BOUND + "/" + file);
                     }
                     rootBytes = guest.facts().disks().isEmpty() ? null : guest.facts().disks().get(0).bytes();
-                    written = rootBytes == null ? null : writtenBytes(attempt, instanceId, begun, binds, guest,
-                        rootBytes);
+                    images = rootBytes == null ? null : writtenBytes(attempt, instanceId, begun, binds, guest);
                 }
                 manifest = manifest.withGuest(new BackupManifest.GuestEntry(machine
                     ? BackupManifest.GuestEntry.TYPE_MACHINE : BackupManifest.GuestEntry.TYPE_CONTAINER,
                     guest.facts().pool(), guest.facts().poolDriver(), guest.rootDiskGb(), guest.facts().idmap(),
                     List.copyOf(guestDisks), rootBytes, machine ? BorgBackups.MACHINE_CHUNKER : null,
-                    guest.facts().stateFiles(), written));
+                    guest.facts().stateFiles(), images == null ? null : images.written(),
+                    images == null ? null : images.lengths()));
             }
             Files.createDirectories(staging);
             Path written = staging.resolve("manifest.json");
@@ -4579,25 +4579,24 @@ public final class InstanceBackups {
     }
 
     /**
-     * @return what a sparse restore of each image of the machine's hold writes, read by a helper binding only the
-     *         hold; null when not every image could be read (its restore then counts their declared sizes)
+     * @return what a sparse restore of each image of the machine's hold writes and each image's length, read by a
+     *         helper binding only the hold; null when not every image could be read (its restore then counts their
+     *         lengths as Borg lists them)
      */
-    private static @Nullable Map<String, Long> writtenBytes(@NonNull Attempt attempt, int instanceId,
-                                                            BorgBackups.@NonNull Begun begun,
-                                                            @NonNull Map<String, String> binds, @NonNull Guest guest,
-                                                            long rootBytes) {
+    private static BorgBackups.@Nullable HeldBytes writtenBytes(@NonNull Attempt attempt, int instanceId,
+                                                                BorgBackups.@NonNull Begun begun,
+                                                                @NonNull Map<String, String> binds,
+                                                                @NonNull Guest guest) {
         Map<String, String> held = new LinkedHashMap<>();
         List<BorgBackups.HeldImage> images = new ArrayList<>();
         held.put(guest.hold().guest(), GUEST_BOUND);
-        images.add(new BorgBackups.HeldImage(guest.facts().disks().get(0).device(), GUEST_BOUND + "/root.img",
-            rootBytes));
+        images.add(new BorgBackups.HeldImage(guest.facts().disks().get(0).device(), GUEST_BOUND + "/root.img"));
         for (NativeSnapshotSupport.HeldDisk disk : guest.hold().disks()) {
             if (disk.sizeGb() == null) {
                 return null;
             }
             held.put(disk.folder(), binds.get(disk.folder()));
-            images.add(new BorgBackups.HeldImage(disk.device(), binds.get(disk.folder()) + "/root.img",
-                ByteUnit.GIGABYTE.bytes(disk.sizeGb())));
+            images.add(new BorgBackups.HeldImage(disk.device(), binds.get(disk.folder()) + "/root.img"));
         }
         return BorgBackups.writtenBytes(Objects.requireNonNull(attempt.repository), instanceId, begun.label(), held,
             images);

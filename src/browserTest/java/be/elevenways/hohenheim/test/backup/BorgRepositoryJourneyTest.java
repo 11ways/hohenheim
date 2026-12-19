@@ -1404,15 +1404,16 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
                 "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX + machineName, BackupManifest.BORG_MANIFEST_PATH)
                 .output()));
             // 5a. Its manifest says what a sparse restore of its image writes: each fixed block holding any data (the
-            //     fake writes one data entry per block), read in the hold by a helper, never more than its size.
+            //     fake writes one data entry per block), read in the hold by a helper, never more than its length;
+            //     and that length.
             assertThat(machineManifest.guest()).as("step 5: the manifest's machine").isNotNull()
                 .extracting(BackupManifest.GuestEntry::type, BackupManifest.GuestEntry::rootBytes,
                     BackupManifest.GuestEntry::chunker, BackupManifest.GuestEntry::stateFiles,
-                    BackupManifest.GuestEntry::written)
+                    BackupManifest.GuestEntry::written, BackupManifest.GuestEntry::lengths)
                 .containsExactly(BackupManifest.GuestEntry.TYPE_MACHINE, vm.rootBytes, BorgBackups.MACHINE_CHUNKER,
                     List.of("qemu.nvram", "tpm.hohtpm/tpm2-00.permall"),
-                    Map.of("root", (long) vm.data.size() * BorgBackups.MACHINE_BLOCK));
-            // 5b. A found archive's figure is untrusted: one above the image's declared size, a negative one, or one
+                    Map.of("root", (long) vm.data.size() * BorgBackups.MACHINE_BLOCK), Map.of("root", vm.rootBytes));
+            // 5b. A found archive's figure is untrusted: one above the image's recorded length, a negative one, or one
             //     naming a disk the machine lacks makes the manifest refused.
             Map<String, Object> machineMap = RawValues.map(new Dry().parse(borg(path, passphrase, "extract",
                 "--stdout", BorgHelper.ARCHIVE_PREFIX + machineName, BackupManifest.BORG_MANIFEST_PATH).output()));
@@ -1426,10 +1427,8 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
                 hostileWritten.add(String.valueOf(catchThrowable(() -> BackupManifest.fromMap(hostile))));
             }
             assertThat(hostileWritten).as("step 5b: THE ASSERTION, each refused").containsExactly(
-                "java.io.IOException: Backup manifest 'guest.written_bytes' of root is not a size within its image's"
-                    + " declared size",
-                "java.io.IOException: Backup manifest 'guest.written_bytes' of root is not a size within its image's"
-                    + " declared size",
+                "java.io.IOException: Backup manifest 'guest.written_bytes' of root is more than its image's length",
+                "java.io.IOException: Backup manifest 'guest.written_bytes' of root is not a size",
                 "java.io.IOException: Backup manifest 'guest.written_bytes' does not name exactly its images");
             assertThat(daemon.backupHolds(resolved.spec())).as("step 5: no hold left").isEmpty();
 

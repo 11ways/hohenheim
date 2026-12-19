@@ -136,10 +136,11 @@ hohenheim-measure)
     ;;
 hohenheim-written)
     # hohenheim-written BLOCK IMAGE...: per disk image of a machine's hold (/guest/root.img, /disks/N/root.img) the
-    # bytes a sparse restore of it writes, "hohenheim-written: IMAGE BYTES" (BorgBackups.writtenBytes): every BLOCK
-    # of the archive's fixed chunker that an allocated extent touches, which Borg's extract writes whole, at most the
-    # image's size; a preallocated extent not yet written reads as zeros and is a hole in the archive, so it is not
-    # counted. An image outside the hold or one whose extents cannot be read ends it with 2.
+    # bytes a sparse restore of it writes and its length, "hohenheim-written: IMAGE BYTES LENGTH"
+    # (BorgBackups.writtenBytes): every BLOCK of the archive's fixed chunker that an allocated extent touches, which
+    # Borg's extract writes whole, at most the image's length; a preallocated extent not yet written reads as zeros
+    # and is a hole in the archive, so it is not counted. An image outside the hold or one whose extents cannot be
+    # read ends it with 2.
     block="${2:-}"
     case "$block" in
         ''|*[!0-9]*|0*) echo "hohenheim-read-back: '$block' is no block size" >&2; exit 2 ;;
@@ -158,13 +159,14 @@ hohenheim-written)
             exit 2
         fi
         filefrag -v -b"$block" -- "$image" > /tmp/hohenheim-extents
-        echo "hohenheim-written: $image $(awk -F: -v block="$block" -v size="$(stat -c %s -- "$image")" '
+        size="$(stat -c %s -- "$image")"
+        echo "hohenheim-written: $image $(awk -F: -v block="$block" -v size="$size" '
             BEGIN { last = -1; n = 0 }
             /^ *[0-9]+:/ && $NF !~ /unwritten/ { split($2, r, "\\.\\."); s = r[1] + 0; e = r[2] + 0
                 if (s <= last) s = last + 1
                 if (e >= s) n += e - s + 1
                 if (e > last) last = e }
-            END { b = n * block; if (b > size) b = size; printf "%.0f", b }' /tmp/hohenheim-extents)"
+            END { b = n * block; if (b > size) b = size; printf "%.0f", b }' /tmp/hohenheim-extents) $size"
     done
     exit 0
     ;;
@@ -310,7 +312,8 @@ hohenheim-machine)
     # ENTRIES is what Hohenheim measured under guest/. Each STATE file the manifest names must be there afterwards as
     # a file inside /guest ("hohenheim-state-confirmed: PATH"), else it is said as "hohenheim-missing: PATH" on
     # standard output and nothing is counted (Hohenheim never starts the machine); every image must hold the size
-    # Borg lists for it, root.img ROOT-BYTES. BUDGET is the most bytes the images may hold allocated, the room the
+    # Borg lists for it, root.img ROOT-BYTES (its length, which may exceed the machine's declared size). BUDGET is
+    # the most bytes the images may hold allocated, the room the
     # restore judged for them: Borg is ended once they hold more, read every second while it writes and once after,
     # since a manifest's written bytes are untrusted. "hohenheim-machine-counted: N" says all is there,
     # and nothing else does. Owners are not kept (ContainerHardening.MACHINE_FILLER has no CHOWN; Borg 1.4 drops a

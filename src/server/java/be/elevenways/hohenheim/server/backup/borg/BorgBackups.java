@@ -274,34 +274,43 @@ public final class BorgBackups {
     /**
      * One disk image of a machine's hold, as a helper binding the hold reads it.
      *
-     * @param device   its device in the machine's definition
-     * @param inside   its path inside the helper ({@code /guest/root.img}, {@code /disks/N/root.img})
-     * @param declared its declared size, the most a restore of it can write
+     * @param device its device in the machine's definition
+     * @param inside its path inside the helper ({@code /guest/root.img}, {@code /disks/N/root.img})
      */
-    public record HeldImage(@NonNull String device, @NonNull String inside, long declared) {
+    public record HeldImage(@NonNull String device, @NonNull String inside) {
+    }
+
+    /**
+     * What a machine's hold's images are, per image's device.
+     *
+     * @param written what a sparse restore of each writes (BackupManifest.GuestEntry#written)
+     * @param lengths each file's length (BackupManifest.GuestEntry#lengths), which may exceed its declared size
+     */
+    public record HeldBytes(@NonNull Map<String, Long> written, @NonNull Map<String, Long> lengths) {
     }
 
     /** How long the helper reading a hold's images may take: a few extent maps, no file read. */
     private static final Duration WRITTEN_WAIT = Duration.ofMinutes(5);
 
-    /** What the helper says of each image ({@code hohenheim-written: PATH BYTES}). */
+    /** What the helper says of each image ({@code hohenheim-written: PATH BYTES LENGTH}). */
     private static final String WRITTEN = "hohenheim-written: ";
 
     /**
-     * Reads what a sparse restore of each image of a machine's hold writes, by a helper binding the hold as its
-     * sending will: the image's allocated extents, counted in the fixed blocks its archive is cut into
-     * ({@link #MACHINE_BLOCK}), each at most its declared size.
+     * Reads what a sparse restore of each image of a machine's hold writes, and each image's length, by a helper
+     * binding the hold as its sending will: the image's allocated extents, counted in the fixed blocks its archive is
+     * cut into ({@link #MACHINE_BLOCK}), each at most its length.
      *
      * AIDEV-NOTE: not the file's allocated bytes alone: Borg's sparse extract writes every block of the fixed chunker
      * that holds any data whole, so a guest that wrote 4 KiB here and there writes 64 KiB for each. A figure the
-     * helper does not give for every image leaves none: the restore then counts the declared sizes, as before.
+     * helper does not give for every image leaves none: the restore then counts the images' lengths, as Borg lists
+     * them. Never bounded by the declared size: an image may be longer than that (run 291).
      *
      * @param binds the hold's binds, host path to the path inside
-     * @return each image's device to its bytes, null when not every image was read
+     * @return each image's device to its bytes and length, null when not every image was read
      */
-    public static @Nullable Map<String, Long> writtenBytes(@NonNull Repository repository, int instanceId,
-                                                           @NonNull String holdLabel, @NonNull Map<String, String> binds,
-                                                           @NonNull List<HeldImage> images) {
+    public static @Nullable HeldBytes writtenBytes(@NonNull Repository repository, int instanceId,
+                                                   @NonNull String holdLabel, @NonNull Map<String, String> binds,
+                                                   @NonNull List<HeldImage> images) {
         List<String> arguments = new ArrayList<>(List.of("hohenheim-written", String.valueOf(MACHINE_BLOCK)));
         images.forEach(image -> arguments.add(image.inside()));
         BorgHelper.Outcome outcome;
@@ -310,28 +319,31 @@ public final class BorgBackups {
                 repository.secrets(), arguments, BorgHelper.Launch.measuring(instanceId, holdLabel, binds),
                 WRITTEN_WAIT);
         } catch (IOException unread) {
-            Blast.log("BORG: the images of app", instanceId, "were not read, its restore counts their sizes -",
+            Blast.log("BORG: the images of app", instanceId, "were not read, its restore counts their lengths -",
                 unread.getMessage());
             return null;
         }
-        Map<String, Long> said = new HashMap<>();
+        Map<String, long[]> said = new HashMap<>();
         for (String line : outcome.output().split("\n")) {
             String[] parts = line.startsWith(WRITTEN) ? line.substring(WRITTEN.length()).strip().split(" ") : null;
-            if (parts != null && parts.length == 2 && parts[1].matches("[0-9]{1,18}")) {
-                said.put(parts[0], Long.parseLong(parts[1]));
+            if (parts != null && parts.length == 3 && parts[1].matches("[0-9]{1,18}")
+                    && parts[2].matches("[0-9]{1,18}")) {
+                said.put(parts[0], new long[] {Long.parseLong(parts[1]), Long.parseLong(parts[2])});
             }
         }
         Map<String, Long> written = new LinkedHashMap<>();
+        Map<String, Long> lengths = new LinkedHashMap<>();
         for (HeldImage image : images) {
-            Long bytes = said.get(image.inside());
+            long[] bytes = said.get(image.inside());
             if (outcome.exitCode() != 0 || bytes == null) {
                 Blast.log("BORG: the images of app", instanceId, "were not all read (exit", outcome.exitCode(),
-                    "), its restore counts their sizes -", BorgHelper.lastLine(outcome.output()));
+                    "), its restore counts their lengths -", BorgHelper.lastLine(outcome.output()));
                 return null;
             }
-            written.put(image.device(), Math.min(bytes, image.declared()));
+            written.put(image.device(), Math.min(bytes[0], bytes[1]));
+            lengths.put(image.device(), bytes[1]);
         }
-        return written;
+        return new HeldBytes(written, lengths);
     }
 
     /**
