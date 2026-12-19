@@ -243,6 +243,16 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
                                   @NonNull Collection<String> stateFiles) throws IOException;
 
     /**
+     * Measures, once a system container's stand-in is filled and before the container stops, what the refresh of
+     * {@link #replaceFromStandIn} will write into it: the bytes of every file of the stand-in that differs from the
+     * container's own (GuestSwap#refreshBytes says how, and what the figure leaves out).
+     *
+     * @return the bytes, null where they could not be measured: an unknown is never taken as nothing written
+     * @throws IOException where {@code spec} is no system container, or its definition could not be read
+     */
+    @Nullable Long refreshBytes(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
      * The blocks the swap of {@link #replaceFromStandIn} writes a machine's disk image in: each one holding any data
      * is written whole, as new extents beside the way back's (InstanceBackups judges its room before the guest stops).
      *

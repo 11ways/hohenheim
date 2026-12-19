@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 70;
+    public static final int VERSION = 71;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;

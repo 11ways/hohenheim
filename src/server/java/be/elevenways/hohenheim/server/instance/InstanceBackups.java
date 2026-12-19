@@ -2840,11 +2840,13 @@ public final class InstanceBackups {
                 if (idmap != null) {
                     throw prerequisite(idmap);
                 }
-                // What the guest writes once into the stand-in, and once more where the swap is a refresh, which
-                // writes every byte anew beside the way back's snapshot (IncusArchiveLane.replaceFromBackup); a swap
-                // by reflink writes nothing again (GuestSwap). Decided here, before anything stops, the state files
-                // the manifest names judged by the helper as its reflink would judge them; a refreshed machine's swap
-                // is judged again from its filled stand-in before it stops (requireSwapRoom).
+                // What the guest writes once into the stand-in, and for a machine once more where the swap is a
+                // refresh, which writes every image anew beside the way back's snapshot (IncusArchiveLane.replaceFrom);
+                // a swap by reflink writes nothing again (GuestSwap). Decided here, before anything stops, the state
+                // files the manifest names judged by the helper as its reflink would judge them. A refreshed machine's
+                // swap, and a system container's refresh (which writes only the files that differ, so its figure is
+                // known only once its stand-in stands), are judged from the filled stand-in before it stops
+                // (requireSwapRoom, requireRefreshRoom).
                 BackupManifest.GuestEntry heldGuest = Objects.requireNonNull(manifest.guest());
                 Long heldRoot = heldGuest.rootBytes();
                 try {
@@ -2855,7 +2857,7 @@ public final class InstanceBackups {
                     throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), unread);
                 }
                 long guestBytes = Math.multiplyExact(Objects.requireNonNull(repository).restoreBytes(),
-                    1 + swapWay.copies());
+                    1 + (heldMachine ? swapWay.copies() : 0));
                 checkRestore(() -> RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
                     guestBytes));
             }
@@ -3141,6 +3143,7 @@ public final class InstanceBackups {
                     throw Violations.ofForm(idmap);
                 }
                 fillGuest(repository, instanceId, current.row(), support, standIn, notRestored);
+                requireRefreshRoom(repository, current, support, notRestored);
             }
         } catch (IOException | RuntimeException notFilled) {
             endFailedFill(support, standIn, instanceId, serverName, copies, notFilled);
@@ -3207,6 +3210,32 @@ public final class InstanceBackups {
         measured.written().forEach((device, bytes) -> perPool.merge(poolOf.get(device), bytes, Math::addExact));
         Blast.log("BACKUP: the swap of guest", instanceId, "writes", perPool, "(bytes per pool)");
         perPool.forEach((pool, bytes) -> RestoreCapacity.require(current.serverId(), pool, bytes));
+    }
+
+    /**
+     * Judges, once a system container's stand-in is filled and before the container stops, that its root pool has
+     * room for what the refresh writes: the files of the stand-in that differ from the container's own, measured by
+     * its server's helper (GuestSwap#refreshBytes). Where that could not be measured the refresh is counted as the
+     * whole restore written once more, the bound it never exceeds, and the run says so.
+     *
+     * @param notRestored the run's lines, given the one that says the refresh was counted whole
+     * @throws Violations {@code restore_capacity} naming the pool's shortfall
+     */
+    private static void requireRefreshRoom(BorgRestores.@NonNull Opened opened, @NonNull Resolved current,
+                                           @NonNull NativeSnapshotSupport support, @NonNull List<String> notRestored)
+            throws IOException {
+        int instanceId = current.row().get(InstanceModel.ID);
+        String pool = support.guestFacts(current.spec()).pool();
+        Long measured = support.refreshBytes(current.spec());
+        long writes = measured != null ? measured : opened.restoreBytes();
+        if (measured == null) {
+            notRestored.add("the room its swap writes could not be measured, so it was counted as the whole restore"
+                + " written once more");
+        }
+        long free = RestoreCapacity.availableBytesOn(current.serverId(), pool);
+        Blast.log("BACKUP: the refresh of guest", instanceId, "writes", writes, "bytes", measured != null ? "(measured)"
+            : "(not measured: the whole restore)", "on pool", pool, "with", free, "bytes free");
+        RestoreCapacity.judge(current.serverId(), free, writes);
     }
 
     /** The device a machine's root image is measured under ({@link #requireSwapRoom}). */

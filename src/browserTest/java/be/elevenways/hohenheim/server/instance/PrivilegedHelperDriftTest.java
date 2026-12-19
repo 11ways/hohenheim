@@ -117,7 +117,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("70 4b4779fd08ab39437b4d4e981776854ccf690752a8f8c3d2a5cad4d1a722d43b");
+            .isEqualTo("71 11bdcb6e6efe4d78abcf9e49892703c69bf230026fd0ebcb03e435b6263252e9");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -929,5 +929,26 @@ class PrivilegedHelperDriftTest {
             .as("step 48: the helper's plan is the controller's, refused before any change, a move added, confirmed"
                 + " and only then deleted, and the helper raised")
             .containsExactly(true, true, true, true, true, true, true, true, true);
+
+        // 49. (2026-12-19) Helper 71: guest-swap measure says what Incus's refresh of a system container writes, by
+        //     rsync's dry run with the flags Incus 7.3 runs it with (seen in ps on Daystrom), in the words GuestSwap
+        //     reads; only on btrfs, after a sync, and only where both folders hold a root, refused otherwise.
+        int measureArm = body.indexOf("        if [ \"$swap_mode\" = measure ]; then\n", swapArm);
+        int synced = body.indexOf("btrfs filesystem sync \"$MACHINE_POOLS/$swap_pool\" >/dev/null || refuse",
+            measureArm);
+        int dryRun = body.indexOf("rsync -n -a -HA --sparse --devices --delete --numeric-ids --modify-window=-1 \\\n"
+            + "                --xattrs --filter='-x security.selinux' --stats -- \"$swap_source/\" \"$swap_folder\"",
+            measureArm);
+        int measureSaid = body.indexOf("printf '%s%s %s\\n' \"$SWAP_SAID\" \"$SWAP_WRITTEN\" \"$swap_bytes\"", dryRun);
+        assertThat(List.of(measureArm > swapArm, measureArm < probeArm,
+                body.indexOf("|| refuse \"$swap_root holds no root\"", measureArm) > measureArm
+                    && body.indexOf("|| refuse \"$swap_root holds no root\"", measureArm) < synced,
+                synced > measureArm && synced < dryRun,
+                dryRun > 0 && measureSaid > dryRun, body.contains("\nSWAP_WRITTEN=" + GuestSwap.WRITTEN + "\n"),
+                GuestSwap.written("g", true, GuestSwap.SAID + GuestSwap.WRITTEN + " 50335124"),
+                String.valueOf(GuestSwap.written("g", true, GuestSwap.SAID + GuestSwap.WRITTEN + " ")),
+                PrivilegedHelper.VERSION >= 71))
+            .as("step 49: roots judged, the pool synced, the refresh's own rsync run dry, said in GuestSwap's words")
+            .containsExactly(true, true, true, true, true, true, 50335124L, "null", true);
     }
 }

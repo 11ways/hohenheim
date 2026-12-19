@@ -1981,6 +1981,11 @@ public final class IncusInstanceRuntime
     }
 
     @Override
+    public @Nullable Long refreshBytes(@NonNull InstanceSpec spec) throws IOException {
+        return this.archive.refreshBytes(spec);
+    }
+
+    @Override
     public void createEmpty(@NonNull InstanceSpec spec, @NonNull Made made) throws IOException {
         this.archive.createEmpty(spec, made);
     }

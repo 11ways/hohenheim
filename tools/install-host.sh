@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=70
+HELPER_VERSION=71
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3137,6 +3137,7 @@ usage() {
     printf '       hohenheim-helper card-speed set <pci address> <vendor>:<device> auto|low\n' >&2
     printf '       hohenheim-helper machine-firmware <machine>\n' >&2
     printf '       hohenheim-helper guest-swap probe|reflink <machine> <pool> [<device>@<pool>...] [<state file>...]\n' >&2
+    printf '       hohenheim-helper guest-swap measure <container> <pool>\n' >&2
     exit 64
 }
 
@@ -5839,6 +5840,7 @@ SWAP_PART=.hohenheim-part
 SWAP_SAID='swap '
 SWAP_REFLINK=reflink
 SWAP_REFRESH=refresh
+SWAP_WRITTEN=written
 SWAP_TPM_DEVICE='[A-Za-z0-9][A-Za-z0-9_-]{0,62}'
 
 verb="${1:-}"
@@ -9223,10 +9225,36 @@ case "$verb" in
         # name, which must be a controller's instance; its stand-in is that name and SWAP_STAND_IN.
         [ $# -ge 3 ] || usage
         swap_mode="$1"; swap_guest="$2"; swap_pool="$3"; shift 3
-        [ "$swap_mode" = probe ] || [ "$swap_mode" = reflink ] || usage
+        [ "$swap_mode" = probe ] || [ "$swap_mode" = reflink ] || [ "$swap_mode" = measure ] || usage
         [[ "$swap_guest" =~ $SWAP_GUEST ]] || refuse "'$swap_guest' is no machine of a controller"
         [[ "$swap_pool" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "'$swap_pool' is no pool name"
         swap_stand_in="$swap_guest$SWAP_STAND_IN"
+        if [ "$swap_mode" = measure ]; then
+            # What Incus's refresh of a system container from its filled stand-in writes (since 71): rsync's dry run
+            # with the flags Incus 7.3 gives that refresh (seen on Daystrom 2026-12-19), said as SWAP_SAID, SWAP_WRITTEN
+            # and the bytes of the files it would write whole (GuestSwap.refreshBytes). Only on btrfs, where it was
+            # measured, its pool synced first so what the fill wrote is counted in what the pool says is free, and
+            # only where both folders hold a root; anything else is refused, never a figure.
+            [ $# -eq 0 ] || usage
+            swap_folder="$MACHINE_POOLS/$swap_pool/containers/$swap_guest"
+            swap_source="$MACHINE_POOLS/$swap_pool/containers/$swap_stand_in"
+            { [ ! -L "$MACHINE_POOLS/$swap_pool" ] \
+                && [ "$(stat -f -c %T -- "$MACHINE_POOLS/$swap_pool" 2>/dev/null || true)" = btrfs ]; } \
+                || refuse "pool '$swap_pool' is no btrfs pool"
+            for swap_root in "$swap_folder" "$swap_source"; do
+                { [ ! -L "$swap_root" ] && [ ! -L "$swap_root/rootfs" ] && [ -d "$swap_root/rootfs" ] \
+                    && [ -n "$(ls -A -- "$swap_root/rootfs")" ]; } || refuse "$swap_root holds no root"
+            done
+            btrfs filesystem sync "$MACHINE_POOLS/$swap_pool" >/dev/null || refuse "pool '$swap_pool' was not synced"
+            swap_stats="$(LC_ALL=C rsync -n -a -HA --sparse --devices --delete --numeric-ids --modify-window=-1 \
+                --xattrs --filter='-x security.selinux' --stats -- "$swap_source/" "$swap_folder")" \
+                || refuse "rsync's dry run of $swap_guest failed"
+            swap_bytes="$(printf '%s\n' "$swap_stats" \
+                | sed -n 's/^Total transferred file size: \([0-9,]*\) bytes$/\1/p' | tr -d ,)"
+            [[ "$swap_bytes" =~ ^[0-9]+$ ]] || refuse "rsync's dry run of $swap_guest named no bytes"
+            printf '%s%s %s\n' "$SWAP_SAID" "$SWAP_WRITTEN" "$swap_bytes"
+            exit 0
+        fi
         swap_folder="$MACHINE_POOLS/$swap_pool/virtual-machines/$swap_guest"
         swap_source="$MACHINE_POOLS/$swap_pool/virtual-machines/$swap_stand_in"
         swap_from=("$swap_source/$SWAP_IMAGE"); swap_to=("$swap_folder/$SWAP_IMAGE")

@@ -38,7 +38,10 @@ public final class GuestSwap {
         /** Each image the backup carries cloned from the stand-in into the guest's folder: no data written again. */
         REFLINK("reflink", 0),
 
-        /** Incus refreshes the guest from the stand-in: every image written once more beside the way back's. */
+        /**
+         * Incus refreshes the guest from the stand-in: a machine's every image written once more beside the way back's,
+         * a system container's every file that differs ({@link #refreshBytes}).
+         */
         REFRESH("refresh", 1);
 
         private final @NonNull String word;
@@ -65,6 +68,8 @@ public final class GuestSwap {
 
     /** What a file cloned beside its destination adds to its name until it is renamed over it. */
     public static final String PART = ".hohenheim-part";
+    /** What the helper's measure says, after {@link #SAID}, before the bytes a container's refresh writes. */
+    public static final String WRITTEN = "written";
 
     /** The helper's exit when a reflink swap failed before its first rename: every part removed, the guest as it was. */
     public static final int UNTOUCHED_EXIT = 5;
@@ -209,6 +214,45 @@ public final class GuestSwap {
                 + PrivilegedHelper.saidBy(result.text()));
         }
         Blast.log("GUEST SWAP: guest", guest, "-", PrivilegedHelper.saidBy(result.text()));
+    }
+
+    /**
+     * Measures, by the server's helper, what Incus's refresh of a system container from its filled stand-in on
+     * {@code pool} writes: the bytes of every file rsync's dry run, with the flags the refresh gives it, would write.
+     *
+     * AIDEV-NOTE: measured on Daystrom 2026-12-19 (Incus 7.3, btrfs): the refresh is {@code rsync -a -HA --sparse
+     * --devices --delete --numeric-ids --modify-window=-1 --xattrs}, which skips a file whose size and mtime match and
+     * writes every other WHOLE as a new file (new inode); the pool grew by the dry run's "Total transferred file size"
+     * and 0.1 to 1.6 % of metadata, within RestoreCapacity's headroom. What it replaces or deletes stays held by the
+     * way back's snapshot, so nothing is freed until that goes. The guest still runs while this is measured: a file it
+     * changes between the measure and its stop is not in the figure.
+     *
+     * @return the bytes, null where the helper did not measure them (an older helper, a pool not btrfs, a folder
+     *         holding no root, its reason logged): an unknown is never taken as nothing written
+     */
+    static @Nullable Long refreshBytes(@Nullable String serverName, @NonNull String guest, @NonNull String pool) {
+        try {
+            HostShell.Result result = helper(serverName, List.of("measure", guest, pool));
+            return written(guest, result.ok(), PrivilegedHelper.saidBy(result.text()));
+        } catch (IOException | RuntimeException unasked) {
+            Blast.log("GUEST SWAP: the refresh of guest", guest, "was not measured -", unasked.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * @param ok   whether the measure ended well
+     * @param said its last line, a refusal's reason without its prefix
+     * @return the bytes the helper's own words for a measure name, null for anything else (its reason logged)
+     */
+    public static @Nullable Long written(@NonNull String guest, boolean ok, @NonNull String said) {
+        String prefix = SAID + WRITTEN + " ";
+        String digits = said.startsWith(prefix) ? said.substring(prefix.length()) : "";
+        if (ok && !digits.isEmpty() && digits.length() <= 18 && digits.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            return Long.parseLong(digits);
+        }
+        Blast.log("GUEST SWAP: the refresh of guest", guest, "was not measured -", said);
+        return null;
     }
 
     /** @return the helper's arguments, the same names for its probe as for its reflink */

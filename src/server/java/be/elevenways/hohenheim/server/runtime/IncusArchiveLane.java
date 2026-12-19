@@ -733,6 +733,19 @@ final class IncusArchiveLane {
     }
 
     /**
+     * What the refresh of {@code spec}'s system container from its filled stand-in writes, measured by its server's
+     * helper on the pool its root lies in ({@link GuestSwap#refreshBytes}); null where it was not measured.
+     */
+    @Nullable Long refreshBytes(@NonNull InstanceSpec spec) throws IOException {
+        if (this.type != IncusWorkloadType.CONTAINER) {
+            throw new IOException("'" + spec.handle() + "' is no system container: only a container's refresh is"
+                + " measured by its files");
+        }
+        return GuestSwap.refreshBytes(this.runtime.serverName(), spec.handle(),
+            rootPoolOf(this.incus.instance(spec.handle())));
+    }
+
+    /**
      * Make a system container or a virtual machine EMPTY and stopped under {@code spec}, noted in {@code made} before
      * each part is asked for: a guest a repository's archive fills ({@link NativeSnapshotSupport#createEmpty}).
      *

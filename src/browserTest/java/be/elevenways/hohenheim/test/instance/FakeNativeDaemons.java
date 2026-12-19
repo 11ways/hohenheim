@@ -535,6 +535,9 @@ public final class FakeNativeDaemons {
     /** While set, the helper's probe does not answer (a helper older than the verb, a host unreached). */
     public static final AtomicBoolean PROBE_UNANSWERED = new AtomicBoolean();
 
+    /** While set, a system container's refresh is not measured (a helper older than 71, a pool not btrfs). */
+    public static final AtomicBoolean REFRESH_UNMEASURED = new AtomicBoolean();
+
     /**
      * The disk whose size the daemon does not answer, {@code root} or a data disk's device; null for none.
      */
@@ -1586,6 +1589,31 @@ public final class FakeNativeDaemons {
             if (after != null) {
                 after.run();
             }
+        }
+
+        /**
+         * As the helper's measure: the bytes of every file of the stand-in's {@code rootfs} whose content is not the
+         * container's own entry of that name, null while {@link #REFRESH_UNMEASURED} is set.
+         */
+        @Override
+        public @Nullable Long refreshBytes(@NonNull InstanceSpec spec) throws IOException {
+            FakeWorkload workload = require(spec.handle());
+            if (workload.machine) {
+                throw new IOException("'" + spec.handle() + "' is no system container");
+            }
+            if (REFRESH_UNMEASURED.get()) {
+                return null;
+            }
+            Path rootfs = Path.of(guestFolder(NativeSnapshotSupport.standInOf(spec).handle())).resolve("rootfs");
+            long bytes = 0;
+            try (var files = Files.walk(rootfs)) {
+                for (Path file : files.filter(Files::isRegularFile).toList()) {
+                    if (!Files.readString(file).equals(workload.data.get(rootfs.relativize(file).toString()))) {
+                        bytes += Files.size(file);
+                    }
+                }
+            }
+            return bytes;
         }
 
         @Override

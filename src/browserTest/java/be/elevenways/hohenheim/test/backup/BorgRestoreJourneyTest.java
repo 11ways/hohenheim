@@ -227,17 +227,50 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 .as("step 3: THE ASSERTION, refused, nothing made")
                 .containsExactly("borg_restore_manifest_refused", workloads, "null");
 
-            // 4. In place, the guest running and changed: the stand-in filled beside it and swapped in, the guest
-            //    running under its own handle holding the files as held, no stand-in left, the run saying what the
-            //    swap does not put back.
+            // 4a. In place, the guest running and changed, its pool with room for ONE restore's worth before anything
+            //     (the stand-in; a container's refresh writes only what differs, so it is judged once that stands):
+            //     once the stand-in is filled, one byte short of the room for what the refresh writes (headroom
+            //     included), measured as the files of the stand-in that differ from the guest's (its hostname):
+            //     refused after the fill and before the stop,
+            //     in the room words naming that figure, the guest untouched and running, never stopped and started
+            //     again, the stand-in taken back, nothing recorded, nothing swapped.
             String guestHandle = FakeNativeDaemons.handleOf(guest);
             String standIn = guestHandle + NativeSnapshotSupport.STAND_IN_SUFFIX;
             Path standInFolder = FakeNativeDaemons.GUEST_FOLDERS.resolve(incusName).resolve(standIn);
             FakeNativeDaemons.FakeWorkload live = daemon.get(guestHandle);
             live.running = true;
+            live.storagePool = "default-pool";
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(guest))
                 .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
             live.data.put("hostname", "changed");
+            BorgRestores.Opened opened = BorgRestores.open(Objects.requireNonNull(
+                Models.get(InstanceBackupModel.class).findById(backup)));
+            long once = RestoreCapacity.withHeadroom(opened.restoreBytes());
+            long differs = RestoreCapacity.withHeadroom(guestName.length());
+            pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes - once;
+            FakeNativeDaemons.AFTER_EMPTY.set(() -> pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes
+                - (differs - 1));
+            FakeNativeDaemons.SWAPS.clear();
+            int startsBeforeShort = FakeNativeDaemons.STARTS.size();
+            Throwable refreshShort = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
+            assertThat(List.of(operator.text(StoredRefusalWords.wordsOf((Violations) refreshShort)).contains(
+                    operator.text(HohenheimMicrocopy.VIOLATIONS.of("restore_capacity")
+                        .withArg("server", HostModel.labelOf(incus)).withArg("needed", differs)
+                        .withArg("available", differs - 1))), differs < once, live.data, live.running,
+                    FakeNativeDaemons.STARTS.size() - startsBeforeShort, guestStatus(guest),
+                    daemon.containsKey(standIn),
+                    Files.exists(standInFolder), String.valueOf(restoreRecorded(guest)),
+                    List.copyOf(FakeNativeDaemons.SWAPS)))
+                .as("step 4a: THE ASSERTION, the measured refresh one byte short: refused after the fill, untouched")
+                .containsExactly(true, true, Map.of("hostname", "changed"), true, 0, InstanceModel.STATUS_RUNNING,
+                    false, false, "null", List.of());
+
+            // 4. The same pool, exactly what the refresh writes free once the stand-in stands: the stand-in filled
+            //    beside the guest and swapped in, the guest running under its own handle holding the files as held, no
+            //    stand-in left, the run saying what the swap does not put back.
+            pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes - once;
+            FakeNativeDaemons.AFTER_EMPTY.set(() -> pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes - differs);
+            FakeNativeDaemons.SWAPS.clear();
             long swapping = System.nanoTime();
             InstanceBackups.InPlace inPlace = backups.restoreInPlace(backup, () -> { });
             System.out.println("BG8 STEP 4: in place in " + (System.nanoTime() - swapping) / 1_000_000 + " ms");
@@ -247,6 +280,9 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 .containsExactly(true, Map.of("hostname", guestName), true, InstanceModel.STATUS_RUNNING, false,
                     false, List.of("the guest's own snapshots were kept as they were: each holds it as it stood before"
                         + " this restore, none comes from the backup"));
+            assertThat(List.copyOf(FakeNativeDaemons.SWAPS)).as("step 4: swapped by Incus's refresh")
+                .containsExactly("refresh " + guestHandle);
+            pools.daemon.poolUsedBytes = 0;
 
             // 5. Cut off before the swap: a stand-in the daemon would start under another ID mapping is refused in
             //    words, the guest as it was and running, the stand-in taken back, no restore left recorded.
@@ -277,10 +313,40 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 .as("step 6: THE ASSERTION, left by the death, taken back by the settle, the guest as it was")
                 .containsExactly(true, true, false, false, "null", Map.of("hostname", "changed again"), true);
 
+            // 7. The refresh not measured (a helper older than 71, a pool that is not btrfs): counted as the whole
+            //    restore written once more, the bound a refresh never exceeds. One byte short of that once the
+            //    stand-in stands: refused before the stop in the room words naming it, untouched and running, the
+            //    stand-in taken back; with exactly that free: refreshed in, the run saying the swap was counted whole.
+            FakeNativeDaemons.REFRESH_UNMEASURED.set(true);
+            FakeNativeDaemons.AFTER_EMPTY.set(() -> pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes
+                - (once - 1));
+            int startsBeforeWhole = FakeNativeDaemons.STARTS.size();
+            Throwable wholeShort = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
+            assertThat(List.of(operator.text(StoredRefusalWords.wordsOf((Violations) wholeShort)).contains(
+                    operator.text(HohenheimMicrocopy.VIOLATIONS.of("restore_capacity")
+                        .withArg("server", HostModel.labelOf(incus)).withArg("needed", once)
+                        .withArg("available", once - 1))), live.data, live.running,
+                    FakeNativeDaemons.STARTS.size() - startsBeforeWhole, daemon.containsKey(standIn),
+                    Files.exists(standInFolder), String.valueOf(restoreRecorded(guest))))
+                .as("step 7: THE ASSERTION, not measured: counted whole, one byte short refused before the stop")
+                .containsExactly(true, Map.of("hostname", "changed again"), true, 0, false, false, "null");
+            pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes - once;
+            FakeNativeDaemons.AFTER_EMPTY.set(() -> pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes - once);
+            InstanceBackups.InPlace counted = backups.restoreInPlace(backup, () -> { });
+            assertThat(List.of(live.data, live.running, guestStatus(guest), daemon.containsKey(standIn),
+                    counted.notRestored()))
+                .as("step 7: THE ASSERTION, with the whole restore's room: refreshed in, the run saying so")
+                .containsExactly(Map.of("hostname", guestName), true, InstanceModel.STATUS_RUNNING, false, List.of(
+                    "the room its swap writes could not be measured, so it was counted as the whole restore written"
+                        + " once more", "the guest's own snapshots were kept as they were: each holds it as it stood"
+                        + " before this restore, none comes from the backup"));
+
             System.out.println("BG8 COST aGuestComesBackAsANewGuestAndInPlace: "
                 + (System.nanoTime() - began) / 1_000_000 + " ms");
         } finally {
             FakeNativeDaemons.EMPTY_MACHINE_BYTES.set(0);
+            FakeNativeDaemons.REFRESH_UNMEASURED.set(false);
+            FakeNativeDaemons.AFTER_EMPTY.set(null);
             try {
                 if (!made.isEmpty()) {
                     Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.in(made))
