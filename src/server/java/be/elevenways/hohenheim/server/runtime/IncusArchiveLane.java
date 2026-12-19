@@ -670,41 +670,89 @@ final class IncusArchiveLane {
     }
 
     /**
-     * Make a system container EMPTY and stopped under {@code spec}, noted in {@code made} before it is asked for: a
-     * guest a repository's archive fills ({@link NativeSnapshotSupport#createEmpty}).
+     * Make a system container or a virtual machine EMPTY and stopped under {@code spec}, noted in {@code made} before
+     * each part is asked for: a guest a repository's archive fills ({@link NativeSnapshotSupport#createEmpty}).
      *
      * AIDEV-NOTE: the same create body a deploy's create sends (IncusInstanceRuntime.emptyDefinition), its source
-     * {@code none}: the daemon makes the root volume at its size on its pool with an empty {@code rootfs}, and sets
-     * the idmap the guest will start under, which the restore compares with the archive's before it fills anything.
+     * {@code none}: the daemon makes the root volume at its size on its pool (a container's with an empty
+     * {@code rootfs}, a machine's a sparse {@code root.img} beside {@code backup.yaml}, no firmware variables or TPM
+     * state until its first start: measured on Daystrom 2026-12-19, Incus 7.3), and sets the idmap a container will
+     * start under. A machine's data disks are made first, each a new block volume under a name nothing holds,
+     * attached in the create body, so the machine never exists without them.
      */
     void createEmpty(@NonNull InstanceSpec spec, LandingSupport.@NonNull Made made) throws IOException {
-        if (this.type != IncusWorkloadType.CONTAINER) {
-            throw new IOException("REFUSED to make '" + spec.handle() + "' empty: only a system container is filled"
-                + " from a repository's archive");
+        boolean machine = this.type == IncusWorkloadType.VIRTUAL_MACHINE;
+        if (!machine && this.type != IncusWorkloadType.CONTAINER) {
+            throw new IOException("REFUSED to make '" + spec.handle() + "' empty: only a system container or a"
+                + " virtual machine is filled from a repository's archive");
         }
+        Map<String, Integer> disks = machine ? spec.dataDisksGb() : Map.of();
         this.runtime.ensureSharedObjects(false);
-        this.runtime.requirePlaceable(spec, List.of());
+        this.runtime.requirePlaceable(spec, disks.keySet());
         if (IncusClient.found(() -> this.incus.instance(spec.handle()))) {
             throw new IOException("Instance '" + spec.handle() + "' already exists at the server and was left as it"
                 + " is; a restore lands only as a new one");
         }
         Map<String, Object> definition = this.runtime.emptyDefinition(spec);
+        if (!disks.isEmpty()) {
+            String pool = IncusPools.poolFor(this.incus, spec.storagePool());
+            @SuppressWarnings("unchecked")
+            Map<String, Object> devices = (Map<String, Object>) definition.get("devices");
+            for (Map.Entry<String, Integer> disk : disks.entrySet()) {
+                String volume = IncusInstanceRuntime.volumeNameOf(spec, disk.getKey());
+                if (this.incus.customVolume(pool, volume) != null) {
+                    throw new IOException("Volume '" + volume + "' already exists on pool '" + pool
+                        + "' and was left as it is; a restore fills a data disk only on a volume it creates");
+                }
+                LandingSupport.MadeVolume madeVolume = new LandingSupport.MadeVolume(pool, volume);
+                making(() -> made.volume(madeVolume), () -> made.notVolume(madeVolume),
+                    () -> this.incus.createCustomVolume(pool, IncusDeviceLane.blockVolume(spec, volume,
+                        disk.getValue())));
+                devices.put(disk.getKey(), IncusDeviceLane.diskDevice(spec, pool, volume));
+            }
+        }
         making(() -> made.workload(spec.handle()), () -> made.notWorkload(spec.handle()),
             () -> this.incus.createInstance(definition));
         this.runtime.verifyIsolated(spec);
     }
 
-    /** @return the guest's own folder on its server and whether its daemon says it is stopped now */
+    /**
+     * @return the guest's own folder on its server, whether its daemon says it is stopped now, and for a machine
+     *         each data disk's volume folder and its TPM devices, all from its definition
+     */
     NativeSnapshotSupport.@NonNull GuestFolder guestFolder(@NonNull InstanceSpec spec) throws IOException {
         Map<String, Object> instance = this.incus.instance(spec.handle());
         String pool = rootPoolOf(instance);
         String driver = IncusPools.driverOf(this.incus, pool);
-        if (this.type != IncusWorkloadType.CONTAINER || !IncusPools.snapshotIsFolder(driver)) {
+        boolean machine = this.type == IncusWorkloadType.VIRTUAL_MACHINE;
+        if (!machine && this.type != IncusWorkloadType.CONTAINER || !IncusPools.snapshotIsFolder(driver)) {
             throw new IOException("'" + spec.handle() + "' lies in the storage pool " + pool + " (" + driver
-                + "), which keeps no system container as a folder a helper can fill");
+                + "), which keeps no guest as a folder a helper can fill");
         }
-        return new NativeSnapshotSupport.GuestFolder(IncusStores.instanceFolder(this.runtime.serverName(), pool,
-            spec.handle(), false), "Stopped".equals(instance.get("status")));
+        String server = this.runtime.serverName();
+        boolean stopped = "Stopped".equals(instance.get("status"));
+        String folder = IncusStores.instanceFolder(server, pool, spec.handle(), machine);
+        if (!machine) {
+            return NativeSnapshotSupport.GuestFolder.container(folder, stopped);
+        }
+        Map<String, String> disks = new LinkedHashMap<>();
+        for (DataDisk disk : dataDisks(instance)) {
+            String diskDriver = IncusPools.driverOf(this.incus, disk.pool());
+            if (!IncusPools.snapshotIsFolder(diskDriver)) {
+                throw new IOException("Data disk '" + disk.device() + "' of '" + spec.handle() + "' lies in the"
+                    + " storage pool " + disk.pool() + " (" + diskDriver + "), which keeps no volume as a folder");
+            }
+            disks.put(disk.device(), IncusStores.volumeFolder(server, disk.pool(), disk.volume()));
+        }
+        List<String> tpms = new ArrayList<>();
+        Map<?, ?> expanded = instance.get("expanded_devices") instanceof Map<?, ?> map ? map : Map.of();
+        for (Map.Entry<?, ?> device : expanded.entrySet()) {
+            if (device.getValue() instanceof Map<?, ?> keys && "tpm".equals(keys.get("type"))) {
+                tpms.add(String.valueOf(device.getKey()));
+            }
+        }
+        return new NativeSnapshotSupport.GuestFolder(folder, stopped, Collections.unmodifiableMap(disks),
+            List.copyOf(tpms));
     }
 
     /** @throws IOException naming a data disk the stand-in carries that the workload no longer attaches */

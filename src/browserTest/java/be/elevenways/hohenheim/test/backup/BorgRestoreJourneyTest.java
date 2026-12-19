@@ -254,9 +254,113 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                     live.data, live.running))
                 .as("step 6: THE ASSERTION, left by the death, taken back by the settle, the guest as it was")
                 .containsExactly(true, true, false, false, "null", Map.of("hostname", "changed again"), true);
+
+            // 7. The same guest turned a virtual machine that ran (BG8 wave 3b), backed up: restored as a new machine,
+            //    made empty at its root size, its image, firmware variables and TPM state in its folder BEFORE its
+            //    first start, then started.
+            live.machine = true;
+            live.poolDriver = "btrfs";
+            live.data.put("hostname", guestName);
+            int machineBackup = backups.backupNow(guest);
+            FakeNativeDaemons.EMPTY_MACHINE_BYTES.set(live.rootBytes);
+            restoring = System.nanoTime();
+            InstanceBackups.Restored machine = backups.restoreToNew(machineBackup, guestName + "-vm", incus);
+            made.add(machine.instanceId());
+            System.out.println("BG8 STEP 7: new machine in " + (System.nanoTime() - restoring) / 1_000_000 + " ms");
+            String vmHandle = FakeNativeDaemons.handleOf(machine.instanceId());
+            Path vmFolder = FakeNativeDaemons.GUEST_FOLDERS.resolve(incusName).resolve(vmHandle);
+            FakeNativeDaemons.FakeWorkload vm = daemon.get(vmHandle);
+            assertThat(List.of(guestStatus(machine.instanceId()), vm.running, List.copyOf(vm.stateAtStart),
+                    Files.readString(vmFolder.resolve("tpm.hohtpm/tpm2-00.permall")),
+                    Files.readString(vmFolder.resolve("qemu.nvram")), new String(Files.readAllBytes(
+                        vmFolder.resolve("root.img")), 0, ("hostname=" + guestName).length(), StandardCharsets.UTF_8),
+                    Files.size(vmFolder.resolve("root.img")), Files.readString(vmFolder.resolve("backup.yaml")),
+                    machine.notRestored()))
+                .as("step 7: THE ASSERTION, running, its state in place at its first start, its image as held")
+                .containsExactly(InstanceModel.STATUS_RUNNING, true, List.of("qemu.nvram",
+                    "tpm.hohtpm/tpm2-00.permall"), "tpm state of " + guestHandle, "firmware variables of "
+                    + guestHandle, "hostname=" + guestName, live.rootBytes, "name: " + vmHandle + "\n", List.of());
+
+            // 8. Hostile machine sections, in archives of Hohenheim's name form no row made: a data disk named with a
+            //    path, an absurd root size. Each refused, nothing made.
+            String machineArchive = remoteKey(machineBackup);
+            Map<String, Object> machineManifest = new LinkedHashMap<>(RawValues.map(new Dry().parse(
+                BorgRepositoryJourneyTest.borg(world.path(), world.passphrase(), "extract", "--stdout",
+                    BorgHelper.ARCHIVE_PREFIX + machineArchive, BackupManifest.BORG_MANIFEST_PATH).output())));
+            List<String> hostileKeys = new ArrayList<>();
+            int machineWorkloads = daemon.size();
+            int row = 991002;
+            for (Map.Entry<String, Object> hostileRow : List.of(
+                    Map.entry("disks", (Object) List.of(Map.of("device", "../../etc", "size_gb", 1))),
+                    Map.entry("root_bytes", (Object) Long.MAX_VALUE))) {
+                Map<String, Object> section = new LinkedHashMap<>(RawValues.map(machineManifest.get("guest")));
+                section.put(hostileRow.getKey(), hostileRow.getValue());
+                Map<String, Object> told = new LinkedHashMap<>(machineManifest);
+                told.put("guest", section);
+                String name = "hohenheim-" + ControllerIdentity.token() + "-AP" + row + "-20261201T000000Z-" + row++;
+                plant(BorgRepositoryJourneyTest.server(), world, name, new Dry().toJson(told));
+                BorgBackups.read(Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())));
+                Throwable thrown = catchThrowable(() -> backups.restoreToNew(row(name).get(InstanceBackupModel.ID),
+                    guestName + "-vmhostile", incus));
+                hostileKeys.add(thrown instanceof Violations said ? said.all().getFirst().message().key()
+                    : String.valueOf(thrown));
+            }
+            assertThat(List.of(hostileKeys, daemon.size(), String.valueOf(Models.get(InstanceModel.class).find()
+                    .where(InstanceModel.NAME.eq(guestName + "-vmhostile")).first())))
+                .as("step 8: THE ASSERTION, both refused, nothing made")
+                .containsExactly(List.of("borg_restore_manifest_refused", "borg_restore_manifest_refused"),
+                    machineWorkloads, "null");
+
+            // 9. An archive of the machine whose TPM state its manifest names but which lacks it (Borg recreates it
+            //    without the file): refused in words, the machine never started, nothing kept.
+            String lacking = "hohenheim-" + ControllerIdentity.token() + "-AP991004-20261201T000000Z-991004";
+            BorgRepositoryJourneyTest.borg(world.path(), world.passphrase(), "recreate", "--target", lacking,
+                "--exclude", "guest/tpm.hohtpm/tpm2-00.permall", BorgHelper.ARCHIVE_PREFIX + machineArchive);
+            BorgBackups.read(Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())));
+            int startsBefore = FakeNativeDaemons.STARTS.size();
+            Throwable unconfirmed = catchThrowable(() -> backups.restoreToNew(row(lacking).get(InstanceBackupModel.ID),
+                guestName + "-vmlacking", incus));
+            assertThat(List.of(operator.text(StoredRefusalWords.wordsOf((Violations) unconfirmed)), daemon.size(),
+                    FakeNativeDaemons.STARTS.size() - startsBefore, String.valueOf(Models.get(InstanceModel.class)
+                        .find().where(InstanceModel.NAME.eq(guestName + "-vmlacking")).first())))
+                .as("step 9: THE ASSERTION, refused in words, never started, nothing kept")
+                .containsExactly(guestName + "-vmlacking was filled from " + world.name() + " but not started: its"
+                    + " backup names tpm.hohtpm/tpm2-00.permall, which the fill could not confirm, and a virtual"
+                    + " machine started without its firmware variables or TPM state gets new ones, which loses the"
+                    + " keys a disk encryption keeps there.", machineWorkloads, 0, "null");
+
+            // 10. In place, the machine running and changed: a stand-in machine filled beside it and swapped in, the
+            //     machine running under its own handle holding its image as held, no stand-in left, the lines.
+            live.data.put("hostname", "changed");
+            swapping = System.nanoTime();
+            InstanceBackups.InPlace machineInPlace = backups.restoreInPlace(machineBackup, () -> { });
+            System.out.println("BG8 STEP 10: machine in place in " + (System.nanoTime() - swapping) / 1_000_000
+                + " ms");
+            assertThat(List.of(daemon.get(guestHandle) == live, live.data, live.running, guestStatus(guest),
+                    daemon.containsKey(standIn), Files.exists(standInFolder), machineInPlace.notRestored()))
+                .as("step 10: THE ASSERTION, the same machine running, its image as held, no stand-in, the lines")
+                .containsExactly(true, Map.of("hostname", guestName), true, InstanceModel.STATUS_RUNNING, false,
+                    false, List.of("the machine's own snapshots were kept as they were: each holds it as it stood"
+                        + " before this restore, none comes from the backup; its data disks were put back with it"));
+
+            // 11. Cut off before the swap: a stand-in whose root disk differs from the archive's is refused in
+            //     words, the machine as it was and running, the stand-in taken back, no restore left recorded.
+            live.data.put("hostname", "changed again");
+            FakeNativeDaemons.EMPTY_MACHINE_BYTES.set(live.rootBytes + 65536);
+            Throwable sized = catchThrowable(() -> backups.restoreInPlace(machineBackup, () -> { }));
+            assertThat(List.of(operator.text(StoredRefusalWords.wordsOf((Violations) sized)), live.data,
+                    live.running, guestStatus(guest), daemon.containsKey(standIn), Files.exists(standInFolder),
+                    String.valueOf(restoreRecorded(guest))))
+                .as("step 11: THE ASSERTION, refused in words, untouched and running, no stand-in, nothing recorded")
+                .containsExactly("Restore of " + guestName + " failed, so its data is as it was before the restore and"
+                    + " it runs again if it ran: " + guestName + " was not filled and not started: its backup's root"
+                    + " disk holds " + live.rootBytes + " bytes and the new machine's " + (live.rootBytes + 65536)
+                    + "; its definition would then not say the size it runs with.",
+                    Map.of("hostname", "changed again"), true, InstanceModel.STATUS_RUNNING, false, false, "null");
             System.out.println("BG8 COST aGuestComesBackAsANewGuestAndInPlace: "
                 + (System.nanoTime() - began) / 1_000_000 + " ms");
         } finally {
+            FakeNativeDaemons.EMPTY_MACHINE_BYTES.set(0);
             try {
                 if (!made.isEmpty()) {
                     Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.in(made))

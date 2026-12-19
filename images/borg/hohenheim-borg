@@ -261,6 +261,159 @@ hohenheim-guest)
     echo "hohenheim-guest-counted: $found"
     exit 0
     ;;
+hohenheim-machine)
+    # hohenheim-machine REPO::ARCHIVE ENTRIES ROOT-BYTES STATE... -- DISK...: a virtual machine's archive put into
+    # the folder of a machine Hohenheim made empty and never started, bound at /guest, each data disk's image into
+    # its new volume's folder bound at /disks/N. Only the machine's own content is put back: guest/root.img, its
+    # firmware variables (OVMF_VARS*.fd and the qemu.nvram link) and every TPM's state folder (tpm.DEVICE/); the
+    # daemon's own files (backup.yaml, agent certificates, config, templates) it makes itself at the first start.
+    # ENTRIES is what Hohenheim measured under guest/. Each STATE file the manifest names must be there afterwards as
+    # a file inside /guest ("hohenheim-state-confirmed: PATH"), else it is said as "hohenheim-missing: PATH" on
+    # standard output and nothing is counted (Hohenheim never starts the machine); every image must hold the size
+    # Borg lists for it, root.img ROOT-BYTES. "hohenheim-machine-counted: N" says all is there,
+    # and nothing else does. Owners are not kept (ContainerHardening.MACHINE_FILLER has no CHOWN; Borg 1.4 drops a
+    # refused chown silently): Incus gives the machine's files their owners at its start.
+    if [ $# -lt 5 ]; then
+        echo "hohenheim-read-back: hohenheim-machine takes ARCHIVE ENTRIES ROOT-BYTES STATE... -- DISK..." >&2
+        exit 2
+    fi
+    set -o pipefail
+    archive="$2"
+    measured="$3"
+    rootbytes="$4"
+    shift 4
+    for number in "$measured" "$rootbytes"; do
+        case "$number" in
+            ''|*[!0-9]*) echo "hohenheim-read-back: '$number' is no count" >&2; exit 2 ;;
+        esac
+    done
+    states=""
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+        case "$1" in
+            qemu.nvram|tpm.[A-Za-z0-9]*/tpm2-00.permall) ;;
+            *) echo "hohenheim-read-back: $1 is no state file of a machine" >&2; exit 2 ;;
+        esac
+        case "$1" in
+            */*/*|*[!A-Za-z0-9_./-]*) echo "hohenheim-read-back: $1 is no state file of a machine" >&2; exit 2 ;;
+        esac
+        states="$states $1"
+        shift
+    done
+    if [ "${1:-}" != "--" ]; then
+        echo "hohenheim-read-back: hohenheim-machine takes ARCHIVE ENTRIES ROOT-BYTES STATE... -- DISK..." >&2
+        exit 2
+    fi
+    shift
+    cd /
+    if [ ! -d /guest ] || [ ! -f /guest/root.img ] || [ -e /guest/qemu.nvram ] || [ -L /guest/qemu.nvram ] \
+            || [ -n "$(ls -d /guest/OVMF_VARS* /guest/tpm.* 2>/dev/null)" ]; then
+        echo "hohenheim-read-back: /guest is not the folder of a machine made empty and never started" >&2
+        exit 2
+    fi
+    listed=/tmp/hohenheim-machine-listed
+    picked=/tmp/hohenheim-machine-picked
+    disklisted=/tmp/hohenheim-machine-disks
+    /usr/local/bin/borg list --lock-wait 600 --format '{type} {size} {path}{NUL}' "$archive" guest > "$listed"
+    if [ $# -gt 0 ]; then
+        /usr/local/bin/borg list --lock-wait 600 --format '{type} {size} {path}{NUL}' "$archive" disks \
+            > "$disklisted"
+    else
+        : > "$disklisted"
+    fi
+    cat "$disklisted" >> "$listed"
+    if [ "$(tr -cd '\n' < "$listed" | wc -c)" -ne 0 ]; then
+        echo "hohenheim-read-back: a name in the archive holds a line break" >&2
+        exit 2
+    fi
+    total="$(tr '\000' '\n' < "$listed" | grep -c -e ' guest/' -e ' guest$' || true)"
+    if [ "$total" -ne "$measured" ]; then
+        echo "hohenheim-read-back: Borg lists $total entries under guest/, $measured were measured" >&2
+        exit 2
+    fi
+    # A picked TPM folder brings everything below it (Borg takes paths as prefixes), so only plain files one level
+    # down may be there; firmware variables are plain files; no picked entry is a link but qemu.nvram, whose target
+    # must be a plain name in the same folder (checked after the extract): a link's target is resolved on the server.
+    refused="$(tr '\000' '\n' < "$listed" | awk '
+        { type = $1; path = substr($0, length($1) + length($2) + 3) }
+        path ~ /^guest\/tpm\.[^\/]+\// && !(path ~ /^guest\/tpm\.[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+$/ \
+            && (type == "-" || type == "s")) { print path }
+        path ~ /^guest\/tpm\.[^\/]+$/ && type != "d" { print path }
+        path ~ /^guest\/OVMF_VARS[A-Za-z0-9._-]*\.fd$/ && type != "-" { print path }
+        path == "guest/qemu.nvram" && type != "l" && type != "-" { print path }
+        path == "guest/root.img" && type != "-" { print path }')"
+    if [ -n "$refused" ]; then
+        echo "hohenheim-read-back: $(echo "$refused" | head -n 1) is no entry a machine keeps there" >&2
+        exit 2
+    fi
+    # What is put back, as "TYPE SIZE PATH" lines: the machine's own entries, and each named disk's image.
+    tr '\000' '\n' < "$listed" | awk '
+        { type = $1; size = $2; path = substr($0, length($1) + length($2) + 3) }
+        type == "c" || type == "b" || type == "s" { next }
+        path == "guest/root.img" || path == "guest/qemu.nvram" { print; next }
+        path ~ /^guest\/OVMF_VARS[A-Za-z0-9._-]*\.fd$/ { print; next }
+        path ~ /^guest\/tpm\.[A-Za-z0-9_-]+(\/[A-Za-z0-9._-]+)?$/ { print; next }' > "$picked"
+    for disk in "$@"; do
+        case "$disk" in
+            ''|*[!0-9]*) echo "hohenheim-read-back: '$disk' is no disk number" >&2; exit 2 ;;
+        esac
+        if [ ! -f "/disks/$disk/root.img" ]; then
+            echo "hohenheim-read-back: /disks/$disk is not the folder of a new data disk" >&2
+            exit 2
+        fi
+        tr '\000' '\n' < "$disklisted" | awk -v want="disks/$disk/root.img" '
+            substr($0, length($1) + length($2) + 3) == want && $1 == "-" { print }' >> "$picked"
+        if ! grep -q " disks/$disk/root.img\$" "$picked"; then
+            echo "hohenheim-missing: disks/$disk/root.img" >&2
+            exit 2
+        fi
+    done
+    if ! grep -q '^- [0-9]* guest/root.img$' "$picked"; then
+        echo "hohenheim-missing: root.img" >&2
+        exit 2
+    fi
+    status=0
+    # Borg takes each path as a prefix: an entry below a picked folder comes with it, and naming it again would be
+    # a pattern that "never matched" (a warning), so only entries whose folder is not picked are named.
+    awk '{ path = substr($0, length($1) + length($2) + 3); type[NR] = $1; at[NR] = path; if ($1 == "d") dir[path] = 1 }
+        END { for (n = 1; n <= NR; n++) { parent = at[n]; sub(/\/[^\/]*$/, "", parent);
+              if (!(parent in dir)) print at[n] } }' "$picked" | tr '\n' '\000' \
+        | xargs -0 /usr/local/bin/borg extract --lock-wait 600 --numeric-ids --sparse "$archive" || status=$?
+    [ "$status" -eq 0 ] || exit "$status"
+    if [ -L /guest/qemu.nvram ]; then
+        case "$(readlink /guest/qemu.nvram)" in
+            ''|*/*|.|..) echo "hohenheim-read-back: qemu.nvram links outside its folder" >&2; exit 2 ;;
+        esac
+    fi
+    found=0
+    while read -r type size path; do
+        if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+            echo "hohenheim-read-back: $path is not there" >&2
+            exit 2
+        fi
+        if [ "$type" = "-" ] && [ "$(stat -c %s "$path")" != "$size" ]; then
+            echo "hohenheim-read-back: $path holds $(stat -c %s "$path") bytes, Borg lists $size" >&2
+            exit 2
+        fi
+        found=$((found + 1))
+    done < "$picked"
+    if [ "$(stat -c %s /guest/root.img)" != "$rootbytes" ]; then
+        echo "hohenheim-read-back: root.img holds $(stat -c %s /guest/root.img) bytes, the machine $rootbytes" >&2
+        exit 2
+    fi
+    missing=0
+    for state in $states; do
+        resolved="$(readlink -f -- "/guest/$state" || true)"
+        if [ ! -f "/guest/$state" ] || case "$resolved" in /guest/?*) false ;; *) true ;; esac; then
+            echo "hohenheim-missing: $state"
+            missing=1
+        else
+            echo "hohenheim-state-confirmed: $state"
+        fi
+    done
+    [ "$missing" -eq 0 ] || exit 0
+    echo "hohenheim-machine-counted: $found"
+    exit 0
+    ;;
 hohenheim-list)
     # hohenheim-list REPO::ARCHIVE: the archive's list entry as JSON on one line, the line "hohenheim-list-begins",
     # then every item of the archive as "TYPE MODE SIZE ISOMTIME HEALTH PATH" ended by a NUL (BorgLists): the path is

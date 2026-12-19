@@ -505,28 +505,41 @@ final class IncusDeviceLane {
             // A disk not made yet asks its pool for its whole size first, in words, before the daemon is asked.
             IncusPools.requirePlaceable(this.runtime.serverLabel(), this.incus, spec.storagePool(), null,
                 ByteUnit.GIGABYTE.bytes(sizeGb));
-            Map<String, Object> config = new LinkedHashMap<>();
-            config.put("size", sizeGb + "GiB");
-            // The attribution doctrine holds for volumes exactly as for workloads:
-            // owner labels land at CREATE, so a crash between volume and device leaves
-            // the volume attributable and a same-named stranger is refused below.
-            spec.ownerLabels().forEach((key, value) -> config.put(USER_PREFIX + key, value));
-            Map<String, Object> definition = new LinkedHashMap<>();
-            definition.put("name", volumeName);
-            definition.put("content_type", "block");
-            definition.put("config", config);
-            this.incus.createCustomVolume(pool, definition);
+            this.incus.createCustomVolume(pool, blockVolume(spec, volumeName, sizeGb));
         } else {
             requireOwnedVolume(spec, volumeName, existing);
         }
 
+        putDevice(spec.handle(), deviceName, diskDevice(spec, pool, volumeName));
+        requireDevicePresent(spec.handle(), deviceName);
+    }
+
+    /**
+     * @return the create body of a data disk's block volume of {@code sizeGb} for {@code spec}, its owner labels
+     *         stamped at create: a crash between volume and device leaves it attributable, a same-named stranger
+     *         refused
+     */
+    static @NonNull Map<String, Object> blockVolume(@NonNull InstanceSpec spec, @NonNull String volumeName,
+                                                    int sizeGb) {
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("size", sizeGb + "GiB");
+        spec.ownerLabels().forEach((key, value) -> config.put(USER_PREFIX + key, value));
+        Map<String, Object> definition = new LinkedHashMap<>();
+        definition.put("name", volumeName);
+        definition.put("content_type", "block");
+        definition.put("config", config);
+        return definition;
+    }
+
+    /** @return the device attaching the data disk volume {@code volumeName} of {@code pool} on {@code spec}'s bus */
+    static @NonNull Map<String, Object> diskDevice(@NonNull InstanceSpec spec, @NonNull String pool,
+                                                   @NonNull String volumeName) {
         Map<String, Object> device = new LinkedHashMap<>();
         device.put("type", "disk");
         device.put("pool", pool);
         device.put("source", volumeName);
         applyBus(device, diskBus(spec.guestDrivers()));
-        putDevice(spec.handle(), deviceName, device);
-        requireDevicePresent(spec.handle(), deviceName);
+        return device;
     }
 
     void resizeDisk(@NonNull InstanceSpec spec, @NonNull String deviceName, int sizeGb)

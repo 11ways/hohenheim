@@ -46,6 +46,7 @@ import be.elevenways.hohenheim.server.runtime.DockerStatsFeed;
 import be.elevenways.hohenheim.server.runtime.StatsFeed;
 import be.elevenways.hohenheim.server.runtime.StatsStreamSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
+import be.elevenways.hohenheim.test.docker.ContainerFolderRemoval;
 import be.elevenways.hohenheim.source.GitProviderRefField;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -81,6 +82,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -125,6 +127,9 @@ public final class FakeNativeDaemons {
 
     /** Runs once a {@code createEmpty} landed its workload: a test's process death right after it is made. */
     public static final AtomicReference<Runnable> AFTER_EMPTY = new AtomicReference<>();
+
+    /** While above 0, every guest made empty is a virtual machine whose root disk holds this many bytes. */
+    public static final AtomicLong EMPTY_MACHINE_BYTES = new AtomicLong();
 
     /**
      * name -> link handles present; the daemons' LINK NETWORKS, keyed by HOST record
@@ -296,6 +301,8 @@ public final class FakeNativeDaemons {
         public boolean ran = true;
         /** The state files of a machine its hold lacks, as a test plants them: none by default. */
         public final Set<String> stateLeftOut = ConcurrentHashMap.newKeySet();
+        /** A machine's state files found in its folder at its last start, as Incus would have found them. */
+        public final List<String> stateAtStart = new java.util.concurrent.CopyOnWriteArrayList<>();
     }
 
     /**
@@ -808,6 +815,15 @@ public final class FakeNativeDaemons {
             }
             FakeWorkload workload = require(handle);
             workload.running = true;
+            if (workload.machine && Files.isDirectory(GUEST_FOLDERS.resolve(this.serverName).resolve(handle))) {
+                Path folder = GUEST_FOLDERS.resolve(this.serverName).resolve(handle);
+                workload.stateAtStart.clear();
+                for (String file : MACHINE_STATE) {
+                    if (Files.isRegularFile(folder.resolve(file))) {
+                        workload.stateAtStart.add(file);
+                    }
+                }
+            }
             STARTS.add(handle);
             STOPPED_BY_SERVER.remove(handle);
             workload.oomKilled = false;   // a restart clears the daemon's kill flag
@@ -1136,7 +1152,7 @@ public final class FakeNativeDaemons {
         public @NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException {
             FakeWorkload workload = require(spec.handle());
             return new GuestFacts(workload.machine, workload.storagePool == null ? "default" : workload.storagePool,
-                workload.poolDriver, workload.idmap, new LinkedHashMap<>(workload.diskPools),
+                workload.poolDriver, workload.machine ? null : workload.idmap, new LinkedHashMap<>(workload.diskPools),
                 workload.machine ? List.of(new SizedDisk("root", workload.rootBytes)) : List.of(),
                 workload.machine && workload.ran ? MACHINE_STATE : List.of());
         }
@@ -1224,9 +1240,13 @@ public final class FakeNativeDaemons {
                 target.data.clear();
                 target.data.putAll(source.data);
             }
-            Path rootfs = Path.of(guestFolder(standIn)).resolve("rootfs");
+            Path standInFolder = Path.of(guestFolder(standIn));
+            Path rootfs = standInFolder.resolve("rootfs");
             Map<String, String> filled = new LinkedHashMap<>(landed.data);
-            if (Files.isDirectory(rootfs)) {
+            if (landed.machine && Files.isRegularFile(standInFolder.resolve("root.img"))) {
+                filled.clear();
+                filled.putAll(entriesOf(standInFolder.resolve("root.img")));
+            } else if (Files.isDirectory(rootfs)) {
                 try (var files = Files.walk(rootfs)) {
                     for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
                         filled.put(rootfs.relativize(file).toString(), Files.readString(file));
@@ -1235,6 +1255,29 @@ public final class FakeNativeDaemons {
             }
             workload.data.clear();
             workload.data.putAll(filled);
+        }
+
+        /** @return the entries a machine's image holds as a hold writes them: one {@code key=value} per block */
+        private static @NonNull Map<String, String> entriesOf(@NonNull Path image) throws IOException {
+            Map<String, String> entries = new LinkedHashMap<>();
+            byte[] block = new byte[(int) BorgBackups.MACHINE_BLOCK];
+            try (RandomAccessFile file = new RandomAccessFile(image.toFile(), "r")) {
+                for (long at = 0; at < file.length(); at += block.length) {
+                    file.seek(at);
+                    int read = file.read(block);
+                    int end = 0;
+                    while (end < read && block[end] != 0) {
+                        end++;
+                    }
+                    String entry = new String(block, 0, end, StandardCharsets.UTF_8);
+                    int split = entry.indexOf('=');
+                    if (split < 1) {
+                        break;
+                    }
+                    entries.put(entry.substring(0, split), entry.substring(split + 1));
+                }
+            }
+            return entries;
         }
 
         /** As the Incus lane: an empty stopped workload noted first, its folder holding Incus's file and an empty root. */
@@ -1253,9 +1296,23 @@ public final class FakeNativeDaemons {
             if (idmap != null) {
                 workload.idmap = idmap;
             }
+            long machineBytes = EMPTY_MACHINE_BYTES.get();
+            if (machineBytes > 0 && !spec.dataDisksGb().isEmpty()) {
+                throw new IOException("the fake daemon makes no data disks of an empty machine");
+            }
             made.workload(spec.handle());
             Path folder = Path.of(guestFolder(spec.handle()));
-            Files.createDirectories(folder.resolve("rootfs"));
+            Files.createDirectories(folder);
+            if (machineBytes > 0) {
+                workload.machine = true;
+                workload.ran = false;
+                workload.rootBytes = machineBytes;
+                try (RandomAccessFile image = new RandomAccessFile(folder.resolve("root.img").toFile(), "rw")) {
+                    image.setLength(machineBytes);
+                }
+            } else {
+                Files.createDirectories(folder.resolve("rootfs"));
+            }
             Files.writeString(folder.resolve("backup.yaml"), "name: " + spec.handle() + "\n");
             land(spec.handle(), workload);
             Runnable after = AFTER_EMPTY.getAndSet(null);
@@ -1266,7 +1323,9 @@ public final class FakeNativeDaemons {
 
         @Override
         public @NonNull GuestFolder guestFolder(@NonNull InstanceSpec spec) throws IOException {
-            return new GuestFolder(guestFolder(spec.handle()), !require(spec.handle()).running);
+            FakeWorkload workload = require(spec.handle());
+            return new GuestFolder(guestFolder(spec.handle()), !workload.running, Map.of(),
+                workload.machine ? List.of("hohtpm") : List.of());
         }
 
         /** @return where the fake keeps the folder of the guest {@code handle} made empty */
@@ -1346,7 +1405,7 @@ public final class FakeNativeDaemons {
 
         /** Removes the stand-in and its volumes a replace noted, then withdraws their notes. */
         private void removeNoted(@NonNull String standIn, @NonNull List<MadeVolume> standInVolumes,
-                                 @NonNull Made made) {
+                                 @NonNull Made made) throws IOException {
             takeBack(standIn, standInVolumes);
             made.notWorkload(standIn);
             standInVolumes.forEach(made::notVolume);
@@ -1410,12 +1469,17 @@ public final class FakeNativeDaemons {
             return devicesOf(copy);
         }
 
-        /** As the Incus lane: the noted workload and volumes go exactly, a guest's folder with it; absent is success. */
+        /**
+         * As the Incus lane: the noted workload and volumes go exactly, a guest's folder with it, whoever owns what a
+         * real helper filled in it (ContainerFolderRemoval only then); absent is success.
+         */
         @Override
-        public void takeBack(@Nullable String workload, @NonNull List<MadeVolume> volumes) {
+        public void takeBack(@Nullable String workload, @NonNull List<MadeVolume> volumes) throws IOException {
             if (workload != null) {
                 this.daemon.remove(workload);
-                FileTrees.deleteQuietly(Path.of(guestFolder(workload)));
+                Path folder = Path.of(guestFolder(workload));
+                FileTrees.deleteQuietly(folder);
+                ContainerFolderRemoval.remove(folder);
             }
             volumes.forEach(volume -> this.volumes.remove(volume.name()));
         }

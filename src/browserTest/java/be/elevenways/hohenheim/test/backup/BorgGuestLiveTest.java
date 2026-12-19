@@ -65,7 +65,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * as a new guest, then in place (wave 2b) with its MAC kept, and a fill killed half way leaves it running as it was.
  * A small Debian virtual machine with a TPM and a data disk (wave 3a) is sent while it runs, as a power cut: its
  * disk images in fixed blocks, its firmware variables and TPM state with them; the next backup adds only the blocks
- * its guest wrote.
+ * its guest wrote. Restored as a new machine it boots with its file, its data disk and its TPM's seed; in place
+ * (wave 3b) it runs again as backed up with its MAC kept, and a fill killed half way leaves it running as it was.
  *
  * AIDEV-NOTE: the Incus and the Docker record are two records of the ONE machine, each enrolled through the product's
  * own ceremony under a name of its own (as CertificateHandOverLiveTest); the repository's server publishes its port on
@@ -380,9 +381,35 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
     /** The data disk the live machine is given, its volume named after it. */
     private static final String DATA_DISK = "data";
 
+    /** The guest's 1 GiB data disk as a device path, found by its size: its name is the guest kernel's. */
+    private static final String DATA_DEVICE = "$(lsblk -bdnpo NAME,SIZE | awk '$2 == 1073741824 { print $1 }')";
+
+    /** What the guest's data disk is given before the backup, as its first bytes. */
+    private static final String DISK_MARK = "bg8-disk-kept";
+
+    /** The MAC of the guest's one network interface, as the guest reads it. */
+    private static final String GUEST_MAC =
+        "cat /sys/class/net/$(ls /sys/class/net | grep -v '^lo$' | head -n 1)/address";
+
     /**
-     * The virtual machine half (wave 3a): a Debian VM with a TPM and a 1 GB data disk, sent while it runs, as a
-     * power cut; the next backup adds only the blocks its guest wrote.
+     * A key the guest's TPM derives from its endorsement seed, as {@code RESPONSE-CODE SHA256}: TPM2_CreatePrimary in
+     * the endorsement hierarchy with a keyed-hash template, written raw to /dev/tpmrm0 (the image has no TPM tools),
+     * its response hashed past the header and handle.
+     *
+     * AIDEV-NOTE: measured on Daystrom 2026-12-19 in a Debian 13 VM: response code 0, the same hash twice and after a
+     * restart. The same seed derives the same key, so an equal hash in a restored machine means its TPM state came
+     * back; a fresh TPM has a new seed. The octal bytes are dash's printf form, the backslashes doubled for Java.
+     */
+    private static final String ENDORSEMENT_KEY = "exec 3<>/dev/tpmrm0; printf '"
+        + "\\200\\002\\000\\000\\000\\071\\000\\000\\001\\061\\100\\000\\000\\013\\000\\000\\000\\011\\100\\000\\000"
+        + "\\011\\000\\000\\000\\000\\000\\000\\004\\000\\000\\000\\000\\000\\020\\000\\010\\000\\013\\000\\004\\000"
+        + "\\162\\000\\000\\000\\005\\000\\013\\000\\000\\000\\000\\000\\000\\000\\000' >&3; cat <&3 > /tmp/bg8-ek;"
+        + " exec 3>&-; echo \"$(head -c 10 /tmp/bg8-ek | tail -c 4 | od -An -tx1 | tr -d ' \\n')"
+        + " $(tail -c +15 /tmp/bg8-ek | sha256sum | cut -d' ' -f1)\"";
+
+    /**
+     * The virtual machine half (waves 3a and 3b): a Debian VM with a TPM and a 1 GB data disk, sent while it runs, as
+     * a power cut; the next backup adds only the blocks its guest wrote; restored as new, then in place.
      */
     private void machineSteps(@NonNull Repo repo) throws Exception {
         LiveIncusHost remote = repo.remote();
@@ -404,7 +431,10 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         new InstanceDevices(service).attachDisk(id, DATA_DISK, 1);
         assertThat(service.deploy(id).running()).as("setup: the machine runs").isTrue();
         Poll.until("setup: its guest agent answers", Duration.ofMinutes(3), () -> answers(remote, handle));
-        System.out.println("BG8 LIVE machine " + handle + " deployed in " + millisSince(began) + " ms");
+        String endorsement = remote.exec(handle, ENDORSEMENT_KEY);
+        assertThat(endorsement).as("setup: its TPM derives a key").startsWith("00000000 ").hasSize(73);
+        System.out.println("BG8 LIVE machine " + handle + " deployed in " + millisSince(began) + " ms, its TPM's key "
+            + endorsement);
 
         // 1. Its helper killed half way: the backup fails, and no borg-bk snapshot of it or its disk is left.
         Racers.Running<Integer> killed = BorgLiveMachine.background(APP.database(), "the machine's backup killed",
@@ -446,8 +476,10 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         assertThat(snapshots(remote, handle) + volumeSnapshots(remote, volume)).as("step 2: no snapshot left")
             .doesNotContain(NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
 
-        // 3. A megabyte written inside: the next backup adds far less than the first.
-        remote.exec(handle, "head -c 1048576 /dev/urandom > /root/bg8.bin && sync");
+        // 3. A megabyte written inside, a file and the data disk's first bytes with it: the next backup adds far less
+        //    than the first.
+        remote.exec(handle, "head -c 1048576 /dev/urandom > /root/bg8.bin && echo kept > /root/bg8-marker"
+            + " && printf " + DISK_MARK + " | dd of=" + DATA_DEVICE + " conv=notrunc status=none && sync");
         long again = System.nanoTime();
         Row second = BorgLiveMachine.row(backups.backupNow(id));
         long secondMs = millisSince(again);
@@ -457,8 +489,84 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         assertThat(added(second)).as("step 3: THE ASSERTION, far less than the first").isLessThan(added(first) / 4);
         assertThat(snapshots(remote, handle) + volumeSnapshots(remote, volume)).as("step 3: no snapshot left")
             .doesNotContain(NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
+
+        // 4. The newer backup restored as a NEW machine on the same server: it boots (its agent answers) holding the
+        //    file and the data disk as backed up, and its TPM derives the source's key: its TPM state came back.
+        long restoring = System.nanoTime();
+        InstanceBackups.Restored restored = backups.restoreToNew(second.get(InstanceBackupModel.ID),
+            "bg8-live-vm-" + repo.tag() + "-new", repo.incus().get(HostModel.ID));
+        long restoredMs = millisSince(restoring);
+        int copy = restored.instanceId();
+        repo.made().add(copy);
+        String copyHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, copy);
+        Poll.until("step 4: the new machine's agent answers", Duration.ofMinutes(3), () -> answers(remote, copyHandle));
+        System.out.println("BG8 LIVE VM STEP 4 (" + millisSince(began) + " ms): restored as new in " + restoredMs
+            + " ms, its agent answered " + millisSince(restoring) + " ms after the restore began; not restored "
+            + restored.notRestored());
+        assertThat(List.of(guestStatus(copy), remote.exec(copyHandle, "cat /root/bg8-marker"),
+                remote.exec(copyHandle, "head -c " + DISK_MARK.length() + " " + DATA_DEVICE),
+                remote.exec(copyHandle, ENDORSEMENT_KEY)))
+            .as("step 4: THE ASSERTION, it boots holding its file and data disk as backed up, its TPM's seed the same")
+            .containsExactly(InstanceModel.STATUS_RUNNING, "kept", DISK_MARK, endorsement);
+        // The copy goes before the machine is restored in place: the test server's pool holds a stand-in beside it.
+        service.destroyWithData(copy);
+        repo.made().remove(Integer.valueOf(copy));
+
+        // 5. Its file and data disk changed, then the same backup IN PLACE: a stand-in machine filled beside the
+        //    running one and swapped in; the file and disk as backed up, the same MAC inside, the same TPM seed,
+        //    running, no stand-in or stand-in volume left; how long it took and how long the machine stood still.
+        remote.exec(handle, "echo changed > /root/bg8-marker && printf bg8-disk-gone | dd of=" + DATA_DEVICE
+            + " conv=notrunc status=none && sync");
+        String mac = remote.exec(handle, GUEST_MAC);
+        String marker = "/tmp/bg8-watch-vm-" + repo.tag();
+        Racers.Running<String> watch = BorgLiveMachine.background(APP.database(), "the machine watched",
+            () -> remote.hostCommand(900, "sh", "-c", HostShell.quote("while [ ! -e " + marker + " ]; do"
+                + " echo \"$(date +%s%3N) $(incus list " + handle + " -c s -f csv)\"; sleep 0.2; done; rm -f "
+                + marker)));
+        long placing = System.nanoTime();
+        InstanceBackups.InPlace inPlace = backups.restoreInPlace(second.get(InstanceBackupModel.ID), () -> { });
+        long placed = millisSince(placing);
+        Poll.until("step 5: its agent answers again", Duration.ofMinutes(3), () -> answers(remote, handle));
+        long answered = millisSince(placing);
+        remote.hostCommand("touch", marker);
+        String watched = Objects.requireNonNull(watch.await(Duration.ofMinutes(1)).value(), "the machine's watch");
+        System.out.println("BG8 LIVE VM STEP 5 (" + millisSince(began) + " ms): in place in " + placed + " ms, its"
+            + " agent answered " + answered + " ms after the restore began, the machine stood still "
+            + stoodStill(watched) + "; not restored " + inPlace.notRestored());
+        assertThat(List.of(remote.exec(handle, "cat /root/bg8-marker"),
+                remote.exec(handle, "head -c " + DISK_MARK.length() + " " + DATA_DEVICE),
+                remote.exec(handle, GUEST_MAC),
+                remote.exec(handle, ENDORSEMENT_KEY), guestStatus(id), standInLeft(remote, handle)))
+            .as("step 5: THE ASSERTION, file and disk as backed up, the same MAC and TPM, running, no stand-in")
+            .containsExactly("kept", DISK_MARK, mac, endorsement, InstanceModel.STATUS_RUNNING, List.of());
+
+        // 6. A fill killed half way (its helper running, then stopped): refused, the machine as it was and running,
+        //    no stand-in, no stand-in volume and no helper left.
+        remote.exec(handle, "echo after > /root/bg8-marker && sync");
+        Racers.Running<InstanceBackups.InPlace> cut = BorgLiveMachine.background(APP.database(),
+            "the machine's fill killed", () -> backups.restoreInPlace(second.get(InstanceBackupModel.ID), () -> { }));
+        AtomicReference<String> filler = new AtomicReference<>();
+        Poll.until("step 6: its filler runs", Duration.ofMinutes(4), () -> {
+            filler.set(fillingHelper(repo.docker()));
+            return filler.get() != null && started(repo.docker(), filler.get());
+        });
+        repo.docker().stopContainer(filler.get(), 0);
+        Racers.Outcome<InstanceBackups.InPlace> stopped = cut.await(Duration.ofMinutes(3));
+        System.out.println("BG8 LIVE VM STEP 6 (" + millisSince(began) + " ms): " + stopped.failure());
+        assertThat(List.of(stopped.failure() != null, remote.exec(handle, "cat /root/bg8-marker"), guestStatus(id),
+                standInLeft(remote, handle), String.valueOf(fillingHelper(repo.docker()))))
+            .as("step 6: THE ASSERTION, refused, as it was and running, no stand-in or its volume, no helper")
+            .containsExactly(true, "after", InstanceModel.STATUS_RUNNING, List.of(), "null");
         System.out.println("BG8 COST aRunningMachineIsSentAsAPowerCutThenOnlyTheBlocksItWrote: " + millisSince(began)
             + " ms");
+    }
+
+    /** @return every instance and storage volume of the test server named for the guest's stand-in */
+    private static @NonNull List<String> standInLeft(@NonNull LiveIncusHost remote, @NonNull String handle)
+            throws IOException {
+        String standIn = handle + NativeSnapshotSupport.STAND_IN_SUFFIX;
+        return remote.hostCommand("sh", "-c", HostShell.quote("incus list -c n -f csv; incus storage volume list"
+            + " default -f csv -c n")).lines().filter(line -> line.contains(standIn)).toList();
     }
 
     /** @return whether the machine's guest agent runs a command */

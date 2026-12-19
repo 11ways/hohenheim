@@ -888,6 +888,17 @@ public final class IncusStores {
             + "/" + handle;
     }
 
+    /**
+     * Where a custom volume's own files lie on its daemon's machine, on a pool whose volumes are folders: a block
+     * volume's {@code root.img} (measured on Daystrom 2026-12-19: {@code custom/default_<v>/root.img}).
+     *
+     * @throws IOException when no server record of that name exists
+     */
+    public static @NonNull String volumeFolder(@NonNull String serverName, @NonNull String pool,
+                                               @NonNull String volume) throws IOException {
+        return poolFolder(daemonDirectoryOf(serverName), pool) + "/custom/" + PROJECT + "_" + volume;
+    }
+
     private static @NonNull String daemonDirectoryOf(@NonNull String serverName) throws IOException {
         Row server = serverNamed(serverName);
         if (server == null) {

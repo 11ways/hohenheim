@@ -214,11 +214,25 @@ public final class ContainerHardening {
      * of entries no longer root's; FSETID keeps a set-group-id bit whose group the helper is not in (without it the
      * kernel drops the bit silently and the mode differs); SETFCAP writes a file capability. Not SETUID, SETGID or
      * KILL: the extract takes no other identity and signals nothing. Not MKNOD: device nodes are left out and named.
-     * Only a container labelled {@link #FILLS_GUEST} runs with it, and that label admits one writable bind alone, its
-     * guest's own folder while the guest is stopped ({@link #refuseEscapes}); no other container gets it.
+     * Only a container labelled {@link #FILLS_GUEST} runs with it, and that label admits writable binds only to its
+     * guest's own folder while the guest is stopped and, for a machine, its new data disks' folders
+     * (InstanceBackups.isFillableGuestOf via {@link #refuseEscapes}); no other container gets it.
      */
     public static final Profile GUEST_FILLER = new Profile("guest-filler",
         List.of("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETFCAP"));
+
+    /**
+     * The one helper that fills a virtual machine from its backup (BorgRestores.fillMachine): it writes a disk image,
+     * the firmware variables and the TPM state into the machine's folder, which Incus keeps {@code d--x------} root
+     * before its first start, and each new data disk's image.
+     *
+     * AIDEV-NOTE: DAC_OVERRIDE alone, measured on Daystrom and with Borg 1.4.5 in this image (2026-12-19): writing
+     * into that folder needs it even as root; without CHOWN Borg drops the owner silently (exit 0) and every file is
+     * root's, and Incus gives the machine's files their owners at its start (a filled machine booted with its TPM).
+     * With CHOWN Borg would also need FOWNER for the modes of files no longer root's. A machine's files carry no
+     * set-id bits or file capabilities, so not the guest filler's FSETID or SETFCAP.
+     */
+    public static final Profile MACHINE_FILLER = new Profile("machine-filler", List.of("DAC_OVERRIDE"));
 
     /**
      * THE closed set of capabilities a container workload's author (a stack service, a
@@ -602,7 +616,7 @@ public final class ContainerHardening {
             && !held.isBlank() ? held : null;
         String fillsGuest = labels instanceof Map<?, ?> map && map.get(FILLS_GUEST) instanceof String filled
             && !filled.isBlank() ? filled : null;
-        if ((profile == GUEST_FILLER) != (fillsGuest != null)) {
+        if ((profile == GUEST_FILLER || profile == MACHINE_FILLER) != (fillsGuest != null)) {
             throw new Refused("REFUSED to create container: only the helper filling a guest (labelled " + FILLS_GUEST
                 + ") runs with the guest filler's capabilities, and that helper runs with no other profile.");
         }

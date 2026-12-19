@@ -231,9 +231,10 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
     }
 
     /**
-     * Make the workload under {@code spec} EMPTY and stopped, never started: its root disk on its pool at its size,
-     * its network and folders as a create gives them and its owner's labels, no image anywhere; what fills it is a
-     * restore's (a guest from a repository), and a deploy converges onto it after.
+     * Make the workload under {@code spec} EMPTY and stopped, never started: its root disk on its pool at its size, a
+     * machine's data disks as new volumes of {@code spec}'s sizes and its TPM device, its network and folders as a
+     * create gives them and its owner's labels, no image anywhere; what fills it is a restore's (a guest from a
+     * repository), and a deploy converges onto it after.
      *
      * AIDEV-NOTE: it lands only under a name nothing holds and notes it in {@code made} before it asks for it, as a
      * landing does ({@link LandingSupport}); a failure removes nothing, the caller takes back what was noted.
@@ -246,13 +247,22 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * Where a guest's own files lie on its server and whether its daemon says it is stopped now, computed from its
      * definition and its daemon's folder (IncusStores), never taken from a caller.
      *
-     * @param folder  the guest's folder, holding its {@code rootfs}
+     * @param folder  the guest's folder, holding a system container's {@code rootfs} or a machine's {@code root.img}
      * @param stopped whether the daemon answers that it is stopped
+     * @param disks   a machine's data disks by device name, in definition order, each to its volume's folder holding
+     *                its {@code root.img}; none for a system container
+     * @param tpms    a machine's TPM devices by name as its definition expands them; none for a system container
      */
-    record GuestFolder(@NonNull String folder, boolean stopped) {
+    record GuestFolder(@NonNull String folder, boolean stopped, @NonNull Map<String, String> disks,
+                       @NonNull List<String> tpms) {
+
+        /** @return the folder of a system container, which has no data disks or TPM */
+        public static @NonNull GuestFolder container(@NonNull String folder, boolean stopped) {
+            return new GuestFolder(folder, stopped, Map.of(), List.of());
+        }
     }
 
-    /** @return the guest's own folder and whether it is stopped; a VM's root is no folder and is refused */
+    /** @return the guest's own folder and whether it is stopped; a root that is no folder on its server is refused */
     @NonNull GuestFolder guestFolder(@NonNull InstanceSpec spec) throws IOException;
 
     /**

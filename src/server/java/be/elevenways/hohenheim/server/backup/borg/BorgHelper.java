@@ -247,13 +247,15 @@ public final class BorgHelper {
      * @param collect    path inside to the local file it is read into once the command ended well
      * @param limit      the most bytes one collected file may hold
      * @param cache      whether Borg's cache volume of the server and repository is bound
-     * @param fillsGuest the handle of the app's own guest whose folder it writes ({@link #fillingGuest}), null for
-     *                   any other helper
+     * @param fillsGuest the handle of the app's own guest whose folder it writes ({@link #fillingGuest},
+     *                   {@link #fillingMachine}), null for any other helper
+     * @param machine    whether the guest it fills is a virtual machine, under the machine filler's profile
      */
     public record Launch(@Nullable Integer instanceId, @Nullable String holdLabel, @NonNull Map<String, String> binds,
                          @NonNull Map<String, Path> files, @Nullable Integer backupId,
                          @Nullable String workingDir, @NonNull Map<String, String> writes,
-                         @NonNull Map<String, Path> collect, long limit, boolean cache, @Nullable String fillsGuest) {
+                         @NonNull Map<String, Path> collect, long limit, boolean cache, @Nullable String fillsGuest,
+                         boolean machine) {
 
         /** A helper of one command that reads nothing of an app. */
         public static final Launch PLAIN = new Launch(null, null, Map.of(), Map.of(), null, null);
@@ -261,18 +263,18 @@ public final class BorgHelper {
         /** A helper reading held copies and given files, with the cache. */
         public Launch(@Nullable Integer instanceId, @Nullable String holdLabel, @NonNull Map<String, String> binds,
                       @NonNull Map<String, Path> files, @Nullable Integer backupId, @Nullable String workingDir) {
-            this(instanceId, holdLabel, binds, files, backupId, workingDir, Map.of(), Map.of(), 0, true, null);
+            this(instanceId, holdLabel, binds, files, backupId, workingDir, Map.of(), Map.of(), 0, true, null, false);
         }
 
         /** @return a helper that only reads the repository, without the cache, collecting files up to a limit */
         public static @NonNull Launch reading(@NonNull Map<String, Path> collect, long limit) {
-            return new Launch(null, null, Map.of(), Map.of(), null, "/", Map.of(), collect, limit, false, null);
+            return new Launch(null, null, Map.of(), Map.of(), null, "/", Map.of(), collect, limit, false, null, false);
         }
 
         /** @return a helper writing one folder of an app, bound at {@code inside}, without the cache */
         public static @NonNull Launch writing(int instanceId, @NonNull String hostPath, @NonNull String inside) {
             return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", Map.of(hostPath, inside), Map.of(), 0,
-                false, null);
+                false, null, false);
         }
 
         /**
@@ -281,7 +283,23 @@ public final class BorgHelper {
          */
         public static @NonNull Launch fillingGuest(int instanceId, @NonNull String handle, @NonNull String folder) {
             return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", Map.of(folder, "/guest"), Map.of(), 0,
-                false, handle);
+                false, handle, false);
+        }
+
+        /**
+         * @return a helper writing the app's own never started machine {@code handle}, its folder bound at
+         *         {@code /guest} and each new data disk's folder at {@code /disks/N} in the order given, without the
+         *         cache, under {@link ContainerHardening#MACHINE_FILLER}
+         */
+        public static @NonNull Launch fillingMachine(int instanceId, @NonNull String handle, @NonNull String folder,
+                                                     @NonNull List<String> disks) {
+            Map<String, String> writes = new LinkedHashMap<>();
+            writes.put(folder, "/guest");
+            for (int at = 0; at < disks.size(); at++) {
+                writes.put(disks.get(at), "/disks/" + (at + 1));
+            }
+            return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", writes, Map.of(), 0, false, handle,
+                true);
         }
     }
 
@@ -591,7 +609,8 @@ public final class BorgHelper {
             }
             String cache = launch.cache() ? cacheVolume(docker, serverId, address) : null;
             docker.createContainer(name, spec(image, network, containerLabels, address, secrets, arguments, launch,
-                cache), launch.fillsGuest() != null ? ContainerHardening.GUEST_FILLER : ContainerHardening.SERVICE);
+                cache), launch.fillsGuest() == null ? ContainerHardening.SERVICE
+                : launch.machine() ? ContainerHardening.MACHINE_FILLER : ContainerHardening.GUEST_FILLER);
             docker.putArchiveEntries(name, "/", null, writer -> {
                 writer.addDirectory(SECRETS + "out", 0700, Now.instant().getEpochSecond());
                 file(writer, "ssh_key", withNewline(secrets.privateKey()));

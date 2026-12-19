@@ -8,6 +8,8 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -21,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -86,30 +89,75 @@ public final class BorgRestores {
     /** The longest ID mapping a guest's manifest may carry, in characters. */
     private static final int MOST_IDMAP = 16 * 1024;
 
+    /** What a machine's state file below {@code guest/} may be named: its firmware variables, or one TPM's state. */
+    private static final Pattern MACHINE_STATE = Pattern.compile(
+        "qemu\\.nvram|tpm\\.[A-Za-z0-9][A-Za-z0-9_-]{0,62}/tpm2-00\\.permall");
+
+    /** What a machine's data disk device may be named, as Hohenheim's device names are. */
+    private static final Pattern DEVICE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,62}");
+
+    /** The most data disks a machine's manifest may name. */
+    private static final int MOST_DISKS = 64;
+
     /**
      * Names what a guest's section of a manifest may not say, which is untrusted input: anything but a system
-     * container on a plainly named pool, a data disk (a system container carries none: Hohenheim gives data disks to
-     * machines alone), a root disk larger than any, or an ID mapping that is no list of Incus's map entries.
+     * container or a virtual machine on a plainly named pool, a data disk of a system container (Hohenheim gives data
+     * disks to machines alone), a root disk larger than any, an ID mapping that is no list of Incus's map entries
+     * (a machine has none), and for a machine a root size it does not state, a data disk not plainly named or sized,
+     * or a state file that is not its firmware variables or a TPM's state.
      *
      * @return why it is refused, null when it says nothing refused
      */
     private static @Nullable String guestRefusal(@NonNull BackupManifest manifest) {
         BackupManifest.GuestEntry guest = manifest.guest();
-        if (guest == null || !BackupManifest.GuestEntry.TYPE_CONTAINER.equals(guest.type())) {
-            return "it names no system container";
+        boolean machine = guest != null && BackupManifest.GuestEntry.TYPE_MACHINE.equals(guest.type());
+        if (guest == null || !machine && !BackupManifest.GuestEntry.TYPE_CONTAINER.equals(guest.type())) {
+            return "it names no system container and no virtual machine";
         }
         // The same plain-name form a folder an app owns has: what an Incus pool and driver are named.
         if (!OWNED_NAME.matcher(guest.pool()).matches() || !OWNED_NAME.matcher(guest.poolDriver()).matches()) {
             return "its guest's pool is not named plainly";
         }
-        if (!guest.disks().isEmpty()) {
-            return "it names data disks of a system container, which Hohenheim never attaches to one";
-        }
         if (guest.rootDiskGb() != null && guest.rootDiskGb() > MOST_ROOT_GB) {
             return "its guest's root disk is larger than any guest's";
         }
-        return guest.idmap() == null || isIdmap(guest.idmap()) ? null
-            : "its guest's ID mapping is not one Incus writes";
+        if (!machine) {
+            if (!guest.disks().isEmpty()) {
+                return "it names data disks of a system container, which Hohenheim never attaches to one";
+            }
+            return guest.idmap() == null || isIdmap(guest.idmap()) ? null
+                : "its guest's ID mapping is not one Incus writes";
+        }
+        if (guest.idmap() != null) {
+            return "it names an ID mapping of a virtual machine, which has none";
+        }
+        long mostBytes = ByteUnit.GIGABYTE.bytes(MOST_ROOT_GB);
+        if (guest.rootBytes() == null || guest.rootBytes() < 1 || guest.rootBytes() > mostBytes) {
+            return "its machine's root disk size is not stated, or larger than any guest's";
+        }
+        if (guest.disks().size() > MOST_DISKS) {
+            return "it names more data disks than any machine has";
+        }
+        Set<String> devices = new HashSet<>();
+        for (BackupManifest.GuestDisk disk : guest.disks()) {
+            if (!DEVICE_NAME.matcher(disk.device()).matches() || "root".equals(disk.device())
+                    || !devices.add(disk.device())) {
+                return "a data disk of its machine is not named plainly, or named twice";
+            }
+            if (disk.sizeGb() == null || disk.sizeGb() < 1 || disk.sizeGb() > MOST_ROOT_GB) {
+                return "a data disk of its machine states no size, or one larger than any";
+            }
+        }
+        if (guest.stateFiles().size() > MOST_DISKS || new HashSet<>(guest.stateFiles()).size()
+                != guest.stateFiles().size()) {
+            return "it names more state files than a machine keeps";
+        }
+        for (String file : guest.stateFiles()) {
+            if (!MACHINE_STATE.matcher(file).matches()) {
+                return "it names a state file that is no machine's firmware variables or TPM state";
+            }
+        }
+        return null;
     }
 
     /** @return whether {@code text} is an ID mapping as Incus writes one: a JSON list of entries of flags and numbers */
@@ -173,11 +221,7 @@ public final class BorgRestores {
         BorgBackups.Repository repository = BorgBackups.repositoryOf(storage, HostModel.LOCAL_HOST_NAME);
         BackupManifest manifest = readManifest(repository, archive);
         boolean guest = BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload());
-        // A system container comes back from its archive; a machine's disks are not read yet: said in words.
-        if (guest && manifest.guest() != null
-                && BackupManifest.GuestEntry.TYPE_MACHINE.equals(manifest.guest().type())) {
-            throw plain(storageName, archive);
-        }
+        // A system container and a virtual machine come back from their archive, each by its own fill.
         requireSafe(manifest, storageName, archive);
         List<String> paths = new ArrayList<>();
         if (guest) {
@@ -394,6 +438,71 @@ public final class BorgRestores {
 
     /** What the helper says once every entry it put back of a guest was counted back. */
     private static final String GUEST_COUNTED = "hohenheim-guest-counted: ";
+
+    /** What the helper says once every entry it put back of a machine was counted back. */
+    private static final String MACHINE_COUNTED = "hohenheim-machine-counted: ";
+
+    /** What the helper says of each state file of a machine it found in place after the fill. */
+    private static final String STATE_CONFIRMED = "hohenheim-state-confirmed: ";
+
+    /**
+     * Fills the app's own never started machine made empty ({@code NativeSnapshotSupport.createEmpty}) from a
+     * machine's archive, by a helper of its own on the Docker that runs the app's helpers: its root image, firmware
+     * variables and TPM state into its folder, each data disk's image into its new volume, all counted back.
+     *
+     * AIDEV-NOTE: a machine started without its firmware variables or TPM state gets new ones from Incus, which loses
+     * what a disk encryption sealed there: so the fill succeeds only once its helper confirmed EVERY state file the
+     * manifest names, line by line; a run that ended well without confirming all of them is refused, and the caller
+     * never starts the machine from it. The binds are recomputed from the daemon by the bind guard
+     * (ContainerHardening.FILLS_GUEST), under MACHINE_FILLER.
+     *
+     * @param serverName the server whose Docker runs the app's helpers (BorgBackups.serverOf)
+     * @param handle     the machine's handle
+     * @param folder     the machine's folder, its data disks and TPM devices as its daemon says them
+     * @param name       the app's name, for the words of a refusal
+     * @throws Violations naming why it is not filled whole, or which state file was not confirmed
+     */
+    public static void fillMachine(@NonNull Opened opened, int instanceId, @NonNull String serverName,
+                                   @NonNull String handle, NativeSnapshotSupport.@NonNull GuestFolder folder,
+                                   @NonNull String name) {
+        BackupManifest.GuestEntry guest = Objects.requireNonNull(opened.manifest().guest(), "a machine's archive");
+        BorgBackups.Repository repository = BorgBackups.repositoryOf(opened.storage(), serverName);
+        List<String> arguments = new ArrayList<>(List.of("hohenheim-machine",
+            BorgHelper.ARCHIVE_PREFIX + opened.archive(), String.valueOf(opened.guestEntries()),
+            String.valueOf(Objects.requireNonNull(guest.rootBytes(), "a machine's root size"))));
+        arguments.addAll(guest.stateFiles());
+        arguments.add("--");
+        List<String> diskFolders = new ArrayList<>();
+        for (int at = 0; at < guest.disks().size(); at++) {
+            String diskFolder = folder.disks().get(guest.disks().get(at).device());
+            if (diskFolder == null) {
+                throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", GUEST)
+                    .withArg("storage", repository.storage()).withArg("reason", Microcopy.literal("the machine has no"
+                        + " data disk " + guest.disks().get(at).device() + " to put its image into")));
+            }
+            diskFolders.add(diskFolder);
+            arguments.add(String.valueOf(at + 1));
+        }
+        BorgHelper.Outcome filled = extract(repository, serverName, GUEST, arguments,
+            BorgHelper.Launch.fillingMachine(instanceId, handle, folder.folder(), diskFolders));
+        Set<String> confirmed = new HashSet<>();
+        for (String line : filled.output().split("\n")) {
+            if (line.startsWith(STATE_CONFIRMED)) {
+                confirmed.add(line.substring(STATE_CONFIRMED.length()).strip());
+            }
+        }
+        for (String file : guest.stateFiles()) {
+            if (!confirmed.contains(file)) {
+                throw Violations.ofForm(words("borg_restore_machine_state_missing").withArg("name", name)
+                    .withArg("storage", repository.storage()).withArg("file", file));
+            }
+        }
+        if (lineOf(filled.output(), MACHINE_COUNTED) == null) {
+            throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", GUEST)
+                .withArg("storage", repository.storage()).withArg("reason",
+                    Microcopy.literal("its count back could not be read, so it is not taken as whole")));
+        }
+    }
 
     /**
      * Runs one extract of {@code name} by a writing helper, in the repository's queue of readers.
@@ -702,14 +811,6 @@ public final class BorgRestores {
             }
         }
         return files;
-    }
-
-    /**
-     * @return the refusal of a restore of a machine held whole, naming the way back that holds until Hohenheim restores
-     *         one: Borg itself, with the storage's sheet
-     */
-    private static @NonNull Violations plain(@NonNull String storage, @NonNull String archive) {
-        return Violations.ofForm(words("borg_restore_plain").withArg("storage", storage).withArg("archive", archive));
     }
 
     /**

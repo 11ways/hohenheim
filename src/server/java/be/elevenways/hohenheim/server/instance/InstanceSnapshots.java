@@ -597,25 +597,35 @@ public final class InstanceSnapshots {
     }
 
     /**
-     * Replace a whole system container from the stand-in an in-place restore of its Borg archive made and filled
-     * beside it (InstanceBackups.replaceGuestFromRepository), noted in the restore's journal it began: the same swap
-     * as {@link #replaceMachine} ({@link #replaceInPlace}), the guest keeping its record, handle, definition, MAC and
-     * address; the stand-in goes once the guest holds its root, its note withdrawn.
+     * Replace a whole system container or virtual machine from the stand-in an in-place restore of its Borg archive
+     * made and filled beside it (InstanceBackups.replaceGuestFromRepository), noted in the restore's journal it began:
+     * the same swap as {@link #replaceMachine} ({@link #replaceInPlace}), the guest keeping its record, handle,
+     * definition, MAC and address; the stand-in and its volumes go once the guest holds its root and data disks,
+     * their notes withdrawn.
      *
      * @param standIn      the stand-in's handle, filled whole and counted back, stopped
+     * @param devices      the data disks the stand-in carries by device name, each one the guest attaches; none for
+     *                     a system container
      * @param unpacked     each host volume put back by the copy unpacked beside it, as {@link #replaceMachine}'s
      * @param backupBefore the backup taken of the guest just before, named when its way back cannot be put back
      * @throws Violations {@code instance_restore_undone} naming why, the guest as it was
      */
     static void replaceGuest(@NonNull InstanceService instances, @NonNull Resolved resolved,
                              @NonNull NativeSnapshotSupport support, @NonNull String standIn,
-                             @NonNull Map<String, String> unpacked, boolean wasRunning, int backupBefore) {
+                             @NonNull Collection<String> devices, @NonNull Map<String, String> unpacked,
+                             boolean wasRunning, int backupBefore) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         replaceInPlace(instances, resolved, new MachineContent(support, "hib-restore-" + UtcStamp.now(), instanceId,
                 spec -> {
-                    support.replaceFromStandIn(spec, standIn, List.of());
-                    support.takeBack(standIn, List.of());
-                    notingStandIn(instanceId).notWorkload(standIn);
+                    support.replaceFromStandIn(spec, standIn, devices);
+                    Row stored = Models.get(InstanceModel.class).find().noCache()
+                        .where(InstanceModel.ID.eq(instanceId)).first();
+                    List<LandingSupport.MadeVolume> volumes = stored == null ? List.of()
+                        : Journal.of(stored).standInVolumes();
+                    support.takeBack(standIn, volumes);
+                    LandingSupport.Made notes = notingStandIn(instanceId);
+                    notes.notWorkload(standIn);
+                    volumes.forEach(notes::notVolume);
                 }),
             Map.of(), unpacked, wasRunning, backupBefore, true);
     }

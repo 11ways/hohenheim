@@ -2672,13 +2672,16 @@ public final class InstanceBackups {
                 } catch (IOException unread) {
                     throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), unread);
                 }
-                if (facts.machine()) {
+                boolean heldMachine = BackupManifest.GuestEntry.TYPE_MACHINE.equals(Objects.requireNonNull(
+                    manifest.guest(), "a guest's archive names its guest").type());
+                if (facts.machine() != heldMachine) {
                     throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
                         .withArg("payload", manifest.payload())
                         .withArg("kind", kind));
                 }
-                Microcopy idmap = idmapRefusal("borg_restore_idmap_in_place", resolved.row(), facts.idmap(),
-                    manifest);
+                // A machine has no ID mapping; a system container's must be the one its archive was held under.
+                Microcopy idmap = heldMachine ? null : idmapRefusal("borg_restore_idmap_in_place", resolved.row(),
+                    facts.idmap(), manifest);
                 if (idmap != null) {
                     throw prerequisite(idmap);
                 }
@@ -2792,15 +2795,18 @@ public final class InstanceBackups {
     }
 
     /**
-     * Puts a system container held whole in a Borg archive back in place (design BG8 2e): a stand-in made EMPTY beside
-     * the running guest, noted in the restore's journal before it is asked for, filled by a helper and counted back
-     * while the guest runs, its ID mapping compared with the archive's; only then is the guest stopped and replaced
-     * from it (InstanceSnapshots.replaceGuest), keeping its handle, definition, MAC and addresses.
+     * Puts a system container or a virtual machine held whole in a Borg archive back in place (design BG8 2e): a
+     * stand-in made EMPTY beside the running guest (a machine's with new data disks of the archive's sizes), noted in
+     * the restore's journal before each part is asked for, filled by a helper and counted back while the guest runs
+     * (a container's ID mapping compared with the archive's, a machine's root size and TPM devices); only then is the
+     * guest stopped and replaced from it with its data disks (InstanceSnapshots.replaceGuest), keeping its handle,
+     * definition, MAC and addresses.
      *
-     * AIDEV-NOTE: anything that ends it before the swap (a helper killed or stopped, a count back unread, the guard)
-     * leaves the guest as it was and running: its writer ended, the stand-in and what was fetched beside the folders
-     * removed, the record ended. A writer that cannot be ended keeps the record, so the next start ends it and takes
-     * the stand-in back by its note (InstanceSnapshots.endHandedBack), never by its name.
+     * AIDEV-NOTE: anything that ends it before the swap (a helper killed or stopped, a count back unread, a guard, a
+     * machine's state file not confirmed) leaves the guest as it was and running: its writer ended, the stand-in with
+     * its volumes and what was fetched beside the folders removed, the record ended. A writer that cannot be ended
+     * keeps the record, so the next start ends it and takes the stand-in back by its note
+     * (InstanceSnapshots.endHandedBack), never by its name.
      */
     private @NonNull InPlace replaceGuestFromRepository(BorgRestores.@NonNull Opened repository, int instanceId,
                                                         @NonNull String serverName,
@@ -2810,7 +2816,12 @@ public final class InstanceBackups {
         Resolved current = this.instances.resolve(instanceId);
         InstanceStatus live = current.liveStatus();
         InstanceSnapshots.requirePresent(live, current);
+        BackupManifest.GuestEntry held = Objects.requireNonNull(manifest.guest(), "a guest's archive names its guest");
+        boolean machine = BackupManifest.GuestEntry.TYPE_MACHINE.equals(held.type());
         InstanceSpec standIn = NativeSnapshotSupport.standInOf(current.spec());
+        if (machine) {
+            standIn = standIn.withDataDisksGb(diskSizesOf(held));
+        }
         List<String> notRestored = new ArrayList<>();
         InstanceSnapshots.beginRestore(instanceId, null, before, live.running());
         Map<String, String> copies = Map.of();
@@ -2820,25 +2831,31 @@ public final class InstanceBackups {
                     BorgRestores.filler(repository, instanceId, serverName, null));
             }
             support.createEmpty(standIn, InstanceSnapshots.notingStandIn(instanceId));
-            // Both against the archive: the stand-in's, and the guest's own, whose definition the swap puts back.
-            Microcopy idmap = idmapRefusal("borg_restore_idmap_in_place", current.row(),
-                support.guestFacts(standIn).idmap(), manifest);
-            if (idmap == null) {
-                idmap = idmapRefusal("borg_restore_idmap_in_place", current.row(),
-                    support.guestFacts(current.spec()).idmap(), manifest);
+            if (machine) {
+                fillMachine(repository, instanceId, current.row(), support, standIn);
+            } else {
+                // Both against the archive: the stand-in's, and the guest's own, whose definition the swap puts back.
+                Microcopy idmap = idmapRefusal("borg_restore_idmap_in_place", current.row(),
+                    support.guestFacts(standIn).idmap(), manifest);
+                if (idmap == null) {
+                    idmap = idmapRefusal("borg_restore_idmap_in_place", current.row(),
+                        support.guestFacts(current.spec()).idmap(), manifest);
+                }
+                if (idmap != null) {
+                    throw Violations.ofForm(idmap);
+                }
+                fillGuest(repository, instanceId, current.row(), support, standIn, notRestored);
             }
-            if (idmap != null) {
-                throw Violations.ofForm(idmap);
-            }
-            fillGuest(repository, instanceId, current.row(), support, standIn, notRestored);
         } catch (IOException | RuntimeException notFilled) {
             endFailedFill(support, standIn, instanceId, serverName, copies, notFilled);
             throw HohenheimViolations.instanceRefusal("instance_restore_undone", current.row(), notFilled);
         }
-        InstanceSnapshots.replaceGuest(this.instances, current, support, standIn.handle(), copies, live.running(),
-            before);
-        notRestored.add("the guest's own snapshots were kept as they were: each holds it as it stood before this"
-            + " restore, none comes from the backup");
+        InstanceSnapshots.replaceGuest(this.instances, current, support, standIn.handle(),
+            machine ? diskSizesOf(held).keySet() : List.of(), copies, live.running(), before);
+        notRestored.add(machine ? "the machine's own snapshots were kept as they were: each holds it as it stood"
+            + " before this restore, none comes from the backup; its data disks were put back with it"
+            : "the guest's own snapshots were kept as they were: each holds it as it stood before this restore, none"
+            + " comes from the backup");
         History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
             HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
         Blast.log("BACKUP: restored the guest of Borg backup", backupId, "in place onto", instanceId, "after backup",
@@ -3236,13 +3253,16 @@ public final class InstanceBackups {
     }
 
     /**
-     * Lands a system container held whole in a Borg archive as the new record's guest: made EMPTY under its own
-     * handle, never started, its ID mapping compared with the archive's, then filled by a helper and counted back;
-     * the deploy after the window converges onto it and starts it, as after an import.
+     * Lands a system container or a virtual machine held whole in a Borg archive as the new record's guest: made
+     * EMPTY under its own handle (a machine with new data disks of the archive's sizes, recorded first), never
+     * started, then filled by a helper and counted back; the deploy after the window converges onto it and starts it,
+     * as after an import.
      *
-     * AIDEV-NOTE: an ID mapping other than the one the guest was held under would shift every owner on disk a second
-     * time at its first start, so it is refused before anything is written into it. Each device node the archive
-     * holds is said in {@code notRestored}: no helper makes one, and a guest's {@code /dev} is made at its start.
+     * AIDEV-NOTE: a container's ID mapping other than the one it was held under would shift every owner on disk a
+     * second time at its first start, so it is refused before anything is written into it; a machine has none (its
+     * files' owners are Incus's, given at its start: measured on Daystrom 2026-12-19). Each device node a container's
+     * archive holds is said in {@code notRestored}: no helper makes one, and a guest's {@code /dev} is made at its
+     * start.
      */
     private static void landGuest(int newId, @NonNull BackupManifest manifest, @NonNull Resolved resolved,
                                   @NonNull Payload payload, @NonNull List<String> notRestored) throws IOException {
@@ -3252,21 +3272,75 @@ public final class InstanceBackups {
                 .withArg("payload", manifest.payload())
                 .withArg("kind", manifest.kind()));
         }
+        boolean machine = BackupManifest.GuestEntry.TYPE_MACHINE.equals(manifest.guest().type());
         // Its host ports claimed before it lands, as an import's: the proxies of its create forward the record's.
         InstanceSpec spec = resolved.spec().withPreallocatedPorts(
             PortPublications.reserve(newId, resolved.serverId(), resolved.spec().publications()));
+        if (machine) {
+            Map<String, Integer> diskSizes = diskSizesOf(manifest.guest());
+            InstanceDevices.recordRestoredDisks(newId, diskSizes);
+            spec = spec.withDataDisksGb(diskSizes);
+        }
         nativeSupport.createEmpty(spec, LandingJournal.noting(resolved.row()));
         NativeSnapshotSupport.GuestFacts facts = nativeSupport.guestFacts(spec);
-        if (facts.machine()) {
+        if (facts.machine() != machine) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
                 .withArg("payload", manifest.payload())
                 .withArg("kind", manifest.kind()));
+        }
+        if (machine) {
+            fillMachine(repository.opened(), newId, resolved.row(), nativeSupport, spec);
+            return;
         }
         Microcopy idmap = idmapRefusal("borg_restore_idmap", resolved.row(), facts.idmap(), manifest);
         if (idmap != null) {
             throw Violations.ofForm(idmap);
         }
         fillGuest(repository.opened(), newId, resolved.row(), nativeSupport, spec, notRestored);
+    }
+
+    /** @return a machine's data disks as its archive names them, by device in archive order, each in GiB */
+    private static @NonNull Map<String, Integer> diskSizesOf(BackupManifest.@NonNull GuestEntry held) {
+        Map<String, Integer> sizes = new LinkedHashMap<>();
+        held.disks().forEach(disk -> sizes.put(disk.device(), disk.sizeGb()));
+        return sizes;
+    }
+
+    /**
+     * Fills the never started machine {@code spec} of the record {@code instanceId} from its archive by a helper
+     * (BorgRestores.fillMachine), once its root disk holds the archive's size and it has every TPM device whose state
+     * the archive holds; its folder, data disks and TPM devices recomputed from its daemon.
+     *
+     * @throws Violations naming the size or TPM device that differs, or the state file not confirmed: never started
+     */
+    private static void fillMachine(BorgRestores.@NonNull Opened opened, int instanceId, @NonNull Row record,
+                                    @NonNull NativeSnapshotSupport support, @NonNull InstanceSpec spec)
+            throws IOException {
+        BackupManifest.GuestEntry held = Objects.requireNonNull(opened.manifest().guest(), "a machine's archive");
+        NativeSnapshotSupport.GuestFolder folder = support.guestFolder(spec);
+        if (!folder.stopped()) {
+            throw new IOException("The machine '" + spec.handle() + "' is not stopped, so nothing is written into it");
+        }
+        // Incus neither resizes nor refuses an image of another size (measured on Daystrom 2026-12-19): equal or not
+        // filled. An unknown size is not equal.
+        List<NativeSnapshotSupport.SizedDisk> disks = support.guestFacts(spec).disks();
+        Long now = disks.isEmpty() ? null : disks.getFirst().bytes();
+        if (now == null || !now.equals(held.rootBytes())) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_machine_root")
+                .withArg("name", record.get(InstanceModel.NAME))
+                .withArg("now", now == null ? "-" : String.valueOf(now))
+                .withArg("then", String.valueOf(held.rootBytes())));
+        }
+        for (String file : held.stateFiles()) {
+            int slash = file.indexOf('/');
+            if (file.startsWith("tpm.") && slash > 4 && !folder.tpms().contains(file.substring(4, slash))) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_machine_tpm")
+                    .withArg("name", record.get(InstanceModel.NAME))
+                    .withArg("device", file.substring(4, slash)));
+            }
+        }
+        BorgRestores.fillMachine(opened, instanceId, BorgBackups.serverOf(record), spec.handle(), folder,
+            String.valueOf((Object) record.get(InstanceModel.NAME)));
     }
 
     /**
@@ -3958,8 +4032,9 @@ public final class InstanceBackups {
             } else {
                 return false;
             }
+            // A machine's helper writes its new data disks' folders too, recomputed from the same definition.
             NativeSnapshotSupport.GuestFolder folder = support.guestFolder(filled);
-            return folder.stopped() && folder.folder().equals(source);
+            return folder.stopped() && (folder.folder().equals(source) || folder.disks().containsValue(source));
         } catch (IOException | RuntimeException unjudged) {
             return false;
         }
