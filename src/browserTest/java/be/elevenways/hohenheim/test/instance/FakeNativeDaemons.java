@@ -240,7 +240,7 @@ public final class FakeNativeDaemons {
     }
 
     /** The volume store of a host record, created on first use. */
-    static Map<String, FakeVolume> volumesOf(int serverId) {
+    public static Map<String, FakeVolume> volumesOf(int serverId) {
         followDatabase();
         return VOLUME_STORES.computeIfAbsent(HostModel.nameOf(serverId),
             name -> new ConcurrentHashMap<>());
@@ -284,12 +284,13 @@ public final class FakeNativeDaemons {
         public String storagePool;
         /** The driver of its pool as its daemon names it: what a backup to a repository judges it by. */
         public String poolDriver = "btrfs";
-        /** Each pool a data disk of it lies in, to that pool's driver, as a test plants it: none by default. */
-        public final Map<String, String> diskPools = new LinkedHashMap<>();
         /** Whether it is a virtual machine rather than a system container. */
         public boolean machine;
-        /** Data disks, device name to the volume (in the host's volume store) they point at. */
-        final Map<String, String> disks = new LinkedHashMap<>();
+        /**
+         * Data disks, device name to the volume (in the host's volume store) they point at; the pool each lies in is
+         * its volume's ({@link FakeVolume#pool}).
+         */
+        public final Map<String, String> disks = new LinkedHashMap<>();
         /** Config files staged into it, container path to content. */
         final Map<String, String> files = new LinkedHashMap<>();
         /** The workload its definition was written for: its own handle, or the stand-in's a refresh copied over it. */
@@ -325,14 +326,16 @@ public final class FakeNativeDaemons {
     static final Set<String> UNREACHABLE_HANDLES = ConcurrentHashMap.newKeySet();
 
     /** One named daemon volume: owner labels stamped at create, contents keyed strings. */
-    static final class FakeVolume {
-        final Map<String, String> data = new LinkedHashMap<>();
+    public static final class FakeVolume {
+        public final Map<String, String> data = new LinkedHashMap<>();
         Identifier ownerModel;
         String ownerId;
         /** The declared size of a data disk volume; 0 for a named Docker-tier volume. */
-        int sizeGb;
+        public int sizeGb;
         /** What the daemon says the volume holds, its contents' own size while null; a journey makes it large. */
         Long countedBytes;
+        /** The pool it lies in, null for the fake's own ({@link #FAKE_POOL}). */
+        public String pool;
     }
 
     /**
@@ -532,8 +535,10 @@ public final class FakeNativeDaemons {
     /** While set, the helper's probe does not answer (a helper older than the verb, a host unreached). */
     public static final AtomicBoolean PROBE_UNANSWERED = new AtomicBoolean();
 
-    /** While set, the daemon does not answer what size the machine's root disk is. */
-    public static final AtomicBoolean SIZE_UNREAD = new AtomicBoolean();
+    /**
+     * The disk whose size the daemon does not answer, {@code root} or a data disk's device; null for none.
+     */
+    public static final AtomicReference<String> SIZE_UNREAD = new AtomicReference<>();
 
     /** A state file the helper's probe refuses, as a helper whose list lacks it would (exit 77); null for none. */
     public static final AtomicReference<String> REFUSED_STATE = new AtomicReference<>();
@@ -1201,19 +1206,58 @@ public final class FakeNativeDaemons {
             workload.disks.values().forEach(volume -> WAY_BACKS.remove(volume + "@" + name));
         }
 
+        /**
+         * The facts as the daemon holds them; each data disk's pool is its volume's, with the guest's own driver (the
+         * fake keeps one driver per guest).
+         */
         @Override
         public @NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException {
             FakeWorkload workload = require(spec.handle());
+            Map<String, String> diskPools = new LinkedHashMap<>();
+            List<SizedDisk> disks = new ArrayList<>();
+            if (workload.machine) {
+                disks.add(new SizedDisk("root", workload.rootBytes));
+            }
+            workload.disks.forEach((device, name) -> {
+                FakeVolume volume = this.volumes.get(name);
+                diskPools.putIfAbsent(poolOf(volume), workload.poolDriver);
+                if (workload.machine) {
+                    disks.add(new SizedDisk(device, volume == null ? null : (long) volume.sizeGb << 30));
+                }
+            });
             return new GuestFacts(workload.machine, workload.storagePool == null ? "default" : workload.storagePool,
-                workload.poolDriver, workload.machine ? null : workload.idmap, new LinkedHashMap<>(workload.diskPools),
-                workload.machine ? List.of(new SizedDisk("root", workload.rootBytes)) : List.of(),
+                workload.poolDriver, workload.machine ? null : workload.idmap, diskPools, List.copyOf(disks),
                 workload.machine && workload.ran ? MACHINE_STATE : List.of());
+        }
+
+        /** @return the pool a volume lies in, the fake's own for none named */
+        private static @NonNull String poolOf(@Nullable FakeVolume volume) {
+            return volume == null || volume.pool == null ? FAKE_POOL : volume.pool;
+        }
+
+        /** @return where the fake keeps the folder of the data disk volume {@code name}, holding its image */
+        private @NonNull Path diskFolder(@NonNull String name, @Nullable FakeVolume volume) {
+            return GUEST_FOLDERS.resolve(this.serverName).resolve("custom").resolve(poolOf(volume)).resolve(name);
+        }
+
+        /** Writes a machine's sparse image of {@code length} bytes, each entry at a block of its own. */
+        private static void writeImage(@NonNull Path image, long length, @NonNull Map<String, String> entries)
+                throws IOException {
+            try (RandomAccessFile file = new RandomAccessFile(image.toFile(), "rw")) {
+                file.setLength(length);
+                long block = 0;
+                for (Map.Entry<String, String> entry : entries.entrySet()) {
+                    file.seek(block++ * BorgBackups.MACHINE_BLOCK);
+                    file.write((entry.getKey() + "=" + entry.getValue()).getBytes(StandardCharsets.UTF_8));
+                }
+            }
         }
 
         /**
          * Holds the guest as a real folder a helper binds: a system container's data as files under {@code rootfs}, a
          * machine's as its sparse {@code root.img}, each data entry at a block of its own, beside its firmware
-         * variables and TPM state as Incus keeps them (bar those a test left out).
+         * variables and TPM state as Incus keeps them (bar those a test left out), and each of a machine's data disks
+         * as a folder of its own holding its image, of its declared size.
          */
         @Override
         public @NonNull BackupHold holdForBackup(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
@@ -1222,13 +1266,15 @@ public final class FakeNativeDaemons {
             Path folder = Path.of(backupHoldOf(spec, name).guest());
             Files.createDirectories(folder);
             if (workload.machine) {
-                try (RandomAccessFile image = new RandomAccessFile(folder.resolve("root.img").toFile(), "rw")) {
-                    image.setLength(workload.imageBytes != null ? workload.imageBytes : workload.rootBytes);
-                    long block = 0;
-                    for (Map.Entry<String, String> entry : workload.data.entrySet()) {
-                        image.seek(block++ * BorgBackups.MACHINE_BLOCK);
-                        image.write((entry.getKey() + "=" + entry.getValue()).getBytes(StandardCharsets.UTF_8));
+                writeImage(folder.resolve("root.img"), workload.imageBytes != null ? workload.imageBytes
+                    : workload.rootBytes, workload.data);
+                for (HeldDisk disk : backupHoldOf(spec, name).disks()) {
+                    FakeVolume volume = this.volumes.get(workload.disks.get(disk.device()));
+                    if (volume == null || disk.sizeGb() == null) {
+                        throw new IOException("no volume of data disk " + disk.device() + " on " + spec.handle());
                     }
+                    writeImage(Files.createDirectories(Path.of(disk.folder())).resolve(MACHINE_IMAGE),
+                        (long) disk.sizeGb() << 30, volume.data);
                 }
                 if (workload.ran) {
                     if (!workload.stateLeftOut.contains("qemu.nvram")) {
@@ -1256,15 +1302,30 @@ public final class FakeNativeDaemons {
         /** The state files a machine that ran keeps in its folder, as Incus names them (measured on Daystrom). */
         private static final List<String> MACHINE_STATE = List.of("qemu.nvram", "tpm.hohtpm/tpm2-00.permall");
 
+        /** Each of a machine's data disks is held beside the guest, under its volume's name. */
         @Override
         public @NonNull BackupHold backupHoldOf(@NonNull InstanceSpec spec, @NonNull String name) {
-            return new BackupHold(GUEST_HOLDS.resolve(spec.handle()).resolve(name).toString(), List.of());
+            FakeWorkload workload = this.daemon.get(spec.handle());
+            List<HeldDisk> disks = new ArrayList<>();
+            if (workload != null && workload.machine) {
+                workload.disks.forEach((device, volume) -> disks.add(new HeldDisk(device,
+                    GUEST_HOLDS.resolve(volume).resolve(name).toString(), sizeOf(this.volumes.get(volume)))));
+            }
+            return new BackupHold(GUEST_HOLDS.resolve(spec.handle()).resolve(name).toString(), List.copyOf(disks));
+        }
+
+        /** @return a data disk volume's declared size in GiB, null for a volume the daemon does not hold */
+        private static @Nullable Integer sizeOf(@Nullable FakeVolume volume) {
+            return volume == null ? null : volume.sizeGb;
         }
 
         @Override
         public void releaseBackupHold(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+            BackupHold hold = backupHoldOf(spec, name);
             forgetWayBack(spec, name);
-            FileTrees.deleteQuietly(Path.of(backupHoldOf(spec, name).guest()));
+            for (String folder : hold.folders()) {
+                FileTrees.deleteQuietly(Path.of(folder));
+            }
         }
 
         @Override
@@ -1290,14 +1351,20 @@ public final class FakeNativeDaemons {
                                        GuestSwap.@NonNull Way way) throws IOException {
             FakeWorkload workload = require(spec.handle());
             FakeWorkload landed = require(standIn);
-            Map<FakeVolume, FakeVolume> disks = new LinkedHashMap<>();
+            // A machine's disk a helper filled holds its data in its image, as a hold writes one.
+            Map<FakeVolume, Map<String, String>> disks = new LinkedHashMap<>();
+            Map<Path, Path> diskImages = new LinkedHashMap<>();
             for (String device : devices) {
-                FakeVolume target = this.volumes.get(workload.disks.get(device));
+                String targetName = workload.disks.get(device);
+                FakeVolume target = targetName == null ? null : this.volumes.get(targetName);
                 FakeVolume source = this.volumes.get(standIn + "-" + device);
                 if (target == null || source == null) {
                     throw new IOException("no disk " + device + " on " + spec.handle() + " or " + standIn);
                 }
-                disks.put(target, source);
+                Path image = diskFolder(standIn + "-" + device, source).resolve(MACHINE_IMAGE);
+                disks.put(target, landed.machine && Files.isRegularFile(image) ? entriesOf(image)
+                    : new LinkedHashMap<>(source.data));
+                diskImages.put(image, diskFolder(targetName, target).resolve(MACHINE_IMAGE));
             }
             Path standInFolder = Path.of(guestFolder(standIn));
             Path rootfs = standInFolder.resolve("rootfs");
@@ -1313,12 +1380,12 @@ public final class FakeNativeDaemons {
                 }
             }
             switch (way) {
-                case REFLINK -> reflinkFrom(spec.handle(), standInFolder, stateFiles);
+                case REFLINK -> reflinkFrom(spec.handle(), standInFolder, stateFiles, diskImages);
                 case REFRESH -> SWAPS.add("refresh " + spec.handle());
             }
-            disks.forEach((target, source) -> {
+            disks.forEach((target, data) -> {
                 target.data.clear();
-                target.data.putAll(source.data);
+                target.data.putAll(data);
             });
             String failing = way == GuestSwap.Way.REFLINK ? FAIL_REFLINK.getAndSet(null) : null;
             if (way == GuestSwap.Way.REFRESH && FAIL_SWAP.getAndSet(false) || "after".equals(failing)) {
@@ -1333,20 +1400,35 @@ public final class FakeNativeDaemons {
         }
 
         /**
-         * As the helper's reflink: each file the archive carries copied beside its own in the guest's folder, then
-         * all renamed over theirs; {@link #FAIL_REFLINK} {@code before} removes every part and fails (it stays set
-         * for {@code after}, which the caller reads).
+         * As the helper's reflink: its image, each data disk's (in its own volume's folder, on its own pool) and each
+         * state file cloned beside its own, then all renamed over theirs; {@link #FAIL_REFLINK} {@code before} removes
+         * every part and fails (it stays set for {@code after}, which the caller reads).
+         *
+         * @param diskImages each data disk's image in the stand-in's volume to the one it is cloned over
          */
         private void reflinkFrom(@NonNull String handle, @NonNull Path standInFolder,
-                                 @NonNull Collection<String> stateFiles) throws IOException {
+                                 @NonNull Collection<String> stateFiles, @NonNull Map<Path, Path> diskImages)
+                throws IOException {
             Path folder = Files.createDirectories(Path.of(guestFolder(handle)));
-            List<String> files = new ArrayList<>(List.of(NativeSnapshotSupport.MACHINE_IMAGE));
-            files.addAll(stateFiles);
+            Path volumes = GUEST_FOLDERS.resolve(this.serverName).resolve("custom");
+            List<Path> from = new ArrayList<>(List.of(standInFolder.resolve(MACHINE_IMAGE)));
+            List<Path> to = new ArrayList<>(List.of(folder.resolve(MACHINE_IMAGE)));
+            List<String> named = new ArrayList<>(List.of(MACHINE_IMAGE));
+            for (Map.Entry<Path, Path> image : diskImages.entrySet()) {
+                from.add(image.getKey());
+                to.add(image.getValue());
+                named.add(volumes.relativize(image.getValue()).toString());
+            }
+            for (String file : stateFiles) {
+                from.add(standInFolder.resolve(file));
+                to.add(folder.resolve(file));
+                named.add(file);
+            }
             List<Path> parts = new ArrayList<>();
-            for (String file : files) {
-                Path part = folder.resolve(file + GuestSwap.PART);
+            for (int at = 0; at < from.size(); at++) {
+                Path part = to.get(at).resolveSibling(to.get(at).getFileName() + GuestSwap.PART);
                 Files.createDirectories(part.getParent());
-                Files.copy(standInFolder.resolve(file), part, StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(from.get(at), part, StandardCopyOption.REPLACE_EXISTING);
                 parts.add(part);
             }
             if ("before".equals(FAIL_REFLINK.get())) {
@@ -1354,12 +1436,12 @@ public final class FakeNativeDaemons {
                 for (Path part : parts) {
                     Files.deleteIfExists(part);
                 }
-                throw new IOException("hohenheim-helper: " + files.getLast() + " could not be cloned; " + handle
+                throw new IOException("hohenheim-helper: " + named.getLast() + " could not be cloned; " + handle
                     + " was left as it was (exit " + GuestSwap.UNTOUCHED_EXIT + ")");
             }
-            for (int at = 0; at < files.size(); at++) {
-                Files.move(parts.get(at), folder.resolve(files.get(at)), StandardCopyOption.REPLACE_EXISTING);
-                SWAPS.add("reflink " + files.get(at));
+            for (int at = 0; at < from.size(); at++) {
+                Files.move(parts.get(at), to.get(at), StandardCopyOption.REPLACE_EXISTING);
+                SWAPS.add("reflink " + named.get(at));
             }
         }
 
@@ -1376,21 +1458,33 @@ public final class FakeNativeDaemons {
             if (!workload.machine) {
                 return GuestSwap.Way.REFRESH;
             }
-            String pool = workload.storagePool == null ? "default" : workload.storagePool;
-            Map<String, GuestSwap.HeldDisk> attached = new LinkedHashMap<>();
-            workload.disks.forEach((device, name) -> {
-                FakeVolume volume = this.volumes.get(name);
-                attached.put(device, new GuestSwap.HeldDisk(pool, name.equals(spec.handle() + "-" + device),
-                    volume == null ? null : (long) volume.sizeGb << 30));
-            });
+            String pool = workload.storagePool == null ? FAKE_POOL : workload.storagePool;
             Long root = GuestSwap.sizeOf(spec.handle(), "root disk", () -> {
-                if (SIZE_UNREAD.get()) {
+                if ("root".equals(SIZE_UNREAD.get())) {
                     throw new IOException("the daemon did not answer the root volume's state");
                 }
                 return workload.rootBytes;
             });
+            // As the lane: a stand-in's data disks are made in the pool its spec names, the fake's own for none.
+            String standInPool = disksGb.isEmpty() ? pool : spec.storagePool() == null ? FAKE_POOL : spec.storagePool();
+            Map<String, GuestSwap.HeldDisk> attached = new LinkedHashMap<>();
+            for (Map.Entry<String, String> disk : workload.disks.entrySet()) {
+                String device = disk.getKey();
+                if (!disksGb.containsKey(device)) {
+                    continue;
+                }
+                FakeVolume volume = this.volumes.get(disk.getValue());
+                Long bytes = GuestSwap.sizeOf(spec.handle(), "data disk " + device, () -> {
+                    if (device.equals(SIZE_UNREAD.get())) {
+                        throw new IOException("the daemon did not answer the volume " + disk.getValue());
+                    }
+                    return volume == null ? null : (long) volume.sizeGb << 30;
+                });
+                attached.put(device, new GuestSwap.HeldDisk(poolOf(volume),
+                    disk.getValue().equals(spec.handle() + "-" + device), bytes));
+            }
             if (GuestSwap.refreshWhy(IncusPools.snapshotIsFolder(workload.poolDriver), root, rootBytes,
-                    disksGb, attached, pool) != null) {
+                    disksGb, attached, standInPool) != null) {
                 return GuestSwap.Way.REFRESH;
             }
             String refused = REFUSED_STATE.get();
@@ -1451,8 +1545,27 @@ public final class FakeNativeDaemons {
                 workload.idmap = idmap;
             }
             long machineBytes = EMPTY_MACHINE_BYTES.get();
-            if (machineBytes > 0 && !spec.dataDisksGb().isEmpty()) {
-                throw new IOException("the fake daemon makes no data disks of an empty machine");
+            // As the lane: a machine's data disks are made first, each a new volume of its size under a name nothing
+            // holds, in the pool its spec names, its folder holding an empty image.
+            Map<String, Integer> dataDisks = machineBytes > 0 ? spec.dataDisksGb() : Map.of();
+            for (String device : dataDisks.keySet()) {
+                if (this.volumes.containsKey(diskVolumeOf(spec, device))) {
+                    throw new IOException("Volume '" + diskVolumeOf(spec, device) + "' already exists and was left as"
+                        + " it is; a restore fills a data disk only on a volume it creates");
+                }
+            }
+            for (Map.Entry<String, Integer> disk : dataDisks.entrySet()) {
+                String name = diskVolumeOf(spec, disk.getKey());
+                FakeVolume volume = new FakeVolume();
+                volume.ownerModel = owner.model();
+                volume.ownerId = owner.id();
+                volume.sizeGb = disk.getValue();
+                volume.pool = spec.storagePool();
+                made.volume(new MadeVolume(poolOf(volume), name));
+                this.volumes.put(name, volume);
+                writeImage(Files.createDirectories(diskFolder(name, volume)).resolve(MACHINE_IMAGE),
+                    (long) disk.getValue() << 30, Map.of());
+                workload.disks.put(disk.getKey(), name);
             }
             made.workload(spec.handle());
             Path folder = Path.of(guestFolder(spec.handle()));
@@ -1478,8 +1591,17 @@ public final class FakeNativeDaemons {
         @Override
         public @NonNull GuestFolder guestFolder(@NonNull InstanceSpec spec) throws IOException {
             FakeWorkload workload = require(spec.handle());
-            return new GuestFolder(guestFolder(spec.handle()), !workload.running, Map.of(),
-                workload.machine ? List.of("hohtpm") : List.of(), Map.of());
+            Map<String, String> disks = new LinkedHashMap<>();
+            Map<String, String> diskPools = new LinkedHashMap<>();
+            if (workload.machine) {
+                workload.disks.forEach((device, name) -> {
+                    FakeVolume volume = this.volumes.get(name);
+                    disks.put(device, diskFolder(name, volume).toString());
+                    diskPools.put(device, poolOf(volume));
+                });
+            }
+            return new GuestFolder(guestFolder(spec.handle()), !workload.running, disks,
+                workload.machine ? List.of("hohtpm") : List.of(), diskPools);
         }
 
         /** @return where the fake keeps the folder of the guest {@code handle} made empty */
@@ -1635,7 +1757,15 @@ public final class FakeNativeDaemons {
                 FileTrees.deleteQuietly(folder);
                 ContainerFolderRemoval.remove(folder);
             }
-            volumes.forEach(volume -> this.volumes.remove(volume.name()));
+            // A data disk's folder goes with it, whoever owns what a real helper filled in it.
+            for (MadeVolume volume : volumes) {
+                FakeVolume removed = this.volumes.remove(volume.name());
+                if (removed != null) {
+                    Path folder = diskFolder(volume.name(), removed);
+                    FileTrees.deleteQuietly(folder);
+                    ContainerFolderRemoval.remove(folder);
+                }
+            }
         }
 
         // -- DeviceAttachSupport: install media, NICs and data disks (resize stays unsupported) -------------

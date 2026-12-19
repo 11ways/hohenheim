@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.ControllerScope;
@@ -33,6 +34,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -1379,13 +1381,19 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
                 .where(InstanceBackupModel.INSTANCE_ID.eq(guest)).count()).as("step 4: no row").isEqualTo(rowsBefore);
             assertThat(daemon.backupHolds(resolved.spec())).as("step 4: nothing held").isEmpty();
 
-            // 5. It turns out a virtual machine that ran (BG8 wave 3a), on btrfs: COMPLETE once found, its image read
-            //    in fixed blocks with its holes as holes, its firmware variables and TPM state in the archive and
-            //    named by its manifest; no hold left.
+            // 5. It turns out a virtual machine that ran (BG8 wave 3a), on btrfs, with a data disk attached as an
+            //    operator attaches one: COMPLETE once found, its image read in fixed blocks with its holes as holes,
+            //    its data disk's at disks/1 beside guest/, its firmware variables and TPM state in the archive and
+            //    named by its manifest; no hold left, of the guest or of its disk.
             FakeNativeDaemons.FakeWorkload vm = FakeNativeDaemons.daemonOf(resolved.serverId())
                 .get(resolved.spec().handle());
             vm.poolDriver = "btrfs";
             vm.machine = true;
+            new InstanceDevices().attachDisk(guest, "data", 1);
+            FakeNativeDaemons.FakeVolume dataDisk = Objects.requireNonNull(FakeNativeDaemons.volumesOf(
+                resolved.serverId()).get(resolved.spec().handle() + "-data"));
+            dataDisk.data.put("marker", guestName);
+            Path diskHolds = FakeNativeDaemons.GUEST_HOLDS.resolve(resolved.spec().handle() + "-data");
             Row machineRow = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(
                 backups.backupNow(guest)));
             String machineName = machineRow.get(InstanceBackupModel.REMOTE_KEY);
@@ -1393,8 +1401,9 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(RawValues.map(machineRow.get(InstanceBackupModel.SUMMARY))).as("step 5: a machine")
                 .containsEntry(InstanceBackupModel.SUMMARY_GUEST, BackupManifest.GuestEntry.TYPE_MACHINE);
             assertThat(borg(path, passphrase, "list", "--short", BorgHelper.ARCHIVE_PREFIX + machineName).output()
-                .lines().toList()).as("step 5: THE ASSERTION, its image, firmware variables and TPM state").contains(
-                "guest/root.img", "guest/qemu.nvram", "guest/OVMF_VARS.4m.fd", "guest/tpm.hohtpm/tpm2-00.permall");
+                .lines().toList()).as("step 5: THE ASSERTION, its image, firmware variables and TPM state, its data"
+                    + " disk's image").contains("guest/root.img", "guest/qemu.nvram", "guest/OVMF_VARS.4m.fd",
+                    "guest/tpm.hohtpm/tpm2-00.permall", "disks/1/root.img");
             assertThat(BorgDumpJourneyTest.chunkerOf(BorgDumpJourneyTest.archiveInfo(path, passphrase, machineName)))
                 .as("step 5: fixed blocks, no header (Borg's 0)").isEqualTo(BorgBackups.MACHINE_CHUNKER + ",0");
             assertThat(borg(path, passphrase, "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX + machineName,
@@ -1403,23 +1412,28 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             BackupManifest machineManifest = BackupManifest.fromMap(new Dry().parse(borg(path, passphrase,
                 "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX + machineName, BackupManifest.BORG_MANIFEST_PATH)
                 .output()));
-            // 5a. Its manifest says what a sparse restore of its image writes: each fixed block holding any data (the
+            // 5a. Its manifest says what a sparse restore of each image writes: each fixed block holding any data (the
             //     fake writes one data entry per block), read in the hold by a helper, never more than its length;
-            //     and that length.
+            //     and that length, the root's and the data disk's (its declared size, a block volume's length).
+            long writtenRoot = (long) vm.data.size() * BorgBackups.MACHINE_BLOCK;
+            long writtenDisk = (long) dataDisk.data.size() * BorgBackups.MACHINE_BLOCK;
             assertThat(machineManifest.guest()).as("step 5: the manifest's machine").isNotNull()
                 .extracting(BackupManifest.GuestEntry::type, BackupManifest.GuestEntry::rootBytes,
                     BackupManifest.GuestEntry::chunker, BackupManifest.GuestEntry::stateFiles,
-                    BackupManifest.GuestEntry::written, BackupManifest.GuestEntry::lengths)
+                    BackupManifest.GuestEntry::disks, BackupManifest.GuestEntry::written,
+                    BackupManifest.GuestEntry::lengths)
                 .containsExactly(BackupManifest.GuestEntry.TYPE_MACHINE, vm.rootBytes, BorgBackups.MACHINE_CHUNKER,
                     List.of("qemu.nvram", "tpm.hohtpm/tpm2-00.permall"),
-                    Map.of("root", (long) vm.data.size() * BorgBackups.MACHINE_BLOCK), Map.of("root", vm.rootBytes));
-            // 5b. A found archive's figure is untrusted: one above the image's recorded length, a negative one, or one
-            //     naming a disk the machine lacks makes the manifest refused.
+                    List.of(new BackupManifest.GuestDisk("data", 1)),
+                    Map.of("root", writtenRoot, "data", writtenDisk), Map.of("root", vm.rootBytes, "data", 1L << 30));
+            // 5b. A found archive's figure is untrusted: one above the image's recorded length, a negative one, one
+            //     naming a disk the machine lacks, or one leaving out its data disk makes the manifest refused.
             Map<String, Object> machineMap = RawValues.map(new Dry().parse(borg(path, passphrase, "extract",
                 "--stdout", BorgHelper.ARCHIVE_PREFIX + machineName, BackupManifest.BORG_MANIFEST_PATH).output()));
             List<String> hostileWritten = new ArrayList<>();
-            for (Map<String, Object> told : List.of(Map.<String, Object>of("root", vm.rootBytes + 1),
-                    Map.<String, Object>of("root", -1), Map.<String, Object>of("root", 0, "data", 0))) {
+            for (Map<String, Object> told : List.of(Map.<String, Object>of("root", vm.rootBytes + 1, "data", 0),
+                    Map.<String, Object>of("root", -1, "data", 0),
+                    Map.<String, Object>of("root", 0, "data", 0, "spare", 0), Map.<String, Object>of("root", 0))) {
                 Map<String, Object> section = new LinkedHashMap<>(RawValues.map(machineMap.get("guest")));
                 section.put("written_bytes", told);
                 Map<String, Object> hostile = new LinkedHashMap<>(machineMap);
@@ -1429,8 +1443,11 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(hostileWritten).as("step 5b: THE ASSERTION, each refused").containsExactly(
                 "java.io.IOException: Backup manifest 'guest.written_bytes' of root is more than its image's length",
                 "java.io.IOException: Backup manifest 'guest.written_bytes' of root is not a size",
+                "java.io.IOException: Backup manifest 'guest.written_bytes' does not name exactly its images",
                 "java.io.IOException: Backup manifest 'guest.written_bytes' does not name exactly its images");
             assertThat(daemon.backupHolds(resolved.spec())).as("step 5: no hold left").isEmpty();
+            assertThat(Files.exists(diskHolds) ? Files.list(diskHolds).toList() : List.of())
+                .as("step 5: no folder of its data disk's hold").isEmpty();
 
             // 6. Its hold lacks its TPM state: nothing is sent, in words naming it; no archive, no hold left.
             vm.stateLeftOut.add("tpm.hohtpm/tpm2-00.permall");
@@ -1445,10 +1462,12 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(Files.exists(holds) ? Files.list(holds).toList() : List.of()).as("step 6: no folder").isEmpty();
             vm.stateLeftOut.clear();
 
-            // 7. The machine's archive is read for its restore: its room counts what its image writes, not its size.
+            // 7. The machine's archive is read for its restore: its room counts what its images write, not their
+            //    sizes: Borg's list of guest/ less the root image's length, plus what the root and the data disk
+            //    write (the data disk lies under disks/, outside that list).
             BorgRestores.Opened opened = BorgRestores.open(machineRow);
             assertThat(opened.restoreBytes()).as("step 7: THE ASSERTION, room for what it writes").isEqualTo(
-                opened.guestBytes() - vm.rootBytes + (long) vm.data.size() * BorgBackups.MACHINE_BLOCK)
+                opened.guestBytes() - vm.rootBytes + writtenRoot + writtenDisk)
                 .isLessThan(opened.guestBytes());
             System.out.println("BG8 COST aGuestIsHeldWholeSentFoundAndLetGo: " + millisSince(began) + " ms");
         } finally {
@@ -2064,6 +2083,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         Row row = Models.get(InstanceModel.class).findById(guest);
         Integer incus = row == null ? null : row.get(InstanceModel.HOST_ID);
         Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(guest)).delete();
+        Models.get(InstanceDeviceModel.class).find().where(InstanceDeviceModel.INSTANCE_ID.eq(guest)).delete();
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(guest)).delete();
         if (incus != null) {
             // Its row went to the trash: deleted for good through the Trash's own verb, then its server.
