@@ -82,7 +82,7 @@ public final class ControlPlaneBackups {
                           RecoveryArchive.@NonNull Manifest manifest) {}
 
     /**
-     * Back up the live control-plane database and keyring to the configured off-host target.
+     * Back up the live control-plane database and keyring to the configured storage.
      *
      * @return the created archive, verified BY THE TARGET before this returns
      * @throws IllegalStateException when no destination is configured
@@ -230,11 +230,24 @@ public final class ControlPlaneBackups {
 
         int pruned = prune(target, retention);
 
-        Blast.log("TASK: control-plane backup uploaded and verified off-host:", key,
-            "on target", destinationName,
-            "(db", manifest.databaseSize(), "bytes, keyring", manifest.keyIds().size(), "keys,",
+        Blast.log("TASK: control-plane backup written to and read back from", destinationName + placeOf(target, key)
+            + ":", key, "(db", manifest.databaseSize(), "bytes, keyring", manifest.keyIds().size(), "keys,",
             pruned, "old archives pruned)");
         return new Archive(key, remoteSha, manifest);
+    }
+
+    /**
+     * Where the storage keeps the archive, as the storage itself says it ({@link BackupStorages#localFile}): a file of
+     * this server, or kept elsewhere.
+     *
+     * @return {@code ", on this server"}, {@code ", off this server"}, or nothing when the storage could not say
+     */
+    private static @NonNull String placeOf(@NonNull StorageAdapter target, @NonNull String key) {
+        try {
+            return BackupStorages.localFile(target, key).isPresent() ? ", on this server" : ", off this server";
+        } catch (IOException unknown) {
+            return "";
+        }
     }
 
     /**

@@ -2,6 +2,9 @@ package be.elevenways.hohenheim.test.database;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.zenit.test.support.LogLines;
+import be.elevenways.zenit.test.support.RecordingStorage;
+import be.elevenways.protoblast.common.util.BlastLog;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.AttentionItem;
@@ -38,6 +41,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -111,7 +115,9 @@ class ControlPlaneBackupTest {
         //    "verified" means. Two older archives are already there, written as the folder target
         //    of before laid them out, so retention has something to prune -- ON THE STORAGE, which
         //    is the only place they exist; an interrupted SSH-era upload's staged name beside them
-        //    is no archive and is neither counted nor pruned.
+        //    is no archive and is neither counted nor pruned. The storage is a folder of this server,
+        //    and the log says so, never "off-host" (2026-12-19: a folder storage on a drive of the
+        //    same server was logged as verified off-host).
         StorageAdapter target = new LocalDiskStorageAdapter(targetRoot);
         Files.createDirectories(targetRoot.resolve("control-plane"));
         Files.writeString(targetRoot.resolve("control-plane/control-plane-20200101-000000.zrec"),
@@ -121,8 +127,19 @@ class ControlPlaneBackupTest {
         Files.writeString(targetRoot.resolve("control-plane/control-plane-20200103-000000.zrec.part"),
             "half an upload");
 
-        ControlPlaneBackups.Archive archive =
-            ControlPlaneBackups.backupNow(datasource, keyring, target, staging, 2, "test-target");
+        List<String> logged = new CopyOnWriteArrayList<>();
+        BlastLog.LogSink previousSink = BlastLog.getLogSink();
+        LogLines.captureInto(logged);
+        ControlPlaneBackups.Archive archive;
+        try {
+            archive = ControlPlaneBackups.backupNow(datasource, keyring, target, staging, 2, "test-target");
+        } finally {
+            BlastLog.setLogSink(previousSink);
+        }
+        String onThisServer = "TASK: control-plane backup written to and read back from test-target, on this server: "
+            + archive.key() + " ";
+        assertThat(logged).as("step 2: the log says the storage is on this server")
+            .anyMatch(line -> line.startsWith(onThisServer));
 
         assertThat(archive.key()).as("step 2: the archive landed under the control-plane prefix")
             .startsWith(ControlPlaneBackups.KEY_PREFIX);
@@ -136,12 +153,24 @@ class ControlPlaneBackupTest {
 
         // 2b. With the operator's passphrase the archive leaves sealed: the storage holds no SQLite page and no key
         //     of the keyring, only the seal's header and its segments. (Another storage: an archive's key names its
-        //     second, so one made in the same second on the same storage would replace the one above.)
+        //     second, so one made in the same second on the same storage would replace the one above.) This one
+        //     answers as a storage of a remote kind does, keeping no file of this server: the log says off it.
         char[] passphrase = "a passphrase kept elsewhere".toCharArray();
         Path sealedRoot = Files.createDirectories(workspace.resolve("sealed-elsewhere"));
-        StorageAdapter sealedTarget = new LocalDiskStorageAdapter(sealedRoot);
-        ControlPlaneBackups.Archive sealed =
-            ControlPlaneBackups.backupNow(datasource, keyring, sealedTarget, staging, 2, "sealed-target", passphrase);
+        StorageAdapter sealedTarget = new RecordingStorage(new LocalDiskStorageAdapter(sealedRoot));
+        logged.clear();
+        LogLines.captureInto(logged);
+        ControlPlaneBackups.Archive sealed;
+        try {
+            sealed = ControlPlaneBackups.backupNow(datasource, keyring, sealedTarget, staging, 2, "sealed-target",
+                passphrase);
+        } finally {
+            BlastLog.setLogSink(previousSink);
+        }
+        String offThisServer = "TASK: control-plane backup written to and read back from sealed-target, off this"
+            + " server: " + sealed.key() + " ";
+        assertThat(logged).as("step 2b: the log says the storage is off this server")
+            .anyMatch(line -> line.startsWith(offThisServer));
         byte[] stored = Files.readAllBytes(sealedRoot.resolve(sealed.key()));
         assertThat(PassphraseSeal.isSealed(stored)).as("step 2b: sealed").isTrue();
         assertThat(new String(stored, StandardCharsets.ISO_8859_1)).as("step 2b: nothing in the clear")
