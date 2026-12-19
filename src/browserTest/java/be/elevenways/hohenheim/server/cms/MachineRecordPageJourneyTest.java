@@ -320,15 +320,13 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
                         + HostShell.quote(ControllerScope.handle(ControllerScope.KIND_INSTANCE, vmId)));
             }
 
-            // 2. Its overview's Details card says the same, a plain line.
+            // 2. Its overview's Details card says the same, a plain line, its page asking the helper once more.
             String overview = adminGet("/admin/instances/" + vmId + "/page/overview").body();
             if (words == null) {
                 assertThat(asks).as("step 2: the page asks nothing either").isEmpty();
             } else {
                 assertThat(overview).as("step 2: the same words").contains(shown);
-                // AIDEV-NOTE: one page load binds its widget surface more than once (CmsDashboardSurfaces.bindRecord;
-                // GuestAddresses is read thrice too), so this counts that it asked again, not how often.
-                assertThat(asks.size()).as("step 2: its page asked the helper again").isGreaterThan(1);
+                assertThat(asks).as("step 2: its page asked the helper once").hasSize(2);
             }
         } finally {
             for (int i = cleanup.size() - 1; i >= 0; i--) {
