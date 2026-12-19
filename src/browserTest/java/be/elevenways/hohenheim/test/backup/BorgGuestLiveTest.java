@@ -16,10 +16,12 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusStores;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.RestoreCapacity;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -33,6 +35,7 @@ import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -41,18 +44,25 @@ import be.elevenways.zenit.server.storage.StorageKinds;
 import be.elevenways.zenit.test.support.PrivateNetworkBootFixture;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static be.elevenways.hohenheim.test.backup.BorgLiveMachine.millisSince;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -67,6 +77,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * disk images in fixed blocks, its firmware variables and TPM state with them; the next backup adds only the blocks
  * its guest wrote. Restored as a new machine it boots with its file, its data disk and its TPM's seed; in place
  * (wave 3b) it runs again as backed up with its MAC kept, and a fill killed half way leaves it running as it was.
+ * A Windows Server machine from the prepared template, with a TPM, is sent while it runs and restored as a new
+ * machine: it boots to Windows with its marker file, a key its TPM holds and its firmware variables file.
  *
  * AIDEV-NOTE: the Incus and the Docker record are two records of the ONE machine, each enrolled through the product's
  * own ceremony under a name of its own (as CertificateHandOverLiveTest); the repository's server publishes its port on
@@ -95,8 +107,23 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         live(this::machineSteps);
     }
 
-    /** One live run: both records enrolled on the test server, a repository attached there, the steps, all removed. */
+    @Test
+    void aRunningWindowsMachineComesBackAsNewWithItsTpmKey() throws Exception {
+        live(this::windowsSteps, true);
+    }
+
+    /** One live run, its repository on the test server. */
     private void live(@NonNull Steps steps) throws Exception {
+        live(steps, false);
+    }
+
+    /**
+     * One live run: both records enrolled on the test server, a repository attached, the steps, all removed.
+     *
+     * @param here whether the repository's server runs on this controller's Docker (a Windows disk's archive does not
+     *             fit the test server's root disk), else on the test server's
+     */
+    private void live(@NonNull Steps steps, boolean here) throws Exception {
         LiveIncusHost remote = LiveIncusHost.requirePrimary();
         long began = System.nanoTime();
         String tag = McpCalls.letters();
@@ -105,7 +132,7 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
             BorgLiveMachine.inDatabase(APP.database(), () -> {
                 fingerprint.set(remote.enrollThroughProduct(INCUS_HOST, "hohenheim-bg8-live"));
                 remote.enrollDockerThroughProduct(DOCKER_HOST);
-                onRepository(remote, tag, began, steps);
+                onRepository(remote, tag, began, steps, here);
             });
         } finally {
             System.out.println("=== cleanup: shared objects -> " + remote.releaseControllerSharedObjects());
@@ -143,7 +170,8 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
                         @NonNull InstanceBackups backups, @NonNull List<Integer> made) {
     }
 
-    private void onRepository(@NonNull LiveIncusHost remote, @NonNull String tag, long began, @NonNull Steps steps)
+    private void onRepository(@NonNull LiveIncusHost remote, @NonNull String tag, long began, @NonNull Steps steps,
+                              boolean here)
             throws Exception {
         Row incus = Objects.requireNonNull(Models.get(HostModel.class).findByName(INCUS_HOST));
         Row dockerServer = Objects.requireNonNull(Models.get(HostModel.class).findByName(DOCKER_HOST));
@@ -165,7 +193,10 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         Boolean nftables = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NFTABLES_ENABLED);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, true);
         try {
-            repositories = BorgServer.start(docker, DOCKER_HOST, "bg8-sshd-" + tag, machine);
+            repositories = here
+                ? BorgServer.start(new HostService().clientFor(HostModel.LOCAL_HOST_NAME), HostModel.LOCAL_HOST_NAME,
+                    "bg8-sshd-" + tag, addressTowards(machine))
+                : BorgServer.start(docker, DOCKER_HOST, "bg8-sshd-" + tag, machine);
             String path = BorgServer.ALLOWED + "/bg8-" + tag;
             String passphrase = "bg8-live-" + tag;
             borg(repositories, passphrase, "init --encryption repokey \"$2\"", path);
@@ -559,6 +590,229 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
             .containsExactly(true, "after", InstanceModel.STATUS_RUNNING, List.of(), "null");
         System.out.println("BG8 COST aRunningMachineIsSentAsAPowerCutThenOnlyTheBlocksItWrote: " + millisSince(began)
             + " ms");
+    }
+
+    /** The prepared Windows Server 2025 Core image of the test server (docs/prepare-windows-template.md). */
+    private static final String WINDOWS_IMAGE = "win2025-core";
+
+    /** Its Administrator's password, as the template's answer file sets it (docs/windows-template). */
+    private static final String WINDOWS_PASSWORD = "Hohenheim!Tpl1";
+
+    /**
+     * A WinRM client run on the test server with a PowerShell script on its input: the guest has no Incus agent and
+     * answers WinRM on the test server's bridge only. Its error output is printed only for a failed script.
+     */
+    private static final String WINRM_CLIENT = "import sys, winrm\n"
+        + "s = winrm.Session('http://' + sys.argv[1] + ':5985/wsman', auth=('Administrator', sys.argv[2]),"
+        + " transport='ntlm', read_timeout_sec=40, operation_timeout_sec=30)\n"
+        + "r = s.run_ps(sys.stdin.read())\n"
+        + "sys.stdout.write(r.std_out.decode(errors='replace'))\n"
+        + "sys.stderr.write(r.std_err.decode(errors='replace') if r.status_code else '')\n"
+        + "sys.exit(r.status_code)\n";
+
+    /** A marker file and a key the guest's TPM holds (not exportable), made before the backup. */
+    private static final String WINDOWS_SEALED = "Set-Content -Path C:\\bg8-marker.txt -Value 'bg8-kept'\n"
+        + "$null = New-SelfSignedCertificate -Subject 'CN=bg8-tpm-key' -Provider 'Microsoft Platform Crypto Provider'"
+        + " -KeyExportPolicy NonExportable -CertStoreLocation Cert:\\LocalMachine\\My -KeyAlgorithm RSA"
+        + " -KeyLength 2048 -KeyUsage DigitalSignature\n'made'";
+
+    /**
+     * What the guest holds, as {@code NAME=VALUE} lines: the marker, the TPM key's provider and the SHA256 of its
+     * PKCS1 signature of one text, the endorsement key's hash, Get-Tpm's facts, Secure Boot and the boot time.
+     *
+     * AIDEV-NOTE: measured by hand on Daystrom 2026-12-19: a PKCS1 v1.5 signature is deterministic, so the same key
+     * signs to the same hash, also after a restore; a fresh TPM holds neither the key nor the endorsement key.
+     */
+    private static final String WINDOWS_FACTS = "$c = Get-ChildItem Cert:\\LocalMachine\\My"
+        + " | Where-Object Subject -eq 'CN=bg8-tpm-key' | Select-Object -First 1\n"
+        + "$k = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)\n"
+        + "$s = $k.SignData([Text.Encoding]::UTF8.GetBytes('bg8-sealed'),"
+        + " [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)\n"
+        + "$t = Get-Tpm\n"
+        + "$sb = try { [string](Confirm-SecureBootUEFI) } catch { 'unsupported' }\n"
+        + "'marker=' + (Get-Content C:\\bg8-marker.txt)\n"
+        + "'provider=' + $k.Key.Provider.Provider\n"
+        + "'signature=' + ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($s))"
+        + " -replace '-','')\n"
+        + "'ek=' + (Get-TpmEndorsementKeyInfo -HashAlgorithm Sha256).PublicKeyHash\n"
+        + "'tpm=' + $t.TpmPresent + ',' + $t.TpmReady + ',' + ($t.ManufacturerIdTxt -replace '[^!-~]', '')\n"
+        + "'secureboot=' + $sb\n"
+        + "'booted=' + (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')";
+
+    /**
+     * A Windows machine with a TPM, sent while it runs and restored as a new machine with its source stopped (the
+     * test server holds one 2 GiB Windows guest at a time): it boots to Windows holding its file, its TPM's key that
+     * signs as before and its endorsement key, and its firmware variables file as the source's.
+     *
+     * AIDEV-NOTE: measured on Daystrom 2026-12-19: the template's 24 GiB image (7.9 GB written) asks 30.9 GB of the
+     * pool's 20 GB, so it is skipped there after deploying, naming the shortfall; the backup while running
+     * was proven there (4.23 GB added in 140 s, no reboot). Secure Boot reads off there: no Microsoft-keys firmware.
+     */
+    private void windowsSteps(@NonNull Repo repo) throws Exception {
+        LiveIncusHost remote = repo.remote();
+        long began = repo.began();
+        InstanceService service = repo.service();
+        InstanceBackups backups = repo.backups();
+        assertThat(remote.query("/1.0/images/aliases/" + WINDOWS_IMAGE)).as("setup: the prepared Windows image")
+            .contains("target");
+        String venv = "/var/tmp/bg8-winrm-" + repo.tag();
+        try {
+            Row row = Models.get(InstanceModel.class).createEmptyRow();
+            row.set(InstanceModel.NAME, "bg8-live-win-" + repo.tag());
+            row.set(InstanceModel.KIND, "hohenheim:vm");
+            row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", WINDOWS_IMAGE, "image_origin",
+                "prepared", "secure_boot", true, "guest_agent", false, "memory_limit_mb", 2048, "cpu_limit", 2.0,
+                "tpm", true)));
+            row.set(InstanceModel.HOST_ID, repo.incus().get(HostModel.ID));
+            row.set(InstanceModel.BACKUP_TARGET_ID, repo.storageId());
+            Models.get(InstanceModel.class).save(row);
+            int id = row.get(InstanceModel.ID);
+            repo.made().add(id);
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            assertThat(service.deploy(id).running()).as("setup: the machine runs").isTrue();
+            long deployed = System.nanoTime();
+            // A restore counts the guest at its disk image's full size (RestoreCapacity, the product's own rule): a
+            // pool without that room refuses it, however little of the image Windows wrote. Not a missing live host,
+            // so a skip that names it, also where the run requires the host.
+            long declared = Long.parseLong(remote.hostCommand("stat", "-L", "-c", "%s", "/var/lib/incus/"
+                + "virtual-machines/" + handle + "/root.img"));
+            String noRoom = null;
+            try {
+                RestoreCapacity.require(repo.incus().get(HostModel.ID), declared);
+            } catch (Violations refused) {
+                noRoom = refused.getMessage();
+            }
+            Assumptions.assumeTrue(noRoom == null, "the test server's pool cannot take a restore of a " + declared
+                + "-byte Windows disk image: " + noRoom);
+            remote.hostCommand(300, "sh", "-c", HostShell.quote("python3 -m venv " + venv + " && " + venv
+                + "/bin/pip install -q pywinrm"));
+            String ip = windowsAnswering(remote, venv, handle, Duration.ofMinutes(6));
+            System.out.println("BG8 LIVE WIN " + handle + " deployed in " + millisSince(began) + " ms, WinRM at " + ip
+                + " answered " + millisSince(deployed) + " ms after it started; " + room(remote));
+            assertThat(powershell(remote, venv, ip, WINDOWS_SEALED)).as("setup: marker and TPM key made")
+                .isEqualTo("made");
+            Map<String, String> source = windowsFacts(remote, venv, ip);
+            String firmware = firmwareFile(remote, handle);
+            System.out.println("BG8 LIVE WIN source " + source + ", firmware variables " + firmware);
+            assertThat(List.of(source.get("marker"), source.get("provider"), source.get("tpm")))
+                .as("setup: its marker, a key in its TPM, its TPM ready").containsExactly("bg8-kept",
+                    "Microsoft Platform Crypto Provider", "True,True,IBM");
+
+            // 1. Sent while it runs: complete, and Windows ran on through it without a boot.
+            long sending = System.nanoTime();
+            Row sent = BorgLiveMachine.row(backups.backupNow(id));
+            System.out.println("BG8 LIVE WIN STEP 1 (" + millisSince(began) + " ms): sent in " + millisSince(sending)
+                + " ms, added " + added(sent) + " bytes; " + BorgLiveMachine.facts(sent) + "; " + room(remote));
+            assertThat(List.of(String.valueOf((Object) sent.get(InstanceBackupModel.STATUS)), guestStatus(id),
+                    windowsFacts(remote, venv, ip).get("booted")))
+                .as("step 1: complete, and the machine ran on through it").containsExactly("complete",
+                    InstanceModel.STATUS_RUNNING, source.get("booted"));
+
+            // 2. The source stopped, the backup restored as a NEW machine: it boots to Windows holding its marker, its
+            //    TPM's key signs as before and its endorsement key is the source's; the same firmware variables file.
+            long written = Long.parseLong(remote.hostCommand("sh", "-c", HostShell.quote("du -B1 /var/lib/incus/"
+                + "virtual-machines/" + handle + "/root.img | cut -f1")));
+            assertThat(free(remote, PrivilegedHelper.INCUS_POOLS + "/default"))
+                .as("setup: the pool holds the copy and keeps 3 GB free").isGreaterThan(written + 3_000_000_000L);
+            long stopping = System.nanoTime();
+            service.stop(id);
+            long restoring = System.nanoTime();
+            InstanceBackups.Restored restored = backups.restoreToNew(sent.get(InstanceBackupModel.ID),
+                "bg8-live-win-" + repo.tag() + "-new", repo.incus().get(HostModel.ID));
+            long restoredMs = millisSince(restoring);
+            int copy = restored.instanceId();
+            repo.made().add(copy);
+            String copyHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, copy);
+            String copyIp = windowsAnswering(remote, venv, copyHandle, Duration.ofMinutes(4));
+            Map<String, String> back = windowsFacts(remote, venv, copyIp);
+            System.out.println("BG8 LIVE WIN STEP 2 (" + millisSince(began) + " ms): source stopped in "
+                + (restoring - stopping) / 1_000_000 + " ms, restored as new in " + restoredMs + " ms (" + written
+                + " bytes written in the source's image), WinRM answered " + millisSince(restoring) + " ms after the"
+                + " restore began; " + back + ", firmware variables " + firmwareFile(remote, copyHandle)
+                + "; not restored " + restored.notRestored() + "; " + room(remote));
+            Map<String, String> expected = new LinkedHashMap<>(source);
+            expected.remove("booted");
+            back.remove("booted");
+            assertThat(List.of(guestStatus(copy), back, firmwareFile(remote, copyHandle)))
+                .as("step 2: THE ASSERTION, it boots holding its marker, its TPM's key and endorsement key, its"
+                    + " firmware variables file").containsExactly(InstanceModel.STATUS_RUNNING, expected, firmware);
+            System.out.println("BG8 COST aRunningWindowsMachineComesBackAsNewWithItsTpmKey: " + millisSince(began)
+                + " ms");
+        } finally {
+            try {
+                remote.hostCommand("rm", "-rf", venv);
+            } catch (IOException left) {
+                System.out.println("=== cleanup: " + venv + " -> " + left.getMessage());
+            }
+        }
+    }
+
+    /** @return the Windows guest's address once its WinRM runs a script */
+    private static @NonNull String windowsAnswering(@NonNull LiveIncusHost remote, @NonNull String venv,
+                                                    @NonNull String handle, @NonNull Duration within) {
+        AtomicReference<String> answering = new AtomicReference<>();
+        Poll.until("the Windows guest " + handle + " answers WinRM", within, () -> {
+            try {
+                Matcher address = Pattern.compile("([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)").matcher(remote.hostCommand(
+                    "incus", "list", handle, "-c", "4", "-f", "csv"));
+                if (address.find() && powershell(remote, venv, address.group(1), "'ready'").equals("ready")) {
+                    answering.set(address.group(1));
+                }
+            } catch (IOException | RuntimeException notYet) {
+                // no address, no WinRM or no logon yet
+            }
+            return answering.get() != null;
+        });
+        return answering.get();
+    }
+
+    /** @return what a PowerShell script run in the guest over WinRM printed; a failed script throws */
+    private static @NonNull String powershell(@NonNull LiveIncusHost remote, @NonNull String venv, @NonNull String ip,
+                                             @NonNull String script) throws IOException {
+        String encoded = Base64.getEncoder().encodeToString(("$ErrorActionPreference = 'Stop'\n"
+            + "$ProgressPreference = 'SilentlyContinue'\n" + script).getBytes(StandardCharsets.UTF_8));
+        return remote.hostCommand(120, "sh", "-c", HostShell.quote("printf %s " + encoded + " | base64 -d | " + venv
+            + "/bin/python -c " + HostShell.quote(WINRM_CLIENT) + " " + ip + " " + HostShell.quote(WINDOWS_PASSWORD)));
+    }
+
+    /** @return {@link #WINDOWS_FACTS} as read in the guest, by name */
+    private static @NonNull Map<String, String> windowsFacts(@NonNull LiveIncusHost remote, @NonNull String venv,
+                                                             @NonNull String ip) throws IOException {
+        Map<String, String> facts = new LinkedHashMap<>();
+        for (String line : powershell(remote, venv, ip, WINDOWS_FACTS).lines().toList()) {
+            int at = line.indexOf('=');
+            if (at > 0) {
+                facts.put(line.substring(0, at), line.substring(at + 1).strip());
+            }
+        }
+        return facts;
+    }
+
+    /** @return the machine's firmware variables file as {@code NAME SIZE}: the file its qemu.nvram names */
+    private static @NonNull String firmwareFile(@NonNull LiveIncusHost remote, @NonNull String handle)
+            throws IOException {
+        return remote.hostCommand("sh", "-c", HostShell.quote("cd /var/lib/incus/virtual-machines/" + handle
+            + " && stat -c '%n %s' \"$(readlink qemu.nvram)\""));
+    }
+
+    /** @return the bytes free in the test server's file system holding the path */
+    private static long free(@NonNull LiveIncusHost remote, @NonNull String path) throws IOException {
+        List<String> lines = remote.hostCommand("df", "-B1", "--output=avail", path).lines().toList();
+        return Long.parseLong(lines.get(lines.size() - 1).strip());
+    }
+
+    /** @return the room left on the test server's pool and root disk */
+    private static @NonNull String room(@NonNull LiveIncusHost remote) throws IOException {
+        return "pool free " + free(remote, PrivilegedHelper.INCUS_POOLS + "/default") + " bytes, root free "
+            + free(remote, "/") + " bytes";
+    }
+
+    /** @return this controller's own address as the test server reaches it: the source of its route there */
+    private static @NonNull String addressTowards(@NonNull String machine) throws IOException {
+        try (DatagramSocket probe = new DatagramSocket()) {
+            probe.connect(InetAddress.getByName(machine), 22);
+            return probe.getLocalAddress().getHostAddress();
+        }
     }
 
     /** @return every instance and storage volume of the test server named for the guest's stand-in */
