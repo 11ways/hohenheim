@@ -305,11 +305,17 @@ public final class BorgRestores {
                 folderBytes.put(program.file(), bytes.get(PROGRAM + program.file()));
             }
         }
+        // Each Docker volume sized as Borg lists it, never as the untrusted manifest says: the room a restore judges.
+        List<BackupManifest.VolumeEntry> volumesSized = new ArrayList<>();
+        for (BackupManifest.VolumeEntry volume : manifest.volumes()) {
+            volumesSized.add(new BackupManifest.VolumeEntry(volume.name(), volume.containerPath(), volume.file(), "",
+                bytes.get(BackupArchive.VOLUME_PREFIX + volume.file())));
+        }
         BackupManifest measuredManifest = new BackupManifest(manifest.version(), manifest.created(),
             manifest.controllerVersion(), manifest.instanceName(), manifest.kind(), manifest.payload(),
             manifest.settings(), manifest.imageReference(), manifest.imageId(), manifest.installMedia(),
             manifest.extraNics(), manifest.ownership(), manifest.containerPort(), manifest.portProtocol(),
-            manifest.volumes(), manifest.disks(), List.copyOf(sized), manifest.profile(), manifest.application(),
+            List.copyOf(volumesSized), manifest.disks(), List.copyOf(sized), manifest.profile(), manifest.application(),
             List.copyOf(ownedSized), manifest.moved(), manifest.notKept(), manifest.guest());
         Map<String, Long> volumeEntries = new LinkedHashMap<>();
         manifest.volumes().forEach(volume -> volumeEntries.put(volume.file(),

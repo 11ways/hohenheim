@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.RootDiskSizeSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
+import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
 import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.UtcStamp;
@@ -32,6 +33,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
@@ -51,6 +53,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -630,6 +633,135 @@ public final class InstanceSnapshots {
             Map.of(), unpacked, wasRunning, backupBefore, true);
     }
 
+    /**
+     * Replace a Docker app's volumes with the ones an in-place restore of its Borg archive made and filled beside them
+     * (InstanceBackups.replaceFromRepository), noted in the restore's journal it began, and its host volumes with the
+     * copies unpacked beside them: the same swap as {@link #replaceVolumes} ({@link #replaceInPlace}), by proven copies
+     * ({@link FilledVolumes}).
+     *
+     * @param beside       each of the app's daemon volumes to the volume filled beside it
+     * @param keptSuffix   what each volume's proven copy, its way back, adds to its name
+     * @param unpacked     each host volume put back by the copy unpacked beside it, as {@link #replaceMachine}'s
+     * @param backupBefore the backup taken of the app just before, named when its way back cannot be put back
+     * @return the copies of its volumes kept because whether the app runs on the restored ones could not be
+     *         established, by volume; none once it was established or the app was handed back stopped
+     * @throws Violations {@code instance_restore_undone} naming why, the app as it was
+     */
+    static @NonNull Map<String, String> replaceFilledVolumes(@NonNull InstanceService instances,
+                                                             @NonNull Resolved resolved,
+                                                             @NonNull VolumeSnapshotSupport support,
+                                                             @NonNull Map<String, String> beside,
+                                                             @NonNull String keptSuffix,
+                                                             @NonNull Map<String, String> unpacked,
+                                                             @NonNull Map<Integer, Integer> credentials,
+                                                             boolean wasRunning, int backupBefore) {
+        FilledVolumes content = new FilledVolumes(instances, resolved, support, beside, keptSuffix, credentials);
+        replaceInPlace(instances, resolved, content, Map.of(), unpacked, wasRunning, backupBefore, true);
+        return content.unknown ? Map.copyOf(content.copies) : Map.of();
+    }
+
+    /** What a volume filled beside an app's own adds to its name, before the restored backup's id. */
+    private static final String BESIDE_INFIX = "-unpack-bk";
+
+    /** @return the name of the volume an in-place restore of the backup {@code backupId} fills beside {@code volume} */
+    static @NonNull String besideName(@NonNull String volume, int backupId) {
+        return volume + BESIDE_INFIX + backupId;
+    }
+
+    /** @return what the proven copy of each volume, the way back of an in-place restore of that backup, adds */
+    static @NonNull String keptSuffix(int backupId) {
+        return "-kept-bk" + backupId;
+    }
+
+    /**
+     * @return the app's daemon volume a volume the restore journal of {@code row} notes as filled beside it is named
+     *         after, recomputed from its name; null when the journal notes no such volume
+     */
+    static @Nullable String filledBesideOf(@NonNull Row row, @NonNull String name) {
+        int infix = name.lastIndexOf(BESIDE_INFIX);
+        boolean noted = infix > 0 && name.substring(infix + BESIDE_INFIX.length()).matches("[0-9]+")
+            && LandingJournal.notesVolume(row.get(InstanceModel.RESTORE_MADE), BESIDE_VOLUME, name);
+        return noted ? name.substring(0, infix) : null;
+    }
+
+    /** @return notes of the volumes an in-place restore fills beside an app's own ({@link #BESIDE_VOLUME}) */
+    static LandingSupport.@NonNull Made notingBeside(int instanceId) {
+        return LandingJournal.notingInto(instanceId, InstanceModel.RESTORE_MADE, STAND_IN, BESIDE_VOLUME);
+    }
+
+    /**
+     * Removes the volumes the restore journal {@code journal} notes as filled beside an app's own and, unless
+     * {@code keepCopies}, the copies of its volumes made as their way back, and nothing else; the helpers of its fill
+     * are ended first. A failure is logged, never thrown.
+     *
+     * @return whether every one noted is gone
+     */
+    static boolean takeBackVolumeNotes(@NonNull Resolved resolved, @Nullable String journal, boolean keepCopies) {
+        List<LandingSupport.MadeVolume> made = new ArrayList<>();
+        boolean beside = false;
+        for (RecordJournal.Line line : RecordJournal.lines(journal)) {
+            boolean filled = BESIDE_VOLUME.equals(line.kind());
+            LandingSupport.MadeVolume volume = filled || !keepCopies && COPY_VOLUME.equals(line.kind())
+                ? LandingJournal.volumeOf(line.values(2)) : null;
+            if (volume != null) {
+                made.add(volume);
+                beside |= filled;
+            }
+        }
+        if (made.isEmpty()) {
+            return true;
+        }
+        int instanceId = resolved.row().get(InstanceModel.ID);
+        String serverName = HostModel.nameOf(resolved.serverId());
+        // A helper a restart left filling one goes first: the daemon removes no volume in use.
+        if (beside && !BorgHelper.endRestores(serverName, instanceId)) {
+            Blast.log("SNAPSHOT: a writer of what the restore of", instanceId, "filled beside its volumes on",
+                serverName, "could not be ended; removed anyway");
+        }
+        try {
+            if (!(resolved.runtime() instanceof LandingSupport landing)) {
+                throw new IOException("its runtime takes back no volume it made");
+            }
+            landing.takeBack(null, made);
+            return true;
+        } catch (IOException | RuntimeException left) {
+            Blast.log("SNAPSHOT: could not remove the volumes", made, "the restore of", instanceId, "made -",
+                left.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Puts the volumes named in {@code from} in by copies: the workload removed (the daemon removes no volume in use),
+     * each volume removed, made again from its source by a proven copy, and the workload made again through the
+     * deploy's own path over the filled volumes, so its create lays nothing of its image into them.
+     *
+     * @param named the app's logical volumes to their daemon names
+     * @param from  each daemon volume put in to the volume it is copied from
+     */
+    private static void swapIn(@NonNull InstanceService instances, @NonNull Resolved resolved,
+                               @NonNull VolumeSnapshotSupport support, @NonNull InstanceSpec spec,
+                               @NonNull Map<String, String> named, @NonNull Map<String, String> from,
+                               @NonNull Map<Integer, Integer> credentials) throws IOException {
+        Map<String, String> logical = logicalVolumes(resolved);
+        Map<String, String> swapped = new LinkedHashMap<>();
+        named.forEach((name, volume) -> {
+            if (from.containsKey(volume)) swapped.put(name, volume);
+        });
+        if (!swapped.values().containsAll(from.keySet())) {
+            throw new IOException("the Docker volumes " + from.keySet() + " are not all ones the definition of "
+                + spec.handle() + " names " + named.values());
+        }
+        resolved.runtime().destroy(spec.handle());
+        support.removeVolumesForRestore(spec, logical, swapped.keySet());
+        for (Map.Entry<String, String> volume : swapped.entrySet()) {
+            support.copyVolumeProven(spec, logical.get(volume.getKey()), from.get(volume.getValue()),
+                volume.getValue(), LandingSupport.Made.UNNOTED);
+        }
+        instances.createPrepared(resolved, resolved.row().get(InstanceModel.ID), spec);
+        InstanceDatabaseLinks.stampDeployed(credentials);
+    }
+
     /** @return notes of the stand-in an in-place restore makes, kept in the restore's journal ({@link #STAND_IN}) */
     static LandingSupport.@NonNull Made notingStandIn(int instanceId) {
         return LandingJournal.notingInto(instanceId, InstanceModel.RESTORE_MADE, STAND_IN, STAND_IN_VOLUME);
@@ -667,8 +799,11 @@ public final class InstanceSnapshots {
      */
     private interface ReplacedContent {
 
-        /** @return the way back as the app records it: a daemon-side snapshot's name, or a folder of cold copies */
-        @NonNull String wayBack();
+        /**
+         * @return the way back as the app records it: a daemon-side snapshot's name, or a folder of cold copies; null
+         *         for one the restore's journal names instead
+         */
+        @Nullable String wayBack();
 
         /** Keep the way back of what {@link #replace} changes; the app is stopped. */
         void keep(@NonNull InstanceSpec spec) throws IOException;
@@ -677,6 +812,15 @@ public final class InstanceSnapshots {
 
         /** Put back what {@link #keep} kept. */
         void putBack(@NonNull InstanceSpec spec) throws IOException;
+
+        /**
+         * Establishes that the app, started again, runs on what {@link #replace} put in, before {@link #forget};
+         * nothing to establish beyond its deploy by default.
+         *
+         * @throws IOException when it does not run on it: the way back is put back
+         */
+        default void confirm(@NonNull InstanceSpec spec) throws IOException {
+        }
 
         /** Let go of the way back once the outcome stands; never thrown over that outcome. */
         void forget(@NonNull InstanceSpec spec);
@@ -756,6 +900,126 @@ public final class InstanceSnapshots {
     }
 
     /**
+     * Docker volumes an in-place restore of a Borg backup filled beside the ones the app runs on: Docker renames no
+     * volume, so each is put in by copies, every one proven ({@link VolumeSnapshotSupport#copyVolumeProven}).
+     *
+     * AIDEV-NOTE: the way back is a proven copy of each volume under a name noted before it is made
+     * ({@link #COPY_VOLUME}), each confirmed whole ({@link #VOLUME_COPY}) before any volume is emptied; each volume is
+     * noted ({@link #SWAPPING}) before it is removed, and the start that follows is confirmed ({@link #SWAPPED}) before
+     * any copy goes. A restart before that puts the volumes whose swap began back from their whole copies
+     * (settleInterruptedRestore, also from endHandedBack); the copies and the filled volumes go only by their notes.
+     * A start whose outcome cannot be established keeps the copies and says so: neither success nor failure.
+     */
+    private static final class FilledVolumes implements ReplacedContent {
+
+        /** How often, and how far apart, the app is seen running before its start counts as established. */
+        private static final int CONFIRM_PROBES = 6;
+        private static final Duration CONFIRM_PACE = Duration.ofMillis(500);
+
+        private final @NonNull InstanceService instances;
+        private final @NonNull Resolved resolved;
+        private final @NonNull VolumeSnapshotSupport support;
+        private final @NonNull Map<String, String> beside;
+        private final @NonNull String keptSuffix;
+        private final @NonNull Map<Integer, Integer> credentials;
+        private final int instanceId;
+        /** Each volume's whole proven copy, by volume. */
+        private final @NonNull Map<String, String> copies = new LinkedHashMap<>();
+        private boolean unknown;
+
+        FilledVolumes(@NonNull InstanceService instances, @NonNull Resolved resolved,
+                      @NonNull VolumeSnapshotSupport support, @NonNull Map<String, String> beside,
+                      @NonNull String keptSuffix, @NonNull Map<Integer, Integer> credentials) {
+            this.instances = instances;
+            this.resolved = resolved;
+            this.support = support;
+            this.beside = beside;
+            this.keptSuffix = keptSuffix;
+            this.credentials = credentials;
+            this.instanceId = resolved.row().get(InstanceModel.ID);
+        }
+
+        @Override
+        public @Nullable String wayBack() {
+            return null;
+        }
+
+        @Override
+        public void keep(@NonNull InstanceSpec spec) throws IOException {
+            Map<String, String> logical = logicalVolumes(this.resolved);
+            Map<String, String> named = this.support.daemonVolumeNames(spec, logical);
+            LandingSupport.Made notes = LandingJournal.notingInto(this.instanceId, InstanceModel.RESTORE_MADE,
+                STAND_IN, COPY_VOLUME);
+            for (Map.Entry<String, String> volume : named.entrySet()) {
+                if (!this.beside.containsKey(volume.getValue())) {
+                    continue;
+                }
+                String copy = volume.getValue() + this.keptSuffix;
+                this.support.copyVolumeProven(spec, logical.get(volume.getKey()), volume.getValue(), copy, notes);
+                RecordJournal.append(this.instanceId, InstanceModel.RESTORE_MADE, VOLUME_COPY, volume.getValue(),
+                    copy);
+                this.copies.put(volume.getValue(), copy);
+            }
+            if (!this.copies.keySet().equals(this.beside.keySet())) {
+                throw new IOException("the volumes filled beside " + this.beside.keySet() + " are not those the"
+                    + " definition of " + spec.handle() + " names " + named.values());
+            }
+        }
+
+        @Override
+        public void replace(@NonNull InstanceSpec spec) throws IOException {
+            this.beside.keySet().forEach(volume -> RecordJournal.append(this.instanceId, InstanceModel.RESTORE_MADE,
+                SWAPPING, volume));
+            swapIn(this.instances, this.resolved, this.support, spec, this.support.daemonVolumeNames(spec,
+                logicalVolumes(this.resolved)), this.beside, this.credentials);
+        }
+
+        @Override
+        public void putBack(@NonNull InstanceSpec spec) throws IOException {
+            swapIn(this.instances, this.resolved, this.support, spec, this.support.daemonVolumeNames(spec,
+                logicalVolumes(this.resolved)), this.copies, this.credentials);
+        }
+
+        @Override
+        public void confirm(@NonNull InstanceSpec spec) throws IOException {
+            for (int probe = 0; probe < CONFIRM_PROBES; probe++) {
+                try {
+                    Pace.sleep(CONFIRM_PACE);
+                } catch (InterruptedException stopping) {
+                    Thread.currentThread().interrupt();
+                    this.unknown = true;
+                    break;
+                }
+                InstanceStatus live = this.resolved.runtime().status(spec.handle());
+                if (live.state() == ContainerState.UNREACHABLE) {
+                    this.unknown = true;
+                    break;
+                }
+                if (!live.running() || live.liveness() != WorkloadLiveness.SERVING) {
+                    throw new IOException("it did not keep running on its restored Docker volumes: the daemon says "
+                        + live.state() + ", " + live.liveness());
+                }
+            }
+            if (this.unknown) {
+                Blast.log("SNAPSHOT: whether", spec.handle(), "runs on its restored Docker volumes could not be"
+                    + " established; the copies", this.copies, "are kept");
+                return;
+            }
+            this.beside.keySet().forEach(volume -> RecordJournal.append(this.instanceId, InstanceModel.RESTORE_MADE,
+                SWAPPED, volume));
+        }
+
+        @Override
+        public void forget(@NonNull InstanceSpec spec) {
+            Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(this.instanceId))
+                .first();
+            if (row != null) {
+                takeBackVolumeNotes(this.resolved, row.get(InstanceModel.RESTORE_MADE), this.unknown);
+            }
+        }
+    }
+
+    /**
      * A whole machine and its data disks: their way back is a daemon-side snapshot of each, under one name, in their
      * own pools ({@link NativeSnapshotSupport#keepWayBack}), which a restart puts back ({@link
      * #settleInterruptedRestore}). The stand-in the replace lands (an export imported) or was given (a guest filled)
@@ -822,6 +1086,24 @@ public final class InstanceSnapshots {
     /** A line of the restore's journal: a volume of that stand-in, "standin_volume POOL NAME". */
     private static final String STAND_IN_VOLUME = "standin_volume";
 
+    /** A line of the restore's journal: a volume filled beside an app's Docker volume, "beside_volume NAME". */
+    private static final String BESIDE_VOLUME = "beside_volume";
+
+    /**
+     * A line of the restore's journal: a Docker volume's proven copy, its way back, "copy_volume NAME", written once
+     * its name was found free and before it is made; {@link #VOLUME_COPY} says it is whole.
+     */
+    private static final String COPY_VOLUME = "copy_volume";
+
+    /** A line of the restore's journal: a Docker volume's whole proven copy, "volume_copy VOLUME COPY". */
+    private static final String VOLUME_COPY = "volume_copy";
+
+    /** A line of the restore's journal: a Docker volume is about to be emptied for its swap, "swapping VOLUME". */
+    private static final String SWAPPING = "swapping";
+
+    /** A line of the restore's journal: the app was seen running on that swapped volume, "swapped VOLUME". */
+    private static final String SWAPPED = "swapped";
+
     /**
      * What the restore's journal ({@link InstanceModel#RESTORE_MADE}) holds.
      *
@@ -830,12 +1112,19 @@ public final class InstanceSnapshots {
      * @param standIn        the stand-in a machine's replace made and did not remove, null for none
      * @param standInVolumes the volumes that stand-in made and did not remove
      * @param copying        each folder's rollback snapshot as planned before it was taken, by folder name
+     * @param volumeCopies   each Docker volume's whole proven copy, by volume
+     * @param swapping       the Docker volumes whose swap began
+     * @param swapped        the swapped Docker volumes the app was seen running on
      */
     record Journal(@NonNull Map<String, String> folders, @NonNull Map<String, Path> began,
                            @Nullable String standIn, @NonNull List<LandingSupport.MadeVolume> standInVolumes,
-                           @NonNull Map<String, String> copying) {
+                           @NonNull Map<String, String> copying, @NonNull Map<String, String> volumeCopies,
+                           @NonNull List<String> swapping, @NonNull Set<String> swapped) {
 
-        /** @throws IOException for a line it cannot read, or a begun volume without its whole copy */
+        /**
+         * @throws IOException for a line it cannot read, or a begun volume or a Docker volume whose swap began without
+         *                     its whole copy
+         */
         static @NonNull Journal of(@NonNull Row row) throws IOException {
             Map<String, String> folders = new LinkedHashMap<>();
             Map<String, String> copying = new LinkedHashMap<>();
@@ -844,6 +1133,9 @@ public final class InstanceSnapshots {
             List<String> begun = new ArrayList<>();
             String standIn = null;
             List<LandingSupport.MadeVolume> standInVolumes = new ArrayList<>();
+            Map<String, String> volumeCopies = new LinkedHashMap<>();
+            List<String> swapping = new ArrayList<>();
+            Set<String> swapped = new LinkedHashSet<>();
             for (RecordJournal.Line line : RecordJournal.lines(row.get(InstanceModel.RESTORE_MADE))) {
                 List<String> values = line.values(2);
                 LandingSupport.MadeVolume volume = STAND_IN_VOLUME.equals(line.kind())
@@ -860,9 +1152,19 @@ public final class InstanceSnapshots {
                     standIn = values.getFirst();
                 } else if (volume != null) {
                     standInVolumes.add(volume);
-                } else if (InstanceVolumes.UNPACKING.equals(line.kind())
-                        || InstanceVolumes.UNPACKED.equals(line.kind())) {
-                    // What an unpack made beside the folders is no way back: InstanceVolumes.removeUnpacked removes it.
+                } else if (VOLUME_COPY.equals(line.kind()) && values.size() == 2) {
+                    volumeCopies.put(values.get(0), values.get(1));
+                } else if (SWAPPING.equals(line.kind()) && values.size() == 1) {
+                    swapping.add(values.getFirst());
+                } else if (SWAPPED.equals(line.kind()) && values.size() == 1) {
+                    swapped.add(values.getFirst());
+                } else if (InstanceVolumes.UNPACKING.equals(line.kind()) || InstanceVolumes.UNPACKED.equals(line.kind())
+                        || InstanceVolumes.UNPACKING_ON.equals(line.kind())
+                        || InstanceVolumes.UNPACKED_ON.equals(line.kind())
+                        || BESIDE_VOLUME.equals(line.kind()) || COPY_VOLUME.equals(line.kind())) {
+                    // What an unpack made beside the folders, what a fill made beside the Docker volumes and their
+                    // copies as planned are no way back: InstanceVolumes.removeUnpacked and takeBackVolumeNotes
+                    // remove them.
                     continue;
                 } else {
                     throw new IOException("the record of its restore holds a line it cannot read: " + line);
@@ -875,7 +1177,18 @@ public final class InstanceSnapshots {
                 }
                 began.put(volume, copy);
             }
-            return new Journal(folders, began, standIn, standInVolumes, copying);
+            for (String volume : swapping) {
+                if (!volumeCopies.containsKey(volume)) {
+                    throw new IOException("the swap of Docker volume " + volume + " began with no whole copy kept");
+                }
+            }
+            return new Journal(folders, began, standIn, standInVolumes, copying, volumeCopies, List.copyOf(swapping),
+                Set.copyOf(swapped));
+        }
+
+        /** @return whether a swap of Docker volumes began and the app was not seen running on every one of them */
+        boolean swapUnconfirmed() {
+            return !this.swapped.containsAll(this.swapping);
         }
 
         /**
@@ -1018,11 +1331,13 @@ public final class InstanceSnapshots {
         String serverName = HostModel.nameOf(resolved.serverId());
         boolean machine = resolved.runtime() instanceof NativeSnapshotSupport;
         Map<String, String> folders = Map.of();
+        Map<String, String> volumeCopies = Map.of();
         Map<String, String> unconfirmed = Map.of();
         markPutBack(instanceId, true);
         try {
             Journal journal = Journal.of(row);
             folders = journal.folders();
+            volumeCopies = journal.volumeCopies();
             unconfirmed = journal.unconfirmed();
             InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, folders).putBack();
             if (resolved.runtime() instanceof NativeSnapshotSupport support) {
@@ -1034,10 +1349,13 @@ public final class InstanceSnapshots {
             } else if (!journal.began().isEmpty()) {
                 putBackNamed(instances, instanceId, journal.began());
             }
+            if (!journal.swapping().isEmpty()) {
+                putBackSwapped(instances, instanceId, journal);
+            }
         } catch (IOException | RuntimeException notPutBack) {
             InstanceOperationGuard.stampError(instances.leases(), instanceId, resolved.serverId(), name,
                 HohenheimActivityAction.WORKLOAD_RESTORE_STRANDED, wayBackWords(wayBack, machine, backupBefore,
-                    folders) + " - " + HohenheimViolations.reasonOf(notPutBack));
+                    folders) + copiesWords(volumeCopies) + " - " + HohenheimViolations.reasonOf(notPutBack));
             Blast.log("SNAPSHOT: could not put back the interrupted restore of", name, "- way back", wayBack,
                 folders, "kept, tried again at the next start -", notPutBack.getMessage());
             return false;
@@ -1062,6 +1380,29 @@ public final class InstanceSnapshots {
     }
 
     /**
+     * Puts the Docker volumes whose swap began back from their whole proven copies ({@link #swapIn}), the container
+     * made again over them.
+     */
+    private static void putBackSwapped(@NonNull InstanceService instances, int instanceId,
+                                       @NonNull Journal journal) throws IOException {
+        // Read BEFORE resolve derives the environment (InstanceDatabaseLinks.credentialGenerations says why).
+        Map<Integer, Integer> credentials = InstanceDatabaseLinks.credentialGenerations(instanceId);
+        Resolved current = instances.resolve(instanceId);
+        VolumeSnapshotSupport support = requireSupport(current);
+        InstanceSpec spec = PortPublications.ensureClaimed(current, instanceId);
+        Map<String, String> from = new LinkedHashMap<>();
+        journal.swapping().forEach(volume -> from.put(volume, journal.volumeCopies().get(volume)));
+        swapIn(instances, current, support, spec, support.daemonVolumeNames(spec, logicalVolumes(current)), from,
+            credentials);
+    }
+
+    /** @return the words naming the proven copies of an app's Docker volumes kept as their way back, empty for none */
+    private static @NonNull String copiesWords(@NonNull Map<String, String> copies) {
+        return copies.isEmpty() ? "" : "; its Docker volumes' way back is the proven copy of each, kept at its"
+            + " server: " + copies;
+    }
+
+    /**
      * Lets go of a restore's way back and its folders' rollback snapshots, the ones its journal confirms whole and the
      * ones it only planned; a failure is logged, never thrown.
      */
@@ -1080,8 +1421,10 @@ public final class InstanceSnapshots {
         InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, folders).close();
         InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, unconfirmed).close();
         // What an in-place restore of a backup unpacked beside the folders is never a way back: it goes (RB2), its
-        // writer ended first when a restart left one running (a Borg extract).
+        // writer ended first when a restart left one running (a Borg extract); so do the Docker volumes it filled
+        // beside the app's, and their copies once nothing is put back from them.
         InstanceVolumes.removeUnpacked(instanceId, serverName, resolved.row().get(InstanceModel.RESTORE_MADE));
+        takeBackVolumeNotes(resolved, resolved.row().get(InstanceModel.RESTORE_MADE), false);
     }
 
     /**
@@ -1102,6 +1445,10 @@ public final class InstanceSnapshots {
             journal = Journal.of(row);
             folders = journal.folders();
             unconfirmed = journal.unconfirmed();
+            if (journal.swapUnconfirmed()) {
+                // Its Docker volumes were swapped and nothing saw it run on them: put back from their copies.
+                return settleInterruptedRestore(instances, resolved);
+            }
             if (resolved.runtime() instanceof NativeSnapshotSupport support) {
                 endFillers(resolved, journal);
                 journal.takeBackStandIn(support);
@@ -1243,7 +1590,10 @@ public final class InstanceSnapshots {
                 try {
                     // Proven as every start is: its deploy, on the data it was given.
                     TenantWrites.inAuthorizedOperation(() -> instances.deploy(instanceId));
-                } catch (RuntimeException notStarted) {
+                    if (content != null) {
+                        content.confirm(claimed);
+                    }
+                } catch (IOException | RuntimeException notStarted) {
                     if (!putBack(resolved, claimed, point[0], content, notStarted)) {
                         stranded = true;
                         throw held(instances, resolved, point[0], content, backupBefore, notStarted);
@@ -1342,7 +1692,7 @@ public final class InstanceSnapshots {
         int instanceId = resolved.row().get(InstanceModel.ID);
         Map<String, String> folders = point == null ? Map.of() : point.snapshots();
         String words = wayBackWords(content == null ? null : content.wayBack(), content instanceof MachineContent,
-            backupBefore, folders);
+            backupBefore, folders) + copiesWords(content instanceof FilledVolumes filled ? filled.copies : Map.of());
         // Marked once more: a put back whose own mark failed must still be retried, never taken for one that handed
         // the app back (endHandedBack would let go of the way back and start the app).
         try {

@@ -120,10 +120,15 @@ final class LandingJournal {
         };
     }
 
-    /** @return whether the record's journal notes the daemon volume {@code name} as made by its landing */
+    /** @return whether the record's landing journal notes the daemon volume {@code name} as made by its landing */
     static boolean notesVolume(@NonNull Row row, @NonNull String name) {
-        for (RecordJournal.Line line : RecordJournal.lines(row.get(InstanceModel.LANDING_MADE))) {
-            LandingSupport.MadeVolume volume = VOLUME.equals(line.kind()) ? volumeOf(line.values(2)) : null;
+        return notesVolume(row.get(InstanceModel.LANDING_MADE), VOLUME, name);
+    }
+
+    /** @return whether {@code journal} notes the daemon volume {@code name}, of no pool, in a line of {@code kind} */
+    static boolean notesVolume(@Nullable String journal, @NonNull String kind, @NonNull String name) {
+        for (RecordJournal.Line line : RecordJournal.lines(journal)) {
+            LandingSupport.MadeVolume volume = kind.equals(line.kind()) ? volumeOf(line.values(2)) : null;
             if (volume != null && volume.pool() == null && volume.name().equals(name)) {
                 return true;
             }

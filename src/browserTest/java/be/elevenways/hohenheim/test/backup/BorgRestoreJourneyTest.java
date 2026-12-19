@@ -34,6 +34,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.AfterAll;
@@ -659,8 +660,10 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     /**
      * An app's Docker volumes come back as a NEW app (design BG8 2e, wave 4b): the volume its image declares made
      * EMPTY under the new app's own name, filled by a real helper before its first start and counted back, the app
-     * running with its files, owners and modes as they were held; hostile
-     * manifests (a volume's position out of range, one volume more than the definition) refused with nothing made.
+     * running with its files, owners and modes as they were held; hostile manifests (a volume's position out of range,
+     * one volume more than the definition) refused with nothing made. Then IN PLACE (wave 4c): filled beside the
+     * running app, swapped by proven copies while it stood stopped, every entry as held and nothing left beside; and a
+     * backup it cannot start on swapped in, not seen running, and its old contents put back.
      */
     @Test
     void anAppsDockerVolumesComeBackAsANewApp() throws Exception {
@@ -741,6 +744,51 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             }
             assertThat(Models.get(InstanceModel.class).find().noCache().count()).as("step 2: nothing made")
                 .isEqualTo(apps);
+
+            // 3. In place: what is said before; a file changed and one added after the backup are as held again,
+            //    every entry as the backup's, the app running, no volume filled beside it and no copy left.
+            String volume = volumes.getFirst();
+            volumes.add(volume + "-unpack-bk" + backup);
+            volumes.add(volume + "-kept-bk" + backup);
+            Row heldRow = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(backup));
+            assertThat(operator.text(Objects.requireNonNull(InstanceBackups.restoreInPlaceWords(heldRow))))
+                .as("step 3: said before").contains(appName + " stands stopped only while they are swapped");
+            assertThat(operator.text(Objects.requireNonNull(InstanceBackups.inPlaceStepOf(heldRow))))
+                .as("step 3: its step").isEqualTo("Back up the app, fill its Docker volumes beside it, then swap them"
+                    + " while it stands stopped");
+            BorgRepositoryJourneyTest.inVolume(docker, handle, "cd /data && printf changed > notes.txt"
+                + " && printf added > added.txt");
+            started = System.nanoTime();
+            InstanceBackups.InPlace inPlace = backups.restoreInPlace(backup, () -> { });
+            System.out.println("BG8R 3: in place in " + millisSince(started) + " ms");
+            assertThat(BorgRepositoryJourneyTest.running(docker, handle)).as("step 3: it runs").isTrue();
+            assertThat(volumeListing(docker, handle)).as("step 3: THE ASSERTION, every entry as held").isEqualTo(held);
+            assertThat(docker.exec(handle, List.of("cat", "/data/notes.txt", "/data/sub/deep.txt")).output())
+                .as("step 3: its bytes").isEqualTo("onedeep");
+            assertThat(List.of(inPlace.proven(), inPlace.unconfirmed())).as("step 3: its start established")
+                .isEqualTo(List.of(true, List.of()));
+            assertThat(volumesOf(docker, volume)).as("step 3: nothing beside, no copy").containsExactly(volume);
+
+            // 4. A backup the app cannot start on (a dump redis refuses to load): swapped in, the start not seen
+            //    running, so the old contents are put back and it runs as before, nothing beside and no copy left.
+            String broken = "hohenheim-" + ControllerIdentity.token() + "-"
+                + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(app)) + "-20261201T000000Z-993001";
+            plant(BorgRepositoryJourneyTest.server(), world, broken, new Dry().toJson(manifest), "volumes",
+                "mkdir -p volumes/1 && printf garbage > volumes/1/dump.rdb && printf bad > volumes/1/notes.txt");
+            BorgBackups.read(Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())));
+            int brokenId = row(broken).get(InstanceBackupModel.ID);
+            volumes.add(volume + "-unpack-bk" + brokenId);
+            volumes.add(volume + "-kept-bk" + brokenId);
+            started = System.nanoTime();
+            Throwable undone = catchThrowable(() -> backups.restoreInPlace(brokenId, () -> { }));
+            System.out.println("BG8R 4 (" + millisSince(started) + " ms): " + BorgRepositoryJourneyTest.refusalWords(
+                operator, undone));
+            assertThat(undone instanceof Violations told ? told.all().getFirst().message().key()
+                : String.valueOf(undone)).as("step 4: undone").isEqualTo("instance_restore_undone");
+            assertThat(BorgRepositoryJourneyTest.running(docker, handle)).as("step 4: it runs again").isTrue();
+            assertThat(volumeListing(docker, handle)).as("step 4: THE ASSERTION, its old contents back")
+                .isEqualTo(held);
+            assertThat(volumesOf(docker, volume)).as("step 4: nothing beside, no copy").containsExactly(volume);
             System.out.println("BG8C COST anAppsDockerVolumesComeBackAsANewApp: " + millisSince(began) + " ms");
         } finally {
             BorgRepositoryJourneyTest.detach(world);
@@ -752,6 +800,12 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 }
             }
         }
+    }
+
+    /** @return the daemon's volumes whose names start with {@code volume}'s, sorted */
+    private static @NonNull List<String> volumesOf(@NonNull DockerClient docker, @NonNull String volume)
+            throws IOException {
+        return docker.volumeSizes().keySet().stream().filter(name -> name.startsWith(volume)).sorted().toList();
     }
 
     /** @return each entry of the container's /data with its mode, owners and kind, sorted, redis's own dump left out */

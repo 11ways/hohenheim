@@ -2566,6 +2566,24 @@ public final class InstanceBackups {
     }
 
     /**
+     * The restore step of a run putting a backup back over the app it came from: a guest's held whole
+     * ({@link #guestRestoreStepOf}), or Docker volumes, which are filled beside the app and swapped while it stands
+     * stopped.
+     *
+     * @return null for a backup of anything else, which keeps the declared step
+     */
+    public static @Nullable Microcopy inPlaceStepOf(@NonNull Row backup) {
+        return holdsDockerVolumes(backup) ? HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_step_volumes")
+            : guestRestoreStepOf(backup, true);
+    }
+
+    /** @return whether a backup's row says its payload is an app's Docker volumes in a Borg archive */
+    private static boolean holdsDockerVolumes(@NonNull Row backup) {
+        return BackupManifest.PAYLOAD_BORG_VOLUMES.equals(RawValues.map((Object) backup.get(
+            InstanceBackupModel.SUMMARY)).get(BackupManifest.PAYLOAD_KEY));
+    }
+
+    /**
      * What a restore of an application's backup into a new app brings and what it does not, said before the choice:
      * its confirmation's body and the backup's read.
      *
@@ -2607,8 +2625,8 @@ public final class InstanceBackups {
     }
 
     /**
-     * What a restore in place of an application's backup carrying its kept folders puts back and what it does not,
-     * said before the choice: its confirmation's body and the backup's read.
+     * What a restore in place of an application's backup carrying its kept folders, or of a backup of an app's Docker
+     * volumes, puts back and what it does not, said before the choice: its confirmation's body and the backup's read.
      *
      * @return null for a backup of another kind, or one of an application carrying no kept folder it lays in place
      */
@@ -2617,6 +2635,11 @@ public final class InstanceBackups {
         String kindId = Texts.stringOrNull(summary.get("kind"));
         List<String> kept = InstanceBackupModel.hostVolumesOf(backup);
         Integer sourceId = backup.get(InstanceBackupModel.INSTANCE_ID);
+        if (holdsDockerVolumes(backup) && sourceId != null) {
+            // The app stands stopped while its volumes are swapped, as it does while they are sent (borg_volumes_stop).
+            return HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_volumes")
+                .withArg("name", String.valueOf(summary.get("name"))).withArg("at", InstanceBackupModel.title(backup));
+        }
         if (kindId == null || !InstanceKinds.isReleaseManaged(kindId) || kept.isEmpty() || sourceId == null) {
             return null;
         }
@@ -2698,12 +2721,6 @@ public final class InstanceBackups {
                 // -- read where it lies: its manifest and Borg's own sizes, nothing fetched yet --------------------
                 repository = openRepository(backup);
                 manifest = repository.manifest();
-                if (BackupManifest.PAYLOAD_BORG_VOLUMES.equals(manifest.payload()) && folder == null) {
-                    // AIDEV-TODO: BG8 wave 4b: Docker volumes put back in place (filled beside while the app runs,
-                    // swapped while it stands stopped). Until then refused in words, before anything stops.
-                    throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_volumes_in_place_next")
-                        .withArg("name", manifest.instanceName()));
-                }
                 if (BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload()) && folder != null) {
                     // A guest held whole comes back whole: one folder alone is refused before the fresh backup.
                     throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_machine_whole")
@@ -2752,6 +2769,16 @@ public final class InstanceBackups {
                 throw new DomainRefusal(HohenheimRefusalReason.BACKUP_VOLUMES_CHANGED,
                     "backup " + backupId + " carries volumes " + carried + ", instance " + instanceId
                         + " declares " + held).asFinalReport();
+            }
+            // A Borg archive of Docker volumes (all of them, never with one folder named): its untrusted manifest
+            // must name exactly the definition's volumes, and the Docker data disk must hold each filled beside its
+            // volume and each volume's proven copy, judged before the fresh backup stops anything.
+            boolean dockerVolumes = BackupManifest.PAYLOAD_BORG_VOLUMES.equals(manifest.payload()) && folder == null;
+            if (dockerVolumes) {
+                checkRestore(() -> requireDefinitionVolumes(manifest, volumes));
+                long room = Math.addExact(manifest.totalVolumeBytes(), heldVolumeBytes(resolved,
+                    Objects.requireNonNull(support), volumes));
+                checkRestore(() -> RestoreCapacity.require(resolved.serverId(), null, room));
             }
             // A host volume lands where its declaration still mounts it, or the restore refuses before anything stops.
             Map<String, String> declared = InstanceVolumes.declaredPaths(instanceId);
@@ -2820,7 +2847,7 @@ public final class InstanceBackups {
             }
             if (repository != null) {
                 return replaceFromRepository(repository, instanceId, serverName, support, volumes, unpacked.keySet(),
-                    before, backupId);
+                    before, backupId, dockerVolumes);
             }
             BackupArchive.Pinned read = Objects.requireNonNull(pinned);
             Map<String, String> keptEntries = BackupArchive.hostVolumeEntries(manifest);
@@ -2869,7 +2896,7 @@ public final class InstanceBackups {
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored backup", backupId, "in place onto instance", instanceId,
                 "after backup", before);
-            return new InPlace(before, live.running(), null, List.of(), null, List.of());
+            return new InPlace(before, live.running(), null, List.of(), null, List.of(), List.of());
         } finally {
             if (pinned != null) {
                 pinned.close();
@@ -2879,39 +2906,150 @@ public final class InstanceBackups {
     }
 
     /**
-     * Fetches the named kept folders of a Borg backup beside an app's own, then puts them back as a snapshot's copies
-     * are: the app stopped for the swap alone, its rollback point the way back.
+     * Fetches the named kept folders of a Borg backup beside an app's own, and for an archive of its Docker volumes
+     * fills a volume beside each of those ({@link #fillBeside}), then puts them back as a snapshot's copies are: the
+     * app stopped for the swap alone, its rollback point the way back, its Docker volumes swapped by proven copies
+     * (InstanceSnapshots.replaceFilledVolumes).
      *
      * AIDEV-NOTE: recorded before the first fetch (InstanceSnapshots.beginRestore), so a restart in the middle finds
-     * each fetched folder and its copy in the restore's journal; the put back keeps those lines and removes the copies
-     * before the record ends.
+     * each fetched folder and its copy, and each volume filled beside, in the restore's journal; the put back keeps
+     * those lines and removes the copies before the record ends.
+     *
+     * @param dockerVolumes whether the archive's Docker volumes are put back with the folders
      */
     private @NonNull InPlace replaceFromRepository(BorgRestores.@NonNull Opened repository, int instanceId,
                                                    @NonNull String serverName,
                                                    @NonNull VolumeSnapshotSupport support,
                                                    @NonNull Map<String, String> volumes,
-                                                   @NonNull Collection<String> folders, int before, int backupId) {
+                                                   @NonNull Collection<String> folders, int before, int backupId,
+                                                   boolean dockerVolumes) {
         Map<Integer, Integer> credentials = InstanceDatabaseLinks.credentialGenerations(instanceId);
         Resolved current = this.instances.resolve(instanceId);
         InstanceStatus live = current.liveStatus();
         InstanceSnapshots.requirePresent(live, current);
         InstanceSnapshots.beginRestore(instanceId, null, before, live.running());
-        Map<String, String> copies;
+        Map<String, String> copies = Map.of();
+        Map<String, String> beside = Map.of();
         try {
             copies = InstanceVolumes.unpackBeside(instanceId, serverName, folders,
                 BorgRestores.filler(repository, instanceId, serverName, null));
-        } catch (RuntimeException notFetched) {
-            // It removed what it made; nothing of the app changed.
-            endFailedFetch(instanceId, serverName);
-            throw notFetched;
+            if (dockerVolumes) {
+                beside = fillBeside(repository, current, support, serverName, backupId);
+            }
+        } catch (IOException | RuntimeException notFetched) {
+            // What it made goes once no helper of it is left writing; nothing of the app changed.
+            if (dockerVolumes) {
+                endFailedVolumeFill(current, serverName, copies);
+            } else {
+                endFailedFetch(instanceId, serverName);
+            }
+            throw notFetched instanceof RuntimeException refused ? refused
+                : HohenheimViolations.instanceRefusal("instance_restore_undone", current.row(), notFetched);
         }
-        InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, Map.of(), Map.of(), copies,
-            credentials, live.running(), before, true);
+        List<String> kept = List.of();
+        if (dockerVolumes) {
+            kept = List.copyOf(InstanceSnapshots.replaceFilledVolumes(this.instances, current, support, beside,
+                InstanceSnapshots.keptSuffix(backupId), copies, credentials, live.running(), before).values());
+        } else {
+            InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, Map.of(), Map.of(), copies,
+                credentials, live.running(), before, true);
+        }
         History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
             HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
-        Blast.log("BACKUP: restored the folders", copies.keySet(), "of Borg backup", backupId, "in place onto",
-            instanceId, "after backup", before);
-        return new InPlace(before, live.running(), null, List.of(), null, List.of());
+        Blast.log("BACKUP: restored the folders", copies.keySet(), "and Docker volumes", beside.keySet(),
+            "of Borg backup", backupId, "in place onto", instanceId, "after backup", before);
+        return new InPlace(before, live.running() && kept.isEmpty(), null, List.of(), null, List.of(), kept);
+    }
+
+    /**
+     * Makes EMPTY beside each of a Docker app's volumes one under a name noted in the restore's journal before it is
+     * made (InstanceSnapshots.notingBeside), and fills it from the backup's archive while the app runs, each counted
+     * back (BorgRestores.fillVolumes).
+     *
+     * AIDEV-NOTE: the manifest is judged against the definition again here: the fresh backup taken since redeployed
+     * the app. The bind guard admits a filler only to volumes the journal notes and whose name is one of the
+     * definition's volumes' (InstanceBackups.isFillableVolumeOf).
+     *
+     * @return each of the app's daemon volumes to the volume filled beside it
+     */
+    private static @NonNull Map<String, String> fillBeside(BorgRestores.@NonNull Opened repository,
+                                                           @NonNull Resolved current,
+                                                           @NonNull VolumeSnapshotSupport support,
+                                                           @NonNull String serverName, int backupId)
+            throws IOException {
+        int instanceId = current.row().get(InstanceModel.ID);
+        BackupManifest manifest = repository.manifest();
+        Map<String, String> logical = InstanceSnapshots.logicalVolumes(current);
+        requireDefinitionVolumes(manifest, logical);
+        Map<String, String> named = support.daemonVolumeNames(current.spec(), logical);
+        Map<String, String> beside = new LinkedHashMap<>();
+        Map<String, String> byPosition = new LinkedHashMap<>();
+        for (BackupManifest.VolumeEntry volume : manifest.volumes()) {
+            String filled = InstanceSnapshots.besideName(named.get(volume.name()), backupId);
+            beside.put(named.get(volume.name()), filled);
+            byPosition.put(volume.file(), filled);
+        }
+        support.makeEmptyVolumes(current.spec(), beside.values(), InstanceSnapshots.notingBeside(instanceId));
+        BorgRestores.fillVolumes(repository, instanceId, serverName, byPosition);
+        return beside;
+    }
+
+    /**
+     * Ends the record of an in-place restore whose fill of Docker volumes beside the app's failed, once no helper of
+     * it is left writing: the volumes it filled and what was fetched beside the folders removed. A writer that cannot
+     * be ended, or a volume that cannot be removed, keeps the record, so the next start removes them by its notes.
+     */
+    private static void endFailedVolumeFill(@NonNull Resolved current, @NonNull String serverName,
+                                            @NonNull Map<String, String> copies) {
+        int instanceId = current.row().get(InstanceModel.ID);
+        if (!BorgHelper.endRestores(serverName, instanceId)) {
+            Blast.log("BACKUP: the restore of app", instanceId, "stays recorded: a helper of its fill may still run"
+                + " on", serverName, "- the next start ends it");
+            return;
+        }
+        InstanceVolumes.deleteSnapshots(serverName, copies.values());
+        Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId)).first();
+        if (row != null && !InstanceSnapshots.takeBackVolumeNotes(current, row.get(InstanceModel.RESTORE_MADE),
+                false)) {
+            Blast.log("BACKUP: the restore of app", instanceId, "stays recorded: the next start removes what it filled");
+            return;
+        }
+        InstanceSnapshots.endRestore(instanceId);
+    }
+
+    /**
+     * @return the bytes the app's Docker volumes hold now, as the daemon counts them
+     * @throws Violations {@code restore_capacity_unknown} when the daemon cannot count one of them: unknown room is
+     *                    never taken for enough
+     */
+    private long heldVolumeBytes(@NonNull Resolved resolved, @NonNull VolumeSnapshotSupport support,
+                                 @NonNull Map<String, String> volumes) {
+        String reason = "the daemon does not count what one of its Docker volumes holds";
+        try {
+            Long bytes = support.volumeBytes(resolved.spec(), volumes);
+            if (bytes != null) {
+                return bytes;
+            }
+        } catch (IOException unasked) {
+            reason = HohenheimViolations.reasonOf(unasked);
+        }
+        throw this.prerequisite.apply(Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_capacity_unknown")
+            .withArg("server", HostModel.labelOf(resolved.serverId())).withArg("reason", reason)));
+    }
+
+    /**
+     * @throws Violations {@code borg_restore_volumes_differ} unless the untrusted manifest's Docker volumes are exactly
+     *                    the definition's logical volumes, each at the same path
+     */
+    private static void requireDefinitionVolumes(@NonNull BackupManifest manifest,
+                                                 @NonNull Map<String, String> logical) {
+        Map<String, String> held = new LinkedHashMap<>();
+        manifest.volumes().forEach(volume -> held.put(volume.name(), volume.containerPath()));
+        if (!held.equals(logical) || held.size() != manifest.volumes().size()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_volumes_differ")
+                .withArg("name", manifest.instanceName())
+                .withArg("volumes", String.join(", ", held.values())));
+        }
     }
 
     /**
@@ -2980,7 +3118,7 @@ public final class InstanceBackups {
             HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
         Blast.log("BACKUP: restored the guest of Borg backup", backupId, "in place onto", instanceId, "after backup",
             before);
-        return new InPlace(before, live.running(), null, List.of(), null, List.copyOf(notRestored));
+        return new InPlace(before, live.running(), null, List.of(), null, List.copyOf(notRestored), List.of());
     }
 
     /**
@@ -3248,7 +3386,7 @@ public final class InstanceBackups {
             // Proven only where a start ran on the kept folders put back; owned folders alone prove nothing more.
             boolean proven = kept == null || kept.started() != null && kept.started().running();
             return new InPlace(before, proven, folders, List.copyOf(copies.keySet()),
-                kept == null ? null : kept.wayBack(), List.of());
+                kept == null ? null : kept.wayBack(), List.of(), List.of());
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
@@ -3269,9 +3407,12 @@ public final class InstanceBackups {
      * @param wayBack the snapshot holding what those kept folders held until then, null when none was put back
      * @param notRestored what the restore did not put back, as English operator diagnostics (Restored.notRestored's
      *                    rule); none for every restore but a guest's
+     * @param unconfirmed the proven copies of the app's Docker volumes kept because whether it runs on the restored
+     *                    ones could not be established; none for every other outcome and restore
      */
     public record InPlace(int before, boolean proven, SandboxFolders.@Nullable PutBackFolders folders,
-                          @NonNull List<String> kept, @Nullable Integer wayBack, @NonNull List<String> notRestored) {
+                          @NonNull List<String> kept, @Nullable Integer wayBack, @NonNull List<String> notRestored,
+                          @NonNull List<String> unconfirmed) {
     }
 
     private static @NonNull DomainRefusal unsupportedInPlace(int backupId, @NonNull String why) {
@@ -3399,13 +3540,7 @@ public final class InstanceBackups {
                 .withArg("kind", manifest.kind()));
         }
         Map<String, String> logical = InstanceSnapshots.logicalVolumes(resolved);
-        Map<String, String> held = new LinkedHashMap<>();
-        manifest.volumes().forEach(volume -> held.put(volume.name(), volume.containerPath()));
-        if (!held.equals(logical) || held.size() != manifest.volumes().size()) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_volumes_differ")
-                .withArg("name", manifest.instanceName())
-                .withArg("volumes", String.join(", ", held.values())));
-        }
+        requireDefinitionVolumes(manifest, logical);
         Map<String, String> named = support.daemonVolumeNames(spec, logical);
         Map<String, String> byPosition = new LinkedHashMap<>();
         manifest.volumes().forEach(volume -> byPosition.put(volume.file(), named.get(volume.name())));
@@ -4246,26 +4381,38 @@ public final class InstanceBackups {
     }
 
     /**
-     * Whether a Docker volume is one a restore fills for the new app {@code instanceId}: that record restoring, the
-     * volume noted as made by its landing, and its name one the record's definition materializes as
-     * ({@link VolumeSnapshotSupport#daemonVolumeNames}), recomputed, never taken from the caller.
+     * Whether a Docker volume is one a restore fills for the app {@code instanceId}, mounted where its filler puts a
+     * volume of the archive ({@code /volumes/<position>}): a NEW app's, that record restoring and the volume noted as
+     * made by its landing; or one an in-place restore of that app fills beside its own, the restore recorded and the
+     * volume noted in its journal (InstanceSnapshots.filledBesideOf). Either way named after one the record's
+     * definition materializes as ({@link VolumeSnapshotSupport#daemonVolumeNames}), recomputed, never taken from the
+     * caller.
      *
      * AIDEV-NOTE: the one permit for a WRITABLE Docker volume mount, asked by the bind guard
      * (ContainerHardening.refuseEscapes) for a helper labelled as filling volumes. Anything it cannot read answers
      * false.
+     *
+     * @param target where the helper mounts it, as its create asks
      */
-    public static boolean isFillableVolumeOf(@NonNull String source, int instanceId) {
+    public static boolean isFillableVolumeOf(@NonNull String source, @Nullable Object target, int instanceId) {
+        if (!(target instanceof String at) || !at.trim().matches("/" + BackupArchive.VOLUME_PREFIX + "[0-9]+")) {
+            Blast.log("BORG: volume", source, "refused for filling: it would be mounted at", target);
+            return false;
+        }
         try {
             Row stored = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId))
                 .first();
-            if (stored == null || !InstanceModel.STATUS_RESTORING.equals(stored.get(InstanceModel.STATUS))
-                    || !LandingJournal.notesVolume(stored, source)) {
-                Blast.log("BORG: volume", source, "refused for filling: app", instanceId, "is not landing it");
+            boolean landing = stored != null && InstanceModel.STATUS_RESTORING.equals(stored.get(InstanceModel.STATUS))
+                && LandingJournal.notesVolume(stored, source);
+            String beside = stored != null && !landing && stored.get(InstanceModel.RESTORE_SETTLED) != null
+                ? InstanceSnapshots.filledBesideOf(stored, source) : null;
+            if (!landing && beside == null) {
+                Blast.log("BORG: volume", source, "refused for filling: app", instanceId, "is not restoring it");
                 return false;
             }
             Resolved resolved = new InstanceService().resolve(instanceId);
             return resolved.runtime() instanceof VolumeSnapshotSupport support && support.daemonVolumeNames(
-                resolved.spec(), InstanceSnapshots.logicalVolumes(resolved)).containsValue(source);
+                resolved.spec(), InstanceSnapshots.logicalVolumes(resolved)).containsValue(landing ? source : beside);
         } catch (IOException | RuntimeException unjudged) {
             Blast.log("BORG: volume", source, "of app", instanceId, "not judged for filling -", unjudged.toString());
             return false;

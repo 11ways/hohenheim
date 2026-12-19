@@ -81,7 +81,7 @@ public final class InstanceBackupOperationHandlers {
                     HohenheimCapabilities.DESTROY, HohenheimCapabilities.BACKUPS))
                 .refuse(backup, input, access))
             .namesStep("restore", (backup, input) -> backup == null ? null
-                : InstanceBackups.guestRestoreStepOf(backup, true))
+                : InstanceBackups.inPlaceStepOf(backup))
             .handle(InstanceBackupOperationHandlers::restoreInPlace);
         OperationHandlers.attach(InstanceBackupOperations.DELETE_BACKUP)
             .handle(InstanceBackupOperationHandlers::delete);
@@ -338,6 +338,13 @@ public final class InstanceBackupOperationHandlers {
                 call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_folder_uses_left")
                     .withArg("uses", String.join(", ", folders.usesLeft())));
             }
+            return before;
+        }
+        if (!restored.unconfirmed().isEmpty()) {
+            // Neither a success nor a failure: the start on the restored volumes could not be established.
+            call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_in_place_unknown")
+                .withArg("at", InstanceBackupModel.title(backup)).withArg("before", beforeTitle)
+                .withArg("kept", String.join(", ", restored.unconfirmed())));
             return before;
         }
         call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of(restored.proven() ? "restored_in_place"

@@ -124,4 +124,28 @@ public interface VolumeSnapshotSupport extends ImageIdentitySupport {
             throws IOException {
         throw new IOException("This runtime keeps no named volumes a helper could bind by name");
     }
+
+    /**
+     * Makes each named volume EMPTY under the workload's owner labels, each noted once its name was found free and
+     * before it is made (LandingSupport's rule): what an in-place restore fills beside the volumes the workload runs on.
+     *
+     * @throws IOException naming the volume that held a name, refused before anything is made, or the daemon's refusal
+     */
+    default void makeEmptyVolumes(@NonNull InstanceSpec spec, @NonNull Collection<String> names,
+                                  LandingSupport.@NonNull Made made) throws IOException {
+        throw new IOException("This runtime keeps no named volumes it could make beside a workload's");
+    }
+
+    /**
+     * Copies one named volume into a NEW one of the workload's owner labels, mounted at the volume's path in a
+     * never-started container of the workload's image, and proves it: every entry's kind, size, owner and mode and
+     * every file's content read back the same. The target is noted once its name was found free, before it is made.
+     *
+     * @param containerPath where the workload mounts the volumes copied
+     * @throws IOException when the target is held (nothing copied), or the copy failed or does not read back the same
+     */
+    default void copyVolumeProven(@NonNull InstanceSpec spec, @NonNull String containerPath, @NonNull String source,
+                                  @NonNull String target, LandingSupport.@NonNull Made made) throws IOException {
+        throw new IOException("This runtime keeps no named volumes it could copy");
+    }
 }

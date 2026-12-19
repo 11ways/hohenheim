@@ -1078,8 +1078,8 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
      * An app whose image keeps a Docker volume (redis keeps /data; BG8 wave 4): what a person reads first says it
      * stands stopped while the volume is sent; the volume is read by its daemon name while the app stands stopped, the
      * app runs again on every way out (sent, Stop, a killed helper) and one that did not run stays stopped; the
-     * archive browses as its volume's folder, its restore is refused in words, and a helper asking for a volume its
-     * app's definition does not name is refused.
+     * archive browses as its volume's folder (its restores are BorgRestoreJourneyTest's), and a helper asking for a
+     * volume its app's definition does not name is refused.
      */
     @Test
     void anAppsDockerVolumesGoWhileItStandsStoppedAndItRunsAgainOnEveryWayOut() throws Exception {
@@ -1175,27 +1175,15 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(BorgHelper.exists(SERVER, helper)).as("step 4: no helper").isEqualTo(Boolean.FALSE);
             System.out.println("BG8V 4 (" + millisSince(began) + " ms)");
 
-            // 5. Its restore in place is refused in words: nothing made, nothing stopped (as a new app it comes back:
-            //    BorgRestoreJourneyTest).
-            int firstId = first.get(InstanceBackupModel.ID);
-            long apps = Models.get(InstanceModel.class).find().noCache().count();
-            Throwable refused = catchThrowable(() -> backups.restoreInPlace(firstId, () -> { }));
-            assertThat(refusalWords(operator, refused)).as("step 5: THE ASSERTION, refused in words").isEqualTo(
-                "The backup of " + appName + " holds its Docker volumes: putting them back in place comes next. Restore"
-                + " it as a new app, or download its files from its Files tab, meanwhile.");
-            assertThat(Models.get(InstanceModel.class).find().noCache().count()).as("step 5: nothing made")
-                .isEqualTo(apps);
-            assertThat(running(docker, handle)).as("step 5: nothing stopped").isTrue();
-
-            // 6. An app that was NOT running: backed up, and it stays stopped.
+            // 5. An app that was NOT running: backed up, and it stays stopped.
             new InstanceService().stop(app);
             Row cold = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(backups.backupNow(app)));
-            assertThat((String) cold.get(InstanceBackupModel.STATUS)).as("step 6: found").isEqualTo("complete");
-            assertThat(running(docker, handle)).as("step 6: THE ASSERTION, it stays stopped").isFalse();
+            assertThat((String) cold.get(InstanceBackupModel.STATUS)).as("step 5: found").isEqualTo("complete");
+            assertThat(running(docker, handle)).as("step 5: THE ASSERTION, it stays stopped").isFalse();
             assertThat(RawValues.map(cold.get(InstanceBackupModel.SUMMARY)))
-                .as("step 6: it never stood stopped for it").doesNotContainKey(InstanceBackupModel.SUMMARY_STOPPED_MS);
+                .as("step 5: it never stood stopped for it").doesNotContainKey(InstanceBackupModel.SUMMARY_STOPPED_MS);
 
-            // 7. The guard: a helper asking for a volume its app's definition does not name is refused, as is its
+            // 6. The guard: a helper asking for a volume its app's definition does not name is refused, as is its
             //    own volume for a backup that is not sending.
             Row sending = Models.get(InstanceBackupModel.class).createEmptyRow();
             sending.set(InstanceBackupModel.INSTANCE_ID, app);
@@ -1209,11 +1197,12 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             asked.put("bg8-not-its-volume-" + world.tag(), "/volumes/1");
             Throwable foreign = catchThrowable(() -> helperReading(world, app, sendingId, asked));
             Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(sendingId)).delete();
+            int firstId = first.get(InstanceBackupModel.ID);
             Throwable notSending = catchThrowable(() -> helperReading(world, app, firstId,
                 Map.of(kept, "/volumes/1")));
-            assertThat(foreign).as("step 7: THE ASSERTION, another volume refused")
+            assertThat(foreign).as("step 6: THE ASSERTION, another volume refused")
                 .hasStackTraceContaining("which is no volume of its own app's definition");
-            assertThat(notSending).as("step 7: its own for a backup not sending refused")
+            assertThat(notSending).as("step 6: its own for a backup not sending refused")
                 .hasStackTraceContaining("which is no volume of its own app's definition");
             System.out.println("BG8C COST anAppsDockerVolumesGoWhileItStandsStopped: " + millisSince(began) + " ms");
         } finally {

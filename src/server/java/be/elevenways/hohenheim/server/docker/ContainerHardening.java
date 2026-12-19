@@ -217,8 +217,8 @@ public final class ContainerHardening {
      * Only a container labelled {@link #FILLS_GUEST} runs with it, and that label admits writable binds only to its
      * guest's own folder while the guest is stopped and, for a machine, its new data disks' folders
      * (InstanceBackups.isFillableGuestOf via {@link #refuseEscapes}); and the helper labelled {@link #FILLS_VOLUMES},
-     * which puts a new app's Docker volumes back as archived, the same extract into other places (an app's data keeps
-     * owners, set-id bits and file capabilities as a system's does), admitted to its new app's empty volumes alone.
+     * which puts an app's Docker volumes back as archived, the same extract into other places (an app's data keeps
+     * owners, set-id bits and file capabilities as a system's does), admitted to the empty volumes its restore made.
      * No other container gets it.
      */
     public static final Profile GUEST_FILLER = new Profile("guest-filler",
@@ -510,10 +510,11 @@ public final class ContainerHardening {
     public static final String FILLS_GUEST = "hohenheim.fills-guest";
 
     /**
-     * The label of the helper that fills a new app's EMPTY Docker volumes from its Borg archive
-     * (BorgRestores.fillVolumes): each volume mount it has must be one its owner's restoring definition names and its
-     * landing made, recomputed (InstanceBackups.isFillableVolumeOf); it is the one container admitted to mount a Docker
-     * volume writable under this guard's look.
+     * The label of the helper that fills EMPTY Docker volumes from an app's Borg archive (BorgRestores.fillVolumes): a
+     * new app's, or those an in-place restore made beside the app's own. Each volume mount it has must be one its
+     * owner's restore made for the definition, mounted at {@code /volumes/<position>}, recomputed
+     * (InstanceBackups.isFillableVolumeOf); it is the one container admitted to mount a Docker volume writable under
+     * this guard's look.
      */
     public static final String FILLS_VOLUMES = "hohenheim.fills-volumes";
 
@@ -860,12 +861,14 @@ public final class ContainerHardening {
                 Integer volumeHolder = OwnerLabels.instanceIdOf(owner);
                 if (type instanceof String kind && kind.equalsIgnoreCase("volume") && fillsVolumes) {
                     // Each volume it mounts, written: one its own restoring app's definition names and its landing
-                    // made, recomputed; nothing else, the cache included.
+                    // made or its in-place restore filled beside, recomputed, at a place its extract writes to and
+                    // nowhere else in the helper; nothing else, the cache included.
                     Object source = foldedMount.get(fold("Source"));
-                    if (volumeHolder == null || !(source instanceof String named)
-                            || !InstanceBackups.isFillableVolumeOf(named.trim(), volumeHolder)) {
+                    if (volumeHolder == null || !(source instanceof String named) || !InstanceBackups
+                            .isFillableVolumeOf(named.trim(), foldedMount.get(fold("Target")), volumeHolder)) {
                         throw new Refused("REFUSED to create container: it fills the Docker volume '" + source
-                            + "', which is no volume its own restoring app's landing made for its definition.");
+                            + "' at '" + foldedMount.get(fold("Target")) + "', which is no volume its own restoring"
+                            + " app's restore made for its definition, or not where its filler writes.");
                     }
                     continue;
                 }

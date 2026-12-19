@@ -1203,16 +1203,35 @@ public final class DockerInstanceRuntime
                 + " is; a restore lands only as a new one");
         }
         List<String> volumes = landingVolumes(spec);
-        for (String volume : volumes) {
+        makeEmptyVolumes(spec, volumes, made);
+        return new LinkedHashSet<>(volumes);
+    }
+
+    /** AIDEV-NOTE: the window {@link #createLanding} names is the same here, between the look and the make. */
+    @Override
+    public void makeEmptyVolumes(@NonNull InstanceSpec spec, @NonNull Collection<String> names, @NonNull Made made)
+            throws IOException {
+        for (String volume : names) {
             requireVolumeAbsent(volume);
         }
-        Set<String> landed = new LinkedHashSet<>();
-        for (String volume : volumes) {
+        for (String volume : names) {
             made.volume(new MadeVolume(null, volume));
             this.docker.createVolume(volume, spec.ownerLabels());
-            landed.add(volume);
         }
-        return landed;
+    }
+
+    /**
+     * AIDEV-NOTE: the carrier mounts the source at {@link #CARRY_SOURCE} and the target at the volume's own path, both
+     * {@code NoCopy}, so the image lays nothing into the target; the target carries {@link #CARRIED_FROM} naming the
+     * source, as a carry's does.
+     */
+    @Override
+    public void copyVolumeProven(@NonNull InstanceSpec spec, @NonNull String containerPath, @NonNull String source,
+                                 @NonNull String target, @NonNull Made made) throws IOException {
+        requireVolumeAbsent(target);
+        made.volume(new MadeVolume(null, target));
+        copyProven(this.docker, spec, OneShot.CARRY.beside(spec.handle()), Map.of(containerPath, source),
+            Map.of(containerPath, target), Map.of(containerPath, source));
     }
 
     /**
