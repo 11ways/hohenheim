@@ -126,6 +126,12 @@ public final class LiveIncusHost {
      */
     private final List<OwnNames> owedSweeps = new ArrayList<>();
 
+    /**
+     * Whether this fixture's enrollment finds a world an earlier run of its class left standing under its prefix
+     * ({@link #findingWorld}): no pre-run sweep, and none owed at exit.
+     */
+    private boolean findsWorld;
+
     /** Every fixture that enrolled something in this JVM, for the exit release. */
     private static final Set<LiveIncusHost> ENROLLED = ConcurrentHashMap.newKeySet();
 
@@ -442,6 +448,31 @@ public final class LiveIncusHost {
         return String.join("; ", outcomes);
     }
 
+    /**
+     * Enrollments from now on find a world an earlier run of the class left under its prefix (a phase of a proof
+     * longer than one run's wall): they sweep nothing before, and owe no sweep at exit.
+     *
+     * @return this fixture
+     */
+    public LiveIncusHost findingWorld() {
+        this.findsWorld = true;
+        return this;
+    }
+
+    /**
+     * Leaves what this controller made on every enrolled daemon for a later run of the class to find: its guests,
+     * volumes and shared objects are neither released now nor swept at exit. Its trust entries and keys are not
+     * covered: those still go through {@link #releaseTrustEntries} and {@link #releaseAuthorizedKeys}.
+     *
+     * @return the prefixes left standing
+     */
+    public String leaveWorld() {
+        String left = String.join(", ", this.mintedSharedObjects.stream().map(SharedObjects::prefix).toList());
+        this.mintedSharedObjects.clear();
+        this.owedSweeps.clear();
+        return left.isEmpty() ? "nothing enrolled" : left + "* left standing";
+    }
+
     /** Force-removes this controller's instances and custom volumes left on one daemon. */
     private static List<String> removeLeftovers(SharedObjects shared) {
         List<String> parts = new ArrayList<>();
@@ -671,9 +702,14 @@ public final class LiveIncusHost {
     public String enrollDaemonTrustThroughProduct(String hostName, String clientName) {
         pinLiveIdentity(clientName);
         OwnNames names = ownNames(clientName);
-        System.out.println("=== pre-run sweep on " + hostName + ": "
-            + sweepOwnLeftovers(names, DEFAULT_TIMEOUT_SECONDS));
-        this.owedSweeps.add(names);
+        if (this.findsWorld) {
+            System.out.println("=== pre-run sweep on " + hostName + ": none, " + names.prefix()
+                + "* is a kept world");
+        } else {
+            System.out.println("=== pre-run sweep on " + hostName + ": "
+                + sweepOwnLeftovers(names, DEFAULT_TIMEOUT_SECONDS));
+            this.owedSweeps.add(names);
+        }
         ENROLLED.add(this);
         Row host = enrol(hostName);
         IncusTrust.ensureIdentity(host);

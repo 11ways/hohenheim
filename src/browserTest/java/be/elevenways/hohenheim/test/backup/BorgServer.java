@@ -148,6 +148,16 @@ final class BorgServer implements AutoCloseable {
         return started;
     }
 
+    /**
+     * @param name    the container an earlier run started and left running, its repositories inside
+     * @param address the address that run's helpers dialled
+     * @return that server again
+     */
+    static @NonNull BorgServer attach(@NonNull DockerClient docker, @NonNull String name, @NonNull String address)
+            throws IOException {
+        return new BorgServer(docker, name, docker.publishedPort(name, 22), address);
+    }
+
     /** What sshd needs beyond a service's capabilities: SYS_CHROOT for its privilege separation, and its audit. */
     private static final List<String> CAPABILITIES = List.of("SYS_CHROOT", "AUDIT_WRITE");
 
