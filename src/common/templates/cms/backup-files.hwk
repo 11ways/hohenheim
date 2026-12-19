@@ -82,8 +82,10 @@
                         <pl-table-cell nowrap={% true %} class="hh-backup-files-number" data-hh-backup-file-size>{{ item.size }}</pl-table-cell>
                         <pl-table-cell nowrap={% true %} class="hh-backup-files-number" data-hh-backup-file-modified>{{ item.modified }}</pl-table-cell>
                         {#- A plain cell in its own column, as the Backups tab's row menu: an endAction cell is drawn
-                            only while its row is hovered, and a keyboard or a touch screen never hovers. -#}
+                            only while its row is hovered, and a keyboard or a touch screen never hovers. A row with no
+                            item (a file of a guest's archive) draws no trigger: a menu that opens empty offers nothing. -#}
                         <pl-table-cell>
+                            {% if item.openHref != "" || item.downloadHref != "" || item.here != null || item.copy != null %}
                             <pl-dropdown-menu>
                                 {% render "zenitcms:action/menu-trigger" var:subject=item.name %}
                                 <pl-dropdown-menu-content align="end">
@@ -93,6 +95,7 @@
                                     {% if item.copy != null %}{% render "zenitcms:action/menu-invoke" var:action=item.copy var:formId="hh-backup-files-actions" %}{% /if %}
                                 </pl-dropdown-menu-content>
                             </pl-dropdown-menu>
+                            {% /if %}
                         </pl-table-cell>
                     </pl-table-row>
                     {% /each %}

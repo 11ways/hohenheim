@@ -507,6 +507,11 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
                 .as("step 14: the TPM's row").isEqualTo("Not downloaded: it lies with the machine's keys");
             assertThat(page.locator("[data-hh-backup-file-download]").count()).as("step 14: no download offered")
                 .isZero();
+            assertThat(page.locator("[data-hh-backup-file='root.img'] pl-dropdown-menu-trigger, "
+                + "[data-hh-backup-file='qemu.nvram'] pl-dropdown-menu-trigger").count())
+                .as("step 14: THE ASSERTION, a file row offering nothing draws no menu").isZero();
+            assertThat(page.locator("[data-hh-backup-file='tpm.hohtpm'] pl-dropdown-menu-trigger").count())
+                .as("step 14: the directory keeps its Open").isEqualTo(1);
             shootAll("14-guest-machine");
             Throwable machineHere = catchThrowable(() -> BackupPathRestores.here(new InstanceService(), backups,
                 machineId, "/guest/root.img", () -> { }));
