@@ -2175,10 +2175,7 @@ public final class DockerInstanceRuntime
             }
             return;
         }
-        Long free = this.roomAt(handle, directory);
-        if (free != null && free < size) {
-            throw new InstanceFileSupport.NoRoom(path, free, size);
-        }
+        InstanceFileSupport.requireRoom(path, this.roomAt(handle, directory), size);
         String part = (directory.endsWith("/") ? directory : directory + "/") + "." + name + "." + Uuids.v7()
             + ".part";
         try {

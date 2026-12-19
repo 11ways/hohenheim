@@ -33,6 +33,7 @@ import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_CLOSE;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_DATA;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_FSETSTAT;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_EXTENDED;
+import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_EXTENDED_REPLY;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_HANDLE;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_INIT;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_LSTAT;
@@ -492,6 +493,36 @@ public final class IncusSftp implements AutoCloseable {
             request.putString(from);
             request.putString(to);
         }, from), "rename over", to);
+    }
+
+    /**
+     * The bytes free to an unprivileged writer on the filesystem holding {@code path}: the
+     * {@code statvfs@openssh.com} extension (f_bavail times f_frsize), which Incus 7.3's sftp serves.
+     *
+     * AIDEV-NOTE: it reads the guest's own view, which on a btrfs pool is the POOL's free room, never a root disk
+     * size's quota (Daystrom 2026-12-19: a container with a 1 GiB root read the 40 GiB pool's 19 GiB free).
+     *
+     * @return null when the filesystem reports no size (a fragment size or block count of zero), a figure past a
+     *         long, or an answer too short for the five figures read
+     * @throws Refused when the server does not serve the extension or refuses the path
+     */
+    public @Nullable Long freeBytes(@NonNull String path) throws IOException {
+        Buffer answer = expect(this.request(SSH_FXP_EXTENDED, request -> {
+            request.putString("statvfs@openssh.com");
+            request.putString(path);
+        }, path), SSH_FXP_EXTENDED_REPLY, path);
+        if (answer.available() < 5 * Long.BYTES) {
+            return null;
+        }
+        answer.getLong();
+        long fragment = answer.getLong();
+        long blocks = answer.getLong();
+        answer.getLong();
+        long available = answer.getLong();
+        if (fragment <= 0 || blocks <= 0 || available < 0 || available > Long.MAX_VALUE / fragment) {
+            return null;
+        }
+        return available * fragment;
     }
 
     /** Removes one file or link (never what it points to). */

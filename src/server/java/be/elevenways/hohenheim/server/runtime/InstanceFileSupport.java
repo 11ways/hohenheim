@@ -218,6 +218,18 @@ public interface InstanceFileSupport {
     }
 
     /**
+     * Refuses a streamed write the room read where it goes cannot hold. An unknown room (null) is neither enough nor
+     * none: the write goes on, the part beside the target keeping a full disk harmless.
+     *
+     * @throws NoRoom when {@code free} is less than {@code size}
+     */
+    static void requireRoom(@NonNull String path, @Nullable Long free, long size) throws NoRoom {
+        if (free != null && free < size) {
+            throw new NoRoom(path, free, size);
+        }
+    }
+
+    /**
      * Set one entry's permission bits; never through a symlink. The workload must carry
      * {@code ownerLabels}, exactly as for {@link #writeFile}.
      *

@@ -256,25 +256,38 @@ class IncusGuestAccessLiveTest {
                     .as("step 10: the old file is byte-identical and no part file is left")
                     .isEqualTo(sha256(replacing) + "  /srv/own/big.bin\nb.txt\nbig.bin\nkeep.txt\nsecret.bin");
 
-                // 11. Stopped, the same tree is read and written (the daemon reaches a stopped container's files);
+                // 11. An upload announced larger than the guest's free room (statvfs@openssh.com through the daemon's
+                //     sftp) is refused before its first byte in the Docker lane's words: no part is made, the old file
+                //     byte-identical. The stream need not carry the announced length: it is never read.
+                long free = Long.parseLong(guest(handle, "df -P -k /srv/own | awk 'NR==2 {print $4}'").strip())
+                    * 1024L;
+                assertThat(keyOf(catchThrowable(() -> files.writeStreamed(root, "/srv/own/big.bin",
+                        new ByteArrayInputStream(failing), free + 1024L * 1024 * 1024, null))))
+                    .as("step 11: an upload past the guest's free room is refused up front")
+                    .isEqualTo("files_write_no_room");
+                assertThat(guest(handle, "sha256sum /srv/own/big.bin; LC_ALL=C ls -A /srv/own"))
+                    .as("step 11: the old file is byte-identical and no part file was made")
+                    .isEqualTo(sha256(replacing) + "  /srv/own/big.bin\nb.txt\nbig.bin\nkeep.txt\nsecret.bin");
+
+                // 12. Stopped, the same tree is read and written (the daemon reaches a stopped container's files);
                 //     a command is refused in the guest-unreachable words.
                 service.stop(id);
                 files.write(root, "/srv/own/stopped.txt", "while stopped".getBytes(StandardCharsets.UTF_8));
-                assertThat(files.readText(root, "/srv/own/stopped.txt")).as("step 11: a stopped guest's file reads")
+                assertThat(files.readText(root, "/srv/own/stopped.txt")).as("step 12: a stopped guest's file reads")
                     .isEqualTo("while stopped");
-                assertThat(files.list(root, "/srv/own").entries()).as("step 11: and lists")
+                assertThat(files.list(root, "/srv/own").entries()).as("step 12: and lists")
                     .extracting(InstanceFiles.Entry::name).contains("stopped.txt", "b.txt");
                 assertThat(keyOf(catchThrowable(() -> new InstanceExec().run(id, "id -u"))))
-                    .as("step 11: exec in a stopped guest is refused in the shared words")
+                    .as("step 12: exec in a stopped guest is refused in the shared words")
                     .isEqualTo("guest_not_running");
 
-                // 12. Stopped, an upload still lands whole over the old file (the daemon's sftp reaches a stopped
-                //     container's files, as step 11's text write does), and no part is left.
+                // 13. Stopped, an upload still lands whole over the old file (the daemon's sftp reaches a stopped
+                //     container's files, as step 12's text write does), and no part is left.
                 files.writeStreamed(root, "/srv/own/big.bin", new ByteArrayInputStream(uploaded), uploaded.length,
                     null);
-                assertThat(hostSha256(handle, "/srv/own/big.bin")).as("step 12: a stopped guest's upload landed whole")
+                assertThat(hostSha256(handle, "/srv/own/big.bin")).as("step 13: a stopped guest's upload landed whole")
                     .isEqualTo(sha256(uploaded));
-                assertThat(files.list(root, "/srv/own").entries()).as("step 12: no part file is left")
+                assertThat(files.list(root, "/srv/own").entries()).as("step 13: no part file is left")
                     .extracting(InstanceFiles.Entry::name).noneMatch(name -> name.endsWith(".part"));
             } finally {
                 remote.forceDelete(handle);

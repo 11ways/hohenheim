@@ -298,8 +298,12 @@ final class IncusFileLane {
     /**
      * AIDEV-NOTE: the part is moved over the target by one rename that replaces ({@link IncusSftp#posixRename}),
      * never a removal first, so no moment holds neither file; its length is read back before. The guest's free room
-     * is not read here (this lane asks the guest no statvfs): the part beside the target is what keeps a full disk
-     * harmless, the old file whole.
+     * is read first ({@link IncusSftp#freeBytes}, statvfs@openssh.com) and a write it cannot hold is refused before
+     * its first byte, as the Docker lane refuses. That room is the guest's view: on a btrfs pool the POOL's free
+     * room, not a root disk size's quota, so it only catches a full pool; a quota is met by the write failing. A room
+     * that cannot be read (an older Incus without the extension, a refused call, a filesystem reporting no size) is
+     * unknown, neither enough nor none: the write goes on and the part beside the target keeps a full disk harmless,
+     * the old file whole.
      */
     void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
                            @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
@@ -308,6 +312,7 @@ final class IncusFileLane {
         String part = (directory.endsWith("/") ? directory : directory + "/") + "." + PosixPaths.nameOf(path) + "."
             + Uuids.v7() + ".part";
         this.session(handle, sftp -> {
+            InstanceFileSupport.requireRoom(path, roomAt(sftp, directory), size);
             try {
                 sftp.write(part, body, ownedAs(sftp, directory, parseMode(mode)));
                 long landed = sftp.lstat(part).size();
@@ -330,6 +335,15 @@ final class IncusFileLane {
             }
             return null;
         });
+    }
+
+    /** @return the bytes free where {@code directory} is, as the guest's sftp reads them; null when unread */
+    private static @Nullable Long roomAt(@NonNull IncusSftp sftp, @NonNull String directory) {
+        try {
+            return sftp.freeBytes(directory);
+        } catch (IOException unread) {
+            return null;
+        }
     }
 
     void setMode(@NonNull String handle, @NonNull String path, @NonNull String mode,
