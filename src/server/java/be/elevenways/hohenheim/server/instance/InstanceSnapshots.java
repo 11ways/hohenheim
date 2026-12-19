@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
@@ -589,9 +590,64 @@ public final class InstanceSnapshots {
                                @NonNull NativeSnapshotSupport support, @NonNull Path export,
                                @NonNull Map<String, Path> disks, boolean extraNics,
                                @NonNull Map<String, String> unpacked, boolean wasRunning, int backupBefore) {
-        replaceInPlace(instances, resolved, new MachineContent(support, export, disks, extraNics,
-            "hib-restore-" + UtcStamp.now(), resolved.row().get(InstanceModel.ID)), Map.of(), unpacked, wasRunning,
-            backupBefore, true);
+        int instanceId = resolved.row().get(InstanceModel.ID);
+        replaceInPlace(instances, resolved, new MachineContent(support, "hib-restore-" + UtcStamp.now(), instanceId,
+                spec -> support.replaceFromBackup(spec, export, disks, extraNics, notingStandIn(instanceId))),
+            Map.of(), unpacked, wasRunning, backupBefore, true);
+    }
+
+    /**
+     * Replace a whole system container from the stand-in an in-place restore of its Borg archive made and filled
+     * beside it (InstanceBackups.replaceGuestFromRepository), noted in the restore's journal it began: the same swap
+     * as {@link #replaceMachine} ({@link #replaceInPlace}), the guest keeping its record, handle, definition, MAC and
+     * address; the stand-in goes once the guest holds its root, its note withdrawn.
+     *
+     * @param standIn      the stand-in's handle, filled whole and counted back, stopped
+     * @param unpacked     each host volume put back by the copy unpacked beside it, as {@link #replaceMachine}'s
+     * @param backupBefore the backup taken of the guest just before, named when its way back cannot be put back
+     * @throws Violations {@code instance_restore_undone} naming why, the guest as it was
+     */
+    static void replaceGuest(@NonNull InstanceService instances, @NonNull Resolved resolved,
+                             @NonNull NativeSnapshotSupport support, @NonNull String standIn,
+                             @NonNull Map<String, String> unpacked, boolean wasRunning, int backupBefore) {
+        int instanceId = resolved.row().get(InstanceModel.ID);
+        replaceInPlace(instances, resolved, new MachineContent(support, "hib-restore-" + UtcStamp.now(), instanceId,
+                spec -> {
+                    support.replaceFromStandIn(spec, standIn, List.of());
+                    support.takeBack(standIn, List.of());
+                    notingStandIn(instanceId).notWorkload(standIn);
+                }),
+            Map.of(), unpacked, wasRunning, backupBefore, true);
+    }
+
+    /** @return notes of the stand-in an in-place restore makes, kept in the restore's journal ({@link #STAND_IN}) */
+    static LandingSupport.@NonNull Made notingStandIn(int instanceId) {
+        return LandingJournal.notingInto(instanceId, InstanceModel.RESTORE_MADE, STAND_IN, STAND_IN_VOLUME);
+    }
+
+    /** Removes the stand-in and its volumes the restore journal of {@code row} names, and nothing else. */
+    static void takeBackStandIn(@NonNull NativeSnapshotSupport support, @NonNull Row row) throws IOException {
+        Journal.of(row).takeBackStandIn(support);
+    }
+
+    /**
+     * Ends a helper a restart left filling the stand-in the journal names, before that stand-in goes: nothing is
+     * removed while something still writes into it.
+     *
+     * @throws IOException when a writer of it could not be ended: the stand-in stays, and so does the record naming it
+     */
+    private static void endFillers(@NonNull Resolved resolved, @NonNull Journal journal) throws IOException {
+        int instanceId = resolved.row().get(InstanceModel.ID);
+        if (journal.standIn() != null
+                && !BorgHelper.endRestores(HostModel.nameOf(resolved.serverId()), instanceId)) {
+            throw new IOException("a writer of the stand-in " + journal.standIn() + " of " + instanceId
+                + " could not be ended, so it is not taken back yet");
+        }
+    }
+
+    /** What replaces a whole machine's content, the workload stopped; what it lands beside it is noted first. */
+    private interface Replacing {
+        void replace(@NonNull InstanceSpec spec) throws IOException;
     }
 
     /**
@@ -692,12 +748,11 @@ public final class InstanceSnapshots {
     /**
      * A whole machine and its data disks: their way back is a daemon-side snapshot of each, under one name, in their
      * own pools ({@link NativeSnapshotSupport#keepWayBack}), which a restart puts back ({@link
-     * #settleInterruptedRestore}). The stand-in the replace lands the export as is noted in the restore's journal as
-     * it is made, and only what was noted is ever taken back.
+     * #settleInterruptedRestore}). The stand-in the replace lands (an export imported) or was given (a guest filled)
+     * is noted in the restore's journal as it is made, and only what was noted is ever taken back.
      */
-    private record MachineContent(@NonNull NativeSnapshotSupport support, @NonNull Path export,
-                                  @NonNull Map<String, Path> disks, boolean extraNics, @NonNull String wayBack,
-                                  int instanceId) implements ReplacedContent {
+    private record MachineContent(@NonNull NativeSnapshotSupport support, @NonNull String wayBack, int instanceId,
+                                  @NonNull Replacing replacing) implements ReplacedContent {
 
         @Override
         public void keep(@NonNull InstanceSpec spec) throws IOException {
@@ -706,8 +761,7 @@ public final class InstanceSnapshots {
 
         @Override
         public void replace(@NonNull InstanceSpec spec) throws IOException {
-            this.support.replaceFromBackup(spec, this.export, this.disks, this.extraNics,
-                LandingJournal.notingInto(this.instanceId, InstanceModel.RESTORE_MADE, STAND_IN, STAND_IN_VOLUME));
+            this.replacing.replace(spec);
         }
 
         @Override
@@ -716,7 +770,7 @@ public final class InstanceSnapshots {
             Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(this.instanceId))
                 .first();
             if (row != null) {
-                Journal.of(row).takeBackStandIn(this.support);
+                takeBackStandIn(this.support, row);
             }
         }
 
@@ -961,8 +1015,11 @@ public final class InstanceSnapshots {
             folders = journal.folders();
             unconfirmed = journal.unconfirmed();
             InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, folders).putBack();
-            if (wayBack != null && resolved.runtime() instanceof NativeSnapshotSupport support) {
-                support.returnTo(resolved.spec(), wayBack);
+            if (resolved.runtime() instanceof NativeSnapshotSupport support) {
+                if (wayBack != null) {
+                    support.returnTo(resolved.spec(), wayBack);
+                }
+                endFillers(resolved, journal);
                 journal.takeBackStandIn(support);
             } else if (!journal.began().isEmpty()) {
                 putBackNamed(instances, instanceId, journal.began());
@@ -1030,14 +1087,22 @@ public final class InstanceSnapshots {
         boolean restart = Boolean.TRUE.equals(row.get(InstanceModel.RESTORE_RESTART));
         Map<String, String> folders = Map.of();
         Map<String, String> unconfirmed = Map.of();
+        Journal journal = null;
         try {
-            Journal journal = Journal.of(row);
+            journal = Journal.of(row);
             folders = journal.folders();
             unconfirmed = journal.unconfirmed();
             if (resolved.runtime() instanceof NativeSnapshotSupport support) {
+                endFillers(resolved, journal);
                 journal.takeBackStandIn(support);
             }
         } catch (IOException unread) {
+            if (journal != null && journal.standIn() != null) {
+                // A stand-in still noted is never orphaned: the record naming it stays for the next start.
+                Blast.log("SNAPSHOT: the stand-in", journal.standIn(), "of", row.get(InstanceModel.NAME),
+                    "stays recorded, taken back at the next start -", unread.getMessage());
+                return false;
+            }
             Blast.log("SNAPSHOT: the restore journal of", row.get(InstanceModel.NAME), "could not be read or its"
                 + " stand-in not taken back, its folders' rollback snapshots stay -", unread.getMessage());
         }

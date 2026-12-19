@@ -121,6 +121,9 @@ public final class FakeNativeDaemons {
     /** The idmap the next guest made empty is given instead of {@code []}, once: a test plants a different one. */
     public static final AtomicReference<String> EMPTY_IDMAP = new AtomicReference<>();
 
+    /** Runs once a {@code createEmpty} landed its workload: a test's process death right after it is made. */
+    public static final AtomicReference<Runnable> AFTER_EMPTY = new AtomicReference<>();
+
     /**
      * name -> link handles present; the daemons' LINK NETWORKS, keyed by HOST record
      * name. The fake volume runtime implements {@link LinkNetworkSupport} because the
@@ -478,7 +481,7 @@ public final class FakeNativeDaemons {
     public static final AtomicReference<Runnable> DURING_IMAGE_BUILD = new AtomicReference<>();
 
     /** The handle suffix of an in-place restore's stand-in, the Incus lane's. */
-    static final String STAND_IN = "-restoring";
+    static final String STAND_IN = NativeSnapshotSupport.STAND_IN_SUFFIX;
 
     /**
      * Consumed by the next {@code replaceFromBackup}: the step ({@code root}, {@code disk} after the first carried
@@ -1164,7 +1167,10 @@ public final class FakeNativeDaemons {
             return WAY_BACKS.containsKey(handleOrVolume + "@" + name);
         }
 
-        /** The fake's second half of a replace: the stand-in's data copied onto the workload and each disk named. */
+        /**
+         * The fake's second half of a replace: the stand-in's data copied onto the workload and each disk named; a
+         * stand-in a helper filled is read from its folder's {@code rootfs}, each file an entry, as a hold writes one.
+         */
         @Override
         public void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn,
                                        @NonNull Collection<String> devices) throws IOException {
@@ -1179,8 +1185,17 @@ public final class FakeNativeDaemons {
                 target.data.clear();
                 target.data.putAll(source.data);
             }
+            Path rootfs = Path.of(guestFolder(standIn)).resolve("rootfs");
+            Map<String, String> filled = new LinkedHashMap<>(landed.data);
+            if (Files.isDirectory(rootfs)) {
+                try (var files = Files.walk(rootfs)) {
+                    for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+                        filled.put(rootfs.relativize(file).toString(), Files.readString(file));
+                    }
+                }
+            }
             workload.data.clear();
-            workload.data.putAll(landed.data);
+            workload.data.putAll(filled);
         }
 
         /** As the Incus lane: an empty stopped workload noted first, its folder holding Incus's file and an empty root. */
@@ -1204,6 +1219,10 @@ public final class FakeNativeDaemons {
             Files.createDirectories(folder.resolve("rootfs"));
             Files.writeString(folder.resolve("backup.yaml"), "name: " + spec.handle() + "\n");
             land(spec.handle(), workload);
+            Runnable after = AFTER_EMPTY.getAndSet(null);
+            if (after != null) {
+                after.run();
+            }
         }
 
         @Override
@@ -1352,11 +1371,12 @@ public final class FakeNativeDaemons {
             return devicesOf(copy);
         }
 
-        /** As the Incus lane: exactly the noted workload and volumes go; absent is success. */
+        /** As the Incus lane: the noted workload and volumes go exactly, a guest's folder with it; absent is success. */
         @Override
         public void takeBack(@Nullable String workload, @NonNull List<MadeVolume> volumes) {
             if (workload != null) {
                 this.daemon.remove(workload);
+                FileTrees.deleteQuietly(Path.of(guestFolder(workload)));
             }
             volumes.forEach(volume -> this.volumes.remove(volume.name()));
         }

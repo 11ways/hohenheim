@@ -222,6 +222,14 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
     void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn,
                             @NonNull Collection<String> devices) throws IOException;
 
+    /** The handle suffix of the stand-in an in-place restore lands or fills beside its workload ({@link #standInOf}). */
+    String STAND_IN_SUFFIX = "-restoring";
+
+    /** @return the spec of the stand-in an in-place restore of {@code spec}'s workload lands or fills beside it */
+    static @NonNull InstanceSpec standInOf(@NonNull InstanceSpec spec) {
+        return spec.asStandIn(spec.handle() + STAND_IN_SUFFIX);
+    }
+
     /**
      * Make the workload under {@code spec} EMPTY and stopped, never started: its root disk on its pool at its size,
      * its network and folders as a create gives them and its owner's labels, no image anywhere; what fills it is a

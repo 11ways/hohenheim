@@ -334,6 +334,11 @@ public final class InstanceBackupOperationHandlers {
         call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of(restored.proven() ? "restored_in_place"
                 : "restored_in_place_unproven")
             .withArg("at", InstanceBackupModel.title(backup)).withArg("before", beforeTitle));
+        if (!restored.notRestored().isEmpty()) {
+            // Its own step: what a guest's swap did not put back (its own snapshots, device nodes).
+            call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_in_place_left")
+                .withArg("left", String.join("; ", restored.notRestored())));
+        }
         return before;
     }
 

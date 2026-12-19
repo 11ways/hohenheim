@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.backup.borg.BorgKeys;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -59,7 +60,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * A system container held whole and sent to a Borg repository on real kernel code (design BG8 wave 1, its container
  * half): a small Debian container on the test server's btrfs pool, its helper on the Docker record of the same
  * machine and the repository's server beside it there; a helper killed half way leaves no {@code borg-bk} snapshot, a
- * backup then holds the guest's own files, and the next one after one changed file adds only that change.
+ * backup then holds the guest's own files, and the next one after one changed file adds only that change; restored
+ * as a new guest, then in place (wave 2b) with its MAC kept, and a fill killed half way leaves it running as it was.
  *
  * AIDEV-NOTE: the Incus and the Docker record are two records of the ONE machine, each enrolled through the product's
  * own ceremony under a name of its own (as CertificateHandOverLiveTest); the repository's server publishes its port on
@@ -243,6 +245,51 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
             assertThat(copied).as("step 4: THE ASSERTION, owners, modes, set-id bits, ACL and capability as the source's")
                 .isEqualTo(source).contains("2755 1234 4321 bg8/sgid", "2775 1234 4321 bg8/shared",
                     "user:2345:r--", "cap_net_bind_service=ep");
+            // The copy goes before the guest is restored in place: the test server's pool holds a stand-in beside it.
+            service.destroyWithData(copy);
+            copy = null;
+
+            // 5. A file changed, then the same backup IN PLACE: a stand-in filled beside the running guest and swapped
+            //    in, the file as backed up, the same MAC, running; how long it took and how long the guest stood still.
+            remote.exec(handle, "echo three > /root/one.txt && sync");
+            // The MAC as the running guest's own interface has it: its definition may name it under another key.
+            String mac = remote.exec(handle, "cat /sys/class/net/eth0/address").strip();
+            String marker = "/tmp/bg8-watch-" + tag;
+            Racers.Running<String> watch = BorgLiveMachine.background(APP.database(), "the guest watched",
+                () -> remote.hostCommand(900, "sh", "-c", HostShell.quote("while [ ! -e " + marker + " ]; do"
+                    + " echo \"$(date +%s%3N) $(incus list " + handle + " -c s -f csv)\"; sleep 0.2; done; rm -f "
+                    + marker)));
+            long placing = System.nanoTime();
+            InstanceBackups.InPlace inPlace = backups.restoreInPlace(second.get(InstanceBackupModel.ID), () -> { });
+            long placed = millisSince(placing);
+            remote.hostCommand("touch", marker);
+            String watched = Objects.requireNonNull(watch.await(Duration.ofMinutes(1)).value(), "the guest's watch");
+            System.out.println("BG8 LIVE STEP 5 (" + millisSince(began) + " ms): in place in " + placed + " ms, the"
+                + " guest stood still " + stoodStill(watched) + "; not restored " + inPlace.notRestored());
+            assertThat(List.of(remote.exec(handle, "cat /root/one.txt").strip(),
+                    remote.exec(handle, "cat /sys/class/net/eth0/address").strip(), guestStatus(id),
+                    remote.hostCommand("incus", "list", handle + "-", "-c", "n", "-f", "csv")))
+                .as("step 5: THE ASSERTION, the file as backed up, the same MAC, running, no stand-in")
+                .containsExactly("two", mac, InstanceModel.STATUS_RUNNING, "");
+
+            // 6. A fill killed half way (its helper running, then stopped): refused, the guest as it was and running,
+            //    no stand-in and no helper left.
+            remote.exec(handle, "echo four > /root/one.txt && sync");
+            Racers.Running<InstanceBackups.InPlace> cut = BorgLiveMachine.background(APP.database(),
+                "the fill killed", () -> backups.restoreInPlace(second.get(InstanceBackupModel.ID), () -> { }));
+            AtomicReference<String> filler = new AtomicReference<>();
+            Poll.until("step 6: its filler runs", Duration.ofMinutes(4), () -> {
+                filler.set(fillingHelper(docker));
+                return filler.get() != null && started(docker, filler.get());
+            });
+            docker.stopContainer(filler.get(), 0);
+            Racers.Outcome<InstanceBackups.InPlace> stopped = cut.await(Duration.ofMinutes(3));
+            System.out.println("BG8 LIVE STEP 6 (" + millisSince(began) + " ms): " + stopped.failure());
+            assertThat(List.of(stopped.failure() != null, remote.exec(handle, "cat /root/one.txt").strip(),
+                    guestStatus(id), remote.hostCommand("incus", "list", handle + "-", "-c", "n", "-f", "csv"),
+                    String.valueOf(fillingHelper(docker))))
+                .as("step 6: THE ASSERTION, refused, as it was and running, no stand-in, no helper")
+                .containsExactly(true, "four", InstanceModel.STATUS_RUNNING, "", "null");
             System.out.println("BG8 COST aContainerIsSentWholeThenOnlyItsChangeAndAKilledRunLeavesNoSnapshot: "
                 + millisSince(began) + " ms");
         } finally {
@@ -296,6 +343,52 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         Object helper = sending == null ? null : RawValues.map(RawValues.map(sending.get(
             InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_RUN)).get("helper");
         return helper instanceof String handle ? handle : null;
+    }
+
+    /** @return the helper filling a guest on that Docker now, made or running, null for none or an unread list */
+    private static @Nullable String fillingHelper(@NonNull DockerClient docker) {
+        try {
+            for (Object entry : docker.listContainers(true)) {
+                if (entry instanceof Map<?, ?> summary && summary.get("Labels") instanceof Map<?, ?> labels
+                        && labels.get(ContainerHardening.FILLS_GUEST) != null && summary.get("Id") instanceof String id) {
+                    return id;
+                }
+            }
+        } catch (IOException unread) {
+            return null;
+        }
+        return null;
+    }
+
+    /** @return the guest's status as stored now */
+    private static @NonNull String guestStatus(int guest) {
+        return Objects.requireNonNull(Models.get(InstanceModel.class).find().noCache()
+            .where(InstanceModel.ID.eq(guest)).first()).get(InstanceModel.STATUS);
+    }
+
+    /**
+     * @return every time the guest was not RUNNING in a watch's lines ({@code MILLIS STATUS}), from the first sample
+     *         not running to the next running one, and their sum
+     */
+    private static @NonNull String stoodStill(@NonNull String watched) {
+        List<Long> each = new ArrayList<>();
+        Long still = null;
+        for (String line : watched.split("\n")) {
+            String[] parts = line.strip().split(" ", 2);
+            if (parts.length != 2 || !parts[0].matches("[0-9]+")) {
+                continue;
+            }
+            long at = Long.parseLong(parts[0]);
+            boolean running = "RUNNING".equals(parts[1].strip());
+            if (still == null && !running) {
+                still = at;
+            } else if (still != null && running) {
+                each.add(at - still);
+                still = null;
+            }
+        }
+        return each + " ms, " + each.stream().mapToLong(Long::longValue).sum() + " ms in all"
+            + (still != null ? ", and not running at the end" : "");
     }
 
     /** Removes the Borg cache volumes this controller's helpers kept on one server's Docker (BorgHelper's caches). */

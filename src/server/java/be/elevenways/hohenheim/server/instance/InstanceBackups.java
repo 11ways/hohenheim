@@ -2584,11 +2584,10 @@ public final class InstanceBackups {
                 // -- read where it lies: its manifest and Borg's own sizes, nothing fetched yet --------------------
                 repository = openRepository(backup);
                 manifest = repository.manifest();
-                if (BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload())) {
-                    // Before the fresh backup: nothing of the guest is stopped or copied for a restore refused.
-                    throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_guest_in_place")
-                        .withArg("storage", repository.storage().get(BackupTargetModel.NAME))
-                        .withArg("name", resolved.row().get(InstanceModel.NAME)));
+                if (BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload()) && folder != null) {
+                    // A guest held whole comes back whole: one folder alone is refused before the fresh backup.
+                    throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_machine_whole")
+                        .withArg("folder", folder));
                 }
             } else {
                 // -- ONE judgement of staging's room, then ONE read of the whole archive, checked as it streams and
@@ -2608,7 +2607,8 @@ public final class InstanceBackups {
                 manifest = pinned.checked().manifest();
             }
             boolean export = BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(manifest.payload());
-            if (!kind.equals(manifest.kind()) || export != (machine != null)) {
+            boolean guest = BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload());
+            if (!kind.equals(manifest.kind()) || (export || guest) != (machine != null)) {
                 throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
                     .withArg("payload", manifest.payload())
                     .withArg("kind", kind));
@@ -2658,11 +2658,43 @@ public final class InstanceBackups {
                     machine != null ? manifest.totalDiskBytes() : 0);
                 requirePinnedRoom(resolved.row(), backup, target, files, dataBytes, true);
             }
+            if (guest) {
+                // Judged before the fresh backup stops anything: a restore still recorded (its stand-in noted for the
+                // next start, which a new journal would forget), a virtual machine, the guest's own ID mapping, which
+                // its definition put back after the swap keeps, and the room of the stand-in filled beside it.
+                if (resolved.row().get(InstanceModel.RESTORE_SETTLED) != null) {
+                    throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_guest_recorded")
+                        .withArg("name", resolved.row().get(InstanceModel.NAME)));
+                }
+                NativeSnapshotSupport.GuestFacts facts;
+                try {
+                    facts = Objects.requireNonNull(machine).guestFacts(resolved.spec());
+                } catch (IOException unread) {
+                    throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), unread);
+                }
+                if (facts.machine()) {
+                    throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
+                        .withArg("payload", manifest.payload())
+                        .withArg("kind", kind));
+                }
+                Microcopy idmap = idmapRefusal("borg_restore_idmap_in_place", resolved.row(), facts.idmap(),
+                    manifest);
+                if (idmap != null) {
+                    throw prerequisite(idmap);
+                }
+                long guestBytes = Objects.requireNonNull(repository).guestBytes();
+                checkRestore(() -> RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
+                    guestBytes));
+            }
             InstanceSnapshots.requirePresent(resolved.liveStatus(), resolved);
             checked.run();
 
             // -- the fresh backup FIRST: its capture and archive are gone before the restore stages its own --------
             int before = backupNow(instanceId, false);
+            if (guest) {
+                return replaceGuestFromRepository(Objects.requireNonNull(repository), instanceId, serverName,
+                    Objects.requireNonNull(machine), manifest, unpacked.keySet(), before, backupId);
+            }
             if (repository != null) {
                 return replaceFromRepository(repository, instanceId, serverName, support, volumes, unpacked.keySet(),
                     before, backupId);
@@ -2714,7 +2746,7 @@ public final class InstanceBackups {
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored backup", backupId, "in place onto instance", instanceId,
                 "after backup", before);
-            return new InPlace(before, live.running(), null, List.of(), null);
+            return new InPlace(before, live.running(), null, List.of(), null, List.of());
         } finally {
             if (pinned != null) {
                 pinned.close();
@@ -2756,7 +2788,90 @@ public final class InstanceBackups {
             HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
         Blast.log("BACKUP: restored the folders", copies.keySet(), "of Borg backup", backupId, "in place onto",
             instanceId, "after backup", before);
-        return new InPlace(before, live.running(), null, List.of(), null);
+        return new InPlace(before, live.running(), null, List.of(), null, List.of());
+    }
+
+    /**
+     * Puts a system container held whole in a Borg archive back in place (design BG8 2e): a stand-in made EMPTY beside
+     * the running guest, noted in the restore's journal before it is asked for, filled by a helper and counted back
+     * while the guest runs, its ID mapping compared with the archive's; only then is the guest stopped and replaced
+     * from it (InstanceSnapshots.replaceGuest), keeping its handle, definition, MAC and addresses.
+     *
+     * AIDEV-NOTE: anything that ends it before the swap (a helper killed or stopped, a count back unread, the guard)
+     * leaves the guest as it was and running: its writer ended, the stand-in and what was fetched beside the folders
+     * removed, the record ended. A writer that cannot be ended keeps the record, so the next start ends it and takes
+     * the stand-in back by its note (InstanceSnapshots.endHandedBack), never by its name.
+     */
+    private @NonNull InPlace replaceGuestFromRepository(BorgRestores.@NonNull Opened repository, int instanceId,
+                                                        @NonNull String serverName,
+                                                        @NonNull NativeSnapshotSupport support,
+                                                        @NonNull BackupManifest manifest,
+                                                        @NonNull Collection<String> folders, int before, int backupId) {
+        Resolved current = this.instances.resolve(instanceId);
+        InstanceStatus live = current.liveStatus();
+        InstanceSnapshots.requirePresent(live, current);
+        InstanceSpec standIn = NativeSnapshotSupport.standInOf(current.spec());
+        List<String> notRestored = new ArrayList<>();
+        InstanceSnapshots.beginRestore(instanceId, null, before, live.running());
+        Map<String, String> copies = Map.of();
+        try {
+            if (!folders.isEmpty()) {
+                copies = InstanceVolumes.unpackBeside(instanceId, serverName, folders,
+                    BorgRestores.filler(repository, instanceId, serverName, null));
+            }
+            support.createEmpty(standIn, InstanceSnapshots.notingStandIn(instanceId));
+            // Both against the archive: the stand-in's, and the guest's own, whose definition the swap puts back.
+            Microcopy idmap = idmapRefusal("borg_restore_idmap_in_place", current.row(),
+                support.guestFacts(standIn).idmap(), manifest);
+            if (idmap == null) {
+                idmap = idmapRefusal("borg_restore_idmap_in_place", current.row(),
+                    support.guestFacts(current.spec()).idmap(), manifest);
+            }
+            if (idmap != null) {
+                throw Violations.ofForm(idmap);
+            }
+            fillGuest(repository, instanceId, current.row(), support, standIn, notRestored);
+        } catch (IOException | RuntimeException notFilled) {
+            endFailedFill(support, standIn, instanceId, serverName, copies, notFilled);
+            throw HohenheimViolations.instanceRefusal("instance_restore_undone", current.row(), notFilled);
+        }
+        InstanceSnapshots.replaceGuest(this.instances, current, support, standIn.handle(), copies, live.running(),
+            before);
+        notRestored.add("the guest's own snapshots were kept as they were: each holds it as it stood before this"
+            + " restore, none comes from the backup");
+        History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
+            HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
+        Blast.log("BACKUP: restored the guest of Borg backup", backupId, "in place onto", instanceId, "after backup",
+            before);
+        return new InPlace(before, live.running(), null, List.of(), null, List.copyOf(notRestored));
+    }
+
+    /**
+     * Ends the record of an in-place restore of a guest cut off before its swap, once no helper is left writing into
+     * its stand-in: the stand-in taken back by its note and what was fetched beside the folders removed. A writer that
+     * cannot be ended, or a stand-in that cannot be taken back, keeps the record for the next start.
+     */
+    private static void endFailedFill(@NonNull NativeSnapshotSupport support, @NonNull InstanceSpec standIn,
+                                      int instanceId, @NonNull String serverName,
+                                      @NonNull Map<String, String> copies, @NonNull Throwable failure) {
+        if (!BorgHelper.endRestores(serverName, instanceId)) {
+            Blast.log("BACKUP: the restore of guest", instanceId, "stays recorded: a helper of its fill may still run"
+                + " on", serverName, "- the next start ends it and takes back", standIn.handle());
+            return;
+        }
+        try {
+            Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId)).first();
+            if (row != null) {
+                InstanceSnapshots.takeBackStandIn(support, row);
+            }
+            InstanceVolumes.deleteSnapshots(serverName, copies.values());
+        } catch (IOException | RuntimeException stuck) {
+            failure.addSuppressed(stuck);
+            Blast.log("BACKUP: the stand-in", standIn.handle(), "of guest", instanceId, "stays recorded, the next start"
+                + " takes it back -", stuck.getMessage());
+            return;
+        }
+        InstanceSnapshots.endRestore(instanceId);
     }
 
     /**
@@ -2996,7 +3111,7 @@ public final class InstanceBackups {
             // Proven only where a start ran on the kept folders put back; owned folders alone prove nothing more.
             boolean proven = kept == null || kept.started() != null && kept.started().running();
             return new InPlace(before, proven, folders, List.copyOf(copies.keySet()),
-                kept == null ? null : kept.wayBack());
+                kept == null ? null : kept.wayBack(), List.of());
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
@@ -3015,9 +3130,11 @@ public final class InstanceBackups {
      * @param folders what a restore of an application's owned folders put back, null for every other in-place restore
      * @param kept    the kept folders of an application put back, none for every other in-place restore
      * @param wayBack the snapshot holding what those kept folders held until then, null when none was put back
+     * @param notRestored what the restore did not put back, as English operator diagnostics (Restored.notRestored's
+     *                    rule); none for every restore but a guest's
      */
     public record InPlace(int before, boolean proven, SandboxFolders.@Nullable PutBackFolders folders,
-                          @NonNull List<String> kept, @Nullable Integer wayBack) {
+                          @NonNull List<String> kept, @Nullable Integer wayBack, @NonNull List<String> notRestored) {
     }
 
     private static @NonNull DomainRefusal unsupportedInPlace(int backupId, @NonNull String why) {
@@ -3145,19 +3262,41 @@ public final class InstanceBackups {
                 .withArg("payload", manifest.payload())
                 .withArg("kind", manifest.kind()));
         }
-        String held = manifest.guest().idmap();
-        if (!Objects.equals(facts.idmap(), held)) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_idmap")
-                .withArg("name", resolved.row().get(InstanceModel.NAME))
-                .withArg("now", Objects.requireNonNullElse(facts.idmap(), "-"))
-                .withArg("then", Objects.requireNonNullElse(held, "-")));
+        Microcopy idmap = idmapRefusal("borg_restore_idmap", resolved.row(), facts.idmap(), manifest);
+        if (idmap != null) {
+            throw Violations.ofForm(idmap);
         }
-        NativeSnapshotSupport.GuestFolder folder = nativeSupport.guestFolder(spec);
+        fillGuest(repository.opened(), newId, resolved.row(), nativeSupport, spec, notRestored);
+    }
+
+    /**
+     * @param key the words of the refusal, naming {@code name}, {@code now} and {@code then}
+     * @return the refusal of a guest that would start under another ID mapping than its archive was held under, null
+     *         when they are the same
+     */
+    private static @Nullable Microcopy idmapRefusal(@NonNull String key, @NonNull Row record, @Nullable String now,
+                                                    @NonNull BackupManifest manifest) {
+        String held = Objects.requireNonNull(manifest.guest(), "a guest's archive names its guest").idmap();
+        return Objects.equals(now, held) ? null : HohenheimMicrocopy.VIOLATIONS.of(key)
+            .withArg("name", record.get(InstanceModel.NAME))
+            .withArg("now", Objects.requireNonNullElse(now, "-"))
+            .withArg("then", Objects.requireNonNullElse(held, "-"));
+    }
+
+    /**
+     * Fills the stopped guest {@code spec} of the record {@code instanceId} from its archive by a helper
+     * (BorgRestores.fillGuest), its folder recomputed from its daemon; each device node the archive holds is said in
+     * {@code notRestored}: no helper makes one, and a guest's {@code /dev} is made at its start.
+     */
+    private static void fillGuest(BorgRestores.@NonNull Opened opened, int instanceId, @NonNull Row record,
+                                  @NonNull NativeSnapshotSupport support, @NonNull InstanceSpec spec,
+                                  @NonNull List<String> notRestored) throws IOException {
+        NativeSnapshotSupport.GuestFolder folder = support.guestFolder(spec);
         if (!folder.stopped()) {
-            throw new IOException("The new guest '" + spec.handle() + "' is not stopped, so nothing is written into it");
+            throw new IOException("The guest '" + spec.handle() + "' is not stopped, so nothing is written into it");
         }
-        for (String path : BorgRestores.fillGuest(repository.opened(), newId, BorgBackups.serverOf(resolved.row()),
-                spec.handle(), folder.folder())) {
+        for (String path : BorgRestores.fillGuest(opened, instanceId, BorgBackups.serverOf(record), spec.handle(),
+                folder.folder())) {
             notRestored.add("the device node " + path + " was not put back: no helper makes one, and a guest's /dev"
                 + " is made at its start");
         }
@@ -3801,15 +3940,25 @@ public final class InstanceBackups {
         try {
             Row stored = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId))
                 .first();
-            if (stored == null || !InstanceModel.STATUS_RESTORING.equals(stored.get(InstanceModel.STATUS))) {
+            if (stored == null) {
                 return false;
             }
             Resolved resolved = new InstanceService().resolve(instanceId);
-            if (!handle.equals(resolved.spec().handle())
-                    || !(resolved.runtime() instanceof NativeSnapshotSupport support)) {
+            if (!(resolved.runtime() instanceof NativeSnapshotSupport support)) {
                 return false;
             }
-            NativeSnapshotSupport.GuestFolder folder = support.guestFolder(resolved.spec());
+            InstanceSpec filled;
+            if (handle.equals(resolved.spec().handle())
+                    && InstanceModel.STATUS_RESTORING.equals(stored.get(InstanceModel.STATUS))) {
+                filled = resolved.spec();
+            } else if (stored.get(InstanceModel.RESTORE_SETTLED) != null
+                    && handle.equals(InstanceSnapshots.Journal.of(stored).standIn())
+                    && handle.equals(NativeSnapshotSupport.standInOf(resolved.spec()).handle())) {
+                filled = NativeSnapshotSupport.standInOf(resolved.spec());
+            } else {
+                return false;
+            }
+            NativeSnapshotSupport.GuestFolder folder = support.guestFolder(filled);
             return folder.stopped() && folder.folder().equals(source);
         } catch (IOException | RuntimeException unjudged) {
             return false;

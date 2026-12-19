@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.ContainerFolderRemoval;
@@ -31,6 +32,7 @@ import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -130,11 +132,13 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     /**
      * A system container held whole comes back as a NEW guest (design BG8 2e, wave 2a): made empty, filled by a real
      * helper from its archive and started, its files as they were held; a new guest whose ID mapping differs is
-     * refused in words and never started; a hostile guest section is refused with nothing made; in place is refused
-     * in words that name restore as new.
+     * refused in words and never started; a hostile guest section is refused with nothing made. In place (wave 2b): a
+     * stand-in filled beside the running guest swapped in, the guest running under its own handle; a stand-in the
+     * guard refuses leaves the guest as it was and running and no stand-in; one a killed run left is found by its note
+     * and taken back by the boot's settle.
      */
     @Test
-    void aGuestComesBackAsANewGuestAndInPlaceIsRefusedInWords() throws Exception {
+    void aGuestComesBackAsANewGuestAndInPlace() throws Exception {
         BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "guestnew");
         String guestName = "bg8-guest-" + world.tag();
         int guest = BorgRepositoryJourneyTest.guestApp(guestName, world.storageId());
@@ -201,18 +205,56 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 .as("step 3: THE ASSERTION, refused, nothing made")
                 .containsExactly("borg_restore_manifest_refused", workloads, "null");
 
-            // 4. In place: refused before anything of the guest is stopped or copied, naming restore as new.
-            long rowsBefore = Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID
-                .eq(guest)).count();
-            Throwable inPlace = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
-            assertThat(List.of(operator.text(StoredRefusalWords.wordsOf((Violations) inPlace)),
-                    Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(guest))
-                        .count()))
-                .as("step 4: THE ASSERTION, refused in words, no fresh backup taken")
-                .containsExactly("This backup in " + world.name() + " holds " + guestName + " whole. Putting a guest"
-                    + " back in place from a Borg repository comes next; nothing was changed. Restore it as a new"
-                    + " guest, which works now.", rowsBefore);
-            System.out.println("BG8 COST aGuestComesBackAsANewGuestAndInPlaceIsRefusedInWords: "
+            // 4. In place, the guest running and changed: the stand-in filled beside it and swapped in, the guest
+            //    running under its own handle holding the files as held, no stand-in left, the run saying what the
+            //    swap does not put back.
+            String guestHandle = FakeNativeDaemons.handleOf(guest);
+            String standIn = guestHandle + NativeSnapshotSupport.STAND_IN_SUFFIX;
+            Path standInFolder = FakeNativeDaemons.GUEST_FOLDERS.resolve(incusName).resolve(standIn);
+            FakeNativeDaemons.FakeWorkload live = daemon.get(guestHandle);
+            live.running = true;
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(guest))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+            live.data.put("hostname", "changed");
+            long swapping = System.nanoTime();
+            InstanceBackups.InPlace inPlace = backups.restoreInPlace(backup, () -> { });
+            System.out.println("BG8 STEP 4: in place in " + (System.nanoTime() - swapping) / 1_000_000 + " ms");
+            assertThat(List.of(daemon.get(guestHandle) == live, live.data, live.running, guestStatus(guest),
+                    daemon.containsKey(standIn), Files.exists(standInFolder), inPlace.notRestored()))
+                .as("step 4: THE ASSERTION, the same guest running, its files as held, no stand-in, the lines")
+                .containsExactly(true, Map.of("hostname", guestName), true, InstanceModel.STATUS_RUNNING, false,
+                    false, List.of("the guest's own snapshots were kept as they were: each holds it as it stood before"
+                        + " this restore, none comes from the backup"));
+
+            // 5. Cut off before the swap: a stand-in the daemon would start under another ID mapping is refused in
+            //    words, the guest as it was and running, the stand-in taken back, no restore left recorded.
+            live.data.put("hostname", "changed again");
+            FakeNativeDaemons.EMPTY_IDMAP.set(shifted);
+            Throwable guarded = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
+            assertThat(List.of(operator.text(StoredRefusalWords.wordsOf((Violations) guarded)), live.data,
+                    live.running, guestStatus(guest), daemon.containsKey(standIn), Files.exists(standInFolder),
+                    String.valueOf(restoreRecorded(guest))))
+                .as("step 5: THE ASSERTION, refused in words, untouched and running, no stand-in, nothing recorded")
+                .containsExactly("Restore of " + guestName + " failed, so its data is as it was before the restore and"
+                    + " it runs again if it ran: " + guestName + " was left as it is: it would start under the ID"
+                    + " mapping " + shifted + ", its backup was taken under [], and its files' owners would be shifted"
+                    + " a second time at its next start.", Map.of("hostname", "changed again"), true,
+                    InstanceModel.STATUS_RUNNING, false, false, "null");
+
+            // 6. A run killed once its stand-in was made (a process death, nothing of it caught): the stand-in is
+            //    found by its note and taken back by the boot's settle, the guest as it was and running.
+            FakeNativeDaemons.AFTER_EMPTY.set(() -> {
+                throw new AssertionError("the process died here");
+            });
+            Throwable died = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
+            boolean leftBehind = daemon.containsKey(standIn) && restoreRecorded(guest) != null;
+            BorgRestoreLiveTest.settledAsABootDoes(guest);
+            assertThat(List.of(String.valueOf(died).contains("the process died here"), leftBehind,
+                    daemon.containsKey(standIn), Files.exists(standInFolder), String.valueOf(restoreRecorded(guest)),
+                    live.data, live.running))
+                .as("step 6: THE ASSERTION, left by the death, taken back by the settle, the guest as it was")
+                .containsExactly(true, true, false, false, "null", Map.of("hostname", "changed again"), true);
+            System.out.println("BG8 COST aGuestComesBackAsANewGuestAndInPlace: "
                 + (System.nanoTime() - began) / 1_000_000 + " ms");
         } finally {
             try {
@@ -228,6 +270,18 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 BorgRepositoryJourneyTest.detach(world);
             }
         }
+    }
+
+    /** @return the guest's status as stored now */
+    private static @NonNull String guestStatus(int guest) {
+        return Objects.requireNonNull(Models.get(InstanceModel.class).find().noCache()
+            .where(InstanceModel.ID.eq(guest)).first()).get(InstanceModel.STATUS);
+    }
+
+    /** @return what the guest records of an in-place restore under way, null for none */
+    private static @Nullable Object restoreRecorded(int guest) {
+        return Objects.requireNonNull(Models.get(InstanceModel.class).find().noCache()
+            .where(InstanceModel.ID.eq(guest)).first()).get(InstanceModel.RESTORE_SETTLED);
     }
 
     /**

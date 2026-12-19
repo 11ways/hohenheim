@@ -456,9 +456,6 @@ final class IncusArchiveLane {
         }
     }
 
-    /** The handle suffix of the stand-in an in-place restore lands its export as ({@link #replaceFromBackup}). */
-    static final String STAND_IN_SUFFIX = "-restoring";
-
     /** The file a system container's identity lives in, emptied in a copy so it makes its own at first boot. */
     private static final String MACHINE_ID = "/etc/machine-id";
 
@@ -592,7 +589,7 @@ final class IncusArchiveLane {
                            boolean extraNics, LandingSupport.@NonNull Made made) throws IOException {
         Map<String, Object> before = this.incus.instance(spec.handle());
         requireAttached(spec, before, disks.keySet());
-        InstanceSpec standIn = spec.asStandIn(spec.handle() + STAND_IN_SUFFIX);
+        InstanceSpec standIn = NativeSnapshotSupport.standInOf(spec);
         StandInNotes notes = new StandInNotes(made);
         Exception failed = null;
         try {

@@ -1759,9 +1759,10 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         row.set(InstanceModel.BACKUP_TARGET_ID, storageId);
         Models.get(InstanceModel.class).save(row);
         int id = row.get(InstanceModel.ID);
-        FakeNativeDaemons.FakeWorkload workload = new FakeNativeDaemons.FakeWorkload();
-        workload.data.put("hostname", name);
-        FakeNativeDaemons.daemonOf(incus).put(FakeNativeDaemons.handleOf(id), workload);
+        // Owned by its record, as a guest Hohenheim made is: a deploy converges onto it, never refuses it as foreign.
+        String handle = FakeNativeDaemons.handleOf(id);
+        FakeNativeDaemons.restore(incus, handle + "=stopped");
+        FakeNativeDaemons.daemonOf(incus).get(handle).data.put("hostname", name);
         return id;
     }
 
