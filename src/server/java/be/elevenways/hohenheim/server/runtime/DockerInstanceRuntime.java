@@ -39,6 +39,7 @@ import java.time.Duration;
 import java.io.BufferedInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
@@ -1771,6 +1772,15 @@ public final class DockerInstanceRuntime
         }
     }
 
+    /** @throws IOException for a mode that is no octal permission bits */
+    private static int octalMode(String mode) throws IOException {
+        try {
+            return Integer.parseInt(mode, 8);
+        } catch (NumberFormatException error) {
+            throw new IOException("Bad file mode '" + mode + "' (expected octal like 0644)");
+        }
+    }
+
     // -- InstanceFileSupport --------------------------------------------------
 
     /**
@@ -2116,6 +2126,39 @@ public final class DockerInstanceRuntime
         applyMode(source, mode);
         // One file entry named after the target, its bytes streamed from the source file.
         this.docker.putArchiveFile(handle, directory, source, PosixPaths.nameOf(path), owner);
+    }
+
+    /**
+     * AIDEV-NOTE: a stopped container runs no command, so nothing can move a part into place there: its file is
+     * extracted by the daemon straight at the target (as {@link #writeFileFrom} always is), and a write cut off midway
+     * leaves it short. A running one gets the part beside the target and the move.
+     */
+    @Override
+    public void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
+                                  @NonNull String mode, @NonNull Map<String, String> ownerLabels)
+            throws IOException {
+        requireOurs(handle, ownerLabels, "write a file into");
+        String directory = PosixPaths.parentOf(path);
+        String name = PosixPaths.nameOf(path);
+        int bits = octalMode(mode);
+        Tar.Owner owner = ownerOf(handle, path, directory);
+        if (owner == null) {
+            this.docker.putArchiveStream(handle, directory, body, size, bits, name, null);
+            return;
+        }
+        String part = (directory.endsWith("/") ? directory : directory + "/") + "." + name + "." + Uuids.v7()
+            + ".part";
+        try {
+            this.docker.putArchiveStream(handle, directory, body, size, bits, PosixPaths.nameOf(part), owner);
+            runFileScript(handle, RENAME_SCRIPT, Map.of("HH_FM_PATH", part, "HH_FM_TARGET", path));
+        } catch (IOException | RuntimeException failed) {
+            try {
+                runFileScript(handle, DELETE_SCRIPT, Map.of("HH_FM_PATH", part));
+            } catch (IOException | RuntimeException left) {
+                Blast.log("FILES: the part", part, "in", handle, "stays after a failed write -", left.getMessage());
+            }
+            throw failed;
+        }
     }
 
     @Override

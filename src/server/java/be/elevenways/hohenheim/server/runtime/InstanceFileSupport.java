@@ -8,6 +8,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.List;
@@ -156,6 +157,17 @@ public interface InstanceFileSupport {
      */
     void writeFileFrom(@NonNull String handle, @NonNull String path, @NonNull Path source,
                        @NonNull String mode, @NonNull Map<String, String> ownerLabels)
+        throws IOException;
+
+    /**
+     * {@link #writeFile} from a stream of exactly {@code size} bytes, landing whole or not at all: the bytes go to a
+     * file beside the target and are moved into place only once all of them arrived, so a write cut off midway leaves
+     * the file that was there as it was. The content never sits in the heap, nor in a host spool file.
+     *
+     * @throws IOException when {@code body} ends before {@code size} bytes, or the write fails; the part is removed
+     */
+    void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
+                           @NonNull String mode, @NonNull Map<String, String> ownerLabels)
         throws IOException;
 
     /**

@@ -27,6 +27,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.operation.OperationTold;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -2205,6 +2206,12 @@ public final class IncusInstanceRuntime
     public void writeFileFrom(@NonNull String handle, @NonNull String path, @NonNull Path source,
                               @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
         this.files.writeFileFrom(handle, path, source, mode, ownerLabels);
+    }
+
+    @Override
+    public void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
+                                  @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
+        this.files.writeFileStreamed(handle, path, body, size, mode, ownerLabels);
     }
 
     @Override

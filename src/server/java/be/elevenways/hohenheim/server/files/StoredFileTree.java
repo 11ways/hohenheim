@@ -198,6 +198,13 @@ public final class StoredFileTree implements InstanceFileSupport {
         call(() -> this.storage.put(this.keyOf(path), source, PutOptions.builder().contentLength(size).build()));
     }
 
+    /** A stored object is put whole or not at all: no part is needed. */
+    @Override
+    public void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
+                                  @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
+        call(() -> this.storage.put(this.keyOf(path), body, PutOptions.builder().contentLength(size).build()));
+    }
+
     /** Accepted and kept nowhere: a stored object has no permission bits (the class note). */
     @Override
     public void setMode(@NonNull String handle, @NonNull String path, @NonNull String mode,

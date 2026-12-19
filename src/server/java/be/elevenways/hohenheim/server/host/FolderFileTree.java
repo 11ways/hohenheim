@@ -137,6 +137,17 @@ final class FolderFileTree implements InstanceFileSupport {
         }
     }
 
+    /** The helper's write arm already lands a part beside the target and moves it into place. */
+    @Override
+    public void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
+                                  @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
+        HostShell.Result written = this.shell.runFeeding(this.script(handle, "write", path, mode),
+            body, HostShell.PAYLOAD_TIMEOUT_SECONDS);
+        if (!written.ok()) {
+            throw this.failed(written, path);
+        }
+    }
+
     @Override
     public void setMode(@NonNull String handle, @NonNull String path, @NonNull String mode,
                         @NonNull Map<String, String> ownerLabels) throws IOException {

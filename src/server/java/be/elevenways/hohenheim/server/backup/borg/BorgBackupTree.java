@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.FileNotFoundException;
 import java.io.FilterOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
@@ -460,6 +461,12 @@ public final class BorgBackupTree implements InstanceFileSupport {
     @Override
     public void writeFileFrom(@NonNull String handle, @NonNull String path, @NonNull Path source,
                               @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
+        throw readOnly();
+    }
+
+    @Override
+    public void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
+                                  @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
         throw readOnly();
     }
 

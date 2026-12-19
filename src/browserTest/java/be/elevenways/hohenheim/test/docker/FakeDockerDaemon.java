@@ -55,6 +55,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.BindException;
 import java.net.InetAddress;
@@ -1543,6 +1544,13 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         public void writeFileFrom(@NonNull String handle, @NonNull String path, @NonNull Path source,
                                   @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
             this.filesDriver(handle).writeFileFrom(handle, path, source, mode, ownerLabels);
+        }
+
+        @Override
+        public void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body,
+                                      long size, @NonNull String mode, @NonNull Map<String, String> ownerLabels)
+                throws IOException {
+            this.filesDriver(handle).writeFileStreamed(handle, path, body, size, mode, ownerLabels);
         }
 
         @Override

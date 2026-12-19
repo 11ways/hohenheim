@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgRestores;
 import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.site.SiteOperations;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
@@ -27,12 +28,14 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.content.PrivateUploads;
 import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -93,6 +96,15 @@ public final class InstanceFileOperations {
         .build();
 
     /**
+     * The reference of a file uploaded beforehand (request_upload_path), written as the file byte for byte instead of
+     * {@link #CONTENT}: any size the upload took, binary included, streamed, never held whole.
+     */
+    public static final StringField UPLOAD = StringField.builder("upload")
+        .label(HohenheimMicrocopy.HOHENHEIM.of("app_file_upload"))
+        .help(HohenheimMicrocopy.HOHENHEIM.of("app_file_upload_help"))
+        .build();
+
+    /**
      * The permission bits an app's written file is given, as octal ({@code 0755}); left out, a replaced file keeps its
      * own. A site's own files take none: their store keeps no mode.
      */
@@ -121,6 +133,9 @@ public final class InstanceFileOperations {
         /** @return its new text, null for empty */
         @Nullable String content();
 
+        /** @return the reference of an uploaded file written instead of {@link #content()}, null for none */
+        @Nullable String upload();
+
         /** @return the permission bits it lands with ({@link #MODE}), null for none */
         @Nullable String mode();
     }
@@ -130,8 +145,10 @@ public final class InstanceFileOperations {
      *
      * @param path    the file
      * @param content its new text, null for empty
+     * @param upload  the reference of an uploaded file written instead, null for none
      */
-    public record WriteInput(@Nullable String path, @Nullable String content) implements Writing {
+    public record WriteInput(@Nullable String path, @Nullable String content, @Nullable String upload)
+        implements Writing {
 
         @Override
         public @Nullable String mode() {
@@ -144,10 +161,11 @@ public final class InstanceFileOperations {
      *
      * @param path    the file
      * @param content its new text, null for empty
+     * @param upload  the reference of an uploaded file written instead, null for none
      * @param mode    the permission bits it lands with, null for none ({@link #MODE})
      */
-    public record AppWriteInput(@Nullable String path, @Nullable String content, @Nullable String mode)
-        implements Writing {
+    public record AppWriteInput(@Nullable String path, @Nullable String content, @Nullable String upload,
+                                @Nullable String mode) implements Writing {
     }
 
     /**
@@ -174,12 +192,12 @@ public final class InstanceFileOperations {
         FormSpec.builder().add(PATH).build(), PathInput.class, values -> new PathInput(values.get(PATH)));
 
     private static final OperationInput<WriteInput> WRITE_INPUT = OperationInput.of(
-        FormSpec.builder().add(PATH).add(CONTENT).build(), WriteInput.class,
-        values -> new WriteInput(values.get(PATH), values.get(CONTENT)));
+        FormSpec.builder().add(PATH).add(CONTENT).add(UPLOAD).build(), WriteInput.class,
+        values -> new WriteInput(values.get(PATH), values.get(CONTENT), values.get(UPLOAD)));
 
     private static final OperationInput<AppWriteInput> APP_WRITE_INPUT = OperationInput.of(
-        FormSpec.builder().add(PATH).add(CONTENT).add(MODE).build(), AppWriteInput.class,
-        values -> new AppWriteInput(values.get(PATH), values.get(CONTENT), values.get(MODE)));
+        FormSpec.builder().add(PATH).add(CONTENT).add(UPLOAD).add(MODE).build(), AppWriteInput.class,
+        values -> new AppWriteInput(values.get(PATH), values.get(CONTENT), values.get(UPLOAD), values.get(MODE)));
 
     private static final OperationInput<MoveInput> MOVE_INPUT = OperationInput.of(
         FormSpec.builder().add(PATH).add(TO).build(), MoveInput.class,
@@ -434,8 +452,11 @@ public final class InstanceFileOperations {
         OperationHandlers.attach(write).applies(offered::test).availability(notMoving).handle(call -> {
             Writing input = Objects.requireNonNull(call.input());
             String path = Objects.requireNonNull(input.path());
-            boolean written = new FileVerbs().write(rootOf.apply(call.subject()), path,
-                Objects.requireNonNullElse(input.content(), "").getBytes(StandardCharsets.UTF_8), input.mode());
+            FileRoot root = rootOf.apply(call.subject());
+            boolean written = input.upload() == null
+                ? new FileVerbs().write(root, path,
+                    Objects.requireNonNullElse(input.content(), "").getBytes(StandardCharsets.UTF_8), input.mode())
+                : writeUploaded(call.attachment(PrivateUploads.SOURCE), root, path, input);
             return written ? path : null;
         });
         OperationHandlers.attach(makeFolder).applies(offered::test).availability(notMoving).handle(call -> {
@@ -455,6 +476,34 @@ public final class InstanceFileOperations {
             new FileVerbs().rename(rootOf.apply(call.subject()), from, to);
             return from + " -> " + to;
         });
+    }
+
+    /**
+     * Writes the uploaded file the input names at {@code path}, streamed from where the upload keeps it; the take is
+     * final only once the call succeeds, so a refused or failed write leaves the reference to be used again.
+     *
+     * @return as {@link FileVerbs#uploadStreamed}
+     * @throws Violations {@code files_upload_with_content} when a text is given too, {@code files_upload_unknown} when
+     *                    no upload of the caller's session waits under the reference
+     */
+    private static boolean writeUploaded(PrivateUploads.@Nullable UploadSource uploads, @NonNull FileRoot root,
+                                         @NonNull String path, @NonNull Writing input) {
+        if (input.content() != null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_upload_with_content"));
+        }
+        String reference = Objects.requireNonNull(input.upload()).trim();
+        PrivateUploads.Streamed upload = uploads == null || reference.isEmpty() ? null
+            : uploads.takeStreamed(reference);
+        if (upload == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_upload_unknown")
+                .withArg("reference", reference));
+        }
+        try (InputStream body = upload.open()) {
+            return new FileVerbs().uploadStreamed(root, path, body, upload.size(), input.mode());
+        } catch (IOException unread) {
+            Blast.log("FILES: the upload", reference, "could not be read:", unread.getMessage());
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_failed"));
+        }
     }
 
     /**

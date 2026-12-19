@@ -47,6 +47,8 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -57,6 +59,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Random;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -344,7 +347,7 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
      * argument is refused by its name, a site serving a host folder and someone else's assistant are refused.
      */
     @Test
-    void anAssistantReadsWritesMovesAndDeletesASitesOwnFilesByItsCode() throws IOException {
+    void anAssistantReadsWritesMovesAndDeletesASitesOwnFilesByItsCode() throws Exception {
         String tag = McpCalls.letters();
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
@@ -396,6 +399,59 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
             .as("step 2b: and read back equal").contains(exact);
         assertThat(own.call("file_delete", Map.of("code", code, "path", "/docs/exact.txt")).error())
             .as("step 2b: the folder holds only step 2's file again").isFalse();
+        // 2c. A file uploaded beforehand (request_upload_path) is written by its reference instead of a text: a few
+        //     megabytes that are no valid text land byte for byte; the reference is spent by that write, another
+        //     account's reference is no file of his, a text beside a reference and a folder given one are refused, and
+        //     a refused write leaves its reference to be used again.
+        byte[] binary = new byte[3 * 1024 * 1024 + 17];
+        new Random(7).nextBytes(binary);
+        binary[0] = (byte) 0xFF;
+        binary[1] = (byte) 0xFE;
+        assertThat(new String(binary, StandardCharsets.UTF_8).getBytes(StandardCharsets.UTF_8))
+            .as("step 2c: the bytes are no valid text").isNotEqualTo(binary);
+        //     The operator uploads: a site manager's key holds no right to upload (ai.mcp_upload), so the manager's
+        //     assistant is the other account here.
+        String reference = uploaded(admin, binary, "step 2c");
+        Map<?, ?> uploadArgument = (Map<?, ?>) ((Map<?, ?>) writeArguments.get("properties")).get("upload");
+        assertThat(uploadArgument).as("step 2c: file_write takes the reference").isNotNull();
+        McpHttpSession.Answer foreignUpload = own.call("file_write", Map.of("code", code, "path", "/other.bin",
+            "upload", reference));
+        assertThat(foreignUpload.error()).as("step 2c: another account's reference: " + foreignUpload.text()).isTrue();
+        assertThat(foreignUpload.text()).as("step 2c: no file of his")
+            .contains("No uploaded file waits under " + reference + " for you");
+        McpHttpSession.Answer uploadWrite = admin.call("file_write", Map.of("code", code, "path", "/blob.bin",
+            "upload", reference));
+        assertThat(uploadWrite.error()).as("step 2c: the foreign try left it usable: " + uploadWrite.text())
+            .isFalse();
+        Path blob = storage.resolve(SiteFiles.prefixOf(siteId)).resolve("blob.bin");
+        assertThat(Files.readAllBytes(blob)).as("step 2c: THE ASSERTION, written byte for byte").isEqualTo(binary);
+        McpHttpSession.Answer again = admin.call("file_write", Map.of("code", code, "path", "/blob2.bin",
+            "upload", reference));
+        assertThat(again.error()).as("step 2c: a spent reference: " + again.text()).isTrue();
+        assertThat(again.text()).as("step 2c: refused in words")
+            .contains("No uploaded file waits under " + reference + " for you");
+        String held = uploaded(admin, binary, "step 2c: a reference refused first");
+        McpHttpSession.Answer both = admin.call("file_write", Map.of("code", code, "path", "/both.bin",
+            "upload", held, "content", "text"));
+        assertThat(both.error()).as("step 2c: a text and a reference: " + both.text()).isTrue();
+        assertThat(both.text()).as("step 2c: refused in words").contains("Give either a text or an uploaded file");
+        McpHttpSession.Answer folderUpload = admin.call("file_write", Map.of("code", code, "path", "/docs2",
+            "folder", true, "upload", held));
+        assertThat(folderUpload.error()).as("step 2c: a folder given a reference: " + folderUpload.text()).isTrue();
+        assertThat(folderUpload.text()).as("step 2c: the refusal names it").contains("upload");
+        McpHttpSession.Answer overFolder = admin.call("file_write", Map.of("code", code, "path", "/docs",
+            "upload", held));
+        assertThat(overFolder.error()).as("step 2c: a folder is no file to replace: " + overFolder.text()).isTrue();
+        for (String none : List.of("other.bin", "both.bin", "blob2.bin", "docs2")) {
+            assertThat(Files.exists(storage.resolve(SiteFiles.prefixOf(siteId)).resolve(none)))
+                .as("step 2c: nothing written at " + none).isFalse();
+        }
+        McpHttpSession.Answer replaced = admin.call("file_write", Map.of("code", code, "path", "/blob.bin",
+            "upload", held));
+        assertThat(replaced.error()).as("step 2c: the refused writes left it usable: " + replaced.text()).isFalse();
+        assertThat(Files.readAllBytes(blob)).as("step 2c: and it replaced the file").isEqualTo(binary);
+        assertThat(admin.call("file_delete", Map.of("code", code, "path", "/blob.bin")).error())
+            .as("step 2c: the root holds no upload again").isFalse();
         // 3. A folder reads as its entries, a file as its text.
         McpHttpSession.Answer listing = own.call("file_read", Map.of("code", code, "path", "/docs"));
         assertThat(listing.error()).as("step 3: " + listing.text()).isFalse();
@@ -476,6 +532,22 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
             .as("step 6: out of the earlier storage").isFalse();
         assertThat(SiteFiles.earlierStorageNamesOf(RawValues.map(Objects.requireNonNull(Models.get(SiteModel.class)
             .findById(siteId)).get(SiteModel.SETTINGS)))).as("step 6: the read-through ended").isEmpty();
+    }
+
+    /** @return the reference of {@code bytes} uploaded in the session, through the upload path it asked for */
+    private String uploaded(McpHttpSession session, byte[] bytes, String step) throws Exception {
+        McpHttpSession.Answer slot = session.call("request_upload_path", Map.of("filename", "blob.bin"));
+        assertThat(slot.error()).as(step + ": " + slot.text()).isFalse();
+        Matcher reference = Pattern.compile("reference: (U[A-Z0-9]{8})").matcher(slot.text());
+        assertThat(reference.find()).as(step + ": a reference: " + slot.text()).isTrue();
+        String url = slot.text().lines().filter(line -> line.startsWith("upload_url: ")).findFirst().orElseThrow()
+            .substring("upload_url: ".length());
+        int status = HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(baseUrl()
+                + URI.create(url).getRawPath())).header("Content-Type", "application/octet-stream")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build(), HttpResponse.BodyHandlers.discarding())
+            .statusCode();
+        assertThat(status).as(step + ": the bytes are taken").isEqualTo(200);
+        return reference.group(1);
     }
 
     // -- plumbing -------------------------------------------------------------

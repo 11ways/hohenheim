@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.server.io.UnpackBudget;
 import be.elevenways.zenit.server.io.FileOwner;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
@@ -291,6 +292,38 @@ final class IncusFileLane {
             try (InputStream in = Files.newInputStream(source)) {
                 return sftp.write(path, in, ownedAs(sftp, PosixPaths.parentOf(path), parseMode(mode)));
             }
+        });
+    }
+
+    /**
+     * AIDEV-NOTE: SFTP's rename never replaces, so a replaced file is removed just before its part is renamed into
+     * place: a write cut off midway leaves the old file whole, but a failure between those two steps leaves neither.
+     */
+    void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
+                           @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
+        this.requireOurs(handle, ownerLabels, "write a file into");
+        String directory = PosixPaths.parentOf(path);
+        String part = (directory.endsWith("/") ? directory : directory + "/") + "." + PosixPaths.nameOf(path) + "."
+            + Uuids.v7() + ".part";
+        this.session(handle, sftp -> {
+            try {
+                long written = sftp.write(part, body, ownedAs(sftp, directory, parseMode(mode)));
+                if (written != size) {
+                    throw new IOException("The upload for '" + path + "' ended after " + written + " of " + size
+                        + " bytes");
+                }
+                if (exists(sftp, path)) {
+                    requireNoLink(sftp, path);
+                    sftp.remove(path);
+                }
+                sftp.rename(part, path);
+            } catch (IOException | RuntimeException failed) {
+                if (exists(sftp, part)) {
+                    sftp.remove(part);
+                }
+                throw failed;
+            }
+            return null;
         });
     }
 

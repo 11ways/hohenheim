@@ -27913,5 +27913,9 @@
   "restore_left_kept": {"text": "Kept from an in-place restore whose outcome could not be established, the only copy of what the app held before it: {$left}. Remove them with the app's removal of old volumes once nothing in them is wanted", "scope": "instance_backup"},
   "restore_left_stuck": {"text": "Made by a restore at the app's server and not removed when it ended: {$left}. Remove them with the app's removal of old volumes", "scope": "instance_backup"},
   "restore_left_remove_failed": {"text": "What a restore left could not all be removed, still at the server: {$left}; the server log has why", "scope": "violations"},
-  "restored_in_place_unbacked": {"text": "Restored the backup from {$at}; the app was stopped, so nothing has started it on the restored data yet. The copies of its Docker volumes from before are kept at its server ({$kept}) because the backup taken just before, from {$before}, could not be confirmed complete", "scope": "instance_backup"}
+  "restored_in_place_unbacked": {"text": "Restored the backup from {$at}; the app was stopped, so nothing has started it on the restored data yet. The copies of its Docker volumes from before are kept at its server ({$kept}) because the backup taken just before, from {$before}, could not be confirmed complete", "scope": "instance_backup"},
+  "app_file_upload": {"text": "Uploaded file", "scope": "hohenheim"},
+  "app_file_upload_help": {"text": "The reference of a file you uploaded beforehand (request_upload_path answers it, like U001), written as the file byte for byte instead of content: any size the upload took, binary included. The upload is used up once the write succeeds.", "scope": "hohenheim"},
+  "files_upload_with_content": {"text": "Give either a text or an uploaded file, not both", "scope": "violations"},
+  "files_upload_unknown": {"text": "No uploaded file waits under {$reference} for you: it was used already, it expired, or it was uploaded by someone else. Ask for a new upload path and send the file again", "scope": "violations"}
 }

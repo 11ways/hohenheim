@@ -7,6 +7,7 @@ import be.elevenways.protoblast.common.async.ProgressSink;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.Map;
 
@@ -55,6 +56,20 @@ public final class FileVerbs {
     public void uploadFrom(@NonNull FileRoot root, @NonNull String path, @NonNull Path source, boolean replace) {
         this.files.writeFrom(root, path, source, replace);
         record(root, HohenheimActivityAction.FILES_UPLOAD, path);
+    }
+
+    /**
+     * A file uploaded beforehand was written by a tool, streamed from {@code body} ({@link InstanceFiles#writeStreamed}).
+     *
+     * @return whether anything was written
+     */
+    public boolean uploadStreamed(@NonNull FileRoot root, @NonNull String path, @NonNull InputStream body, long size,
+                                  @Nullable String mode) {
+        if (!this.files.writeStreamed(root, path, body, size, mode)) {
+            return false;
+        }
+        record(root, HohenheimActivityAction.FILES_UPLOAD, path);
+        return true;
     }
 
     /** A file was put into one declared volume over the API, before or after the first deploy. */

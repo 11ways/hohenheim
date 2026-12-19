@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.instance;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.StreamRead;
+import be.elevenways.protoblast.diagnostic.AtomicFiles;
 import be.elevenways.zenit.server.io.FileOwner;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -119,6 +120,20 @@ final class FakeFolderFiles implements InstanceFileSupport {
                               @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
         Path file = this.at(handle, path);
         Files.copy(source, file, StandardCopyOption.REPLACE_EXISTING);
+        this.landed(handle, file, mode);
+    }
+
+    /** As the helper's write arm: a part beside the file, moved into place once whole. */
+    @Override
+    public void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
+                                  @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
+        Path file = this.at(handle, path);
+        try (AtomicFiles.Staged part = AtomicFiles.stage(file)) {
+            if (Files.copy(body, part.path(), StandardCopyOption.REPLACE_EXISTING) != size) {
+                throw new IOException("The stream for '" + path + "' did not hold " + size + " bytes");
+            }
+            part.commit();
+        }
         this.landed(handle, file, mode);
     }
 

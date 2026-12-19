@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.server.util.Watchdog;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.thread.JobRunner;
+import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -1700,6 +1701,19 @@ public class DockerClient {
                                Tar.@Nullable Owner owner) throws IOException {
         String entry = entryNameOf(name);
         putArchive(containerId, targetDir, Tar.Ownerships.AS_ON_DISK, owner, writer -> writer.add(source, entry));
+    }
+
+    /**
+     * {@link #putArchiveFile} from a stream of exactly {@code size} bytes with the permission bits {@code mode}, its
+     * entry produced straight onto the wire.
+     *
+     * @throws IOException when {@code body} holds fewer than {@code size} bytes
+     */
+    public void putArchiveStream(String containerId, String targetDir, InputStream body, long size, int mode,
+                                 String name, Tar.@Nullable Owner owner) throws IOException {
+        String entry = entryNameOf(name);
+        putArchive(containerId, targetDir, Tar.Ownerships.AS_ON_DISK, owner,
+            writer -> writer.addFile(entry, size, mode, Now.instant().getEpochSecond(), body));
     }
 
     /**

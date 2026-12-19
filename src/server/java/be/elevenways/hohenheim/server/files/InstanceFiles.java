@@ -437,6 +437,38 @@ public final class InstanceFiles {
     }
 
     /**
+     * {@link #write} from a stream of exactly {@code size} bytes ({@link InstanceFileSupport#writeFileStreamed}): a file
+     * of any size, never held whole, landing whole or not at all, bounded only by where it lands as {@link #writeFrom}
+     * is. A file Hohenheim owns a part of is no stream: it lands as {@link #write}, within the file bound.
+     *
+     * @param mode octal permission bits as {@link #write(FileRoot, String, byte[], String)} takes them
+     * @return as {@link #write}
+     */
+    public boolean writeStreamed(@NonNull FileRoot root, @NonNull String requestedPath, @NonNull InputStream body,
+                                 long size, @Nullable String mode) {
+        if (mode != null) {
+            requireMode(mode);
+        }
+        root.require(WRITE);
+        FileTarget target = fileTarget(resolveOpened(root), root, requestedPath, true);
+        try {
+            if (target.owner() != null) {
+                long cap = maxFileBytes();
+                if (size > cap) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_too_large").withArg("bytes", cap));
+                }
+                return landed(root, requestedPath, body.readNBytes((int) size), mode);
+            }
+            String bits = mode == null ? target.mode() : PermissionBits.octal(Integer.parseInt(mode, 8));
+            target.put(root, size, () -> target.opened().files().writeFileStreamed(target.opened().handle(),
+                target.path().absolute(), body, size, bits, target.opened().ownerLabels()));
+            return true;
+        } catch (IOException e) {
+            throw failure(e);
+        }
+    }
+
+    /**
      * {@link #writeFrom} into one declared volume, over the file there: through the serving release, or through a
      * {@link VolumeHelper} binding the application's volumes while nothing serves it.
      *
