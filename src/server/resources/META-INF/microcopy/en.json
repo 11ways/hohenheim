@@ -16046,7 +16046,7 @@
   "settings.hohenheim.sftp.label": "Connect with SFTP",
   "settings.hohenheim.sftp.help": "Hohenheim's own SFTP server for app files, signed in with SFTP passwords and account SSH keys",
   "settings.hohenheim.backup.label": "Instance backups",
-  "settings.hohenheim.backup.help": "Instance snapshots (host-local) and encrypted off-host backup exports",
+  "settings.hohenheim.backup.help": "Instance snapshots on the host and backup exports to the chosen backup storage",
   "settings.spamservice.label": "Spamservice",
   "settings.spamservice.scoring.label": "Scoring",
   "settings.spamservice.reputation.label": "Reputation",

@@ -16046,7 +16046,7 @@
   "settings.hohenheim.sftp.label": "Verbinden met SFTP",
   "settings.hohenheim.sftp.help": "De eigen SFTP-server van Hohenheim voor app-bestanden, met SFTP-wachtwoorden en SSH-sleutels van accounts",
   "settings.hohenheim.backup.label": "Instantieback-ups",
-  "settings.hohenheim.backup.help": "Instantiesnapshots (lokaal op de host) en versleutelde back-upexports naar een andere host",
+  "settings.hohenheim.backup.help": "Instantiesnapshots op de host en back-upexports naar de gekozen back-upopslag",
   "settings.spamservice.label": "Spamservice",
   "settings.spamservice.scoring.label": "Scoring",
   "settings.spamservice.reputation.label": "Reputatie",
