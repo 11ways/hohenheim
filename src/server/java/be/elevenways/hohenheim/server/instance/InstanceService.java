@@ -2218,10 +2218,12 @@ public final class InstanceService {
      * Removes what an instance whose workload is verifiably gone kept on its host: every declared folder, and the named
      * volumes no move carried yet (owner-verified by the daemon); its rows of them go too. An application's are its
      * releases' as well: each release its destroys took to the trash gives up its kept image volumes, the old volumes a
-     * remake of it kept and its named volumes, as a container's own delete with its data does.
+     * remake of it kept and its named volumes, as a container's own delete with its data does. What its restores left
+     * goes too (InstanceSnapshots.removeLeftWithData).
      *
-     * @return the folders and named volumes removed or observed absent
-     * @throws Violations {@code instance_data_destroy_failed} when the daemon refused
+     * @return the folders and named volumes removed or observed absent, and what its restores left that was removed
+     * @throws Violations {@code instance_data_destroy_failed} when the daemon refused, {@code
+     *                    restore_left_remove_failed} naming what its restores left that stays
      */
     public static @NonNull List<String> removeData(@NonNull Row row) {
         int instanceId = row.get(InstanceModel.ID);
@@ -2231,6 +2233,9 @@ public final class InstanceService {
         // The old volumes a removal of its container kept rather than remove unread are its data too: read anew, as
         // the destroy just before this may have noted more.
         KeptOldVolumes.remove(instanceId);
+        // What its restores left (copies of its volumes, volumes filled beside, folder copies unpacked) is its data
+        // too, named nowhere once the record is gone: one that stays refuses, naming it, and claims nothing gone.
+        removed.addAll(InstanceSnapshots.removeLeftWithData(instanceId));
         // AIDEV-NOTE: only releases in the trash, each of which its destroy verified gone
         // (ApplicationReleases.destroyFor trashes a release after its container): a live one keeps its data.
         if (InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))) {

@@ -319,7 +319,7 @@ public final class ApplicationFolderRestore {
      */
     private static void endRestore(int appId, @NonNull String serverName, @Nullable Map<String, String> unpacked) {
         List<String> left = unpacked == null ? List.of()
-            : InstanceVolumes.removeUnpackedCopies(serverName, unpacked.values());
+            : InstanceVolumes.removeUnpackedCopies(serverName, unpacked);
         InstanceSnapshots.endRestore(appId, left);
     }
 

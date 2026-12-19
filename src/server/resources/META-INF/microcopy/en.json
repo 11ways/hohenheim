@@ -27909,5 +27909,6 @@
   "restored_in_place_unknown": {"text": "Restored the backup from {$at}, but whether the app runs on it could not be established: the copies of its Docker volumes from before are kept at its server ({$kept}), and the backup taken just before, from {$before}, is a way back too", "scope": "instance_backup"},
   "restore_left_kept": {"text": "Kept from an in-place restore whose outcome could not be established, the only copy of what the app held before it: {$left}. Remove them with the app's removal of old volumes once nothing in them is wanted", "scope": "instance_backup"},
   "restore_left_stuck": {"text": "Made by a restore at the app's server and not removed when it ended: {$left}. Remove them with the app's removal of old volumes", "scope": "instance_backup"},
-  "restore_left_remove_failed": {"text": "What a restore left could not all be removed, still at the server: {$left}; the server log has why", "scope": "violations"}
+  "restore_left_remove_failed": {"text": "What a restore left could not all be removed, still at the server: {$left}; the server log has why", "scope": "violations"},
+  "restored_in_place_unbacked": {"text": "Restored the backup from {$at}; the app was stopped, so nothing has started it on the restored data yet. The copies of its Docker volumes from before are kept at its server ({$kept}) because the backup taken just before, from {$before}, could not be confirmed complete", "scope": "instance_backup"}
 }

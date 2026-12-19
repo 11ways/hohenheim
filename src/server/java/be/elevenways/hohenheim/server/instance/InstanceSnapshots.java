@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.Retention;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -67,6 +68,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -704,6 +706,18 @@ public final class InstanceSnapshots {
      */
     static @NonNull List<String> takeBackVolumeNotes(@NonNull Resolved resolved, @Nullable String journal,
                                                      boolean keepCopies) {
+        return takeBackVolumeNotes(resolved.row().get(InstanceModel.ID), HostModel.nameOf(resolved.serverId()),
+            resolved::runtime, journal, keepCopies);
+    }
+
+    /**
+     * {@link #takeBackVolumeNotes(Resolved, String, boolean)} of the app {@code instanceId} on its server.
+     *
+     * @param runtime its daemon's driver, asked only when a volume is to go; one it cannot give keeps them all
+     */
+    private static @NonNull List<String> takeBackVolumeNotes(int instanceId, @NonNull String serverName,
+                                                             @NonNull Supplier<InstanceRuntime> runtime,
+                                                             @Nullable String journal, boolean keepCopies) {
         List<LandingSupport.MadeVolume> made = new ArrayList<>();
         List<String> madeLines = new ArrayList<>();
         List<String> left = new ArrayList<>();
@@ -723,15 +737,13 @@ public final class InstanceSnapshots {
         if (made.isEmpty()) {
             return left;
         }
-        int instanceId = resolved.row().get(InstanceModel.ID);
-        String serverName = HostModel.nameOf(resolved.serverId());
         // A helper a restart left filling one goes first: the daemon removes no volume in use.
         if (beside && !BorgHelper.endRestores(serverName, instanceId)) {
             Blast.log("SNAPSHOT: a writer of what the restore of", instanceId, "filled beside its volumes on",
                 serverName, "could not be ended; removed anyway");
         }
         try {
-            if (!(resolved.runtime() instanceof LandingSupport landing)) {
+            if (!(runtime.get() instanceof LandingSupport landing)) {
                 throw new IOException("its runtime takes back no volume it made");
             }
             landing.takeBack(null, made);
@@ -1370,9 +1382,8 @@ public final class InstanceSnapshots {
     }
 
     /**
-     * Removes what the app's restores left, each by the restore's own line, as its end would have: the folders'
-     * copies by InstanceVolumes.removeUnpacked, the Docker volumes by {@link #takeBackVolumeNotes}; what stays stays
-     * noted. Nothing while a restore of it is recorded.
+     * Removes what the app's restores left, each by the restore's own line, as its end would have; nothing while a
+     * restore of it is recorded ({@link #removeLeft(Row, Supplier)}).
      *
      * @return how many it removed
      * @throws Violations {@code restore_left_remove_failed} naming what stays
@@ -1384,24 +1395,71 @@ public final class InstanceSnapshots {
             if (row == null || !keepsLeft(row)) {
                 return 0;
             }
-            List<String> left = leftOf(row.get(InstanceModel.RESTORE_MADE));
-            // Each restore's own line, to the line that keeps it: what stays keeps the reason it was left for.
-            Map<String, String> made = new LinkedHashMap<>();
-            left.forEach(line -> made.put(RecordJournal.lines(line).getFirst().rest(), line));
             Resolved resolved = instances.resolve(instanceId);
-            String journal = String.join("\n", made.keySet());
-            List<String> stays = new ArrayList<>(InstanceVolumes.removeUnpacked(instanceId,
-                HostModel.nameOf(resolved.serverId()), journal));
-            stays.addAll(takeBackVolumeNotes(resolved, journal, false));
-            stays.replaceAll(line -> made.getOrDefault(RecordJournal.lines(line).getFirst().rest(), line));
-            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
-                .assign(InstanceModel.RESTORE_MADE, stays.isEmpty() ? null : String.join("\n", stays)).updateAll();
-            if (!stays.isEmpty()) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_left_remove_failed")
-                    .withArg("left", String.join(", ", leftNames(stays))));
-            }
-            return left.size();
+            return removeLeft(row, resolved::runtime).size();
         });
+    }
+
+    /**
+     * Removes what a stored app's restores left as its delete with data does, trashed or not (its runtime as its
+     * stored kind makes it, never resolved).
+     *
+     * AIDEV-NOTE: while a restore of it is recorded its settle owns the journal, so what earlier restores left is
+     * neither removed nor let go: the delete is refused naming it, never a record lost with nothing removed.
+     *
+     * @return what it removed, each by its name
+     * @throws Violations {@code restore_left_remove_failed} naming what stays
+     */
+    static @NonNull List<String> removeLeftWithData(int instanceId) {
+        return InstanceOperationLock.holdingStored(instanceId, () -> {
+            Row row = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
+            List<String> left = row == null ? List.of() : leftOf(row.get(InstanceModel.RESTORE_MADE));
+            if (left.isEmpty()) {
+                return List.of();
+            }
+            if (!keepsLeft(row)) {
+                Blast.log("SNAPSHOT: what the restores of", instanceId, "left stays: a restore of it is recorded and"
+                    + " settles first -", left);
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_left_remove_failed")
+                    .withArg("left", String.join(", ", leftNames(left))));
+            }
+            String serverName = HostModel.canonicalNameOf(row.get(InstanceModel.HOST_ID));
+            return removeLeft(row, () -> {
+                InstanceKindHandler handler = InstanceKinds.handlerOf(row);
+                if (handler == null) {
+                    throw new IllegalStateException("its kind is unknown, so no driver takes its volumes back");
+                }
+                return InstanceService.runtimeFor(handler, serverName);
+            });
+        });
+    }
+
+    /**
+     * Removes what the app {@code row} keeps from its restores, each by the restore's own line: the folders' copies by
+     * InstanceVolumes.removeUnpacked, the Docker volumes by {@link #takeBackVolumeNotes}; one established absent is
+     * gone, what stays stays noted with the reason it was left for.
+     *
+     * @return what it removed, each by its name
+     * @throws Violations {@code restore_left_remove_failed} naming what stays
+     */
+    private static @NonNull List<String> removeLeft(@NonNull Row row, @NonNull Supplier<InstanceRuntime> runtime) {
+        int instanceId = row.get(InstanceModel.ID);
+        List<String> left = leftOf(row.get(InstanceModel.RESTORE_MADE));
+        // Each restore's own line, to the line that keeps it: what stays keeps the reason it was left for.
+        Map<String, String> made = new LinkedHashMap<>();
+        left.forEach(line -> made.put(RecordJournal.lines(line).getFirst().rest(), line));
+        String serverName = HostModel.canonicalNameOf(row.get(InstanceModel.HOST_ID));
+        String journal = String.join("\n", made.keySet());
+        List<String> stays = new ArrayList<>(InstanceVolumes.removeUnpacked(instanceId, serverName, journal));
+        stays.addAll(takeBackVolumeNotes(instanceId, serverName, runtime, journal, false));
+        stays.replaceAll(line -> made.getOrDefault(RecordJournal.lines(line).getFirst().rest(), line));
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+            .assign(InstanceModel.RESTORE_MADE, stays.isEmpty() ? null : String.join("\n", stays)).updateAll();
+        if (!stays.isEmpty()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_left_remove_failed")
+                .withArg("left", String.join(", ", leftNames(stays))));
+        }
+        return leftNames(left);
     }
 
     /** @return what each line that outlives a restore names: a Docker volume's name or a folder copy's path */
@@ -1803,7 +1861,7 @@ public final class InstanceSnapshots {
                 }
                 List<String> left = new ArrayList<>(content == null ? List.of() : content.left());
                 if (unpacked) {
-                    left.addAll(InstanceVolumes.removeUnpackedCopies(serverName, hostSnapshots.values()));
+                    left.addAll(InstanceVolumes.removeUnpackedCopies(serverName, hostSnapshots));
                 }
                 endRestore(instanceId, left);
             }

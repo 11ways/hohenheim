@@ -2897,7 +2897,7 @@ public final class InstanceBackups {
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored backup", backupId, "in place onto instance", instanceId,
                 "after backup", before);
-            return new InPlace(before, live.running(), null, List.of(), null, List.of(), List.of());
+            return new InPlace(before, live.running(), null, List.of(), null, List.of(), List.of(), List.of());
         } finally {
             if (pinned != null) {
                 pinned.close();
@@ -2959,7 +2959,10 @@ public final class InstanceBackups {
             HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
         Blast.log("BACKUP: restored the folders", copies.keySet(), "and Docker volumes", beside.keySet(),
             "of Borg backup", backupId, "in place onto", instanceId, "after backup", before);
-        return new InPlace(before, live.running() && kept.isEmpty(), null, List.of(), null, List.of(), kept);
+        // A stopped app is handed back stopped, so no start is confirmed: what it keeps is kept for its backup taken
+        // before, not found complete (InstanceSnapshots.FilledVolumes.forget).
+        return new InPlace(before, live.running() && kept.isEmpty(), null, List.of(), null, List.of(),
+            live.running() ? kept : List.of(), live.running() ? List.of() : kept);
     }
 
     /**
@@ -3009,7 +3012,7 @@ public final class InstanceBackups {
                 + " on", serverName, "- the next start ends it");
             return;
         }
-        List<String> left = InstanceVolumes.removeUnpackedCopies(serverName, copies.values());
+        List<String> left = InstanceVolumes.removeUnpackedCopies(serverName, copies);
         Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId)).first();
         if (row != null && !InstanceSnapshots.takeBackVolumeNotes(current, row.get(InstanceModel.RESTORE_MADE),
                 false).isEmpty()) {
@@ -3120,7 +3123,8 @@ public final class InstanceBackups {
             HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
         Blast.log("BACKUP: restored the guest of Borg backup", backupId, "in place onto", instanceId, "after backup",
             before);
-        return new InPlace(before, live.running(), null, List.of(), null, List.copyOf(notRestored), List.of());
+        return new InPlace(before, live.running(), null, List.of(), null, List.copyOf(notRestored), List.of(),
+            List.of());
     }
 
     /**
@@ -3388,7 +3392,7 @@ public final class InstanceBackups {
             // Proven only where a start ran on the kept folders put back; owned folders alone prove nothing more.
             boolean proven = kept == null || kept.started() != null && kept.started().running();
             return new InPlace(before, proven, folders, List.copyOf(copies.keySet()),
-                kept == null ? null : kept.wayBack(), List.of(), List.of());
+                kept == null ? null : kept.wayBack(), List.of(), List.of(), List.of());
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
@@ -3411,10 +3415,12 @@ public final class InstanceBackups {
      *                    rule); none for every restore but a guest's
      * @param unconfirmed the proven copies of the app's Docker volumes kept because whether it runs on the restored
      *                    ones could not be established; none for every other outcome and restore
+     * @param unbacked    the proven copies of a stopped app's Docker volumes kept because the backup taken before
+     *                    could not be confirmed complete; none for every other outcome and restore
      */
     public record InPlace(int before, boolean proven, SandboxFolders.@Nullable PutBackFolders folders,
                           @NonNull List<String> kept, @Nullable Integer wayBack, @NonNull List<String> notRestored,
-                          @NonNull List<String> unconfirmed) {
+                          @NonNull List<String> unconfirmed, @NonNull List<String> unbacked) {
     }
 
     private static @NonNull DomainRefusal unsupportedInPlace(int backupId, @NonNull String why) {

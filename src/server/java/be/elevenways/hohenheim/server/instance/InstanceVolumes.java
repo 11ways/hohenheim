@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageNeed;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
@@ -121,6 +122,11 @@ public final class InstanceVolumes {
 
         /** @return the operations of the area a path lies on (a folder's, or one of its copies in the area's tree) */
         @NonNull VolumeOperations ofPath(@NonNull String path) {
+            return of(areaOf(path));
+        }
+
+        /** @return the area a path lies on, the first area for a path under none */
+        StorageAreas.@NonNull Area areaOf(@NonNull String path) {
             StorageAreas.Area best = null;
             for (StorageAreas.Area area : StorageAreas.of(this.server)) {
                 boolean under = path.startsWith(area.root() + "/");
@@ -128,7 +134,28 @@ public final class InstanceVolumes {
                     best = area;
                 }
             }
-            return of(best == null ? StorageAreas.first(this.server) : best);
+            return best == null ? StorageAreas.first(this.server) : best;
+        }
+
+        /**
+         * Whether a path is established absent: a further area is mounted and its area answers it is not there.
+         *
+         * AIDEV-NOTE: unknown is never absent. A further area whose drive is away shows its empty mount point, where
+         * every path reads as not there, so it is asked first (AreaStorages.making judges the same; the first area
+         * lies on the machine's own disk); a shell that did not answer, or an area that cannot tell, is unknown.
+         */
+        boolean absent(@NonNull String path) {
+            try {
+                StorageAreas.Area area = areaOf(path);
+                if (!area.first() && !HostShell.forHost(this.server).run("mountpoint -q -- "
+                        + HostShell.quote(area.root())).ok()) {
+                    return false;
+                }
+                return Boolean.FALSE.equals(of(area).present(path));
+            } catch (RuntimeException unknown) {
+                Blast.log("VOLUMES: whether", path, "is there is not known -", unknown.getMessage());
+                return false;
+            }
         }
     }
 
@@ -1584,6 +1611,11 @@ public final class InstanceVolumes {
                     onArea.destroy(path);
                 }
             } catch (RuntimeException notRemoved) {
+                // One established absent (a cut-off unpack never made it, or it went behind our back) is gone.
+                if (servers.get(each[0]).absent(path)) {
+                    Blast.log("VOLUMES: what an interrupted restore unpacked at", path, "is not there; taken as gone");
+                    continue;
+                }
                 left.add(InstanceSnapshots.LEFT_STUCK + " " + each[3]);
                 Blast.log("VOLUMES: could not remove", path, "an interrupted restore unpacked (or never made) -",
                     notRemoved.getMessage());
@@ -1593,22 +1625,39 @@ public final class InstanceVolumes {
     }
 
     /**
-     * Removes the copies an in-place restore unpacked beside an app's folders on its own server, each alone.
+     * Removes the copies an in-place restore unpacked beside an app's folders on its own server, each alone; one that
+     * could not be removed and is established absent is gone.
      *
-     * @return the lines of those it could not remove, each as it outlives the restore (InstanceSnapshots.LEFT_STUCK),
-     *         and logged
+     * @param copies folder name to the host path of its copy, as {@link #unpackBeside} answers
+     * @return the lines of those it could not remove, each the restore's own line as it outlives the restore
+     *         (InstanceSnapshots.LEFT_STUCK), and logged
      */
-    static @NonNull List<String> removeUnpackedCopies(@NonNull String serverName, @NonNull Collection<String> paths) {
+    static @NonNull List<String> removeUnpackedCopies(@NonNull String serverName,
+                                                      @NonNull Map<String, String> copies) {
         List<String> left = new ArrayList<>();
-        for (String path : paths) {
+        copies.forEach((name, path) -> {
             try {
                 deleteSnapshots(serverName, List.of(path));
             } catch (RuntimeException notRemoved) {
-                left.add(InstanceSnapshots.LEFT_STUCK + " " + UNPACKED + " - " + path);
+                if (absentOn(serverName, path)) {
+                    Blast.log("VOLUMES: the copy", path, "a restore unpacked is not there; taken as gone");
+                    return;
+                }
+                left.add(String.join(" ", InstanceSnapshots.LEFT_STUCK, UNPACKED, name, path));
                 Blast.log("VOLUMES: could not remove", path, "a restore unpacked -", notRemoved.getMessage());
             }
-        }
+        });
         return left;
+    }
+
+    /** @return whether a path on the server is established absent ({@link AreaOperations#absent}) */
+    private static boolean absentOn(@NonNull String serverName, @NonNull String path) {
+        try {
+            return new AreaOperations(requireHost(serverName)).absent(path);
+        } catch (RuntimeException unknown) {
+            Blast.log("VOLUMES: whether", path, "is on", serverName, "is not known -", unknown.getMessage());
+            return false;
+        }
     }
 
     /**

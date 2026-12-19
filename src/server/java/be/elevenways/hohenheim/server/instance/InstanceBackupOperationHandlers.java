@@ -347,6 +347,13 @@ public final class InstanceBackupOperationHandlers {
                 .withArg("kept", String.join(", ", restored.unconfirmed())));
             return before;
         }
+        if (!restored.unbacked().isEmpty()) {
+            // A stopped app never started: its copies are kept for the backup before, not found complete.
+            call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_in_place_unbacked")
+                .withArg("at", InstanceBackupModel.title(backup)).withArg("before", beforeTitle)
+                .withArg("kept", String.join(", ", restored.unbacked())));
+            return before;
+        }
         call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of(restored.proven() ? "restored_in_place"
                 : "restored_in_place_unproven")
             .withArg("at", InstanceBackupModel.title(backup)).withArg("before", beforeTitle));

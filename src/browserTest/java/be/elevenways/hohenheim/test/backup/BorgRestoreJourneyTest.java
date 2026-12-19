@@ -714,7 +714,9 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
      * running app, swapped by proven copies while it stood stopped, every entry as held and nothing left beside; a
      * backup it cannot start on swapped in, not seen running, and its old contents put back; a restore cut off after it
      * handed the app back, its journal unreadable, whose copy the boot settle keeps and the app's read names, removed
-     * through the tool only once nothing holds it.
+     * through the tool only once nothing holds it;
+     * a leftover whose volume went behind Hohenheim's back taken off the record as gone; and the app deleted with its
+     * data, its restore's leftovers going with it.
      */
     @Test
     void anAppsDockerVolumesComeBackAsANewApp() throws Exception {
@@ -885,6 +887,41 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             assertThat(volumesOf(docker, volume)).as("step 6: gone").containsExactly(volume);
             assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 6: the read quiet")
                 .doesNotContain(copy);
+
+            // 7. A leftover on record whose volume went behind Hohenheim's back: the daemon answers it does not
+            //    exist, so the same call takes it off the record as gone, and the read names it no more.
+            String vanished = volume + "-kept-bk996001";
+            volumes.add(vanished);
+            docker.createVolume(vanished, new InstanceService().resolve(app).spec().ownerLabels());
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(app))
+                .assign(InstanceModel.RESTORE_MADE, "left_stuck copy_volume " + vanished).bypassBehaviours()
+                .updateAll();
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 7: named before")
+                .contains(vanished);
+            docker.removeVolume(vanished, true);
+            McpHttpSession.Answer goneAnswer = admin.call("delete", Map.of("code", code, "old_volumes", true));
+            assertThat(goneAnswer.error()).as("step 7: THE ASSERTION, removed: " + goneAnswer.text()).isFalse();
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 7: the read quiet")
+                .doesNotContain(vanished);
+
+            // 8. Deleted WITH its data while a restore left a kept copy and a volume filled beside: they go with its
+            //    data through the same remover, and no volume of it is left on the daemon.
+            String keptCopy = volume + "-kept-bk997001";
+            String filledBeside = volume + "-unpack-bk997001";
+            volumes.add(keptCopy);
+            volumes.add(filledBeside);
+            docker.createVolume(keptCopy, new InstanceService().resolve(app).spec().ownerLabels());
+            docker.createVolume(filledBeside, new InstanceService().resolve(app).spec().ownerLabels());
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(app))
+                .assign(InstanceModel.RESTORE_MADE, "left_kept copy_volume " + keptCopy
+                    + "\nleft_stuck beside_volume " + filledBeside).bypassBehaviours().updateAll();
+            assertThat(volumesOf(docker, volume)).as("step 8: planted").containsExactly(volume, keptCopy,
+                filledBeside);
+            List<String> removedData = new InstanceService().destroyWithData(app);
+            world.apps().remove(Integer.valueOf(app));
+            System.out.println("BG8R 8: " + removedData);
+            assertThat(volumesOf(docker, volume)).as("step 8: THE ASSERTION, no volume of it left").isEmpty();
+            assertThat(removedData).as("step 8: what it removed names them").contains(keptCopy, filledBeside);
             System.out.println("BG8C COST anAppsDockerVolumesComeBackAsANewApp: " + millisSince(began) + " ms");
         } finally {
             BorgRepositoryJourneyTest.detach(world);
