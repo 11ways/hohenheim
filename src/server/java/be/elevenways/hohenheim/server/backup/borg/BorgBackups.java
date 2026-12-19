@@ -401,6 +401,12 @@ public final class BorgBackups {
      * Sends the held copies as one archive, finds it in the repository, then keeps what the storage keeps: the run
      * the caller's repository turn ({@link BorgRuns#writing}) holds, the app's claim let go.
      *
+     * AIDEV-NOTE: a restore's fresh backup ({@code keepsFailed} false) leaves the keep rule to the next backup: the
+     * rule would remove the very archive the restore reads, which a backup made the same day supersedes (found on
+     * Daystrom 2026-12-19: Borg answered "does not exist" to the in-place fill right after).
+     *
+     * @param keepsFailed whether a failed send leaves its failed row and the keep rule runs after a complete one; false
+     *                    for a restore's fresh backup
      * @return the backup's row id, COMPLETE
      * @throws Violations naming why it is not complete; its row FAILED, or still UPLOADING when the repository could
      *                    not be read to find it (the next backup to the storage looks again)
@@ -477,7 +483,7 @@ public final class BorgBackups {
             String guestHold = guestHoldOf(sent);
             removeHeld(sent, false);
             try {
-                return finish(repository, id, capture.appName(), outcome, run, keepsFailed, true);
+                return finish(repository, id, capture.appName(), outcome, run, keepsFailed, keepsFailed);
             } finally {
                 // Only once its archive was looked for in a whole list (BG8 2d): a guest's hold goes whatever it said.
                 releaseGuest(capture.instanceId(), guestHold);
