@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.GuestSwap;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
@@ -614,18 +615,21 @@ public final class InstanceSnapshots {
      * @param standIn      the stand-in's handle, filled whole and counted back, stopped
      * @param devices      the data disks the stand-in carries by device name, each one the guest attaches; none for
      *                     a system container
+     * @param stateFiles   the state files the guest's archive carries, which a swap by reflink clones in too
+     * @param way          how the swap writes, decided before the guest stopped
      * @param unpacked     each host volume put back by the copy unpacked beside it, as {@link #replaceMachine}'s
      * @param backupBefore the backup taken of the guest just before, named when its way back cannot be put back
      * @throws Violations {@code instance_restore_undone} naming why, the guest as it was
      */
     static void replaceGuest(@NonNull InstanceService instances, @NonNull Resolved resolved,
                              @NonNull NativeSnapshotSupport support, @NonNull String standIn,
-                             @NonNull Collection<String> devices, @NonNull Map<String, String> unpacked,
+                             @NonNull Collection<String> devices, @NonNull Collection<String> stateFiles,
+                             GuestSwap.@NonNull Way way, @NonNull Map<String, String> unpacked,
                              boolean wasRunning, int backupBefore) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         replaceInPlace(instances, resolved, new MachineContent(support, "hib-restore-" + UtcStamp.now(), instanceId,
                 spec -> {
-                    support.replaceFromStandIn(spec, standIn, devices);
+                    support.replaceFromStandIn(spec, standIn, devices, stateFiles, way);
                     Row stored = Models.get(InstanceModel.class).find().noCache()
                         .where(InstanceModel.ID.eq(instanceId)).first();
                     List<LandingSupport.MadeVolume> volumes = stored == null ? List.of()

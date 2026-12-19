@@ -67,6 +67,7 @@ import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.hohenheim.server.runtime.GuestSwap;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
@@ -2811,6 +2812,7 @@ public final class InstanceBackups {
                     machine != null ? manifest.totalDiskBytes() : 0);
                 requirePinnedRoom(resolved.row(), backup, target, staging.getParent(), files, dataBytes, true);
             }
+            GuestSwap.Way swapWay = GuestSwap.Way.REFRESH;
             if (guest) {
                 // Judged before the fresh backup stops anything: a restore still recorded (its stand-in noted for the
                 // next start, which a new journal would forget), a virtual machine, the guest's own ID mapping, which
@@ -2838,10 +2840,20 @@ public final class InstanceBackups {
                 if (idmap != null) {
                     throw prerequisite(idmap);
                 }
-                // Twice what the guest writes: once into the stand-in, once more by the swap's refresh, which writes
-                // every byte anew beside the way back's snapshot (IncusArchiveLane.replaceFromBackup); a machine's
-                // swap is judged again from its filled stand-in before the guest stops (requireSwapRoom).
-                long guestBytes = Math.multiplyExact(Objects.requireNonNull(repository).restoreBytes(), 2);
+                // What the guest writes once into the stand-in, and once more where the swap is a refresh, which
+                // writes every byte anew beside the way back's snapshot (IncusArchiveLane.replaceFromBackup); a swap
+                // by reflink writes nothing again (GuestSwap). Decided here, before anything stops; a refreshed
+                // machine's swap is judged again from its filled stand-in before it stops (requireSwapRoom).
+                BackupManifest.GuestEntry heldGuest = Objects.requireNonNull(manifest.guest());
+                Long heldRoot = heldGuest.rootBytes();
+                try {
+                    swapWay = heldMachine && heldRoot != null ? Objects.requireNonNull(machine).swapOf(
+                        resolved.spec(), heldRoot, diskSizesOf(heldGuest)) : GuestSwap.Way.REFRESH;
+                } catch (IOException unread) {
+                    throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), unread);
+                }
+                long guestBytes = Math.multiplyExact(Objects.requireNonNull(repository).restoreBytes(),
+                    1 + swapWay.copies());
                 checkRestore(() -> RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
                     guestBytes));
             }
@@ -2852,7 +2864,7 @@ public final class InstanceBackups {
             int before = backupNow(instanceId, false);
             if (guest) {
                 return replaceGuestFromRepository(Objects.requireNonNull(repository), instanceId, serverName,
-                    Objects.requireNonNull(machine), manifest, unpacked.keySet(), before, backupId);
+                    Objects.requireNonNull(machine), manifest, unpacked.keySet(), before, backupId, swapWay);
             }
             if (repository != null) {
                 return replaceFromRepository(repository, instanceId, serverName, support, volumes, unpacked.keySet(),
@@ -3083,7 +3095,8 @@ public final class InstanceBackups {
                                                         @NonNull String serverName,
                                                         @NonNull NativeSnapshotSupport support,
                                                         @NonNull BackupManifest manifest,
-                                                        @NonNull Collection<String> folders, int before, int backupId) {
+                                                        @NonNull Collection<String> folders, int before, int backupId,
+                                                        GuestSwap.@NonNull Way swapWay) {
         Resolved current = this.instances.resolve(instanceId);
         InstanceStatus live = current.liveStatus();
         InstanceSnapshots.requirePresent(live, current);
@@ -3104,7 +3117,9 @@ public final class InstanceBackups {
             support.createEmpty(standIn, InstanceSnapshots.notingStandIn(instanceId));
             if (machine) {
                 fillMachine(repository, instanceId, current.row(), support, standIn);
-                requireSwapRoom(repository, current, support, standIn);
+                if (swapWay == GuestSwap.Way.REFRESH) {
+                    requireSwapRoom(repository, current, support, standIn);
+                }
             } else {
                 // Both against the archive: the stand-in's, and the guest's own, whose definition the swap puts back.
                 Microcopy idmap = idmapRefusal("borg_restore_idmap_in_place", current.row(),
@@ -3123,7 +3138,8 @@ public final class InstanceBackups {
             throw HohenheimViolations.instanceRefusal("instance_restore_undone", current.row(), notFilled);
         }
         InstanceSnapshots.replaceGuest(this.instances, current, support, standIn.handle(),
-            machine ? diskSizesOf(held).keySet() : List.of(), copies, live.running(), before);
+            machine ? diskSizesOf(held).keySet() : List.of(), held.stateFiles(), swapWay, copies, live.running(),
+            before);
         notRestored.add(machine ? "the machine's own snapshots were kept as they were: each holds it as it stood"
             + " before this restore, none comes from the backup; its data disks were put back with it"
             : "the guest's own snapshots were kept as they were: each holds it as it stood before this restore, none"
@@ -3155,7 +3171,7 @@ public final class InstanceBackups {
         String rootPool = support.guestFacts(current.spec()).pool();
         BackupManifest.GuestEntry held = Objects.requireNonNull(opened.manifest().guest(), "a machine's archive");
         List<BorgBackups.HeldImage> images = new ArrayList<>();
-        images.add(new BorgBackups.HeldImage(ROOT_IMAGE, GUEST_BOUND + "/root.img"));
+        images.add(new BorgBackups.HeldImage(ROOT_IMAGE, GUEST_BOUND + "/" + NativeSnapshotSupport.MACHINE_IMAGE));
         Map<String, String> poolOf = new LinkedHashMap<>();
         poolOf.put(ROOT_IMAGE, rootPool);
         List<String> diskFolders = new ArrayList<>();

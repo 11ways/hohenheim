@@ -845,7 +845,7 @@ public final class IncusStores {
     }
 
     /** The Incus project every guest and volume of Hohenheim lies in, which names a custom volume's folder. */
-    private static final String PROJECT = "default";
+    public static final String PROJECT = "default";
 
     /**
      * Where a snapshot of an instance lies on its daemon's machine, on a pool whose snapshots are folders

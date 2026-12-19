@@ -1968,8 +1968,15 @@ public final class IncusInstanceRuntime
 
     @Override
     public void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn,
-                                   @NonNull Collection<String> devices) throws IOException {
-        this.archive.replaceFromStandIn(spec, standIn, devices);
+                                   @NonNull Collection<String> devices, @NonNull Collection<String> stateFiles,
+                                   GuestSwap.@NonNull Way way) throws IOException {
+        this.archive.replaceFromStandIn(spec, standIn, devices, stateFiles, way);
+    }
+
+    @Override
+    public GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes,
+                                         @NonNull Map<String, Integer> disksGb) throws IOException {
+        return this.archive.swapOf(spec, rootBytes, disksGb);
     }
 
     @Override

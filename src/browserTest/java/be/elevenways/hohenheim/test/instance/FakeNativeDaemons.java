@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.instance.RuntimeImages;
 import be.elevenways.hohenheim.server.runtime.ConsoleStream;
 import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
 import be.elevenways.hohenheim.server.runtime.DeviceAttachSupport;
+import be.elevenways.hohenheim.server.runtime.GuestSwap;
 import be.elevenways.hohenheim.server.runtime.GuestAddressSupport;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
@@ -69,6 +70,7 @@ import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -522,6 +524,18 @@ public final class FakeNativeDaemons {
      * the workload holding the stand-in's first entry over its own.
      */
     public static final AtomicBoolean FAIL_SWAP = new AtomicBoolean();
+
+    /** While set, the helper says a machine's pools cannot clone without writing, so its swap is a refresh. */
+    public static final AtomicBoolean CANNOT_REFLINK = new AtomicBoolean();
+
+    /**
+     * Consumed by the next swap by reflink: {@code before} fails it before the first rename (every part removed, the
+     * guest as it was, as the helper's exit 5), {@code after} once every part was renamed over its file.
+     */
+    public static final AtomicReference<String> FAIL_REFLINK = new AtomicReference<>();
+
+    /** Each swap as the daemon or helper did it: {@code reflink <file>} per file cloned in, {@code refresh <guest>}. */
+    public static final List<String> SWAPS = new CopyOnWriteArrayList<>();
 
     /** Consumed by the next {@code copyFrom}: run once the copy's disks and machine exist, on the caller's thread. */
     static final AtomicReference<Runnable> DURING_COPY = new AtomicReference<>();
@@ -1251,20 +1265,23 @@ public final class FakeNativeDaemons {
         /**
          * The fake's second half of a replace: the stand-in's data copied onto the workload and each disk named; a
          * stand-in a helper filled is read from its folder's {@code rootfs}, each file an entry, as a hold writes one.
+         * By reflink the files the archive carries are copied beside their own in the guest's folder first and only
+         * then renamed over them, as the helper does.
          */
         @Override
         public void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn,
-                                       @NonNull Collection<String> devices) throws IOException {
+                                       @NonNull Collection<String> devices, @NonNull Collection<String> stateFiles,
+                                       GuestSwap.@NonNull Way way) throws IOException {
             FakeWorkload workload = require(spec.handle());
             FakeWorkload landed = require(standIn);
+            Map<FakeVolume, FakeVolume> disks = new LinkedHashMap<>();
             for (String device : devices) {
                 FakeVolume target = this.volumes.get(workload.disks.get(device));
                 FakeVolume source = this.volumes.get(standIn + "-" + device);
                 if (target == null || source == null) {
                     throw new IOException("no disk " + device + " on " + spec.handle() + " or " + standIn);
                 }
-                target.data.clear();
-                target.data.putAll(source.data);
+                disks.put(target, source);
             }
             Path standInFolder = Path.of(guestFolder(standIn));
             Path rootfs = standInFolder.resolve("rootfs");
@@ -1279,14 +1296,62 @@ public final class FakeNativeDaemons {
                     }
                 }
             }
-            if (FAIL_SWAP.getAndSet(false)) {
+            switch (way) {
+                case REFLINK -> reflinkFrom(spec.handle(), standInFolder, stateFiles);
+                case REFRESH -> SWAPS.add("refresh " + spec.handle());
+            }
+            disks.forEach((target, source) -> {
+                target.data.clear();
+                target.data.putAll(source.data);
+            });
+            String failing = way == GuestSwap.Way.REFLINK ? FAIL_REFLINK.getAndSet(null) : null;
+            if (way == GuestSwap.Way.REFRESH && FAIL_SWAP.getAndSet(false) || "after".equals(failing)) {
                 Map.Entry<String, String> first = filled.entrySet().iterator().next();
                 workload.data.put(first.getKey(), first.getValue());
-                throw new IOException("Refresh instance: dd: error writing '" + spec.handle() + "/root.img': No space"
-                    + " left on device");
+                throw new IOException(way == GuestSwap.Way.REFRESH ? "Refresh instance: dd: error writing '"
+                    + spec.handle() + "/root.img': No space left on device" : "hohenheim-helper: a part was not"
+                    + " renamed over its file (exit 6)");
             }
             workload.data.clear();
             workload.data.putAll(filled);
+        }
+
+        /**
+         * As the helper's reflink: each file the archive carries copied beside its own in the guest's folder, then
+         * all renamed over theirs; {@link #FAIL_REFLINK} {@code before} removes every part and fails (it stays set
+         * for {@code after}, which the caller reads).
+         */
+        private void reflinkFrom(@NonNull String handle, @NonNull Path standInFolder,
+                                 @NonNull Collection<String> stateFiles) throws IOException {
+            Path folder = Files.createDirectories(Path.of(guestFolder(handle)));
+            List<String> files = new ArrayList<>(List.of(NativeSnapshotSupport.MACHINE_IMAGE));
+            files.addAll(stateFiles);
+            List<Path> parts = new ArrayList<>();
+            for (String file : files) {
+                Path part = folder.resolve(file + GuestSwap.PART);
+                Files.createDirectories(part.getParent());
+                Files.copy(standInFolder.resolve(file), part, StandardCopyOption.REPLACE_EXISTING);
+                parts.add(part);
+            }
+            if ("before".equals(FAIL_REFLINK.get())) {
+                FAIL_REFLINK.set(null);
+                for (Path part : parts) {
+                    Files.deleteIfExists(part);
+                }
+                throw new IOException("hohenheim-helper: " + files.getLast() + " could not be cloned; " + handle
+                    + " was left as it was (exit " + GuestSwap.UNTOUCHED_EXIT + ")");
+            }
+            for (int at = 0; at < files.size(); at++) {
+                Files.move(parts.get(at), folder.resolve(files.get(at)), StandardCopyOption.REPLACE_EXISTING);
+                SWAPS.add("reflink " + files.get(at));
+            }
+        }
+
+        @Override
+        public GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes,
+                                             @NonNull Map<String, Integer> disksGb) throws IOException {
+            return require(spec.handle()).machine && !CANNOT_REFLINK.get() ? GuestSwap.Way.REFLINK
+                : GuestSwap.Way.REFRESH;
         }
 
         /** @return the entries a machine's image holds as a hold writes them: one {@code key=value} per block */

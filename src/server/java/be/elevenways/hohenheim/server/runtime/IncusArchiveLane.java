@@ -568,7 +568,7 @@ final class IncusArchiveLane {
     private static final String FIRMWARE_VARIABLES = NativeSnapshotSupport.FIRMWARE_VARIABLES;
 
     /** The file swtpm keeps a TPM 2.0's whole state in, inside the folder its daemon gives it. */
-    private static final String TPM_STATE = "tpm2-00.permall";
+    private static final String TPM_STATE = NativeSnapshotSupport.TPM_STATE;
 
     /**
      * @return where the hold {@code name} of the guest and of each data disk lies on its server, computed from its
@@ -620,7 +620,9 @@ final class IncusArchiveLane {
      * btrfs). That is why the swap is a refresh and never a rename of the stand-in into the workload's name: the
      * workload's snapshots (the way back, its operator's snapshots, a backup's hold) belong to the Incus instance and
      * no daemon call moves them to another one. The refresh writes the image again ({@link
-     * NativeSnapshotSupport#SWAP_BLOCK}); its room is judged before the workload stops (InstanceBackups). The stand-in
+     * NativeSnapshotSupport#SWAP_BLOCK}); its room is judged before the workload stops (InstanceBackups). A stand-in
+     * filled from a repository beside a machine on a btrfs pool swaps by reflink instead ({@link #replaceFromStandIn},
+     * GuestSwap): the same instance keeps the same snapshots, and no image is written again. The stand-in
      * lands only under names nothing holds (importWithDisks): an instance or volume at its name
      * that this replace did not note is a stranger, which refuses the replace naming it and is left as it is. A
      * stand-in an earlier replace left is in that restore's journal and was taken back by it before this one began.
@@ -661,16 +663,77 @@ final class IncusArchiveLane {
 
     /**
      * The second half of {@link #replaceFromBackup}: the STOPPED workload replaced from a stand-in that already stands
-     * landed beside it (a filled one), its definition put back; the stand-in is the caller's to take back by its
-     * notes.
+     * landed beside it (a filled one); the stand-in is the caller's to take back by its notes. By reflink, its
+     * definition, volatile keys and snapshots are never touched: only the files the archive carries are cloned in by
+     * the helper (GuestSwap); by refresh, its definition is put back.
      *
-     * @param devices the data disks the stand-in carries by device name, each one the workload attaches
+     * @param devices    the data disks the stand-in carries by device name, each one the workload attaches
+     * @param stateFiles the state files the archive carries, which a reflink clones beside the image
      */
-    void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn, @NonNull Collection<String> devices)
-            throws IOException {
+    void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn, @NonNull Collection<String> devices,
+                            @NonNull Collection<String> stateFiles, GuestSwap.@NonNull Way way) throws IOException {
         Map<String, Object> before = this.incus.instance(spec.handle());
         requireAttached(spec, before, devices);
-        replaceFrom(spec, before, spec.asStandIn(standIn), devices);
+        switch (way) {
+            case REFLINK -> {
+                if (!NativeSnapshotSupport.standInOf(spec).handle().equals(standIn)) {
+                    throw new IOException("'" + standIn + "' is not the stand-in of '" + spec.handle() + "'");
+                }
+                Map<String, String> diskPools = new LinkedHashMap<>();
+                for (DataDisk disk : dataDisks(before)) {
+                    if (devices.contains(disk.device())) {
+                        diskPools.put(disk.device(), disk.pool());
+                    }
+                }
+                GuestSwap.reflink(this.runtime.serverName(), spec.handle(), rootPoolOf(before), diskPools,
+                    stateFiles);
+            }
+            case REFRESH -> replaceFrom(spec, before, spec.asStandIn(standIn), devices);
+        }
+    }
+
+    /**
+     * How the swap of a stand-in filled from an archive of these sizes writes into {@code spec}'s workload: by reflink
+     * only for a machine whose root pool keeps it as a folder, the root of the archive's size, and each data disk the
+     * archive carries a volume of the archive's size under the name and on the pool its stand-in's will have (so both
+     * lie on one pool), every such pool saying through the helper that it clones without writing (GuestSwap).
+     */
+    GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes, @NonNull Map<String, Integer> disksGb)
+            throws IOException {
+        if (this.type != IncusWorkloadType.VIRTUAL_MACHINE) {
+            return GuestSwap.Way.REFRESH;
+        }
+        Map<String, Object> instance = this.incus.instance(spec.handle());
+        String pool = rootPoolOf(instance);
+        Long root = this.incus.volumeTotalBytes(pool, this.type.apiType(), spec.handle());
+        String why = !IncusPools.snapshotIsFolder(IncusPools.driverOf(this.incus, pool)) ? "its pool keeps no folder"
+            : root == null || root != rootBytes ? "its root disk is not the archive's size" : null;
+        Map<String, String> diskPools = new LinkedHashMap<>();
+        String standInPool = disksGb.isEmpty() ? pool : IncusPools.poolFor(this.incus, spec.storagePool());
+        Map<String, DataDisk> attached = new LinkedHashMap<>();
+        dataDisks(instance).forEach(disk -> attached.put(disk.device(), disk));
+        for (Map.Entry<String, Integer> held : disksGb.entrySet()) {
+            if (why != null) {
+                break;
+            }
+            DataDisk disk = attached.get(held.getKey());
+            Map<String, Object> volume = disk == null ? null : this.incus.customVolume(disk.pool(), disk.volume());
+            Object size = volume != null && volume.get("config") instanceof Map<?, ?> config ? config.get("size") : null;
+            Long bytes = size == null ? null : IncusDefinitions.parseSizeBytes(String.valueOf(size).trim());
+            if (disk == null || !disk.pool().equals(standInPool)
+                    || !disk.volume().equals(IncusInstanceRuntime.volumeNameOf(spec, disk.device()))) {
+                why = "data disk " + held.getKey() + " lies elsewhere than its stand-in's";
+            } else if (bytes == null || bytes != ((long) held.getValue() << 30)) {
+                why = "data disk " + held.getKey() + " is not the archive's size";
+            } else {
+                diskPools.put(disk.device(), disk.pool());
+            }
+        }
+        if (why != null) {
+            Blast.log("GUEST SWAP: guest", spec.handle(), "swaps by refresh -", why);
+            return GuestSwap.Way.REFRESH;
+        }
+        return GuestSwap.probe(this.runtime.serverName(), spec.handle(), pool, diskPools);
     }
 
     /**

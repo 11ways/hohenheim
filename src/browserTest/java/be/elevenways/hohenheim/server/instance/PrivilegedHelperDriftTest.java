@@ -1,11 +1,14 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.cms.ScreenShowsKinds;
 import be.elevenways.hohenheim.server.cms.ServerScreenPages;
 import be.elevenways.hohenheim.server.files.ServedState;
 import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerCooling;
@@ -16,6 +19,8 @@ import be.elevenways.hohenheim.server.host.ThermalSources;
 import be.elevenways.hohenheim.server.host.XfsVolumeOperations;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
+import be.elevenways.hohenheim.server.runtime.GuestSwap;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 
 import org.junit.jupiter.api.Test;
@@ -111,7 +116,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("65 95a7a053bd70182e9561cc1f3c45f9acab1eb2b058b21a6ab2a8b2918c45d5b5");
+            .isEqualTo("66 6c571e13439b0a265deadc91602f2e93d1655d4f3a6b42d0375f236e1b76946e");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -815,5 +820,42 @@ class PrivilegedHelperDriftTest {
         assertThat(List.of(body.indexOf("echo \"room $(( room * 1024 ))\" >&2; exit 5", filesArm) > filesArm,
                 landed > filesArm, landed < body.indexOf("if mv -f -T -- \"$part\" \"$1\"; then exit 0; fi", filesArm)))
             .as("step 43: the room is judged, and the length before the rename").containsExactly(true, true, true);
+
+        // 44. (2026-12-19) Helper 66: guest-swap clones an in-place restore's filled stand-in into its stopped
+        //     machine (GuestSwap). It takes only a controller's instance names and derives the stand-in's, touches only
+        //     the files a machine's archive carries, and checks every part before it renames any; a failure before
+        //     the first rename removes every part. Asked only by an in-place restore, so no server is asked for 66.
+        PrivilegedHelper.Verb swap = PrivilegedHelper.Verb.GUEST_SWAP;
+        assertThat(List.of(swap.since(), swap.optional(), PrivilegedHelper.needed() < 66))
+            .as("step 44: guest-swap is since 66, optional, and no server is asked for 66")
+            .containsExactly(66, true, true);
+        String guestShape = "^" + ControllerScope.PREFIX + "-[a-z0-9]{" + ControllerIdentity.TOKEN_LENGTH + "}-"
+            + ControllerScope.KIND_INSTANCE + "-[0-9]+$";
+        String token = "ab12cd34";
+        assertThat(List.of(ControllerScope.isTokenShaped(token), (ControllerScope.PREFIX + "-" + token + "-"
+                + ControllerScope.KIND_INSTANCE + "-7").matches(guestShape)))
+            .as("step 44: a token-shaped instance handle has the shape the helper takes").containsExactly(true, true);
+        assertThat(body).as("step 44: the names, files and words are the controller's")
+            .contains("\nSWAP_GUEST='" + guestShape + "'\n")
+            .contains("\nSWAP_STAND_IN=" + NativeSnapshotSupport.STAND_IN_SUFFIX + "\n")
+            .contains("\nSWAP_PROJECT=" + IncusStores.PROJECT + "\n")
+            .contains("\nSWAP_IMAGE=" + NativeSnapshotSupport.MACHINE_IMAGE + "\n")
+            .contains("\nSWAP_VARIABLES=" + NativeSnapshotSupport.FIRMWARE_VARIABLES + "\n")
+            .contains("\nSWAP_VARIABLES_FILE='^" + MachineFirmware.VARIABLES_FILE.pattern() + "$'\n")
+            .contains("\nSWAP_TPM_STATE=" + NativeSnapshotSupport.TPM_STATE + "\n")
+            .contains("\nSWAP_PART=" + GuestSwap.PART + "\n")
+            .contains("\nSWAP_SAID='" + GuestSwap.SAID + "'\n")
+            .contains("\nSWAP_REFLINK=" + GuestSwap.Way.REFLINK.word() + "\n")
+            .contains("\nSWAP_REFRESH=" + GuestSwap.Way.REFRESH.word() + "\n");
+        int swapArm = body.indexOf("    guest-swap)\n");
+        int untouched = body.indexOf("rm -f -- ${swap_parts[@]+\"${swap_parts[@]}\"}", swapArm);
+        int cloned = body.indexOf("cp --reflink=always --preserve=mode -- \"$swap_file\" \"$swap_part\"", swapArm);
+        assertThat(List.of(swapArm > 0, untouched > swapArm,
+                body.indexOf("exit " + GuestSwap.UNTOUCHED_EXIT + "\n", untouched) > untouched,
+                body.indexOf("[ \"$(stat -c %s -- \"$swap_file\")\" = \"$(stat -c %s -- \"$swap_part\")\" ]", cloned)
+                    > cloned,
+                cloned > 0 && cloned < body.indexOf("mv -f -T -- \"${swap_parts[$swap_at]}\"", swapArm)))
+            .as("step 44: a failure before the renames removes every part, each part's length is checked, and the"
+                + " renames come after every clone").containsExactly(true, true, true, true, true);
     }
 }

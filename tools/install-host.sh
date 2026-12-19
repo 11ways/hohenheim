@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=65
+HELPER_VERSION=66
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3136,6 +3136,7 @@ usage() {
     printf '       hohenheim-helper backups-own <area root>\n' >&2
     printf '       hohenheim-helper card-speed set <pci address> <vendor>:<device> auto|low\n' >&2
     printf '       hohenheim-helper machine-firmware <machine>\n' >&2
+    printf '       hohenheim-helper guest-swap probe|reflink <machine> <pool> [<device>@<pool>...] [<state file>...]\n' >&2
     exit 64
 }
 
@@ -5821,6 +5822,23 @@ CARD_LEVELS='auto low'
 MACHINE_POOLS=/var/lib/incus/storage-pools
 MACHINE_SAID='firmware '
 MACHINE_NONE=none
+
+# An in-place restore's swap of a machine's images (guest-swap, since 66): the instance names of a controller
+# (ControllerScope), the stand-in's suffix (NativeSnapshotSupport.STAND_IN_SUFFIX), the Incus project that names a
+# custom volume's folder (IncusStores.PROJECT), the files a machine's archive carries (NativeSnapshotSupport: its image,
+# the link to its firmware variables and the names that file has (MachineFirmware), each TPM's state), the part's
+# suffix and the words (GuestSwap), all bound by PrivilegedHelperDriftTest.
+SWAP_GUEST='^hohenheim-[a-z0-9]{8}-instance-[0-9]+$'
+SWAP_STAND_IN=-restoring
+SWAP_PROJECT=default
+SWAP_IMAGE=root.img
+SWAP_VARIABLES=qemu.nvram
+SWAP_VARIABLES_FILE='^OVMF_VARS[A-Za-z0-9._-]*\.fd$'
+SWAP_TPM_STATE=tpm2-00.permall
+SWAP_PART=.hohenheim-part
+SWAP_SAID='swap '
+SWAP_REFLINK=reflink
+SWAP_REFRESH=refresh
 
 verb="${1:-}"
 [ -n "$verb" ] || usage
@@ -9145,6 +9163,115 @@ case "$verb" in
         else
             printf '%s%s\n' "$MACHINE_SAID" "$MACHINE_NONE"
         fi
+        ;;
+    guest-swap)
+        # An in-place restore's swap of a machine's images from its stand-in (since 66). probe: whether the machine's
+        # folder is there and each pool named clones a file without writing its data, said as SWAP_SAID and
+        # SWAP_REFLINK, or SWAP_REFRESH and the first pool that does not; nothing is left behind. reflink: with the
+        # machine and its stand-in both stopped, its image, each data disk's and each state file named cloned from the
+        # stand-in beside its file in the machine (SWAP_PART, given the NOCOW flag of the file it clones, as btrfs
+        # clones only between files alike, its length checked), and only once every part stands each renamed over its
+        # file. A failure before the first rename removes every part and exits 5, the machine as it was; one after it
+        # exits 6, for the caller to put the machine back from its way back. Both folders derive from the machine's
+        # name, which must be a controller's instance; its stand-in is that name and SWAP_STAND_IN.
+        [ $# -ge 3 ] || usage
+        swap_mode="$1"; swap_guest="$2"; swap_pool="$3"; shift 3
+        [ "$swap_mode" = probe ] || [ "$swap_mode" = reflink ] || usage
+        [[ "$swap_guest" =~ $SWAP_GUEST ]] || refuse "'$swap_guest' is no machine of a controller"
+        [[ "$swap_pool" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "'$swap_pool' is no pool name"
+        swap_stand_in="$swap_guest$SWAP_STAND_IN"
+        swap_folder="$MACHINE_POOLS/$swap_pool/virtual-machines/$swap_guest"
+        swap_source="$MACHINE_POOLS/$swap_pool/virtual-machines/$swap_stand_in"
+        swap_from=("$swap_source/$SWAP_IMAGE"); swap_to=("$swap_folder/$SWAP_IMAGE")
+        swap_pools=("$swap_pool"); swap_states=(); swap_named=""
+        for item in "$@"; do
+            if [[ "$item" =~ ^([A-Za-z0-9][A-Za-z0-9_-]*)@([A-Za-z0-9][A-Za-z0-9_.-]*)$ ]]; then
+                swap_pools+=("${BASH_REMATCH[2]}")
+                swap_from+=("$MACHINE_POOLS/${BASH_REMATCH[2]}/custom/${SWAP_PROJECT}_$swap_stand_in-${BASH_REMATCH[1]}/$SWAP_IMAGE")
+                swap_to+=("$MACHINE_POOLS/${BASH_REMATCH[2]}/custom/${SWAP_PROJECT}_$swap_guest-${BASH_REMATCH[1]}/$SWAP_IMAGE")
+            elif [ "$swap_mode" = reflink ] && { [ "$item" = "$SWAP_VARIABLES" ] \
+                    || { [[ "$item" =~ ^tpm\.[A-Za-z0-9][A-Za-z0-9_-]*/(.+)$ ]] && [ "${BASH_REMATCH[1]}" = "$SWAP_TPM_STATE" ]; }; }; then
+                swap_states+=("$item")
+            else
+                refuse "'$item' is no data disk or state file a machine's archive carries"
+            fi
+        done
+        if [ "$swap_mode" = probe ]; then
+            swap_way="$SWAP_REFLINK"
+            if [ -L "$swap_folder" ] || [ ! -d "$swap_folder" ]; then swap_way="$SWAP_REFRESH $swap_pool"; fi
+            for swap_probed in "${swap_pools[@]}"; do
+                [ "$swap_way" = "$SWAP_REFLINK" ] || break
+                swap_probe="$MACHINE_POOLS/$swap_probed/.hohenheim-swap-probe"
+                if [ -L "$MACHINE_POOLS/$swap_probed" ] \
+                        || [ "$(stat -f -c %T -- "$MACHINE_POOLS/$swap_probed" 2>/dev/null || true)" != btrfs ] \
+                        || ! head -c 65536 /dev/urandom > "$swap_probe" 2>/dev/null \
+                        || ! cp --reflink=always -- "$swap_probe" "$swap_probe$SWAP_PART" 2>/dev/null; then
+                    swap_way="$SWAP_REFRESH $swap_probed"
+                fi
+                rm -f -- "$swap_probe" "$swap_probe$SWAP_PART"
+            done
+            printf '%s%s\n' "$SWAP_SAID" "$swap_way"
+            exit 0
+        fi
+        for swap_name in "$swap_guest" "$swap_stand_in"; do
+            swap_state="$(incus query "/1.0/instances/$swap_name/state" 2>/dev/null)" \
+                || refuse "Incus did not say whether $swap_name runs"
+            [[ "$swap_state" == *'"status": "Stopped"'* ]] || refuse "$swap_name is not stopped"
+        done
+        for swap_state in ${swap_states[@]+"${swap_states[@]}"}; do
+            if [ "$swap_state" = "$SWAP_VARIABLES" ]; then
+                swap_named="$(readlink -- "$swap_source/$SWAP_VARIABLES" 2>/dev/null || true)"
+                [[ "$swap_named" =~ $SWAP_VARIABLES_FILE ]] \
+                    || refuse "the stand-in's $SWAP_VARIABLES names no firmware variables file"
+                swap_from+=("$swap_source/$swap_named"); swap_to+=("$swap_folder/$swap_named")
+            else
+                swap_from+=("$swap_source/$swap_state"); swap_to+=("$swap_folder/$swap_state")
+            fi
+        done
+        swap_parts=()
+        swap_untouched() {
+            rm -f -- ${swap_parts[@]+"${swap_parts[@]}"}
+            printf 'hohenheim-helper: %s; %s was left as it was\n' "$1" "$swap_guest" >&2
+            exit 5
+        }
+        for swap_at in "${!swap_from[@]}"; do
+            swap_file="${swap_from[$swap_at]}"; swap_over="${swap_to[$swap_at]}"; swap_part="$swap_over$SWAP_PART"
+            [ -f "$swap_file" ] && [ ! -L "$swap_file" ] || swap_untouched "$swap_file is no plain file"
+            if [[ "$swap_over" == */tpm.*/"$SWAP_TPM_STATE" ]] && [ ! -e "${swap_over%/*}" ]; then
+                mkdir -m 0700 -- "${swap_over%/*}" || swap_untouched "${swap_over%/*} could not be made"
+            fi
+            [ -d "${swap_over%/*}" ] && [ ! -L "${swap_over%/*}" ] || swap_untouched "${swap_over%/*} is no folder"
+            [ ! -L "$swap_over" ] && { [ ! -e "$swap_over" ] || [ -f "$swap_over" ]; } \
+                || swap_untouched "$swap_over is no plain file"
+            rm -f -- "$swap_part" || swap_untouched "$swap_part stood and could not be removed"
+            swap_parts+=("$swap_part")
+            : > "$swap_part" || swap_untouched "$swap_part could not be made"
+            swap_attrs="$(lsattr -- "$swap_file" 2>/dev/null)" || swap_untouched "the flags of $swap_file were not read"
+            if [[ "${swap_attrs%% *}" == *C* ]]; then swap_flag=+C; else swap_flag=-C; fi
+            chattr "$swap_flag" -- "$swap_part" 2>/dev/null || swap_untouched "$swap_part could not be given $swap_flag"
+            cp --reflink=always --preserve=mode -- "$swap_file" "$swap_part" 2>/dev/null \
+                || swap_untouched "$swap_file could not be cloned beside $swap_over"
+            [ "$(stat -c %s -- "$swap_file")" = "$(stat -c %s -- "$swap_part")" ] \
+                || swap_untouched "$swap_part is not as long as $swap_file"
+        done
+        if [ -n "$swap_named" ]; then
+            swap_over="$swap_folder/$SWAP_VARIABLES"
+            [ ! -e "$swap_over" ] || [ -L "$swap_over" ] || swap_untouched "$swap_over is no link"
+            rm -f -- "$swap_over$SWAP_PART"
+            swap_parts+=("$swap_over$SWAP_PART"); swap_to+=("$swap_over")
+            ln -s -- "$swap_named" "$swap_over$SWAP_PART" || swap_untouched "$swap_over$SWAP_PART could not be made"
+        fi
+        swap_done=0
+        for swap_at in "${!swap_parts[@]}"; do
+            if ! mv -f -T -- "${swap_parts[$swap_at]}" "${swap_to[$swap_at]}"; then
+                rm -f -- "${swap_parts[@]:$swap_at}"
+                printf 'hohenheim-helper: %s was not renamed over %s after %s of %s; put %s back from its way back\n' \
+                    "${swap_parts[$swap_at]}" "${swap_to[$swap_at]}" "$swap_done" "${#swap_parts[@]}" "$swap_guest" >&2
+                exit 6
+            fi
+            swap_done=$((swap_done + 1))
+        done
+        printf '%sreflinked %s\n' "$SWAP_SAID" "$swap_done"
         ;;
     *)
         usage

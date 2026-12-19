@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.RestoreCapacity;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.GuestSwap;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -487,25 +488,52 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
 
             // The machine lies in the pool its server's Incus answers for: the swap's room is judged on its own pool.
             live.storagePool = "default-pool";
-            // 4a. In place, its pool with room for ONE restore's worth: refused before anything stops, since the swap
-            //      writes the image a second time beside the way back's snapshot (run 302: the refresh's dd ran the
-            //      pool full after 8.05 GB), the machine untouched and running, no stand-in, nothing recorded.
+            // 4a. In place, on a pool its helper says clones without writing, with room for ONE restore's worth (the
+            //      stand-in's fill) and no more: the stand-in filled beside it, then its image, firmware variables and
+            //      TPM state cloned into the stopped machine by the helper, nothing refreshed; the same machine
+            //      running under its own handle holding its image as held, its own snapshots as they were, no
+            //      stand-in, no way back, no part left in its folder, the lines.
             live.data.put("hostname", "changed");
             long once = RestoreCapacity.withHeadroom(machineOpened.restoreBytes());
             long twice = RestoreCapacity.withHeadroom(Math.multiplyExact(machineOpened.restoreBytes(), 2));
             pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes - once;
+            List<String> snapshotsBefore = List.copyOf(live.snapshots);
+            Path guestFolder = FakeNativeDaemons.GUEST_FOLDERS.resolve(incusName).resolve(guestHandle);
+            FakeNativeDaemons.SWAPS.clear();
+            swapping = System.nanoTime();
+            InstanceBackups.InPlace reflinked = backups.restoreInPlace(machineBackup, () -> { });
+            System.out.println("BG8 STEP 4a: machine in place by reflink in " + (System.nanoTime() - swapping)
+                / 1_000_000 + " ms");
+            List<String> keptLine = List.of("the machine's own snapshots were kept as they were: each holds it as it"
+                + " stood before this restore, none comes from the backup; its data disks were put back with it");
+            assertThat(List.of(daemon.get(guestHandle) == live, live.data, live.running, guestStatus(guest),
+                    daemon.containsKey(standIn), Files.exists(standInFolder), List.copyOf(FakeNativeDaemons.SWAPS),
+                    List.copyOf(live.snapshots), partsIn(guestFolder), reflinked.notRestored()))
+                .as("step 4a: THE ASSERTION, one restore's room swaps by reflink: the same machine, its snapshots")
+                .containsExactly(true, Map.of("hostname", guestName), true, InstanceModel.STATUS_RUNNING, false,
+                    false, List.of("reflink root.img", "reflink qemu.nvram", "reflink tpm.hohtpm/tpm2-00.permall"),
+                    snapshotsBefore, List.of(), keptLine);
+
+            // 4b. The same room on a pool its helper says cannot clone without writing: the swap is a refresh, which
+            //      writes the image a second time beside the way back's snapshot (run 302: the refresh's dd ran the
+            //      pool full after 8.05 GB), so it is refused before anything stops, the machine untouched and
+            //      running, no stand-in, nothing recorded, nothing swapped.
+            FakeNativeDaemons.CANNOT_REFLINK.set(true);
+            live.data.put("hostname", "changed");
+            FakeNativeDaemons.SWAPS.clear();
             Throwable oneRestore = catchThrowable(() -> backups.restoreInPlace(machineBackup, () -> { }));
             Violation short1 = ((Violations) oneRestore).all().getFirst();
             assertThat(List.of(short1.message().key(), String.valueOf(short1.message().args().get("needed")),
                     live.data, live.running, guestStatus(guest), daemon.containsKey(standIn),
-                    Files.exists(standInFolder), String.valueOf(restoreRecorded(guest))))
-                .as("step 4a: THE ASSERTION, refused for the room of the stand-in AND the swap, untouched, running")
+                    Files.exists(standInFolder), String.valueOf(restoreRecorded(guest)),
+                    List.copyOf(FakeNativeDaemons.SWAPS)))
+                .as("step 4b: THE ASSERTION, a refresh needs the room of the stand-in AND the swap: refused, untouched")
                 .containsExactly("restore_capacity", String.valueOf(twice), Map.of("hostname", "changed"), true,
-                    InstanceModel.STATUS_RUNNING, false, false, "null");
+                    InstanceModel.STATUS_RUNNING, false, false, "null", List.of());
 
-            // 4b. Room for twice what the archive writes, but not for what the swap writes of the FILLED stand-in:
-            //      every 16 MiB block of its image that holds data, read from its extents by the helper before the
-            //      machine stops. Refused in the room words, the stand-in taken back, the machine untouched, running.
+            // 4c. Refreshed, room for twice what the archive writes, but not for what the swap writes of the FILLED
+            //      stand-in: every 16 MiB block of its image that holds data, read from its extents by the helper
+            //      before the machine stops. Refused in the room words, the stand-in taken back, untouched, running.
             pools.daemon.poolUsedBytes = pools.daemon.poolTotalBytes - twice;
             Throwable swapShort = catchThrowable(() -> backups.restoreInPlace(machineBackup, () -> { }));
             assertThat(List.of(operator.text(StoredRefusalWords.wordsOf((Violations) swapShort))
@@ -513,13 +541,13 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                         live.imageBytes, NativeSnapshotSupport.SWAP_BLOCK)), live.data, live.running,
                     guestStatus(guest), daemon.containsKey(standIn), Files.exists(standInFolder),
                     String.valueOf(restoreRecorded(guest))))
-                .as("step 4b: THE ASSERTION, the filled stand-in's swap judged before the stop, refused, untouched")
+                .as("step 4c: THE ASSERTION, the filled stand-in's refresh judged before the stop, refused, untouched")
                 .containsExactly(true, true, Map.of("hostname", "changed"), true, InstanceModel.STATUS_RUNNING, false,
                     false, "null");
             pools.daemon.poolUsedBytes = 0;
 
-            // 4. In place, the machine running and changed, its pool with room for both: a stand-in machine filled
-            //     beside it and swapped in, the machine running under its own handle holding its image as held, no
+            // 4. Refreshed, the machine running and changed, its pool with room for both: a stand-in machine filled
+            //     beside it and refreshed in, the machine running under its own handle holding its image as held, no
             //     stand-in left, no way back left, the lines.
             swapping = System.nanoTime();
             InstanceBackups.InPlace machineInPlace = backups.restoreInPlace(machineBackup, () -> { });
@@ -527,14 +555,13 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 + " ms");
             assertThat(List.of(daemon.get(guestHandle) == live, live.data, live.running, guestStatus(guest),
                     daemon.containsKey(standIn), Files.exists(standInFolder), machineInPlace.notRestored(),
-                    live.snapshots.stream().noneMatch(name -> name.startsWith("hib-restore-"))))
+                    live.snapshots.stream().noneMatch(name -> name.startsWith("hib-restore-")),
+                    List.copyOf(FakeNativeDaemons.SWAPS)))
                 .as("step 4: THE ASSERTION, the same machine running, its image as held, no stand-in, the lines")
                 .containsExactly(true, Map.of("hostname", guestName), true, InstanceModel.STATUS_RUNNING, false,
-                    false, List.of("the machine's own snapshots were kept as they were: each holds it as it stood"
-                        + " before this restore, none comes from the backup; its data disks were put back with it"),
-                    true);
+                    false, keptLine, true, List.of("refresh " + guestHandle));
 
-            // 4c. The swap's copy fails half way (the pool ran full under Incus's refresh): the machine is put back
+            // 4d. The refresh fails half way (the pool ran full under Incus's refresh): the machine is put back
             //      from the way back kept before the copy began, NOT left half overwritten, and started again as it
             //      ran; the stand-in and the way back gone, the restore undone in words, nothing left recorded.
             live.data.put("hostname", "changed");
@@ -546,9 +573,30 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                     live.data, live.running, guestStatus(guest), daemon.containsKey(standIn),
                     Files.exists(standInFolder), live.snapshots.stream().noneMatch(name -> name.startsWith(
                         "hib-restore-")), String.valueOf(restoreRecorded(guest))))
-                .as("step 4c: THE ASSERTION, put back whole from the way back and running, nothing left")
+                .as("step 4d: THE ASSERTION, put back whole from the way back and running, nothing left")
                 .containsExactly("instance_restore_undone", true, Map.of("hostname", "changed"), true,
                     InstanceModel.STATUS_RUNNING, false, false, true, "null");
+            FakeNativeDaemons.CANNOT_REFLINK.set(false);
+
+            // 4e. By reflink, a clone fails before the first rename: every part removed, the machine as it was and
+            //      running again, the restore undone in words, no stand-in, no way back, nothing recorded or swapped.
+            // 4f. By reflink, the clones renamed in, then a failure: put back whole from the way back, running.
+            for (String failing : List.of("before", "after")) {
+                live.data.put("hostname", "changed");
+                FakeNativeDaemons.SWAPS.clear();
+                FakeNativeDaemons.FAIL_REFLINK.set(failing);
+                Throwable reflinkFailed = catchThrowable(() -> backups.restoreInPlace(machineBackup, () -> { }));
+                assertThat(List.of(((Violations) reflinkFailed).all().getFirst().message().key(), live.data,
+                        live.running, guestStatus(guest), daemon.containsKey(standIn), Files.exists(standInFolder),
+                        partsIn(guestFolder), live.snapshots.stream().noneMatch(name -> name.startsWith(
+                            "hib-restore-")), String.valueOf(restoreRecorded(guest)),
+                        FakeNativeDaemons.SWAPS.size()))
+                    .as("step 4" + ("before".equals(failing) ? "e" : "f") + ": THE ASSERTION, a reflink failing "
+                        + failing + " its renames leaves the machine as it was and running, nothing left")
+                    .containsExactly("instance_restore_undone", Map.of("hostname", "changed"), true,
+                        InstanceModel.STATUS_RUNNING, false, false, List.of(), true, "null",
+                        "before".equals(failing) ? 0 : 3);
+            }
 
             // 5. Cut off before the swap: a stand-in whose root disk differs from the archive's is refused in
             //     words, the machine as it was and running, the stand-in taken back, no restore left recorded.
@@ -568,6 +616,8 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 + (System.nanoTime() - began) / 1_000_000 + " ms");
         } finally {
             FakeNativeDaemons.EMPTY_MACHINE_BYTES.set(0);
+            FakeNativeDaemons.CANNOT_REFLINK.set(false);
+            FakeNativeDaemons.FAIL_REFLINK.set(null);
             try {
                 if (!made.isEmpty()) {
                     Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.in(made))
@@ -593,6 +643,17 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     private static @Nullable Object restoreRecorded(int guest) {
         return Objects.requireNonNull(Models.get(InstanceModel.class).find().noCache()
             .where(InstanceModel.ID.eq(guest)).first()).get(InstanceModel.RESTORE_SETTLED);
+    }
+
+    /** @return the parts a swap by reflink left in a guest's folder, by name; none where the folder is absent */
+    private static @NonNull List<String> partsIn(@NonNull Path folder) throws IOException {
+        if (!Files.isDirectory(folder)) {
+            return List.of();
+        }
+        try (var files = Files.walk(folder)) {
+            return files.map(file -> folder.relativize(file).toString())
+                .filter(name -> name.endsWith(GuestSwap.PART)).sorted().toList();
+        }
     }
 
     /**

@@ -216,11 +216,27 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * from a stand-in that already stands landed beside it (a guest filled from a repository), keeping the workload
      * itself as that does; the stand-in stays, the caller's to take back by its notes ({@link #takeBack}).
      *
-     * @param standIn the stand-in's handle
-     * @param devices the data disks the stand-in carries by device name, each one the workload attaches
+     * @param standIn    the stand-in's handle
+     * @param devices    the data disks the stand-in carries by device name, each one the workload attaches
+     * @param stateFiles the state files the machine's archive carries ({@link GuestFacts#stateFiles}), which a swap
+     *                   by reflink clones beside its image
+     * @param way        how the swap writes, as {@link #swapOf} decided it before anything stopped
      */
     void replaceFromStandIn(@NonNull InstanceSpec spec, @NonNull String standIn,
-                            @NonNull Collection<String> devices) throws IOException;
+                            @NonNull Collection<String> devices, @NonNull Collection<String> stateFiles,
+                            GuestSwap.@NonNull Way way) throws IOException;
+
+    /**
+     * Decides, before anything of the workload stops, how the swap of {@link #replaceFromStandIn} will write a
+     * stand-in filled from an archive of these sizes into it: by reflink only for a machine whose root and every
+     * data disk the stand-in's lie beside on a pool its server's helper says clones without writing, each of the
+     * archive's size; a refresh for anything else, a system container included.
+     *
+     * @param rootBytes the archive's root disk size
+     * @param disksGb   the archive's data disks by device, each in GiB
+     */
+    GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes, @NonNull Map<String, Integer> disksGb)
+        throws IOException;
 
     /**
      * The blocks the swap of {@link #replaceFromStandIn} writes a machine's disk image in: each one holding any data
@@ -347,6 +363,12 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * in its folder; every other state file is a TPM's.
      */
     String FIRMWARE_VARIABLES = "qemu.nvram";
+
+    /** The file a machine's disk image is in, in its folder and in each data disk's volume folder. */
+    String MACHINE_IMAGE = "root.img";
+
+    /** The file swtpm keeps a TPM 2.0's whole state in, inside the folder {@code tpm.<device>} its daemon gives it. */
+    String TPM_STATE = "tpm2-00.permall";
 
     /** @return the guest's facts a backup to a repository is judged by */
     @NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException;
