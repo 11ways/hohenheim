@@ -318,15 +318,9 @@ public final class ApplicationFolderRestore {
      * gone. One that could not be removed is logged by its path.
      */
     private static void endRestore(int appId, @NonNull String serverName, @Nullable Map<String, String> unpacked) {
-        if (unpacked != null && !unpacked.isEmpty()) {
-            try {
-                InstanceVolumes.deleteSnapshots(serverName, unpacked.values());
-            } catch (RuntimeException left) {
-                Blast.log("SNAPSHOT: could not remove what was unpacked beside the folders of application", appId,
-                    unpacked.values(), "-", left.getMessage());
-            }
-        }
-        InstanceSnapshots.endRestore(appId);
+        List<String> left = unpacked == null ? List.of()
+            : InstanceVolumes.removeUnpackedCopies(serverName, unpacked.values());
+        InstanceSnapshots.endRestore(appId, left);
     }
 
     /** Holds the app in error, every folder's rollback copy named and kept, its put back owed to the next boot. */
@@ -461,8 +455,8 @@ public final class ApplicationFolderRestore {
         // A copy planned and never confirmed whole (a restart cut off its taking) holds nothing a put back reads.
         InstanceVolumes.RollbackPoint.recorded(appId, serverName, unconfirmed).close();
         // What an in-place restore of a backup unpacked beside the folders is never a way back: it goes (RB2).
-        InstanceVolumes.removeUnpacked(appId, serverName, app.get(InstanceModel.RESTORE_MADE));
-        InstanceSnapshots.endRestore(appId);
+        InstanceSnapshots.endRestore(appId, InstanceVolumes.removeUnpacked(appId, serverName,
+            app.get(InstanceModel.RESTORE_MADE)));
         Blast.log("SNAPSHOT: settled the interrupted folder restore of application", appId,
             owed ? "- put back as it was" : "- the restored folders stand");
         if (!restart) {

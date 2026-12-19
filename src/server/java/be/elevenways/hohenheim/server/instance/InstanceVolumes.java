@@ -1540,12 +1540,13 @@ public final class InstanceVolumes {
      * {@link #UNPACKED}, and their {@code -on} forms on a folder's own server): copies of a backup's archive, never a
      * folder's content nor its way back.
      *
-     * @return the paths that could not be removed (one a restart cut off before it was made included), each logged
+     * @return the lines of what could not be removed (one a restart cut off before it was made included), each as it
+     *         outlives the restore (InstanceSnapshots.LEFT_STUCK) and logged
      */
     static @NonNull List<String> removeUnpacked(int ownerInstanceId, @NonNull String serverName,
                                                 @Nullable String journal) {
         List<String> left = new ArrayList<>();
-        // Per line: its server, its path, and whether it is a copy (a snapshot) or the writable folder.
+        // Per line: its server, its path, whether it is a copy (a snapshot) or the writable folder, and the line.
         List<String[]> made = new ArrayList<>();
         for (RecordJournal.Line line : RecordJournal.lines(journal)) {
             boolean on = UNPACKING_ON.equals(line.kind()) || UNPACKED_ON.equals(line.kind());
@@ -1557,7 +1558,8 @@ public final class InstanceVolumes {
             if (values.size() != (on ? 3 : 2)) {
                 continue;
             }
-            made.add(new String[]{on ? values.get(1) : serverName, values.getLast(), String.valueOf(copy)});
+            made.add(new String[]{on ? values.get(1) : serverName, values.getLast(), String.valueOf(copy),
+                line.toString()});
         }
         Map<String, AreaOperations> servers = new LinkedHashMap<>();
         for (String[] each : made) {
@@ -1582,9 +1584,28 @@ public final class InstanceVolumes {
                     onArea.destroy(path);
                 }
             } catch (RuntimeException notRemoved) {
-                left.add(path);
+                left.add(InstanceSnapshots.LEFT_STUCK + " " + each[3]);
                 Blast.log("VOLUMES: could not remove", path, "an interrupted restore unpacked (or never made) -",
                     notRemoved.getMessage());
+            }
+        }
+        return left;
+    }
+
+    /**
+     * Removes the copies an in-place restore unpacked beside an app's folders on its own server, each alone.
+     *
+     * @return the lines of those it could not remove, each as it outlives the restore (InstanceSnapshots.LEFT_STUCK),
+     *         and logged
+     */
+    static @NonNull List<String> removeUnpackedCopies(@NonNull String serverName, @NonNull Collection<String> paths) {
+        List<String> left = new ArrayList<>();
+        for (String path : paths) {
+            try {
+                deleteSnapshots(serverName, List.of(path));
+            } catch (RuntimeException notRemoved) {
+                left.add(InstanceSnapshots.LEFT_STUCK + " " + UNPACKED + " - " + path);
+                Blast.log("VOLUMES: could not remove", path, "a restore unpacked -", notRemoved.getMessage());
             }
         }
         return left;

@@ -36,6 +36,14 @@ import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.test.McpCalls;
+import java.net.URI;
+import java.time.Instant;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -703,8 +711,10 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
      * EMPTY under the new app's own name, filled by a real helper before its first start and counted back, the app
      * running with its files, owners and modes as they were held; hostile manifests (a volume's position out of range,
      * one volume more than the definition) refused with nothing made. Then IN PLACE (wave 4c): filled beside the
-     * running app, swapped by proven copies while it stood stopped, every entry as held and nothing left beside; and a
-     * backup it cannot start on swapped in, not seen running, and its old contents put back.
+     * running app, swapped by proven copies while it stood stopped, every entry as held and nothing left beside; a
+     * backup it cannot start on swapped in, not seen running, and its old contents put back; a restore cut off after it
+     * handed the app back, its journal unreadable, whose copy the boot settle keeps and the app's read names, removed
+     * through the tool only once nothing holds it.
      */
     @Test
     void anAppsDockerVolumesComeBackAsANewApp() throws Exception {
@@ -830,6 +840,51 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             assertThat(volumeListing(docker, handle)).as("step 4: THE ASSERTION, its old contents back")
                 .isEqualTo(held);
             assertThat(volumesOf(docker, volume)).as("step 4: nothing beside, no copy").containsExactly(volume);
+
+            // 5. Cut off after it handed the app back, its restore journal unreadable (a line no reader knows): the boot
+            //    settle keeps the copy of its volume, which may hold the only old contents, and the app's read names
+            //    it kept, its outcome not established.
+            String copy = volume + "-kept-bk994001";
+            volumes.add(copy);
+            docker.createVolume(copy, new InstanceService().resolve(app).spec().ownerLabels());
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(app))
+                .assign(InstanceModel.RESTORE_SETTLED, InstanceModel.STATUS_STOPPED)
+                .assign(InstanceModel.RESTORE_RESTART, true)
+                .assign(InstanceModel.RESTORE_BACKUP_ID, backup)
+                .assign(InstanceModel.RESTORE_PUT_BACK, false)
+                .assign(InstanceModel.RESTORE_MADE, "copy_volume " + copy + "\nvolume_copy " + volume + " " + copy
+                    + "\nswapping " + volume + "\nswapped " + volume + "\ngarbled by a cut-off write")
+                .assign(InstanceModel.UPDATED_AT, Instant.parse("2020-01-01T00:00:00Z")).bypassBehaviours().updateAll();
+            InstanceService.recoverInterrupted();
+            assertThat(volumesOf(docker, volume)).as("step 5: THE ASSERTION, the copy kept").containsExactly(volume,
+                copy);
+            URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+            McpHttpSession admin = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
+                HohenheimMcpModule.SERVER_NAME)), endpoint, TenantConduits.operatorUser().get(UserModel.ID),
+                "Test Admin");
+            String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(app));
+            String read = admin.call("read", Map.of("codes", List.of(code))).text();
+            System.out.println("BG8R 5: " + read);
+            assertThat(read).as("step 5: its read names it kept, the outcome unknown")
+                .contains("whose outcome could not be established").contains(copy);
+
+            // 6. Removed through the tool while a container still holds it: refused, the copy and its line stay in the
+            //    read; once nothing holds it the same call removes it, and the read names it no more.
+            String holder = docker.createContainer("bg8-hold-" + world.tag(), Map.of("Image", "redis:7-alpine",
+                "HostConfig", Map.of("Mounts", List.of(Map.of("Type", "volume", "Source", copy, "Target", "/held")))),
+                ContainerHardening.STRICT);
+            McpHttpSession.Answer inUse = admin.call("delete", Map.of("code", code, "old_volumes", true));
+            System.out.println("BG8R 6 held: " + inUse.text());
+            docker.removeContainer(holder, true);
+            assertThat(List.of(inUse.error(), inUse.text().contains(copy))).as("step 6: refused, naming it")
+                .isEqualTo(List.of(true, true));
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 6: THE ASSERTION, still read")
+                .contains("whose outcome could not be established").contains(copy);
+            McpHttpSession.Answer dropped = admin.call("delete", Map.of("code", code, "old_volumes", true));
+            assertThat(dropped.error()).as("step 6: removed: " + dropped.text()).isFalse();
+            assertThat(volumesOf(docker, volume)).as("step 6: gone").containsExactly(volume);
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 6: the read quiet")
+                .doesNotContain(copy);
             System.out.println("BG8C COST anAppsDockerVolumesComeBackAsANewApp: " + millisSince(began) + " ms");
         } finally {
             BorgRepositoryJourneyTest.detach(world);

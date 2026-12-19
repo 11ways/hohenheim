@@ -2998,7 +2998,8 @@ public final class InstanceBackups {
     /**
      * Ends the record of an in-place restore whose fill of Docker volumes beside the app's failed, once no helper of
      * it is left writing: the volumes it filled and what was fetched beside the folders removed. A writer that cannot
-     * be ended, or a volume that cannot be removed, keeps the record, so the next start removes them by its notes.
+     * be ended, or a volume that cannot be removed, keeps the record, so the next start removes them by its notes; a
+     * folder copy that cannot be removed outlives the record in its journal, for a person to remove.
      */
     private static void endFailedVolumeFill(@NonNull Resolved current, @NonNull String serverName,
                                             @NonNull Map<String, String> copies) {
@@ -3008,14 +3009,14 @@ public final class InstanceBackups {
                 + " on", serverName, "- the next start ends it");
             return;
         }
-        InstanceVolumes.deleteSnapshots(serverName, copies.values());
+        List<String> left = InstanceVolumes.removeUnpackedCopies(serverName, copies.values());
         Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId)).first();
         if (row != null && !InstanceSnapshots.takeBackVolumeNotes(current, row.get(InstanceModel.RESTORE_MADE),
-                false)) {
+                false).isEmpty()) {
             Blast.log("BACKUP: the restore of app", instanceId, "stays recorded: the next start removes what it filled");
             return;
         }
-        InstanceSnapshots.endRestore(instanceId);
+        InstanceSnapshots.endRestore(instanceId, left);
     }
 
     /**

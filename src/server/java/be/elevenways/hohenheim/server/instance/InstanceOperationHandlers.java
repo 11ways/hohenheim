@@ -327,11 +327,13 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.MOVE_VOLUMES).source(SUBJECTS)
             .applies(instance -> ContainerVolumeMoves.unmoved(instance))
             .handle(call -> new ContainerVolumeMoves().move(instanceId(call)));
-        // Applies while a remake kept an old volume of the app (its health names each); one a container still mounts
-        // is refused by its daemon, named.
+        // Applies while a remake kept an old volume of the app (its health names each), or a restore left what it made
+        // (its read names each, InstanceSnapshots.removeLeft); one a container still mounts is refused by its daemon,
+        // named.
         OperationHandlers.attach(InstanceOperations.DROP_OLD_VOLUMES).source(SUBJECTS)
-            .applies(instance -> !KeptOldVolumes.of(instance).isEmpty())
-            .handle(call -> KeptOldVolumes.remove(instanceId(call)));
+            .applies(instance -> !KeptOldVolumes.of(instance).isEmpty() || InstanceSnapshots.keepsLeft(instance))
+            .handle(call -> KeptOldVolumes.remove(instanceId(call))
+                + InstanceSnapshots.removeLeft(new InstanceService(), instanceId(call)));
         OperationHandlers.attach(InstanceOperations.CAPTURE_TEMPLATE).source(SUBJECTS)
             .applies(instance -> authored(instance)
                 && InstanceModel.STATUS_STOPPED.equals(instance.get(InstanceModel.STATUS))
@@ -487,6 +489,11 @@ public final class InstanceOperationHandlers {
             // that follow, to whoever reads the app (RestoreWaits).
             RestoreWaits.lines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+            // What its restores left, kept or not removable, to whoever may remove it (InstanceSnapshots.removeLeft).
+            if (InstanceOperations.DROP_OLD_VOLUMES.gate().admits(access)) {
+                InstanceSnapshots.leftReadLines(apps, access).forEach((key, more) ->
+                    lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+            }
             // An app still on named volumes says it moves first, and how, to whoever may move it.
             if (InstanceOperations.MOVE_VOLUMES.gate().admits(access)) {
                 for (Row app : apps) {
