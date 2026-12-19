@@ -30,6 +30,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -41,6 +42,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Random;
 import java.util.stream.Stream;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
@@ -328,6 +330,60 @@ class InstanceFilesContainmentTest {
                 .as("step 6e: the new text, its mode kept").containsExactly("#!/bin/sh\necho again\n", 0755);
             assertThat(verbs.write(FileRoot.app(id), "/data/run.sh", script, "640")).as("step 6e: again").isTrue();
             assertThat(daemon.modeOf("/data/run.sh")).as("step 6e: its bits as named").isEqualTo(0640);
+
+            // 6f. A tool's write of an uploaded file (file_write upload) streams it into the volume through a part
+            //     beside the target: binary bytes land byte for byte, owned and moded as a text write lands there; a
+            //     part the daemon kept short, a stream that ends early, a room read too small and a container that
+            //     runs no command each leave the file there byte for byte and no part behind, each in its own words.
+            byte[] binary = new byte[300_017];
+            new Random(7).nextBytes(binary);
+            binary[0] = (byte) 0xFF;
+            binary[1] = (byte) 0xFE;
+            byte[] other = new byte[200_003];
+            new Random(11).nextBytes(other);
+            verbs.write(FileRoot.app(id), "/data/text.txt", "text\n".getBytes(StandardCharsets.UTF_8), null);
+            assertThat(verbs.uploadStreamed(FileRoot.app(id), "/data/blob.bin",
+                new ByteArrayInputStream(binary), binary.length, null)).as("step 6f: written").isTrue();
+            assertThat(daemon.bytesOf("/data/blob.bin")).as("step 6f: THE ASSERTION, byte for byte").isEqualTo(binary);
+            assertThat(List.of(Objects.requireNonNull(daemon.ownerOf("/data/blob.bin")), daemon.modeOf("/data/blob.bin")))
+                .as("step 6f: owned and moded as the text write beside it")
+                .containsExactly(Objects.requireNonNull(daemon.ownerOf("/data/text.txt")), daemon.modeOf("/data/text.txt"));
+            Runnable noPart = () -> assertThat(files.list(FileRoot.app(id), "/data").entries().stream()
+                .map(InstanceFiles.Entry::name).filter(name -> name.endsWith(".part")).toList())
+                .as("step 6f: no part left beside it").isEmpty();
+            noPart.run();
+            daemon.shortenNextPut(1000);
+            assertThat(keyOf(catchThrowable(() -> verbs.uploadStreamed(FileRoot.app(id), "/data/blob.bin",
+                new ByteArrayInputStream(other), other.length, null))))
+                .as("step 6f: a part kept short is refused in words").isEqualTo("files_write_cut_short");
+            assertThat(daemon.bytesOf("/data/blob.bin")).as("step 6f: the file is as it was").isEqualTo(binary);
+            noPart.run();
+            assertThat(keyOf(catchThrowable(() -> verbs.uploadStreamed(FileRoot.app(id), "/data/blob.bin",
+                new ByteArrayInputStream(Arrays.copyOf(other, 5000)), other.length, null))))
+                .as("step 6f: a stream that ends early fails").isEqualTo("files_failed");
+            assertThat(daemon.bytesOf("/data/blob.bin")).as("step 6f: the file is as it was").isEqualTo(binary);
+            noPart.run();
+            daemon.roomIs(other.length - 1);
+            int beforeRoom = daemon.calls().size();
+            assertThat(keyOf(catchThrowable(() -> verbs.uploadStreamed(FileRoot.app(id), "/data/blob.bin",
+                new ByteArrayInputStream(other), other.length, null))))
+                .as("step 6f: too little room is refused in words").isEqualTo("files_write_no_room");
+            assertThat(List.of(daemon.calls().size() - beforeRoom, Arrays.equals(daemon.bytesOf("/data/blob.bin"),
+                binary))).as("step 6f: before anything was written").containsExactly(0, true);
+            daemon.roomIs(Long.MAX_VALUE / 4096);
+            daemon.stopped(true);
+            assertThat(keyOf(catchThrowable(() -> verbs.uploadStreamed(FileRoot.app(id), "/data/blob.bin",
+                new ByteArrayInputStream(other), other.length, null))))
+                .as("step 6f: no command runs: a file there is not replaced").isEqualTo("files_write_stopped_replace");
+            assertThat(daemon.bytesOf("/data/blob.bin")).as("step 6f: the file is as it was").isEqualTo(binary);
+            assertThat(verbs.uploadStreamed(FileRoot.app(id), "/data/new.bin", new ByteArrayInputStream(other),
+                other.length, null)).as("step 6f: a new file is still written").isTrue();
+            assertThat(daemon.bytesOf("/data/new.bin")).as("step 6f: byte for byte").isEqualTo(other);
+            daemon.shortenNextPut(1000);
+            assertThat(keyOf(catchThrowable(() -> verbs.uploadStreamed(FileRoot.app(id), "/data/short.bin",
+                new ByteArrayInputStream(other), other.length, null))))
+                .as("step 6f: a new file kept short is never claimed written").isEqualTo("files_write_cut_short_new");
+            daemon.stopped(false);
 
             // 7. A same-named FOREIGN container refuses EVERY mutating verb, rename and
             //    delete included (they used to carry no owner check at all).

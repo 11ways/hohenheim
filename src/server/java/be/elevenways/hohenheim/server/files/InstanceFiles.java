@@ -1441,6 +1441,21 @@ public final class InstanceFiles {
         if (unreachable != null) {
             return unreachable;
         }
+        if (error instanceof InstanceFileSupport.CutShort cut) {
+            return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_write_cut_short")
+                .withArg("landed", cut.landed()).withArg("bytes", cut.size()));
+        }
+        if (error instanceof InstanceFileSupport.NoRoom full) {
+            return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_write_no_room")
+                .withArg("free", full.free()).withArg("bytes", full.size()));
+        }
+        if (error instanceof DockerInstanceRuntime.NewFileCutShort cut) {
+            return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_write_cut_short_new")
+                .withArg("landed", cut.landed()).withArg("bytes", cut.size()));
+        }
+        if (error instanceof DockerInstanceRuntime.StoppedReplaceRefused) {
+            return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_write_stopped_replace"));
+        }
         if (error instanceof StoredFileTree.InvalidName) {
             return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_tree_path_refused"));
         }

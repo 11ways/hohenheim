@@ -32,6 +32,7 @@ import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_ATTRS;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_CLOSE;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_DATA;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_FSETSTAT;
+import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_EXTENDED;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_HANDLE;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_INIT;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_LSTAT;
@@ -478,6 +479,18 @@ public final class IncusSftp implements AutoCloseable {
             request.putString(from);
             request.putString(to);
         }, from), "rename", from);
+    }
+
+    /**
+     * Renames one entry over whatever is at {@code to} in one rename(2), never a removal first: the
+     * {@code posix-rename@openssh.com} extension, which pkg/sftp serves.
+     */
+    public void posixRename(@NonNull String from, @NonNull String to) throws IOException {
+        this.requireOk(this.request(SSH_FXP_EXTENDED, request -> {
+            request.putString("posix-rename@openssh.com");
+            request.putString(from);
+            request.putString(to);
+        }, from), "rename over", to);
     }
 
     /** Removes one file or link (never what it points to). */

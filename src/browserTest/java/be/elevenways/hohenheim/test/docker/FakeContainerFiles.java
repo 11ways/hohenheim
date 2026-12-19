@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -83,6 +84,12 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
     private @NonNull Supplier<String> runUser = () -> "0:0";
     /** The paths the container's folders and volumes are mounted at ({@link #mounting}). */
     private @NonNull List<String> mounts = List.of();
+    /** The bytes the next upload's first file keeps, -1 for all ({@link #shortenNextPut}). */
+    private long shortenNextPut = -1;
+    /** What df prints as free where any path is, in bytes ({@link #roomIs}); plenty unless a journey says otherwise. */
+    private long room = Long.MAX_VALUE / 4096;
+    /** Whether the container runs no command: every exec is answered 409, as the daemon answers a stopped one's. */
+    private boolean stopped;
 
     public FakeContainerFiles(@NonNull String handle, @NonNull Map<String, String> labels) {
         this.handle = handle;
@@ -303,6 +310,24 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
         this.alterNextPut = true;
     }
 
+    /**
+     * The next archive upload lands with its first file holding only its first {@code bytes} bytes and is answered as
+     * a success, as a daemon leaves what arrived of a stream cut short.
+     */
+    public synchronized void shortenNextPut(long bytes) {
+        this.shortenNextPut = bytes;
+    }
+
+    /** The filesystem under every path has this many bytes free from now on, as df reads it inside the container. */
+    public synchronized void roomIs(long bytes) {
+        this.room = bytes;
+    }
+
+    /** The container runs no command from now on (stopped), or runs them again; its archive face still answers. */
+    public synchronized void stopped(boolean stopped) {
+        this.stopped = stopped;
+    }
+
     // -- the buffered face ----------------------------------------------------
 
     @Override
@@ -396,6 +421,9 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
                     node.content.length)), new byte[0]);
         }
         if ("POST".equals(method) && path.equals(container + "/exec")) {
+            if (this.stopped) {
+                return json(409, Map.of("message", "container " + this.handle + " is not running"));
+            }
             Map<String, Object> spec = parse(body);
             List<String> command = new ArrayList<>();
             for (Object part : (List<?>) spec.get("Cmd")) {
@@ -558,6 +586,10 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
                 if (this.alterNextPut && content.length > 0) {
                     this.alterNextPut = false;
                     content[0] ^= 1;
+                }
+                if (this.shortenNextPut >= 0) {
+                    content = Arrays.copyOf(content, (int) Math.min(content.length, this.shortenNextPut));
+                    this.shortenNextPut = -1;
                 }
                 ensureParents(full);
                 Node file = new Node(Kind.FILE, content, "", entry.mode());
@@ -781,6 +813,10 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
             }
             this.calls.add("exec:chown-h " + path);
             return new ExecOutcome(0, "");
+        }
+        if (script.startsWith("df -P -k ")) {
+            // POSIX df's line: filesystem, KiB total, used, free, capacity, mount.
+            return new ExecOutcome(0, "fake 1 1 " + (this.room / 1024) + " 1% /\n");
         }
         this.calls.add("exec:unknown " + script);
         return new ExecOutcome(127, "");

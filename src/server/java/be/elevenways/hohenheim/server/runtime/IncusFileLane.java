@@ -296,8 +296,10 @@ final class IncusFileLane {
     }
 
     /**
-     * AIDEV-NOTE: SFTP's rename never replaces, so a replaced file is removed just before its part is renamed into
-     * place: a write cut off midway leaves the old file whole, but a failure between those two steps leaves neither.
+     * AIDEV-NOTE: the part is moved over the target by one rename that replaces ({@link IncusSftp#posixRename}),
+     * never a removal first, so no moment holds neither file; its length is read back before. The guest's free room
+     * is not read here (this lane asks the guest no statvfs): the part beside the target is what keeps a full disk
+     * harmless, the old file whole.
      */
     void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
                            @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
@@ -307,19 +309,22 @@ final class IncusFileLane {
             + Uuids.v7() + ".part";
         this.session(handle, sftp -> {
             try {
-                long written = sftp.write(part, body, ownedAs(sftp, directory, parseMode(mode)));
-                if (written != size) {
-                    throw new IOException("The upload for '" + path + "' ended after " + written + " of " + size
-                        + " bytes");
+                sftp.write(part, body, ownedAs(sftp, directory, parseMode(mode)));
+                long landed = sftp.lstat(part).size();
+                if (landed != size) {
+                    throw new InstanceFileSupport.CutShort(path, landed, size);
                 }
                 if (exists(sftp, path)) {
                     requireNoLink(sftp, path);
-                    sftp.remove(path);
                 }
-                sftp.rename(part, path);
+                sftp.posixRename(part, path);
             } catch (IOException | RuntimeException failed) {
-                if (exists(sftp, part)) {
-                    sftp.remove(part);
+                try {
+                    if (exists(sftp, part)) {
+                        sftp.remove(part);
+                    }
+                } catch (IOException | RuntimeException left) {
+                    failed.addSuppressed(left);
                 }
                 throw failed;
             }

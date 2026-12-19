@@ -2129,9 +2129,13 @@ public final class DockerInstanceRuntime
     }
 
     /**
-     * AIDEV-NOTE: a stopped container runs no command, so nothing can move a part into place there: its file is
-     * extracted by the daemon straight at the target (as {@link #writeFileFrom} always is), and a write cut off midway
-     * leaves it short. A running one gets the part beside the target and the move.
+     * AIDEV-NOTE: a container that runs no command (stopped past the files sibling InstanceFiles reaches a stopped
+     * app's volumes through, or an image without a shell) cannot move a part into place, so its file would be
+     * extracted by the daemon straight at the target: a file already there is refused ({@link StoppedReplaceRefused})
+     * rather than left short by a write cut off midway, and a new one is written so, its length read back by the
+     * daemon: a short one stands at its path, no command there to remove it ({@link NewFileCutShort}). A running one
+     * has its room read
+     * first, then gets the part beside the target, the part's length read back, and a rename over the target.
      */
     @Override
     public void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
@@ -2143,23 +2147,73 @@ public final class DockerInstanceRuntime
         int bits = octalMode(mode);
         Tar.Owner owner = ownerOf(handle, path, directory);
         if (owner == null) {
+            if (this.present(handle, path)) {
+                throw new StoppedReplaceRefused("No command runs in '" + handle + "', so '" + path
+                    + "' is not replaced by a streamed write");
+            }
             this.docker.putArchiveStream(handle, directory, body, size, bits, name, null);
+            long landed = this.docker.statArchivePath(handle, path).size();
+            if (landed != size) {
+                throw new NewFileCutShort("The new file '" + path + "' in '" + handle + "' holds " + landed + " of "
+                    + size + " bytes", landed, size);
+            }
             return;
+        }
+        Long free = this.roomAt(handle, directory);
+        if (free != null && free < size) {
+            throw new InstanceFileSupport.NoRoom(path, free, size);
         }
         String part = (directory.endsWith("/") ? directory : directory + "/") + "." + name + "." + Uuids.v7()
             + ".part";
         try {
             this.docker.putArchiveStream(handle, directory, body, size, bits, PosixPaths.nameOf(part), owner);
+            Entry landed = parseListLine(runFileScript(handle, STAT_SCRIPT, Map.of("HH_FM_PATH", part)).strip(),
+                PosixPaths.parentOf(part).endsWith("/") ? PosixPaths.parentOf(part) : PosixPaths.parentOf(part) + "/");
+            if (landed == null || landed.size() != size) {
+                throw new InstanceFileSupport.CutShort(path, landed == null ? 0 : landed.size(), size);
+            }
             runFileScript(handle, RENAME_SCRIPT, Map.of("HH_FM_PATH", part, "HH_FM_TARGET", path));
         } catch (IOException | RuntimeException failed) {
             try {
                 runFileScript(handle, DELETE_SCRIPT, Map.of("HH_FM_PATH", part));
             } catch (IOException | RuntimeException left) {
+                failed.addSuppressed(left);
                 Blast.log("FILES: the part", part, "in", handle, "stays after a failed write -", left.getMessage());
             }
             throw failed;
         }
     }
+
+    /** @return whether anything is at the path, asked of the daemon (which answers for a stopped container too) */
+    private boolean present(@NonNull String handle, @NonNull String path) throws IOException {
+        try {
+            this.docker.statArchivePath(handle, path);
+            return true;
+        } catch (FileNotFoundException absent) {
+            return false;
+        }
+    }
+
+    /** df's line for the filesystem holding the path, its fourth column the KiB free to an unprivileged writer. */
+    private static final String ROOM_SCRIPT = "df -P -k \"$HH_FM_PATH\" | tail -n 1";
+
+    /**
+     * AIDEV-NOTE: a room that cannot be read (no df in the image, a line it does not print as POSIX says) is unknown,
+     * neither enough nor none: the write goes on only because the part beside the target makes a full disk harmless.
+     *
+     * @return the bytes free in the filesystem holding {@code directory}, as df reads it inside the container; null
+     *         when it cannot be read
+     */
+    private @Nullable Long roomAt(@NonNull String handle, @NonNull String directory) {
+        try {
+            String[] columns = runFileScript(handle, ROOM_SCRIPT, Map.of("HH_FM_PATH", directory)).strip()
+                .split("\\s+");
+            return columns.length >= 4 ? Math.multiplyExact(Long.parseLong(columns[3]), 1024L) : null;
+        } catch (IOException | NumberFormatException | ArithmeticException unread) {
+            return null;
+        }
+    }
+
 
     @Override
     public void setMode(@NonNull String handle, @NonNull String path, @NonNull String mode,
@@ -2338,6 +2392,34 @@ public final class DockerInstanceRuntime
     public static class WorkloadNotBrowsableException extends IOException {
         WorkloadNotBrowsableException(String message) {
             super(message);
+        }
+    }
+
+    /** A streamed write over an existing file refused because no command runs there to move a part into place. */
+    public static final class StoppedReplaceRefused extends IOException {
+        StoppedReplaceRefused(String message) {
+            super(message);
+        }
+    }
+
+    /** A new file written where no command runs that holds fewer bytes than were sent, left at its path. */
+    public static final class NewFileCutShort extends IOException {
+
+        private final long landed;
+        private final long size;
+
+        NewFileCutShort(String message, long landed, long size) {
+            super(message);
+            this.landed = landed;
+            this.size = size;
+        }
+
+        public long landed() {
+            return this.landed;
+        }
+
+        public long size() {
+            return this.size;
         }
     }
 

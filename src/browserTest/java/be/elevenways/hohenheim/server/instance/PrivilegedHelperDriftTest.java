@@ -111,7 +111,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("64 df7b289ad8095f59575b44ce5bf96bbc40cc12ea99027cccfdc0b5f5cdbaf651");
+            .isEqualTo("65 95a7a053bd70182e9561cc1f3c45f9acab1eb2b058b21a6ab2a8b2918c45d5b5");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -803,5 +803,17 @@ class PrivilegedHelperDriftTest {
             .contains("\nMACHINE_NONE=" + MachineFirmware.NONE + "\n")
             .as("step 42: it reads the link alone, in a machine's folder of any pool")
             .contains("for link in \"$MACHINE_POOLS\"/*/virtual-machines/\"$1\"/qemu.nvram; do\n");
+
+        // 43. (2026-12-19) Helper 65: volume-files write takes the upload's size: the room free where it goes is read
+        //     before the first byte (less is exit 5), and the part is renamed over the file only when it holds that
+        //     size, else removed (exit 6), so a stream cut short never replaces a file truncated. Asked only by a
+        //     streamed write into a shared folder, so no server is asked for 65.
+        assertThat(List.of(PrivilegedHelper.FILES_WRITE_SIZED, PrivilegedHelper.needed() < 65))
+            .as("step 43: the sized write is since 65 and no server is asked for 65").containsExactly(65, true);
+        int filesArm = body.indexOf("    volume-files)\n");
+        int landed = body.indexOf("rm -f -- \"$part\"; echo \"landed ${landed:-0}\" >&2; exit 6", filesArm);
+        assertThat(List.of(body.indexOf("echo \"room $(( room * 1024 ))\" >&2; exit 5", filesArm) > filesArm,
+                landed > filesArm, landed < body.indexOf("if mv -f -T -- \"$part\" \"$1\"; then exit 0; fi", filesArm)))
+            .as("step 43: the room is judged, and the length before the rename").containsExactly(true, true, true);
     }
 }

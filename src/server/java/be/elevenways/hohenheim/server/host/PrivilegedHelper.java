@@ -57,7 +57,10 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 64;
+    public static final int VERSION = 65;
+
+    /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
+    public static final int FILES_WRITE_SIZED = 65;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -661,11 +664,12 @@ public final class PrivilegedHelper {
         SCREEN_BRIGHT("screen-bright", 32, false, true),
 
         /**
-         * {@code <path> list <dir> <most> | stat|read|mkdir <path> | write <path> <mode> | rename <from> <to> | delete
-         * <path> [recursive] | mode <path> <octal> | time <path> <epoch>}: one verb on the files of a shared folder of
-         * {@code <area>/shared/<name>}, its inside path the tree's own, run as the files account in the folder's
-         * group (and its inner groups) alone (since 35). Asked only when a person opens a shared folder over SFTP, so
-         * an older helper refuses that in words.
+         * {@code <path> list <dir> <most> | stat|read|mkdir <path> | write <path> <mode> [<size>] | rename <from> <to>
+         * | delete <path> [recursive] | mode <path> <octal> | time <path> <epoch>}: one verb on the files of a shared
+         * folder of {@code <area>/shared/<name>}, its inside path the tree's own, run as the files account in the
+         * folder's group (and its inner groups) alone (since 35). A write given its size judges the room first and
+         * replaces the file only with a part of exactly that size (since 65, FILES_WRITE_SIZED). Asked
+         * only when a person opens a shared folder over SFTP, so an older helper refuses that in words.
          */
         VOLUME_FILES("volume-files", 35, false, true),
 

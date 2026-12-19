@@ -28,6 +28,7 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.content.ContentStoreException;
 import be.elevenways.zenit.server.content.PrivateUploads;
 import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
@@ -484,7 +485,8 @@ public final class InstanceFileOperations {
      *
      * @return as {@link FileVerbs#uploadStreamed}
      * @throws Violations {@code files_upload_with_content} when a text is given too, {@code files_upload_unknown} when
-     *                    no upload of the caller's session waits under the reference
+     *                    no upload of the caller's session waits under the reference, {@code files_failed} when one
+     *                    waits but its stored bytes cannot be opened (nothing is written then)
      */
     private static boolean writeUploaded(PrivateUploads.@Nullable UploadSource uploads, @NonNull FileRoot root,
                                          @NonNull String path, @NonNull Writing input) {
@@ -492,17 +494,30 @@ public final class InstanceFileOperations {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_upload_with_content"));
         }
         String reference = Objects.requireNonNull(input.upload()).trim();
-        PrivateUploads.Streamed upload = uploads == null || reference.isEmpty() ? null
-            : uploads.takeStreamed(reference);
-        if (upload == null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_upload_unknown")
-                .withArg("reference", reference));
-        }
-        try (InputStream body = upload.open()) {
-            return new FileVerbs().uploadStreamed(root, path, body, upload.size(), input.mode());
-        } catch (IOException unread) {
-            Blast.log("FILES: the upload", reference, "could not be read:", unread.getMessage());
+        PrivateUploads.Streamed upload;
+        InputStream body;
+        try {
+            upload = uploads == null || reference.isEmpty() ? null : uploads.takeStreamed(reference);
+            if (upload == null) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_upload_unknown")
+                    .withArg("reference", reference));
+            }
+            body = upload.open();
+        } catch (IOException | IllegalStateException | ContentStoreException unstored) {
+            // AIDEV-NOTE: an upload whose row outlived its bytes is refused by the source as an IllegalStateException
+            // (McpUploads' claim) or by the store as UNKNOWN_BLOB/INTEGRITY: the tool's own words, never a crash.
+            Blast.log("FILES: the upload", reference, "has no readable stored bytes:", unstored.getMessage());
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_failed"));
+        }
+        try {
+            return new FileVerbs().uploadStreamed(root, path, body, upload.size(), input.mode());
+        } finally {
+            try {
+                body.close();
+            } catch (IOException kept) {
+                // The write's own outcome stands: closing the read of the upload changes nothing written.
+                Blast.log("FILES: the read of the upload", reference, "did not close -", kept.getMessage());
+            }
         }
     }
 

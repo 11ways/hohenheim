@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=64
+HELPER_VERSION=65
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3123,7 +3123,7 @@ usage() {
     printf '       hohenheim-helper remote-kerberos set <realm> <domain> <kdc>[,<kdc>...] [take-over] < base64 keytab | read | clear\n' >&2
     printf '       hohenheim-helper remote-ticket <name> <uid> <principal> [host-user] < base64 keytab\n' >&2
     printf '       hohenheim-helper incus-quota <pool>|<area root> state|rescan|sync | <pool> root <container>\n' >&2
-    printf '       hohenheim-helper volume-files <path> list <dir> <most> | stat|read|mkdir <path> | write <path> <mode>\n' >&2
+    printf '       hohenheim-helper volume-files <path> list <dir> <most> | stat|read|mkdir <path> | write <path> <mode> [<size>]\n' >&2
     printf '       hohenheim-helper volume-files <path> rename <from> <to> | delete <path> [recursive]\n' >&2
     printf '       hohenheim-helper volume-files <path> mode <path> <octal> | time <path> <epoch>\n' >&2
     printf '       hohenheim-helper files-serve write < served state | read\n' >&2
@@ -8443,7 +8443,10 @@ case "$verb" in
         # entries; stat <path>: that line of the path itself; read <file>: its bytes on stdout; write <file> <mode>:
         # stdin to a new file beside it, given the mode, renamed over it; mkdir <dir>; rename <from> <to>; delete
         # <path> [recursive]; mode <path> <octal>; time <path> <epoch>. Nothing at the path is exit 3, something
-        # already where a verb makes one exit 4.
+        # already where a verb makes one exit 4. A write given <size> (since 65) first reads the room free where it
+        # goes (df): less than <size> is exit 5 saying "room <bytes>", unread room goes on, the part being what keeps
+        # a full disk harmless; the part is renamed over the file only when it holds exactly <size> bytes, else it is
+        # removed, exit 6 saying "landed <bytes>": a stream cut short never replaces the file.
         [ $# -ge 3 ] || usage
         volume "$1"
         rel="$BELOW"
@@ -8458,7 +8461,8 @@ case "$verb" in
         case "$action" in
             list) [ $# -eq 2 ] && [[ "$2" =~ ^[1-9][0-9]{0,6}$ ]] || usage ;;
             stat|read|mkdir) [ $# -eq 1 ] || usage ;;
-            write) [ $# -eq 2 ] && [[ "$2" =~ ^0[0-7]{3}$ ]] || usage ;;
+            write) { [ $# -eq 2 ] || { [ $# -eq 3 ] && [[ "$3" =~ ^(0|[1-9][0-9]{0,18})$ ]]; }; } \
+                && [[ "$2" =~ ^0[0-7]{3}$ ]] || usage ;;
             rename) [ $# -eq 2 ] || usage ;;
             delete) [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = recursive ]; } || usage ;;
             mode) [ $# -eq 2 ] && [[ "$2" =~ ^0[0-7]{3}$ ]] || usage ;;
@@ -8507,9 +8511,20 @@ case "$verb" in
             write)
                 [ "$leaf" != . ] || refuse "the folder itself is no file"
                 files_as 'part=".hohenheim-upload.$$.part"
-                    if dd of="$part" oflag=nofollow conv=excl bs=1M status=none && chmod "$2" -- "$part" \
-                        && mv -f -T -- "$part" "$1"; then exit 0; fi
-                    rm -f -- "$part"; exit 1' "./$leaf" "$2"
+                    if [ -n "$3" ]; then
+                        room="$(df -P -k -- . 2>/dev/null | tail -n 1)"; read -r _ _ _ room _ <<< "$room"
+                        if [[ "$room" =~ ^[0-9]{1,15}$ ]] && [ $(( room * 1024 )) -lt "$3" ]; then
+                            echo "room $(( room * 1024 ))" >&2; exit 5
+                        fi
+                    fi
+                    if dd of="$part" oflag=nofollow conv=excl bs=1M status=none && chmod "$2" -- "$part"; then
+                        landed="$(stat -c %s -- "$part")"
+                        if [ -n "$3" ] && [ "$landed" != "$3" ]; then
+                            rm -f -- "$part"; echo "landed ${landed:-0}" >&2; exit 6
+                        fi
+                        if mv -f -T -- "$part" "$1"; then exit 0; fi
+                    fi
+                    rm -f -- "$part"; exit 1' "./$leaf" "$2" "${3:-}"
                 ;;
             mkdir)
                 [ "$leaf" != . ] || refuse "the folder itself is there"

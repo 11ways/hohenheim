@@ -8763,7 +8763,7 @@
   ],
   "files_too_large": [
     {"text": "Bestanden groter dan {$bytes :bytes} kunnen hier niet gelezen of geschreven worden", "scope": "violations"},
-    {"text": "Bestanden groter dan {$bytes :bytes} kunnen niet met een tool gelezen of geschreven worden. Een groter bestand gaat erin of eruit via SFTP: het lezen van de app zegt waar u verbindt en uw login, of dat SFTP uit staat; alleen wie de server beheert, zet SFTP aan. Een uploadverwijzing (request_upload_path) komt nooit in de bestanden van een app terecht.", "scope": "violations", "target": "tool"}
+    {"text": "Bestanden groter dan {$bytes :bytes} kunnen niet met een tool gelezen of geschreven worden. Een groter bestand gaat erin of eruit via SFTP: het lezen van de app zegt waar u verbindt en uw login, of dat SFTP uit staat; alleen wie de server beheert, zet SFTP aan. Een vooraf geupload bestand (request_upload_path) gaat er in zijn geheel in met de upload van file_write, hoe groot het ook is.", "scope": "violations", "target": "tool"}
   ],
   "files_unknown_action": {
     "text": "Onbekende bestandsactie",
@@ -27917,5 +27917,9 @@
   "app_file_upload": {"text": "Geupload bestand", "scope": "hohenheim"},
   "app_file_upload_help": {"text": "De verwijzing naar een bestand dat u vooraf uploadde (request_upload_path geeft ze, zoals U001), byte voor byte als het bestand geschreven in plaats van content: elke grootte die de upload aannam, binair inbegrepen. De upload is opgebruikt zodra het schrijven lukt.", "scope": "hohenheim"},
   "files_upload_with_content": {"text": "Geef een tekst of een geupload bestand, niet allebei", "scope": "violations"},
-  "files_upload_unknown": {"text": "Onder {$reference} wacht geen geupload bestand op u: het werd al gebruikt, het is verlopen of iemand anders uploadde het. Vraag een nieuw uploadpad en stuur het bestand opnieuw", "scope": "violations"}
+  "files_upload_unknown": {"text": "Onder {$reference} wacht geen geupload bestand op u: het werd al gebruikt, het is verlopen of iemand anders uploadde het. Vraag een nieuw uploadpad en stuur het bestand opnieuw", "scope": "violations"},
+  "files_write_cut_short": {"text": "Slechts {$landed :bytes} van de verstuurde {$bytes :bytes} kwam aan, dus er werd niets geschreven: het bestand dat er staat is gebleven zoals het was. Stuur het opnieuw", "scope": "violations"},
+  "files_write_no_room": {"text": "Er is maar {$free :bytes} vrij waar het bestand komt en het heeft {$bytes :bytes} nodig naast het bestand dat het vervangt, dus er werd niets geschreven. Maak daar eerst ruimte", "scope": "violations"},
+  "files_write_stopped_replace": {"text": "In de container van de app draait nu geen opdracht (ze staat stil, of haar image heeft geen shell), dus een bestand dat er al staat wordt niet door een upload vervangen: een schrijfactie die halverwege wordt afgebroken zou het ingekort achterlaten. Start de app, of verwijder het bestand eerst", "scope": "violations"},
+  "files_write_cut_short_new": {"text": "Slechts {$landed :bytes} van de verstuurde {$bytes :bytes} kwam aan, en in de container van de app draait geen opdracht om te verwijderen wat wel aankwam: het nieuwe bestand staat ingekort op zijn pad. Verwijder het, of stuur het opnieuw", "scope": "violations"}
 }

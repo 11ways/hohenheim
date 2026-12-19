@@ -161,14 +161,61 @@ public interface InstanceFileSupport {
 
     /**
      * {@link #writeFile} from a stream of exactly {@code size} bytes, landing whole or not at all: the bytes go to a
-     * file beside the target and are moved into place only once all of them arrived, so a write cut off midway leaves
-     * the file that was there as it was. The content never sits in the heap, nor in a host spool file.
+     * file beside the target, which is moved into place (a rename that replaces) only once its own length reads
+     * {@code size}, so a write cut off midway leaves the file that was there as it was. The content never sits in the
+     * heap, nor in a host spool file. Where the lane can read the room left where the file goes, a write that does not
+     * fit is refused before its first byte; where it cannot, the part file is what keeps a full disk harmless.
      *
-     * @throws IOException when {@code body} ends before {@code size} bytes, or the write fails; the part is removed
+     * @throws CutShort when the part's length is not {@code size}; the part is removed
+     * @throws NoRoom   when the room read where the file goes is less than {@code size}; nothing was written
+     * @throws IOException when the write fails otherwise; the part is removed
      */
     void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
                            @NonNull String mode, @NonNull Map<String, String> ownerLabels)
         throws IOException;
+
+    /** A streamed write whose part did not hold the bytes sent: nothing was moved into place. */
+    final class CutShort extends IOException {
+
+        private final long landed;
+        private final long size;
+
+        public CutShort(@NonNull String path, long landed, long size) {
+            super("The upload for '" + path + "' ended after " + landed + " of " + size + " bytes");
+            this.landed = landed;
+            this.size = size;
+        }
+
+        /** @return the bytes the part held */
+        public long landed() {
+            return this.landed;
+        }
+
+        public long size() {
+            return this.size;
+        }
+    }
+
+    /** A streamed write refused before its first byte: the room read where the file goes is less than it needs. */
+    final class NoRoom extends IOException {
+
+        private final long free;
+        private final long size;
+
+        public NoRoom(@NonNull String path, long free, long size) {
+            super("Only " + free + " bytes are free where '" + path + "' goes, " + size + " needed");
+            this.free = free;
+            this.size = size;
+        }
+
+        public long free() {
+            return this.free;
+        }
+
+        public long size() {
+            return this.size;
+        }
+    }
 
     /**
      * Set one entry's permission bits; never through a symlink. The workload must carry

@@ -8763,7 +8763,7 @@
   ],
   "files_too_large": [
     {"text": "Files above {$bytes :bytes} cannot be read or written here", "scope": "violations"},
-    {"text": "Files above {$bytes :bytes} cannot be read or written by tool. A larger file goes in or out by SFTP: the app's read says where to connect and your login, or that SFTP is off; only whoever runs the server turns SFTP on. An upload reference (request_upload_path) never reaches an app's files.", "scope": "violations", "target": "tool"}
+    {"text": "Files above {$bytes :bytes} cannot be read or written by tool. A larger file goes in or out by SFTP: the app's read says where to connect and your login, or that SFTP is off; only whoever runs the server turns SFTP on. A file uploaded beforehand (request_upload_path) goes in whole by file_write's upload, whatever its size.", "scope": "violations", "target": "tool"}
   ],
   "files_unknown_action": {
     "text": "Unknown file action",
@@ -27917,5 +27917,9 @@
   "app_file_upload": {"text": "Uploaded file", "scope": "hohenheim"},
   "app_file_upload_help": {"text": "The reference of a file you uploaded beforehand (request_upload_path answers it, like U001), written as the file byte for byte instead of content: any size the upload took, binary included. The upload is used up once the write succeeds.", "scope": "hohenheim"},
   "files_upload_with_content": {"text": "Give either a text or an uploaded file, not both", "scope": "violations"},
-  "files_upload_unknown": {"text": "No uploaded file waits under {$reference} for you: it was used already, it expired, or it was uploaded by someone else. Ask for a new upload path and send the file again", "scope": "violations"}
+  "files_upload_unknown": {"text": "No uploaded file waits under {$reference} for you: it was used already, it expired, or it was uploaded by someone else. Ask for a new upload path and send the file again", "scope": "violations"},
+  "files_write_cut_short": {"text": "Only {$landed :bytes} of the {$bytes :bytes} sent arrived, so nothing was written: the file there is as it was. Send it again", "scope": "violations"},
+  "files_write_no_room": {"text": "Only {$free :bytes} are free where the file goes and it needs {$bytes :bytes} beside the file it replaces, so nothing was written. Make room there first", "scope": "violations"},
+  "files_write_stopped_replace": {"text": "No command runs in the app's container right now (it is stopped, or its image carries no shell), so a file already there is not replaced by an upload: a write cut off midway would leave it short. Start the app, or delete the file first", "scope": "violations"},
+  "files_write_cut_short_new": {"text": "Only {$landed :bytes} of the {$bytes :bytes} sent arrived, and no command runs in the app's container to remove what did: the new file stands short at its path. Delete it, or send it again", "scope": "violations"}
 }

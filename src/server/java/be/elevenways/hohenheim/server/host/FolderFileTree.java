@@ -18,6 +18,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.LongConsumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * A shared folder's files on its server as the file manager's tree, every verb one call of the helper's
@@ -43,6 +45,15 @@ final class FolderFileTree implements InstanceFileSupport {
 
     /** The arm's exit when a rename finds something at its target. */
     private static final int TAKEN = 4;
+
+    /** The sized write's exit when the folder's filesystem has less room free than the file needs (since 65). */
+    private static final int NO_ROOM = 5;
+
+    /** The sized write's exit when its part did not hold the size given; the part is removed (since 65). */
+    private static final int CUT_SHORT = 6;
+
+    /** How the sized write says the number its exit is about: {@code room <bytes>} or {@code landed <bytes>}. */
+    private static final Pattern SAID_NUMBER = Pattern.compile("(?:room|landed) (\\d{1,18})");
 
     private final @NonNull HostShell shell;
     private final int helperMinimum;
@@ -137,15 +148,27 @@ final class FolderFileTree implements InstanceFileSupport {
         }
     }
 
-    /** The helper's write arm already lands a part beside the target and moves it into place. */
+    /**
+     * The helper's write arm given the size (since 65): it reads the room free in the folder's filesystem before the
+     * first byte, lands a part beside the target and moves it into place only when the part holds exactly the size.
+     */
     @Override
     public void writeFileStreamed(@NonNull String handle, @NonNull String path, @NonNull InputStream body, long size,
                                   @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
-        HostShell.Result written = this.shell.runFeeding(this.script(handle, "write", path, mode),
-            body, HostShell.PAYLOAD_TIMEOUT_SECONDS);
-        if (!written.ok()) {
-            throw this.failed(written, path);
+        String[] args = {handle, "write", path, mode, String.valueOf(size)};
+        HostShell.Result written = this.shell.runFeeding(PrivilegedHelper.throughHelper(this.shell,
+            Math.max(this.helperMinimum, PrivilegedHelper.FILES_WRITE_SIZED), PrivilegedHelper.Verb.VOLUME_FILES,
+            args), body, HostShell.PAYLOAD_TIMEOUT_SECONDS);
+        if (written.ok()) {
+            return;
         }
+        Matcher said = SAID_NUMBER.matcher(written.text());
+        long number = said.find() ? Long.parseLong(said.group(1)) : 0;
+        throw switch (written.exitCode()) {
+            case NO_ROOM -> new InstanceFileSupport.NoRoom(path, number, size);
+            case CUT_SHORT -> new InstanceFileSupport.CutShort(path, number, size);
+            default -> this.failed(written, path);
+        };
     }
 
     @Override
