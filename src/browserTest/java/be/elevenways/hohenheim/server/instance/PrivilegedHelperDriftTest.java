@@ -117,7 +117,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("69 7b8c1673a262fdc1738259b82a8ae7a03b51b2127309a05cbb056d3ff03e96ed");
+            .isEqualTo("70 4b4779fd08ab39437b4d4e981776854ccf690752a8f8c3d2a5cad4d1a722d43b");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -542,8 +542,8 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.Verb.NETWORK_ROUTE.optional()).as("step 26: and optional").isTrue();
         assertThat(PrivilegedHelper.NETWORK_ROUTE_AWAY_SINCE).as("step 26: taken away as 19 did").isEqualTo(19);
         assertThat(body).as("step 26: the forwarder's questions and the bridge's packets go the way out's table")
-            .contains("for rule in \"iif $bridge\" \"from $own ipproto udp dport 53\" \"from $own ipproto tcp dport"
-                + " 53\"; do")
+            .contains("-v s1=\"iif $bridge\"")
+            .contains("-v s2=\"from $own ipproto udp dport 53\" -v s3=\"from $own ipproto tcp dport 53\"")
             .contains("ip route replace \"$block\" dev \"$bridge\" table \"$table\"")
             .as("step 26: only an address the bridge holds and the block the machine routes on it")
             .contains("ip -4 -o addr show dev \"$bridge\" | grep -qF \" inet $own/\"")
@@ -890,23 +890,44 @@ class PrivilegedHelperDriftTest {
         //     to one (the owner's server held four of each); NetworkRouteConfinementTest runs it for real.
         int routeArm = body.indexOf("    network-route)\n");
         int rulesRead = body.indexOf("rules=\"$(ip rule show)\" || refuse", routeArm);
-        int added = body.indexOf("ip rule add $rule lookup \"$table\"", rulesRead);
+        int added = body.indexOf("ip rule add pref \"$pref\" $rule lookup \"$table\"", rulesRead);
         int deleted = body.indexOf("ip rule del pref \"$pref\" $rule lookup \"$table\"", added);
         assertThat(List.of(routeArm > 0, rulesRead > routeArm, added > rulesRead, deleted > added,
                 body.indexOf("ip rule show | grep", routeArm) < 0, PrivilegedHelper.VERSION >= 68))
             .as("step 46: one read that refuses, then each kind added or deleted down to one, and the helper raised")
             .containsExactly(true, true, true, true, true, true);
 
-        // 47. (2026-12-19) Helper 69: network-route holds its table's lock, the one root's shell takes in
+        // 47. (2026-12-19) Helper 69: network-route holds its lock, the one root's shell takes in
         //     OwnNetworkState.routeScript, before it reads the rules (two applies at once deleted both copies, leaving
-        //     none), and takes the later copies away by their priority so the first, the one in force, stays.
-        int locked = body.indexOf("exec 9>\"" + OwnNetworkState.ROUTE_LOCK + "$table.lock\"", routeArm);
+        //     none), and takes the later copies away by their priority so the first, the one in force, stays. Since 70
+        //     the lock is the machine's, no longer the table's (step 48).
+        int locked = body.indexOf("exec 9>\"" + OwnNetworkState.ROUTE_LOCK + "\"", routeArm);
         int waited = body.indexOf("flock -w 15 9 || refuse", locked);
         assertThat(List.of(locked > routeArm, waited > locked, waited < rulesRead,
                 OwnNetworkState.routeScript("habcdefghijklmn", 20001, "10.10.0.2", "10.10.0.1", "10.10.0.0/24")
-                    .startsWith("exec 9>" + OwnNetworkState.ROUTE_LOCK + "20001.lock && flock -w 15 9 && "),
+                    .startsWith("exec 9>" + OwnNetworkState.ROUTE_LOCK + " && flock -w 15 9 && "),
                 PrivilegedHelper.VERSION >= 69))
             .as("step 47: both forms lock the table before they read its rules, and the helper raised")
             .containsExactly(true, true, true, true, true);
+
+        // 48. (2026-12-19) Helper 70: network-route puts each rule in front of every foreign one (NetBird's, wg-quick's)
+        //     under one lock for the whole machine, planned by the same awk program as root's shell's form, and moves
+        //     a rule standing behind by adding it in front, confirming it listed, and only then deleting the old one;
+        //     NetworkRouteConfinementTest runs both forms for real.
+        int planned = body.indexOf("            place='" + OwnNetworkState.ROUTE_PLACE + "'\n", routeArm);
+        int confirming = body.indexOf("            listed='" + OwnNetworkState.ROUTE_LISTED + "'\n", planned);
+        int moving = body.indexOf("                    move)\n", confirming);
+        int movedIn = body.indexOf("ip rule add pref \"$pref\" $rule lookup \"$table\"", moving);
+        int confirmed = body.indexOf("-v sel=\"$rule\" \"$listed\"", movedIn);
+        int movedOut = body.indexOf("ip rule del pref \"$old\" $rule lookup \"$table\"", confirmed);
+        int refusedRoom = body.indexOf("refuse\\ *) refuse \"no priority is free in front of the rule", planned);
+        assertThat(List.of(planned > routeArm, confirming > planned, refusedRoom > confirming,
+                refusedRoom < moving, movedIn > moving, confirmed > movedIn, movedOut > confirmed,
+                OwnNetworkState.routeScript("habcdefghijklmn", 20001, "10.10.0.2", "10.10.0.1", "10.10.0.0/24")
+                    .contains("'" + OwnNetworkState.ROUTE_PLACE + "'"),
+                PrivilegedHelper.VERSION >= 70))
+            .as("step 48: the helper's plan is the controller's, refused before any change, a move added, confirmed"
+                + " and only then deleted, and the helper raised")
+            .containsExactly(true, true, true, true, true, true, true, true, true);
     }
 }

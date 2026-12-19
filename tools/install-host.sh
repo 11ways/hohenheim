@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=69
+HELPER_VERSION=70
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -7978,10 +7978,11 @@ case "$verb" in
         [[ "$table" =~ ^[0-9]{5,10}$ ]] && (( table > 20000 && table <= 2147503647 )) \
             || refuse "'$table' is not a network's route table"
         [ -d "/sys/class/net/$bridge" ] || refuse "there is no bridge '$bridge' on this machine"
-        # The table's lock (since 69), the root shell's form's too: two applies at once both add where there is none
-        # and both delete where there are two, leaving none, so the bridge falls to the main table.
-        exec 9>"/run/hohenheim-network-route-$table.lock" || refuse "the lock of route table $table cannot be opened"
-        flock -w 15 9 || refuse "another apply of route table $table works on this machine now; nothing was written"
+        # The machine's route lock (since 70; the table's since 69), the root shell's form's too: two applies at once
+        # both add where there is none and both delete where there are two, leaving none, so the bridge falls to the
+        # main table; and two networks placing at once would each choose a priority from a list the other changes.
+        exec 9>"/run/hohenheim-network-route.lock" || refuse "the lock of this machine's route rules cannot be opened"
+        flock -w 15 9 || refuse "another apply of a network's route works on this machine now; nothing was written"
         if [ "$gateway" != none ]; then
             [ $# -eq 5 ] || usage
             own="$4"; block="$5"
@@ -7997,30 +7998,50 @@ case "$verb" in
                 && ip route replace unreachable default metric 4000 table "$table" \
                 && ip route replace "$block" dev "$bridge" table "$table" \
                 || refuse "the route through $gateway could not be written"
-            # One rule of each kind (since 68): the rules are read once, a read that fails refuses rather than reading
-            # as none (a reader that stops early kills ip with SIGPIPE, which pipefail turns into a failed read), each
-            # kind found on the lines as read, their blanks folded and the priority taken off, as the kernel shows it
-            # ("from all iif ..."), and added when there is none. Where an earlier apply left more (the same selector
-            # and table: only its own), the later copies go by their priority (since 69), so the first, the one in
-            # force, stays where it is.
+            # One rule of each kind (since 68), each in front of every foreign rule (since 70): the rules are read once,
+            # a read that fails refuses rather than reading as none (a reader that stops early kills ip with SIGPIPE,
+            # which pipefail turns into a failed read), and planned by the awk program OwnNetworkState.ROUTE_PLACE
+            # (this text verbatim, PrivilegedHelperDriftTest): a kind with none is added in front of the first foreign
+            # rule (any but this installation's ways out and priority 0's), a kind whose first copy stands behind one
+            # is added there, confirmed listed, and only then deleted where it was, so it is never absent; the later
+            # copies an earlier apply left go by their priority. With no free priority in front, nothing is changed.
+            place='function own(l, t) { if (l !~ /^from (all iif h[0-9a-z]+|[0-9.]+ ipproto (udp|tcp) dport 53) lookup ([0-9]+)( |$)/) return 0;
+                t = l; sub(/.* lookup /, "", t); sub(/ .*/, "", t); return t + 0 > 20000 && t + 0 <= 2147503647 }
+                { line = $0; gsub(/[[:space:]]+/, " ", line); sub(/ $/, "", line); if (line !~ /^[0-9]+: /) next
+                pref = line; sub(/:.*/, "", pref); sub(/^[0-9]+: /, "", line); n++; P[n] = pref + 0; L[n] = line; used[pref + 0] = 1
+                if (front == "" && pref + 0 > 0 && !own(line)) { front = pref + 0; first = pref ": " line } }
+                END { S[1] = s1; S[2] = s2; S[3] = s3; for (k = 1; k <= 3; k++) { want = (S[k] ~ /^iif / ? "from all " : "") S[k] " lookup " table " "; kept = ""
+                for (i = 1; i <= n; i++) if (index(L[i] " ", want) == 1) { if (kept == "") kept = P[i]; else dels = dels "del " P[i] " - " S[k] "\n" }
+                if (kept != "" && (front == "" || kept < front)) continue; p = (front == "" ? 32766 : front) - 1; while (p > 0 && (p in used)) p--
+                if (p < 1) { print "refuse " first; exit } used[p] = 1; how = kept == "" ? "add " p " -" : "move " p " " kept; plan = plan how " " S[k] "\n" }
+                printf "%s%s", plan, dels }'
+            listed='BEGIN { want = pref ": " (sel ~ /^iif / ? "from all " : "") sel " lookup " table " " } { line = $0; gsub(/[[:space:]]+/, " ", line) } index(line " ", want) == 1 { found = 1 } END { exit !found }'
             rules="$(ip rule show)" || refuse "the rules of this machine could not be read, so none was written"
-            for rule in "iif $bridge" "from $own ipproto udp dport 53" "from $own ipproto tcp dport 53"; do
-                shown="$rule"
-                [ "${rule%% *}" != iif ] || shown="from all $rule"
-                prefs="$(printf '%s\n' "$rules" | awk -v want="$shown lookup $table " \
-                    '{ line = $0; gsub(/[[:space:]]+/, " ", line); pref = line; sub(/:.*/, "", pref)
-                    sub(/^[0-9]+: /, "", line) } index(line " ", want) == 1 { print pref }')" \
-                    || refuse "the rules of this machine could not be counted, so none was written"
-                if [ -z "$prefs" ]; then
-                    # shellcheck disable=SC2086 # the rule's words are its selectors
-                    ip rule add $rule lookup "$table" || refuse "the rule '$rule' of $bridge could not be written"
-                fi
-                for pref in $(printf '%s\n' "$prefs" | sed 1d); do
-                    # shellcheck disable=SC2086 # the rule's words are its selectors
-                    ip rule del pref "$pref" $rule lookup "$table" \
-                        || refuse "a second rule '$rule' of $bridge could not be taken away"
-                done
-            done
+            plan="$(printf '%s\n' "$rules" | awk -v table="$table" -v s1="iif $bridge" \
+                -v s2="from $own ipproto udp dport 53" -v s3="from $own ipproto tcp dport 53" "$place")" \
+                || refuse "the rules of this machine could not be counted, so none was written"
+            case "$plan" in
+                refuse\ *) refuse "no priority is free in front of the rule '${plan#refuse }', so the rules of $bridge stay as they were" ;;
+            esac
+            while read -r verb pref old rule; do
+                # shellcheck disable=SC2086 # the rule's words are its selectors
+                case "$verb" in
+                    '') ;;
+                    add) ip rule add pref "$pref" $rule lookup "$table" || refuse "the rule '$rule' of $bridge could not be written" ;;
+                    move)
+                        ip rule add pref "$pref" $rule lookup "$table" \
+                            || refuse "the rule '$rule' of $bridge could not be written in front at $pref; it stays at $old"
+                        shown="$(ip rule show)" && printf '%s\n' "$shown" \
+                            | awk -v table="$table" -v pref="$pref" -v sel="$rule" "$listed" \
+                            || refuse "the rule '$rule' of $bridge is not listed at $pref, so it stays at $old too"
+                        ip rule del pref "$old" $rule lookup "$table" \
+                            || refuse "the rule '$rule' of $bridge stands at $pref now, but could not be taken away at $old"
+                        ;;
+                    del) ip rule del pref "$pref" $rule lookup "$table" \
+                        || refuse "a second rule '$rule' of $bridge could not be taken away" ;;
+                    *) refuse "the plan of $bridge's rules said '$verb'" ;;
+                esac
+            done <<< "$plan"
         else
             [ $# -eq 3 ] || usage
             while ip rule del lookup "$table" 2>/dev/null; do :; done

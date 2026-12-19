@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 69;
+    public static final int VERSION = 70;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -588,7 +588,8 @@ public final class PrivilegedHelper {
          * address among them (since 38; the routes and the bridge's rule alone since 19), written again from nothing,
          * or taken away; only a network's bridge. Taking away is the form a helper 19 already answered. Since 68 it
          * keeps one rule of each kind, deleting the copies an earlier apply left, and refuses where it cannot read the
-         * machine's rules; since 69 under the table's lock (OwnNetworkState.ROUTE_LOCK), keeping the first copy.
+         * machine's rules; since 69 under the table's lock (OwnNetworkState.ROUTE_LOCK), keeping the first copy; since 70
+         * under the machine's lock, each rule in front of every foreign one (OwnNetworkState.ROUTE_PLACE).
          */
         NETWORK_ROUTE("network-route", 38, false, true),
 

@@ -18,6 +18,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * THE one computed state of a network of one's own, which every applier writes from: the bridge's address and the
@@ -65,8 +67,71 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
     /** The route tables a way out through an app uses: this plus the network's id. */
     public static final int ROUTE_TABLE_BASE = 20000;
 
-    /** The lock a route table is applied under, by root's shell and the helper alike: this, the table, ".lock". */
-    public static final String ROUTE_LOCK = "/run/hohenheim-network-route-";
+    /** The last route table a way out through an app may use, as the helper's arm bounds it. */
+    public static final long ROUTE_TABLE_LAST = ROUTE_TABLE_BASE + (long) Integer.MAX_VALUE;
+
+    /**
+     * The lock every network's route is applied under, by root's shell and the helper alike (since helper 70 one for
+     * the whole machine: placing a rule in front reads every rule of the machine, and before that one per table).
+     */
+    public static final String ROUTE_LOCK = "/run/hohenheim-network-route.lock";
+
+    /**
+     * A rule of this installation's ways out as {@code ip rule show} prints it, its priority taken off: one of the
+     * kinds of {@link #routeRules} on any network's bridge or address; its table (group 3) is in range apart. A regular
+     * expression both Java and awk read alike.
+     */
+    public static final String OWN_RULE =
+        "^from (all iif h[0-9a-z]+|[0-9.]+ ipproto (udp|tcp) dport 53) lookup ([0-9]+)( |$)";
+
+    /** The indent the awk programs below continue their lines with, the helper's arm's. */
+    private static final String AWK_INDENT = "                ";
+
+    /**
+     * The awk program both forms of the route plan the network's rules with, given the machine's rules on its input
+     * and {@code table}, {@code s1}, {@code s2}, {@code s3} (the selectors of {@link #routeRules}): per kind a line
+     * {@code add <pref> - <selector>} where there is none, {@code move <pref> <old pref> <selector>} where the first
+     * copy stands behind a foreign rule, {@code del <pref> - <selector>} for each later copy; or one line
+     * {@code refuse <the first foreign rule>} where no priority is free in front of it, and nothing else.
+     *
+     * AIDEV-NOTE: "foreign" is every rule but this installation's own ways out ({@link #OWN_RULE} in the table range)
+     * and those at priority 0 (the kernel's local lookup, which nothing can stand in front of). A new place is the
+     * highest priority no rule holds below the first foreign one, so the network's rules gather just in front of it.
+     * Among themselves the networks' rules keep whatever order they have: they select disjoint traffic (each network
+     * its own bridge and its own address), so another network's rule is never a reason to move. The helper's arm holds
+     * this text verbatim ({@code PrivilegedHelperDriftTest}).
+     */
+    public static final String ROUTE_PLACE = "function own(l, t) { if (l !~ /" + OWN_RULE + "/) return 0;\n"
+        + AWK_INDENT + "t = l; sub(/.* lookup /, \"\", t); sub(/ .*/, \"\", t); return t + 0 > " + ROUTE_TABLE_BASE
+        + " && t + 0 <= " + ROUTE_TABLE_LAST + " }\n"
+        + AWK_INDENT + "{ line = $0; gsub(/[[:space:]]+/, \" \", line); sub(/ $/, \"\", line);"
+        + " if (line !~ /^[0-9]+: /) next\n"
+        + AWK_INDENT + "pref = line; sub(/:.*/, \"\", pref); sub(/^[0-9]+: /, \"\", line); n++; P[n] = pref + 0;"
+        + " L[n] = line; used[pref + 0] = 1\n"
+        + AWK_INDENT + "if (front == \"\" && pref + 0 > 0 && !own(line)) { front = pref + 0; first = pref \": \" line } }\n"
+        + AWK_INDENT + "END { S[1] = s1; S[2] = s2; S[3] = s3; for (k = 1; k <= 3; k++) {"
+        + " want = (S[k] ~ /^iif / ? \"from all \" : \"\") S[k] \" lookup \" table \" \"; kept = \"\"\n"
+        + AWK_INDENT + "for (i = 1; i <= n; i++) if (index(L[i] \" \", want) == 1) { if (kept == \"\") kept = P[i];"
+        + " else dels = dels \"del \" P[i] \" - \" S[k] \"\\n\" }\n"
+        + AWK_INDENT + "if (kept != \"\" && (front == \"\" || kept < front)) continue;"
+        + " p = (front == \"\" ? 32766 : front) - 1; while (p > 0 && (p in used)) p--\n"
+        + AWK_INDENT + "if (p < 1) { print \"refuse \" first; exit } used[p] = 1;"
+        + " how = kept == \"\" ? \"add \" p \" -\" : \"move \" p \" \" kept; plan = plan how \" \" S[k] \"\\n\" }\n"
+        + AWK_INDENT + "printf \"%s%s\", plan, dels }";
+
+    /**
+     * The awk program that tells whether the machine's rules on its input list {@code sel} looking up {@code table} at
+     * priority {@code pref}: exit 0 where they do. A rule moved in front is confirmed by it before the old one goes.
+     */
+    public static final String ROUTE_LISTED = "BEGIN { want = pref \": \" (sel ~ /^iif / ? \"from all \" : \"\") sel"
+        + " \" lookup \" table \" \" } { line = $0; gsub(/[[:space:]]+/, \" \", line) }"
+        + " index(line \" \", want) == 1 { found = 1 } END { exit !found }";
+
+    /** A line of {@code ip rule show}, its blanks folded: its priority, then the rule. */
+    private static final Pattern SHOWN_RULE = Pattern.compile("^([0-9]{1,10}): (.*)$");
+
+    /** {@link #OWN_RULE}, compiled. */
+    private static final Pattern OWN_RULE_SHAPE = Pattern.compile(OWN_RULE);
 
     /**
      * One app on the network.
@@ -389,9 +454,17 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
      * {@code ip rule show} into {@code grep -q}, whose early exit killed {@code ip} with SIGPIPE about once in a
      * hundred reads, which the helper's pipefail turned into "no such rule" and a copy.
      *
-     * AIDEV-NOTE: the whole of it holds the table's lock ({@link #ROUTE_LOCK}), as the helper's arm does: two applies at
-     * once (two members starting, a save beside the sweep) otherwise both add where there is none, and both delete
-     * where there are two, leaving none, so the bridge falls to the main table.
+     * AIDEV-NOTE: the whole of it holds the machine's route lock ({@link #ROUTE_LOCK}), as the helper's arm does: two
+     * applies at once (two members starting, a save beside the sweep) otherwise both add where there is none, and both
+     * delete where there are two, leaving none, so the bridge falls to the main table; and two networks placing at once
+     * would each choose a priority from a list the other is changing.
+     *
+     * AIDEV-NOTE: every rule stands in front of every foreign one ({@link #ROUTE_PLACE}, the owner's ruling of
+     * 2026-12-19): a rule written before NetBird or wg-quick wrote theirs otherwise stays behind them, and what the
+     * bridge sends that their rules match (a specific route in main, their own table) skips the way out. A rule behind
+     * is moved by adding it in front first, confirming it is listed there ({@link #ROUTE_LISTED}), and only then
+     * deleting the old one, so the kind is never absent; with no free priority in front the whole apply refuses
+     * before it changes a rule, naming that foreign rule. A foreign rule is never renumbered or deleted.
      *
      * AIDEV-NOTE: besides what arrives on the bridge, the table takes the server's own DNS questions sent from the
      * bridge's address (the forwarder's, {@link #dnsmasqLines}), so the network's other names leave through the
@@ -404,25 +477,27 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
      */
     public static @NonNull String routeScript(@NonNull String bridge, int table, @Nullable String gateway,
                                               @NonNull String own, @NonNull String block) {
-        String locked = "exec 9>" + ROUTE_LOCK + table + ".lock && flock -w 15 9";
+        String locked = "exec 9>" + ROUTE_LOCK + " && flock -w 15 9";
         if (gateway == null) {
             return locked + " && { while ip rule del lookup " + table + " 2>/dev/null; do :; done; ip route flush table "
                 + table + " 2>/dev/null; true; }";
         }
-        StringBuilder script = new StringBuilder(locked + " && ip route replace default via " + gateway + " dev "
-            + bridge + " table " + table + " && ip route replace unreachable default metric 4000 table " + table
+        List<String> rules = routeRules(bridge, own);
+        String lookup = " lookup " + table;
+        return locked + " && ip route replace default via " + gateway + " dev " + bridge + " table " + table
+            + " && ip route replace unreachable default metric 4000 table " + table
             + " && ip route replace " + block + " dev " + bridge + " table " + table
-            + " && r=\"$(ip rule show)\"");
-        for (String rule : routeRules(bridge, own)) {
-            String selected = rule + " lookup " + table;
-            script.append(" && p=\"$(printf '%s\\n' \"$r\" | awk -v want='").append(shownRule(rule, table))
-                .append(" ' '{ line = $0; gsub(/[[:space:]]+/, \" \", line); pref = line; sub(/:.*/, \"\", pref);")
-                .append(" sub(/^[0-9]+: /, \"\", line) } index(line \" \", want) == 1 { print pref }')\"")
-                .append(" && { [ -n \"$p\" ] || ip rule add ").append(selected)
-                .append("; } && for q in $(printf '%s\\n' \"$p\" | sed 1d); do ip rule del pref \"$q\" ")
-                .append(selected).append(" || exit 1; done");
-        }
-        return script.toString();
+            + " && r=\"$(ip rule show)\" && plan=\"$(printf '%s\\n' \"$r\" | awk -v table=" + table + " -v s1='"
+            + rules.get(0) + "' -v s2='" + rules.get(1) + "' -v s3='" + rules.get(2) + "' '" + ROUTE_PLACE + "')\""
+            + " && case \"$plan\" in \"refuse \"*) echo \"no priority is free in front of the rule '${plan#refuse }',"
+            + " so the rules of " + bridge + " stay as they were\" >&2; exit 1;; esac"
+            + " && printf '%s\\n' \"$plan\" | while read -r v p o s; do case \"$v\" in '') ;;"
+            + " add) ip rule add pref \"$p\" $s" + lookup + " || exit 1;;"
+            + " move) { ip rule add pref \"$p\" $s" + lookup + " && l=\"$(ip rule show)\" && printf '%s\\n' \"$l\""
+            + " | awk -v table=" + table + " -v pref=\"$p\" -v sel=\"$s\" '" + ROUTE_LISTED + "'"
+            + " && ip rule del pref \"$o\" $s" + lookup + "; } || exit 1;;"
+            + " del) ip rule del pref \"$p\" $s" + lookup + " || exit 1;;"
+            + " *) exit 1;; esac; done";
     }
 
     /** Whether the machine's rules, as {@code ip rule show} printed them, are the ones this network's route keeps. */
@@ -431,25 +506,39 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
     }
 
     /**
-     * Whether rules as {@code ip rule show} printed them are the ones a route keeps: one of each kind where it leaves
-     * through an app, none of its table otherwise; read the way the scripts read them.
+     * Whether rules as {@code ip rule show} printed them are the ones a route keeps: one of each kind, each in front of
+     * every foreign rule but those at priority 0, where it leaves through an app; none of its table otherwise; read the
+     * way the scripts read them ({@link #ROUTE_PLACE}).
      *
      * @param own the bridge's own address where the network leaves through an app, null where it does not
      */
     public static boolean routeHolds(@NonNull String shown, @NonNull String bridge, int table, @Nullable String own) {
-        List<String> lines = shown.lines()
-            .map(line -> line.replaceAll("\\s+", " ").trim().replaceFirst("^[0-9]+: ", "") + " ").toList();
+        List<Matcher> lines = shown.lines().map(line -> SHOWN_RULE.matcher(line.replaceAll("\\s+", " ").trim()))
+            .filter(Matcher::matches).toList();
         if (own == null) {
             String lookup = " lookup " + table + " ";
-            return lines.stream().noneMatch(line -> line.contains(lookup));
+            return lines.stream().noneMatch(line -> (line.group(2) + " ").contains(lookup));
         }
+        long front = lines.stream().filter(line -> Long.parseLong(line.group(1)) > 0 && !ownRule(line.group(2)))
+            .mapToLong(line -> Long.parseLong(line.group(1))).min().orElse(Long.MAX_VALUE);
         for (String rule : routeRules(bridge, own)) {
             String want = shownRule(rule, table) + " ";
-            if (lines.stream().filter(line -> line.startsWith(want)).count() != 1) {
+            List<Matcher> kept = lines.stream().filter(line -> (line.group(2) + " ").startsWith(want)).toList();
+            if (kept.size() != 1 || Long.parseLong(kept.get(0).group(1)) >= front) {
                 return false;
             }
         }
         return true;
+    }
+
+    /** @return whether a rule as {@code ip rule show} prints it, its priority taken off, is one of {@link #OWN_RULE} */
+    private static boolean ownRule(@NonNull String rule) {
+        Matcher shape = OWN_RULE_SHAPE.matcher(rule);
+        if (!shape.find() || shape.group(3).length() > 10) {
+            return false;
+        }
+        long table = Long.parseLong(shape.group(3));
+        return table > ROUTE_TABLE_BASE && table <= ROUTE_TABLE_LAST;
     }
 
     /** @return the selectors of the route's rules, as {@code ip rule add} takes them */
