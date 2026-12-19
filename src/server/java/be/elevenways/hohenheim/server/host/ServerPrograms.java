@@ -263,6 +263,12 @@ public final class ServerPrograms {
     /** Samba's settings as Samba reads them, files-serve's read of what is in force. */
     public static final ServerProgram TESTPARM = server("testparm", "samba-common-bin", InstallerStep.SERVE);
 
+    /**
+     * The SSH server whose per-source penalties exempt the addresses Hohenheim never bans (the helper's ssh-penalties
+     * arm checks its configuration with it and reads back what it answers).
+     */
+    public static final ServerProgram SSHD = server("sshd", "openssh-server", InstallerStep.WITH_ITS_ACCESS);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).

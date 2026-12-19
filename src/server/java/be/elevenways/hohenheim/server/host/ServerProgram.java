@@ -106,6 +106,12 @@ public interface ServerProgram {
          */
         WITH_ITS_STORAGE(null, false),
 
+        /**
+         * Never installed: the SSH server a server is reached through, there before Hohenheim manages it; a machine
+         * Hohenheim does not reach over SSH (the controller's own) may have none, and nothing asks it of one.
+         */
+        WITH_ITS_ACCESS(null, false),
+
         /** Never installed: one of Debian's required packages, present on every Debian install. */
         DEBIAN(null, false);
 

@@ -116,7 +116,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("67 3c133d7427744cc9121017766617f91bc1ac34e5a4d84c442976f1f5e17b333d");
+            .isEqualTo("68 970f8578d57a9a08fe218fa81ed3abfeace27bb534883a88ff28f0a15a051f6e");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -883,5 +883,17 @@ class PrivilegedHelperDriftTest {
                 PrivilegedHelper.VERSION >= 67))
             .as("step 45: one list read by both arms before either acts, the stand-in judged by the probe as by the"
                 + " reflink, and the helper raised").containsExactly(true, true, true, true, true, true, true, true);
+
+        // 46. (2026-12-19) Helper 68: network-route reads the machine's rules once, refusing where that read fails,
+        //     and keeps one rule of each kind: added where there is none, the copies an earlier apply left deleted down
+        //     to one (the owner's server held four of each); NetworkRouteConfinementTest runs it for real.
+        int routeArm = body.indexOf("    network-route)\n");
+        int rulesRead = body.indexOf("rules=\"$(ip rule show)\" || refuse", routeArm);
+        int added = body.indexOf("ip rule add $rule lookup \"$table\"", rulesRead);
+        int deleted = body.indexOf("ip rule del $rule lookup \"$table\"", added);
+        assertThat(List.of(routeArm > 0, rulesRead > routeArm, added > rulesRead, deleted > added,
+                body.indexOf("ip rule show | grep", routeArm) < 0, PrivilegedHelper.VERSION >= 68))
+            .as("step 46: one read that refuses, then each kind added or deleted down to one, and the helper raised")
+            .containsExactly(true, true, true, true, true, true);
     }
 }

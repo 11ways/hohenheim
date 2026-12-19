@@ -375,8 +375,12 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
 
     /**
      * The route table's commands, as run where the shell is root and as the helper's {@code network-route} arm runs
-     * them: the routes are replaced in place before the rules are added once, so the bridge never falls to the main
+     * them: the routes are replaced in place before the rules are touched, so the bridge never falls to the main
      * table while a gateway changes; with no gateway the rules go first, then the table. A second run leaves the same.
+     *
+     * AIDEV-NOTE: the rules are read once and each kind counted on that read, its blanks folded: added where there is
+     * none, deleted down to one where an earlier apply left more (2026-12-19: the owner's server held four of each),
+     * and a read that fails stops the script rather than reading as none.
      *
      * AIDEV-NOTE: besides what arrives on the bridge, the table takes the server's own DNS questions sent from the
      * bridge's address (the forwarder's, {@link #dnsmasqLines}), so the network's other names leave through the
@@ -395,11 +399,18 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         }
         StringBuilder script = new StringBuilder("ip route replace default via " + gateway + " dev " + bridge
             + " table " + table + " && ip route replace unreachable default metric 4000 table " + table
-            + " && ip route replace " + block + " dev " + bridge + " table " + table);
+            + " && ip route replace " + block + " dev " + bridge + " table " + table
+            + " && r=\"$(ip rule show)\"");
         for (String rule : List.of("iif " + bridge, "from " + own + " ipproto udp dport 53",
                 "from " + own + " ipproto tcp dport 53")) {
-            script.append(" && { ip rule show | grep -qE '").append(rule).append(" lookup ").append(table)
-                .append("( |$)' || ip rule add ").append(rule).append(" lookup ").append(table).append("; }");
+            String shown = (rule.startsWith("iif ") ? "from all " + rule : rule) + " lookup " + table;
+            String selected = rule + " lookup " + table;
+            script.append(" && n=\"$(printf '%s\\n' \"$r\" | awk -v want='").append(shown)
+                .append(" ' '{ line = $0; gsub(/[[:space:]]+/, \" \", line); sub(/^[0-9]+: /, \"\", line) }")
+                .append(" index(line \" \", want) == 1 { n++ }")
+                .append(" END { print n + 0 }')\" && { [ \"$n\" -gt 0 ] || ip rule add ").append(selected)
+                .append("; } && while [ \"$n\" -gt 1 ] && ip rule del ").append(selected)
+                .append("; do n=$((n - 1)); done && [ \"$n\" -le 1 ]");
         }
         return script.toString();
     }

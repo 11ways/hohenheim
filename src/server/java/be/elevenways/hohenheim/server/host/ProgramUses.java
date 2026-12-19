@@ -273,6 +273,13 @@ public final class ProgramUses {
         ServerPrograms.SMBCONTROL, ServerPrograms.PDBEDIT, ServerPrograms.TESTPARM),
         server -> Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS)));
 
+    /**
+     * The addresses Hohenheim never bans kept out of sshd's penalties (SshPenalties), on a server reached over SSH,
+     * which has its sshd by that fact; the controller's own machine without one is told nothing (the arm writes none).
+     */
+    public static final ProgramUse SSH_PENALTIES = everywhere("ssh_penalties", List.of(ServerPrograms.SSHD),
+        HostModel::hasSshLane);
+
     /** @return the program every kind of a folder on another machine is mounted with, and a server's NFS Kerberos */
     private static @NonNull List<ServerProgram> remotePrograms() {
         Set<ServerProgram> programs = new LinkedHashSet<>();

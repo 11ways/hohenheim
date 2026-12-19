@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=67
+HELPER_VERSION=68
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -7993,11 +7993,27 @@ case "$verb" in
                 && ip route replace unreachable default metric 4000 table "$table" \
                 && ip route replace "$block" dev "$bridge" table "$table" \
                 || refuse "the route through $gateway could not be written"
+            # One rule of each kind (since 68): the rules are read once, a read that fails refuses rather than reading
+            # as none, each kind is counted on the lines as read, their blanks folded and the priority taken off, as
+            # the kernel shows it ("from all iif ..."), added when there is none and deleted down to one where an
+            # earlier apply left more (the same selector and table: only its own).
+            rules="$(ip rule show)" || refuse "the rules of this machine could not be read, so none was written"
             for rule in "iif $bridge" "from $own ipproto udp dport 53" "from $own ipproto tcp dport 53"; do
-                if ! ip rule show | grep -qE "$rule lookup $table( |\$)"; then
+                shown="$rule"
+                [ "${rule%% *}" != iif ] || shown="from all $rule"
+                count="$(printf '%s\n' "$rules" | awk -v want="$shown lookup $table " \
+                    '{ line = $0; gsub(/[[:space:]]+/, " ", line); sub(/^[0-9]+: /, "", line) }
+                    index(line " ", want) == 1 { n++ } END { print n + 0 }')" \
+                    || refuse "the rules of this machine could not be counted, so none was written"
+                if [ "$count" -eq 0 ]; then
                     # shellcheck disable=SC2086 # the rule's words are its selectors
                     ip rule add $rule lookup "$table" || refuse "the rule '$rule' of $bridge could not be written"
                 fi
+                while [ "$count" -gt 1 ]; do
+                    # shellcheck disable=SC2086 # the rule's words are its selectors
+                    ip rule del $rule lookup "$table" || refuse "a second rule '$rule' of $bridge could not be taken away"
+                    count=$((count - 1))
+                done
             done
         else
             [ $# -eq 3 ] || usage

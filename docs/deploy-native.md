@@ -423,6 +423,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `smbcontrol` | `samba-common-bin` | serve | every server | serving its shared folders to computers |
 | `pdbedit` | `samba` | serve | every server | serving its shared folders to computers |
 | `testparm` | `samba-common-bin` | serve | every server | serving its shared folders to computers |
+| `sshd` | `openssh-server` | with its access | every server | keeping the addresses Hohenheim never bans out of sshd's penalties, on a server reached over SSH |
 
 "Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;
 btrfs with a btrfs volume root, loop file or Incus pool; xfs with an XFS `--area`; incus with `--incus-pool`; pool
@@ -438,7 +439,9 @@ the helper pins by version and SHA-256, never Debian's older package); serve nev
 Install what is missing once a server is switched to serve its shared folders to computers (`server_set`
 `serves_folders`; its helper writes `/etc/samba/hohenheim.conf` and the one `include` line of `smb.conf` that reads
 it, and nothing else of Samba's settings); with its storage
-never, as it comes with the ZFS pool made before the installer runs (a ZFS place without its tools is refused).
+never, as it comes with the ZFS pool made before the installer runs (a ZFS place without its tools is refused); with
+its access never, as the SSH server a server is reached through is there before Hohenheim manages it (the controller's
+own machine may have none, and nothing asks it there).
 
 ### A shared folder on another machine over NFS with Kerberos
 

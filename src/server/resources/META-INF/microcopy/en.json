@@ -27934,5 +27934,7 @@
   "way_out_silent_body_unrestarted": {"text": "Nothing has left network {$network} through {$app} since {$since :datetime style=numeric}, while it runs, and Hohenheim could not restart it; its history says why. Restart it, or check its log and its tunnel's settings.", "scope": "alert"},
   "way_out_back_subject": {"text": "Something leaves network {$network} through {$app} again", "scope": "alert"},
   "way_out_back_body": {"text": "Nothing left through it for {$duration :duration style=hours precision=second}.", "scope": "alert"},
-  "way_out_silent": {"text": "Nothing leaves a network through its way out", "scope": "notification_event"}
+  "way_out_silent": {"text": "Nothing leaves a network through its way out", "scope": "notification_event"},
+  "use_ssh_penalties": {"text": "keeping the addresses Hohenheim never bans out of sshd's penalties", "scope": "host_program"},
+  "refused_ssh_penalties": {"text": "The addresses Hohenheim never bans are not kept out of sshd's penalties", "scope": "host_program"}
 }

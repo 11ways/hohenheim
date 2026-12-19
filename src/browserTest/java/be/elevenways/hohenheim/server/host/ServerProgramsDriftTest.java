@@ -139,9 +139,12 @@ class ServerProgramsDriftTest {
         assertThat(literal).as("step 2: no apt line spells a package of the table").doesNotContainAnyElementsOf(
             tablePackages);
 
-        // 3. A package that comes with its storage or with Debian is never installed, and the ZFS place without its
-        //    tools is refused naming the package.
-        for (InstallerStep step : List.of(InstallerStep.WITH_ITS_STORAGE, InstallerStep.DEBIAN)) {
+        // 3. A package that comes with its storage, its access or Debian is never installed, and the ZFS place without
+        //    its tools is refused naming the package.
+        for (InstallerStep step : InstallerStep.values()) {
+            if (step.installs()) {
+                continue;
+            }
             for (String debianPackage : packagesOf(step)) {
                 assertThat(literal).as("step 3: %s is never installed", debianPackage).doesNotContain(debianPackage);
                 assertThat(tablePackages).as("step 3: %s is in no step of the table", debianPackage)

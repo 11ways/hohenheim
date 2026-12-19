@@ -27934,5 +27934,7 @@
   "way_out_silent_body_unrestarted": {"text": "Sinds {$since :datetime style=numeric} is er niets meer uit netwerk {$network} via {$app} vertrokken, terwijl hij draait, en Hohenheim kon hem niet herstarten; zijn geschiedenis zegt waarom. Herstart hem, of kijk zijn log en de instellingen van zijn tunnel na.", "scope": "alert"},
   "way_out_back_subject": {"text": "Er vertrekt weer iets via {$app} uit netwerk {$network}", "scope": "alert"},
   "way_out_back_body": {"text": "Er vertrok {$duration :duration style=hours precision=second} lang niets via hem.", "scope": "alert"},
-  "way_out_silent": {"text": "Er vertrekt niets uit een netwerk via zijn weg naar buiten", "scope": "notification_event"}
+  "way_out_silent": {"text": "Er vertrekt niets uit een netwerk via zijn weg naar buiten", "scope": "notification_event"},
+  "use_ssh_penalties": {"text": "de adressen die Hohenheim nooit verbant buiten de straffen van sshd houden", "scope": "host_program"},
+  "refused_ssh_penalties": {"text": "De adressen die Hohenheim nooit verbant worden niet buiten de straffen van sshd gehouden", "scope": "host_program"}
 }

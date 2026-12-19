@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 67;
+    public static final int VERSION = 68;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -586,7 +586,9 @@ public final class PrivilegedHelper {
          * {@code <bridge> <table> <gateway> <own address> <block> | <bridge> <table> none}: the route table and rules
          * a network of one's own leaves through one of its apps by, the server's own DNS questions from the bridge's
          * address among them (since 38; the routes and the bridge's rule alone since 19), written again from nothing,
-         * or taken away; only a network's bridge. Taking away is the form a helper 19 already answered.
+         * or taken away; only a network's bridge. Taking away is the form a helper 19 already answered. Since 68 it
+         * keeps one rule of each kind, deleting the copies an earlier apply left, and refuses where it cannot read the
+         * machine's rules.
          */
         NETWORK_ROUTE("network-route", 38, false, true),
 
