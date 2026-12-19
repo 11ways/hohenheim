@@ -208,11 +208,9 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * keeps the way back first.
      *
      * @param disks the exported data disks by device name, each one the workload attaches
-     * @param way   how the swap writes, as {@link #swapOf} decided it before anything stopped: a system container's
-     *              by its subvolume or a refresh, anything else a refresh
      */
     void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
-                           boolean extraNics, @NonNull Made made, GuestSwap.@NonNull Way way) throws IOException;
+                           boolean extraNics, @NonNull Made made) throws IOException;
 
     /**
      * The second half of {@link #replaceFromBackup}: the STOPPED workload's machine and the data disks named replaced

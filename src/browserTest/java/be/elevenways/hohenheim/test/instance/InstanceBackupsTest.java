@@ -64,7 +64,6 @@ import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
-import be.elevenways.hohenheim.server.runtime.GuestSwap;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
@@ -559,7 +558,9 @@ class InstanceBackupsTest {
     /**
      * Restore in place replaces the instance's volumes with the backup's (a REPLACE: what was written since is gone)
      * after taking a fresh backup that holds exactly what it replaced. It needs DESTROY on the instance; a whole-machine
-     * export is restored in place onto the same workload, its way back gone once it stands.
+     * export is restored in place onto the same workload, its way back gone once it stands; a system container's export
+     * lands as a stand-in beside it and is swapped in by its subvolume where its helper offers it, else refreshed with
+     * the room the refresh writes measured first.
      */
     @Test
     void restoreInPlaceTakesAFreshBackupFirstAndReplacesTheVolumes() throws Exception {
@@ -695,6 +696,8 @@ class InstanceBackupsTest {
                 FakeNativeDaemons.FakeWorkload machine = FakeNativeDaemons.daemonOf(volumeHost)
                     .get(FakeNativeDaemons.handleOf(nativeId));
                 machine.data.put("note", "first");
+                // A system container: its refresh's room is judged on its root pool, the one this host's daemon answers.
+                machine.storagePool = "default-pool";
                 // 5a. A whole machine's data, as its daemon measures its export and its data disks, is judged against
                 //     the staging disk before its capture as a volume's is (step 2b): refused by the same words,
                 //     leaving no row; until 2026-12-07 a whole machine's export was bounded only as it went.
@@ -751,6 +754,60 @@ class InstanceBackupsTest {
                     .containsExactly(true, InstanceModel.STATUS_RESTORING, "null");
                 assertThat(staged).as("step 5: THE ASSERTION, staging held its export taken whole and no archive")
                     .containsExactly("instance.tar");
+
+                // 5b. A system container on a btrfs pool whose helper offers the swap (helper 72): its export lands as
+                //     a stand-in beside it, swapped in by its subvolume, the old one dropped once it stands, no refresh;
+                //     the entry Incus's quick check finds alike (its size and time equal) holds the backup's content.
+                String nativeHandle = FakeNativeDaemons.handleOf(nativeId);
+                String nativeStandIn = nativeHandle + NativeSnapshotSupport.STAND_IN_SUFFIX;
+                FakeNativeDaemons.QUICK_CHECK_ALIKE.add("note");
+                FakeNativeDaemons.SUBVOLUME_SWAP.set(true);
+                try {
+                    machine.data.put("note", "third");
+                    FakeNativeDaemons.SWAPS.clear();
+                    InstanceBackups.InPlace swapped = backups.restoreInPlace(nativeBackup.get(InstanceBackupModel.ID),
+                        () -> { });
+                    assertThat(List.of(Map.copyOf(machine.data), List.copyOf(FakeNativeDaemons.SWAPS),
+                            List.copyOf(FakeNativeDaemons.ASIDE), FakeNativeDaemons.daemonOf(volumeHost)
+                                .containsKey(nativeStandIn), swapped.notRestored()))
+                        .as("step 5b: THE ASSERTION, the backup's every entry by the subvolume, the old one dropped")
+                        .containsExactly(Map.of("note", "first"), List.of("subvolume " + nativeHandle, "drop "
+                            + nativeHandle), List.of(), false, List.of());
+
+                    // 5c. Its helper offers no swap: a refresh, judged before the container stops against what it
+                    //     writes as measured from the landed stand-in: a pool without that room refuses, the container
+                    //     as it was and no stand-in left.
+                    FakeNativeDaemons.SUBVOLUME_SWAP.set(false);
+                    machine.data.put("note", "third");
+                    FakeNativeDaemons.SWAPS.clear();
+                    FakeNativeDaemons.DURING_IMPORT.set(() ->
+                        daemon.daemon.poolUsedBytes = daemon.daemon.poolTotalBytes);
+                    Throwable roomless = catchThrowable(() -> backups.restoreInPlace(
+                        nativeBackup.get(InstanceBackupModel.ID), () -> { }));
+                    daemon.daemon.poolUsedBytes = 0;
+                    assertThat(List.of(violationKeys(roomless), Map.copyOf(machine.data),
+                            List.copyOf(FakeNativeDaemons.SWAPS), FakeNativeDaemons.daemonOf(volumeHost)
+                                .containsKey(nativeStandIn)))
+                        .as("step 5c: THE ASSERTION, refused for the room its refresh writes, untouched")
+                        .containsExactly("instance_restore_undone ", Map.of("note", "third"), List.of(), false);
+
+                    // 5d. With that room: refreshed, and the run says what the refresh did not compare; the entry it
+                    //     found alike keeps the container's own content, the gap the swap closes.
+                    InstanceBackups.InPlace refreshed = backups.restoreInPlace(
+                        nativeBackup.get(InstanceBackupModel.ID), () -> { });
+                    assertThat(List.of(Map.copyOf(machine.data), List.copyOf(FakeNativeDaemons.SWAPS),
+                            refreshed.notRestored()))
+                        .as("step 5d: THE ASSERTION, refreshed, its uncompared files said")
+                        .containsExactly(Map.of("note", "third"), List.of("refresh " + nativeHandle),
+                            List.of(InstanceBackups.REFRESH_UNCOMPARED));
+                } finally {
+                    FakeNativeDaemons.SUBVOLUME_SWAP.set(false);
+                    FakeNativeDaemons.QUICK_CHECK_ALIKE.clear();
+                    FakeNativeDaemons.ASIDE.clear();
+                    FakeNativeDaemons.DURING_IMPORT.set(null);
+                    daemon.daemon.poolUsedBytes = 0;
+                    machine.data.put("note", "first");
+                }
 
                 // 6. (round 2) Hohenheim dies in the middle of an in-place restore of the machine, at each point a
                 //    process death can leave it: stopped with nothing kept yet; the way back kept; the root replaced;
@@ -2295,7 +2352,7 @@ class InstanceBackupsTest {
             support.keepWayBack(spec, wayBack);
             if (!"way back".equals(cut)) {
                 FakeNativeDaemons.CUT_OFF_AFTER.set(cut);
-                support.replaceFromBackup(spec, export, disks, false, standInNotes(standIn), GuestSwap.Way.REFRESH);
+                support.replaceFromBackup(spec, export, disks, false, standInNotes(standIn));
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);

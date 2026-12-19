@@ -366,7 +366,9 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
      * A system container restored in place on a btrfs pool whose helper offers it swaps its subvolume (helper 72): the
      * backup's every file comes back, one the refresh's size and time check would skip included, with the room of one
      * restore; a failure before the exchange leaves it untouched and one after puts it back, the old subvolume
-     * dropped each time.
+     * dropped each time. Hohenheim dying before or after the exchange is put back at boot, what lies aside dropped by
+     * its journal's line; one cut off once the guest was handed back, its journal unreadable, keeps the old subvolume
+     * as what the restore left, named in the guest's read, removed by the tool's removal of old volumes.
      */
     @Test
     void aContainerInPlaceSwapsItsSubvolume() throws Exception {
@@ -449,6 +451,66 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 .containsExactly("instance_restore_undone", Map.of("hostname", "changed again"), true,
                     InstanceModel.STATUS_RUNNING, snapshots, false, "null",
                     List.of("subvolume " + guestHandle, "drop " + guestHandle), List.of());
+
+            // 4. Hohenheim dies in the middle, planted as a dead process leaves it (no finally runs): its journal noted
+            //    what the swap leaves aside before the exchange. (a) Before the exchange, the part beside it holding
+            //    the stand-in's snapshot; (b) after it, the start never confirmed. At boot each is put back from its
+            //    way back and running again, what lay aside dropped, the guest's snapshots its own, nothing recorded.
+            InstanceService service = new InstanceService();
+            InstanceService.Resolved resolved = service.resolve(guest);
+            NativeSnapshotSupport support = (NativeSnapshotSupport) resolved.runtime();
+            for (String cut : List.of("before", "after")) {
+                live.data.put("hostname", "own " + cut);
+                String wayBack = "hib-restore-bg8sub-" + cut;
+                live.running = false;
+                support.keepWayBack(resolved.spec(), wayBack);
+                if ("after".equals(cut)) {
+                    live.data.put("hostname", guestName);
+                }
+                FakeNativeDaemons.ASIDE.add(guestHandle);
+                FakeNativeDaemons.SWAPS.clear();
+                leftRestoring(guest, InstanceModel.STATUS_RESTORING, wayBack, backup, "swap_aside " + guestHandle);
+                InstanceService.recoverInterrupted();
+                assertThat(List.of(live.data, live.running, guestStatus(guest), List.copyOf(live.snapshots),
+                        String.valueOf(restoreRecorded(guest)), List.copyOf(FakeNativeDaemons.SWAPS),
+                        List.copyOf(FakeNativeDaemons.ASIDE)))
+                    .as("step 4 (%s the exchange): THE ASSERTION, put back running, what lay aside dropped", cut)
+                    .containsExactly(Map.of("hostname", "own " + cut), true, InstanceModel.STATUS_RUNNING, snapshots,
+                        "null", List.of("drop " + guestHandle), List.of());
+            }
+
+            // 4c. Cut off once the guest was handed back, its journal unreadable (a line no reader knows): whether its
+            //     restore stands is not established, so the old subvolume aside is neither dropped nor forgotten: the
+            //     guest runs again, the subvolume is kept as what the restore left and its read names it, its outcome
+            //     unknown; the tool's removal of old volumes then drops it and the read is quiet.
+            live.data.put("hostname", guestName);
+            live.running = false;
+            support.keepWayBack(resolved.spec(), "hib-restore-bg8sub-unread");
+            FakeNativeDaemons.ASIDE.add(guestHandle);
+            FakeNativeDaemons.SWAPS.clear();
+            leftRestoring(guest, InstanceModel.STATUS_STOPPED, "hib-restore-bg8sub-unread", backup, "swap_aside "
+                + guestHandle + "\ngarbled by a cut-off write");
+            InstanceService.recoverInterrupted();
+            McpHttpSession admin = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
+                    HohenheimMcpModule.SERVER_NAME)),
+                URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(guest));
+            String read = admin.call("read", Map.of("codes", List.of(code))).text();
+            System.out.println("BG8 SUBVOLUME STEP 4c: " + read);
+            assertThat(List.of(live.running, List.copyOf(FakeNativeDaemons.SWAPS),
+                    List.copyOf(FakeNativeDaemons.ASIDE), String.valueOf(restoreRecorded(guest)), restoreJournal(guest),
+                    read.contains("whose outcome could not be established"),
+                    read.contains(guestHandle + GuestSwap.PART)))
+                .as("step 4c: THE ASSERTION, running, the old subvolume kept and named, its outcome unknown")
+                .containsExactly(true, List.of(), List.of(guestHandle), "null", "left_kept swap_aside " + guestHandle,
+                    true, true);
+            McpHttpSession.Answer dropped = admin.call("delete", Map.of("code", code, "old_volumes", true));
+            assertThat(List.of(dropped.error(), List.copyOf(FakeNativeDaemons.SWAPS),
+                    List.copyOf(FakeNativeDaemons.ASIDE), restoreJournal(guest), admin.call("read",
+                        Map.of("codes", List.of(code))).text().contains(guestHandle + GuestSwap.PART)))
+                .as("step 4c: THE ASSERTION, removed by the tool: " + dropped.text())
+                .containsExactly(false, List.of("drop " + guestHandle), List.of(), "null", false);
 
             System.out.println("BG8 COST aContainerInPlaceSwapsItsSubvolume: "
                 + (System.nanoTime() - began) / 1_000_000 + " ms");
@@ -1166,6 +1228,26 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     private static @Nullable Object restoreRecorded(int guest) {
         return Objects.requireNonNull(Models.get(InstanceModel.class).find().noCache()
             .where(InstanceModel.ID.eq(guest)).first()).get(InstanceModel.RESTORE_SETTLED);
+    }
+
+    /** @return the guest's restore journal as stored now, "null" for none */
+    private static @NonNull String restoreJournal(int guest) {
+        return String.valueOf((Object) Objects.requireNonNull(Models.get(InstanceModel.class).find().noCache()
+            .where(InstanceModel.ID.eq(guest)).first()).get(InstanceModel.RESTORE_MADE));
+    }
+
+    /** Leaves the guest's record as a process that died in the middle of an in-place restore left it. */
+    private static void leftRestoring(int guest, @NonNull String status, @NonNull String wayBack, int backupBefore,
+                                      @NonNull String journal) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(guest))
+            .assign(InstanceModel.STATUS, status)
+            .assign(InstanceModel.RESTORE_WAY_BACK, wayBack)
+            .assign(InstanceModel.RESTORE_SETTLED, InstanceModel.STATUS_STOPPED)
+            .assign(InstanceModel.RESTORE_RESTART, true)
+            .assign(InstanceModel.RESTORE_BACKUP_ID, backupBefore)
+            .assign(InstanceModel.RESTORE_PUT_BACK, false)
+            .assign(InstanceModel.RESTORE_MADE, journal)
+            .assign(InstanceModel.UPDATED_AT, Instant.parse("2020-01-01T00:00:00Z")).bypassBehaviours().updateAll();
     }
 
     /** @return the parts a swap by reflink left in a guest's folder, by name; none where the folder is absent */

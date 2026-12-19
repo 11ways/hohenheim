@@ -634,8 +634,7 @@ final class IncusArchiveLane {
      * (InstanceSnapshots.replaceInPlace); the operator raises the size first.
      */
     void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
-                           boolean extraNics, LandingSupport.@NonNull Made made, GuestSwap.@NonNull Way way)
-            throws IOException {
+                           boolean extraNics, LandingSupport.@NonNull Made made) throws IOException {
         Map<String, Object> before = this.incus.instance(spec.handle());
         requireAttached(spec, before, disks.keySet());
         InstanceSpec standIn = NativeSnapshotSupport.standInOf(spec);
@@ -644,11 +643,7 @@ final class IncusArchiveLane {
         try {
             // The first half lands the stand-in (the export imported); the second replaces from it, as a filled one.
             importBackup(standIn, archive, disks, extraNics, notes);
-            if (way == GuestSwap.Way.SUBVOLUME) {
-                GuestSwap.subvolume(this.runtime.serverName(), spec.handle(), rootPoolOf(before));
-            } else {
-                replaceFrom(spec, before, standIn, disks.keySet());
-            }
+            replaceFrom(spec, before, standIn, disks.keySet());
         } catch (IOException | RuntimeException thrown) {
             failed = thrown;
             throw thrown;

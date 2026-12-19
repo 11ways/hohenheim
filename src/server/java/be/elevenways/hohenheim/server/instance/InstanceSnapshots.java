@@ -583,36 +583,34 @@ public final class InstanceSnapshots {
     }
 
     /**
-     * Replace a whole machine's content and the data disks named in {@code disks} with a backup's export, and its
-     * host volumes with the copies unpacked beside them in the restore the caller recorded ({@link #beginRestore},
+     * Replace a whole virtual machine's content and the data disks named in {@code disks} with a backup's export, and
+     * its host volumes with the copies unpacked beside them in the restore the caller recorded ({@link #beginRestore},
      * InstanceVolumes.unpackBeside): the in-place restore of a backup of the native lane ({@link #replaceInPlace}),
-     * the machine keeping its record, handle, MAC and address.
+     * the machine keeping its record, handle, MAC and address. A system container's lands as a stand-in first
+     * ({@link #replaceGuest}).
      *
      * @param export       the backup's whole-machine export
      * @param disks        the backup's data disks by device name
      * @param unpacked     each host volume put back by the copy unpacked beside it; they keep their journal lines and
      *                     are removed before the restore's record ends
      * @param backupBefore the backup taken of the machine just before, named when its way back cannot be put back
-     * @param way          how a system container's swap writes, decided before it stopped; a machine's is a refresh
      * @throws Violations {@code instance_restore_undone} naming why, the app as it was
      */
     static void replaceMachine(@NonNull InstanceService instances, @NonNull Resolved resolved,
                                @NonNull NativeSnapshotSupport support, @NonNull Path export,
                                @NonNull Map<String, Path> disks, boolean extraNics,
-                               @NonNull Map<String, String> unpacked, boolean wasRunning, int backupBefore,
-                               GuestSwap.@NonNull Way way) {
+                               @NonNull Map<String, String> unpacked, boolean wasRunning, int backupBefore) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         replaceInPlace(instances, resolved, new MachineContent(support, "hib-restore-" + UtcStamp.now(), instanceId,
-                spec -> {
-                    notingAside(instanceId, spec, way);
-                    support.replaceFromBackup(spec, export, disks, extraNics, notingStandIn(instanceId), way);
-                }, new ArrayList<>()),
+                spec -> support.replaceFromBackup(spec, export, disks, extraNics, notingStandIn(instanceId)),
+                new ArrayList<>()),
             Map.of(), unpacked, wasRunning, backupBefore, true);
     }
 
     /**
-     * Replace a whole system container or virtual machine from the stand-in an in-place restore of its Borg archive
-     * made and filled beside it (InstanceBackups.replaceGuestFromRepository), noted in the restore's journal it began:
+     * Replace a whole system container or virtual machine from the stand-in an in-place restore made beside it, filled
+     * from its Borg archive (InstanceBackups.replaceGuestFromRepository) or landed from its export
+     * (InstanceBackups.replaceContainerFromExport), noted in the restore's journal it began:
      * the same swap as {@link #replaceMachine} ({@link #replaceInPlace}), the guest keeping its record, handle,
      * definition, MAC and address; the stand-in and its volumes go once the guest holds its root and data disks,
      * their notes withdrawn.
@@ -1728,7 +1726,9 @@ public final class InstanceSnapshots {
      * Lets go of a restore's way back and its folders' rollback snapshots, the ones its journal confirms whole and the
      * ones it only planned; a failure is logged, never thrown.
      *
-     * @param keepCopies whether the copies of its Docker volumes stay, as nothing established they may go
+     * @param keepCopies whether what may hold the only old contents stays, as nothing established it may go: the copies
+     *                   of its Docker volumes and the old subvolume a container's swap left aside, each kept for a
+     *                   person ({@link #LEFT_KEPT})
      * @return the lines of what it made and leaves, each as it outlives the restore
      */
     private static @NonNull List<String> forgetRecorded(@NonNull Resolved resolved, @Nullable String wayBack,
@@ -1751,6 +1751,15 @@ public final class InstanceSnapshots {
         List<String> left = new ArrayList<>(InstanceVolumes.removeUnpacked(instanceId, serverName,
             resolved.row().get(InstanceModel.RESTORE_MADE)));
         left.addAll(takeBackVolumeNotes(resolved, resolved.row().get(InstanceModel.RESTORE_MADE), keepCopies));
+        // The old subvolume aside goes only by a journal read whole (endHandedBack drops it by its line); else it is
+        // kept, its line read as it stands, never forgotten.
+        if (keepCopies) {
+            for (RecordJournal.Line line : RecordJournal.lines(resolved.row().get(InstanceModel.RESTORE_MADE))) {
+                if (SWAP_ASIDE.equals(line.kind()) && line.values(1).size() == 1) {
+                    left.add(LEFT_KEPT + " " + line);
+                }
+            }
+        }
         return left;
     }
 
@@ -1795,8 +1804,13 @@ public final class InstanceSnapshots {
             }
             Blast.log("SNAPSHOT: the restore journal of", row.get(InstanceModel.NAME), "could not be read or its"
                 + " stand-in not taken back, its folders' rollback snapshots stay", keepCopies
-                ? "and the copies of its Docker volumes are kept, whether its restore stands unknown -" : "-",
+                ? "and the copies of its Docker volumes and what its swap left aside are kept, whether its restore"
+                    + " stands unknown -" : "-",
                 unread.getMessage());
+            // A journal read whole and handed back: what its swap left aside goes, as the end it was cut off from does.
+            if (journal != null && resolved.runtime() instanceof NativeSnapshotSupport support) {
+                left.addAll(dropAside(support, journal.swapAside()));
+            }
         }
         left.addAll(forgetRecorded(resolved, row.get(InstanceModel.RESTORE_WAY_BACK), folders, unconfirmed,
             keepCopies));

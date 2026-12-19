@@ -2911,22 +2911,22 @@ public final class InstanceBackups {
             FileTrees.deleteQuietly(pinnedCopyIn(staging));
             List<String> notRestored = new ArrayList<>();
             if (machine != null) {
-                // A system container swaps by its subvolume where its helper says it can, decided before it stops.
-                GuestSwap.Way way;
                 boolean container;
                 try {
                     container = !machine.guestFacts(current.spec()).machine();
-                    way = container ? machine.swapOf(current.spec(), 0, Map.of(), List.of()) : GuestSwap.Way.REFRESH;
                 } catch (IOException unread) {
                     InstanceVolumes.deleteSnapshots(serverName, copies.values());
                     endFailedFetch(instanceId, serverName);
                     throw HohenheimViolations.instanceRefusal("instance_restore_failed", current.row(), unread);
                 }
-                InstanceSnapshots.replaceMachine(this.instances, current, machine,
-                    Objects.requireNonNull(machineExport), disks, manifest.mayCarryExtraNics(), copies, live.running(),
-                    before, way);
-                if (container && way == GuestSwap.Way.REFRESH) {
-                    notRestored.add(REFRESH_UNCOMPARED);
+                if (container) {
+                    notRestored.addAll(replaceContainerFromExport(current, serverName, machine,
+                        Objects.requireNonNull(machineExport), manifest.mayCarryExtraNics(),
+                        manifest.totalVolumeBytes(), copies, live.running(), before));
+                } else {
+                    InstanceSnapshots.replaceMachine(this.instances, current, machine,
+                        Objects.requireNonNull(machineExport), disks, manifest.mayCarryExtraNics(), copies,
+                        live.running(), before);
                 }
             } else {
                 InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, tars, Map.of(), copies,
@@ -3165,7 +3165,7 @@ public final class InstanceBackups {
                     way = support.swapOf(current.spec(), 0, Map.of(), List.of());
                 }
                 if (way == GuestSwap.Way.REFRESH) {
-                    requireRefreshRoom(repository, current, support, notRestored);
+                    requireRefreshRoom(repository.restoreBytes(), current, support, notRestored);
                     notRestored.add(REFRESH_UNCOMPARED);
                 }
             }
@@ -3188,6 +3188,47 @@ public final class InstanceBackups {
             List.of());
     }
 
+    /**
+     * Puts a system container back in place from its backup's export as a Borg archive's guest comes back
+     * ({@link #replaceGuestFromRepository}): the export landed as a stand-in beside the running container, noted in
+     * the restore's journal, and its swap judged from it before the container stops; then replaced from it
+     * (InstanceSnapshots.replaceGuest).
+     *
+     * AIDEV-NOTE: a subvolume swapped in keeps the owners its files were shifted to, so it is taken only where the
+     * stand-in maps IDs as the container does; any other is a refresh, whose room is measured as the Borg path's.
+     *
+     * @param wholeBytes what the export holds, the bound a refresh that could not be measured is counted as
+     * @return the run's lines
+     * @throws Violations {@code instance_restore_undone} naming why, the container as it was
+     */
+    private @NonNull List<String> replaceContainerFromExport(@NonNull Resolved current, @NonNull String serverName,
+                                                             @NonNull NativeSnapshotSupport support,
+                                                             @NonNull Path export, boolean extraNics,
+                                                             long wholeBytes, @NonNull Map<String, String> copies,
+                                                             boolean wasRunning, int before) {
+        int instanceId = current.row().get(InstanceModel.ID);
+        InstanceSpec standIn = NativeSnapshotSupport.standInOf(current.spec());
+        List<String> notRestored = new ArrayList<>();
+        GuestSwap.Way way;
+        try {
+            way = support.swapOf(current.spec(), 0, Map.of(), List.of());
+            support.importBackup(standIn, export, Map.of(), extraNics, InstanceSnapshots.notingStandIn(instanceId));
+            if (way == GuestSwap.Way.SUBVOLUME) {
+                way = Objects.equals(support.guestFacts(standIn).idmap(), support.guestFacts(current.spec()).idmap())
+                    ? support.swapOf(current.spec(), 0, Map.of(), List.of()) : GuestSwap.Way.REFRESH;
+            }
+            if (way == GuestSwap.Way.REFRESH) {
+                requireRefreshRoom(wholeBytes, current, support, notRestored);
+                notRestored.add(REFRESH_UNCOMPARED);
+            }
+        } catch (IOException | RuntimeException notLanded) {
+            endFailedFill(support, standIn, instanceId, serverName, copies, notLanded);
+            throw HohenheimViolations.instanceRefusal("instance_restore_undone", current.row(), notLanded);
+        }
+        InstanceSnapshots.replaceGuest(this.instances, current, support, standIn.handle(), List.of(), List.of(), way,
+            copies, wasRunning, before);
+        return notRestored;
+    }
     /**
      * Judges, once a machine's stand-in is filled and before the machine stops, that each pool the swap writes into
      * has room for it: every {@link NativeSnapshotSupport#SWAP_BLOCK} of the stand-in's images that holds data,
@@ -3249,16 +3290,17 @@ public final class InstanceBackups {
      * its server's helper (GuestSwap#refreshBytes). Where that could not be measured the refresh is counted as the
      * whole restore written once more, the bound it never exceeds, and the run says so.
      *
+     * @param wholeBytes  what the whole restore writes: a Borg archive's guest, or a backup's export
      * @param notRestored the run's lines, given the one that says the refresh was counted whole
      * @throws Violations {@code restore_capacity} naming the pool's shortfall
      */
-    private static void requireRefreshRoom(BorgRestores.@NonNull Opened opened, @NonNull Resolved current,
+    private static void requireRefreshRoom(long wholeBytes, @NonNull Resolved current,
                                            @NonNull NativeSnapshotSupport support, @NonNull List<String> notRestored)
             throws IOException {
         int instanceId = current.row().get(InstanceModel.ID);
         String pool = support.guestFacts(current.spec()).pool();
         Long measured = support.refreshBytes(current.spec());
-        long writes = measured != null ? measured : opened.restoreBytes();
+        long writes = measured != null ? measured : wholeBytes;
         if (measured == null) {
             notRestored.add("the room its swap writes could not be measured, so it was counted as the whole restore"
                 + " written once more");

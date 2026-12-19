@@ -1403,6 +1403,11 @@ public final class FakeNativeDaemons {
                     }
                 }
             }
+            // As the lane's refresh, which judges the root holding the stand-in before anything is replaced.
+            RuntimeException refused = way == GuestSwap.Way.REFRESH ? REFUSE_REPLACE.getAndSet(null) : null;
+            if (refused != null) {
+                throw refused;
+            }
             switch (way) {
                 case REFLINK -> reflinkFrom(spec.handle(), standInFolder, stateFiles, diskImages);
                 case REFRESH -> {
@@ -1438,6 +1443,8 @@ public final class FakeNativeDaemons {
             }
             workload.data.clear();
             workload.data.putAll(filled);
+            // Every way keeps the workload's own definition, as the lane's refresh puts it back.
+            workload.definedFor = spec.handle();
         }
 
         /**
@@ -1639,8 +1646,9 @@ public final class FakeNativeDaemons {
         }
 
         /**
-         * As the helper's measure: the bytes of every file of the stand-in's {@code rootfs} whose content is not the
-         * container's own entry of that name, null while {@link #REFRESH_UNMEASURED} is set.
+         * As the helper's measure: the bytes of every file of the stand-in's {@code rootfs} (or, for one landed from an
+         * export, of its entries) whose content is not the container's own entry of that name, null while
+         * {@link #REFRESH_UNMEASURED} is set.
          */
         @Override
         public @Nullable Long refreshBytes(@NonNull InstanceSpec spec) throws IOException {
@@ -1651,8 +1659,17 @@ public final class FakeNativeDaemons {
             if (REFRESH_UNMEASURED.get()) {
                 return null;
             }
-            Path rootfs = Path.of(guestFolder(NativeSnapshotSupport.standInOf(spec).handle())).resolve("rootfs");
+            String standIn = NativeSnapshotSupport.standInOf(spec).handle();
+            Path rootfs = Path.of(guestFolder(standIn)).resolve("rootfs");
             long bytes = 0;
+            if (!Files.isDirectory(rootfs)) {
+                for (Map.Entry<String, String> entry : require(standIn).data.entrySet()) {
+                    if (!entry.getValue().equals(workload.data.get(entry.getKey()))) {
+                        bytes += entry.getValue().getBytes(StandardCharsets.UTF_8).length;
+                    }
+                }
+                return bytes;
+            }
             try (var files = Files.walk(rootfs)) {
                 for (Path file : files.filter(Files::isRegularFile).toList()) {
                     if (!Files.readString(file).equals(workload.data.get(rootfs.relativize(file).toString()))) {
@@ -1692,8 +1709,7 @@ public final class FakeNativeDaemons {
          */
         @Override
         public void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive,
-                                      @NonNull Map<String, Path> disks, boolean extraNics, @NonNull Made made,
-                                      GuestSwap.@NonNull Way way)
+                                      @NonNull Map<String, Path> disks, boolean extraNics, @NonNull Made made)
                 throws IOException {
             FakeWorkload workload = require(spec.handle());
             String cutOff = CUT_OFF_AFTER.getAndSet(null);
