@@ -5,6 +5,9 @@ import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.zenit.test.support.LogLines;
+import be.elevenways.protoblast.common.util.BlastLog;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -76,6 +79,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -641,10 +646,24 @@ class ExclusiveVolumeReleaseDrainTest {
 
                 // 6. THE ASSERTION: the sweep deletes the copies of v2 and v3 (recorded, eight days old) and the copies
                 //    ten days old; it keeps v4's copies, the young ones, the one its server refused, the other name, the
-                //    plain file and everything beside logs, each counted.
-                ReleaseCopies.Swept swept = ReleaseCopies.sweep(List.of(applicationId));
+                //    plain file and everything beside logs, each counted; the folder it could not read is said by
+                //    name, its app by code and name (2026-12-19: "not read 1" said nothing more).
+                String app = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(applicationId))
+                    + " release-copy";
+                List<String> logged = new CopyOnWriteArrayList<>();
+                BlastLog.LogSink previousSink = BlastLog.getLogSink();
+                LogLines.captureInto(logged);
+                ReleaseCopies.Swept swept;
+                try {
+                    swept = ReleaseCopies.sweep(List.of(applicationId));
+                } finally {
+                    BlastLog.setLogSink(previousSink);
+                }
                 assertThat(swept).as("step 6: what the sweep counts")
                     .isEqualTo(new ReleaseCopies.Swept(4, 2, 2, 1, 1, 0));
+                assertThat(logged).as("step 6: the unread folder said by name")
+                    .contains("RELEASE COPIES: the copies of folder logs of " + app + " on " + server
+                        + " could not be read; none of them is deleted");
                 assertThat(List.of(releaseCopies(applicationId).stream()
                         .map(copy -> (Integer) copy.get(InstanceSnapshotModel.ID)).toList(),
                         Models.get(InstanceSnapshotModel.class).findById(ownId) != null))
@@ -747,10 +766,15 @@ class ExclusiveVolumeReleaseDrainTest {
                     .contains("as a release that failed deletes none");
 
                 // 13. THE ASSERTION: the daily sweep meets the app held by another operation; it waits for that
-                //     operation instead of leaving the app for a day, then deletes the oldest copy. Red before: counted
-                //     "apps busy" and left six copies until the next day's sweep.
+                //     operation instead of leaving the app for a day, deleting nothing while it is held, then deletes
+                //     the oldest copy: not busy, as it was swept, and its lines name it by code and name. Red before:
+                //     counted "apps busy" and left six copies until the next day's sweep; (2026-12-19) named
+                //     "application 2" and never said it was swept.
                 Thread sweeping = Thread.currentThread();
                 CountDownLatch holding = new CountDownLatch(1);
+                AtomicInteger whileHeld = new AtomicInteger(-1);
+                logged.clear();
+                LogLines.captureInto(logged);
                 try (Racers others = Racers.named("an operation holding the app during the sweep")) {
                     Racers.Running<Object> holder = others.start("the holding operation", () -> {
                         Db.run(datasource, () -> InstanceOperationLock.production().exclusive(applicationId,
@@ -758,6 +782,7 @@ class ExclusiveVolumeReleaseDrainTest {
                                 holding.countDown();
                                 Poll.until("step 13: the sweep waits for the app", Duration.ofSeconds(30),
                                     () -> InstanceOperationLock.production().isQueued(applicationId, sweeping));
+                                whileHeld.set(releaseCopies(applicationId).size());
                             }));
                         return null;
                     });
@@ -766,10 +791,19 @@ class ExclusiveVolumeReleaseDrainTest {
                     ReleaseCopies.Swept waited = ReleaseCopies.sweep(List.of(applicationId));
                     assertThat(holder.await(Duration.ofSeconds(60)).failure())
                         .as("step 13: the holder saw the sweep wait for it").isNull();
-                    assertThat(List.of(waited, releaseCopies(applicationId).size()))
-                        .as("step 13: THE ASSERTION, swept once the operation let go: the oldest copy gone")
-                        .containsExactly(new ReleaseCopies.Swept(1, 0, 2, 0, 0, 0), 5);
+                    assertThat(List.of(whileHeld.get(), waited, releaseCopies(applicationId).size()))
+                        .as("step 13: THE ASSERTION, six copies while held, swept once the operation let go: the"
+                            + " oldest copy gone, no app busy")
+                        .containsExactly(6, new ReleaseCopies.Swept(1, 0, 2, 0, 0, 0), 5);
+                } finally {
+                    BlastLog.setLogSink(previousSink);
                 }
+                assertThat(logged.stream().filter(line -> line.startsWith("RELEASE COPIES: " + app)).toList())
+                    .as("step 13: held and let go, said by code and name")
+                    .containsExactly("RELEASE COPIES: " + app + " is held by another operation; once the other apps"
+                            + " are swept, the sweep waits up to " + InstanceOperationLock.QUEUE_SECONDS
+                            + " seconds for it to let go",
+                        "RELEASE COPIES: " + app + " was let go; sweeping its copies now");
             } finally {
                 Now.setOffset(offset);
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.SNAPSHOT_RETENTION, savedRetention);

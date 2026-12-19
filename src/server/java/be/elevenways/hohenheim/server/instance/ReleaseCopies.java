@@ -16,6 +16,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordReadLines;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -130,7 +131,7 @@ public final class ReleaseCopies {
         try {
             return InstanceSnapshots.recordBeforeRelease(applicationId, serverName, operationId, kept);
         } catch (RuntimeException unrecorded) {
-            Blast.log("RELEASE COPIES: could not record the copies of application", applicationId, "-",
+            Blast.log("RELEASE COPIES: could not record the copies of", named(applicationId), "-",
                 HohenheimViolations.reasonOf(unrecorded));
             return null;
         }
@@ -143,10 +144,12 @@ public final class ReleaseCopies {
      * @param young          copies without a record kept: taken within {@link #KEPT_FOR} and among the
      *                       {@link #KEPT_NEWEST} newest releases' copies; they stay until one of both no longer holds
      * @param notUnderstood  entries where an app's copies lie that are no release's copy Hohenheim made: they stay
-     * @param unread         folders whose copies could not be read, and apps whose server is not known: nothing lost
+     * @param unread         folders whose copies could not be read, and apps whose copies could not be listed (their
+     *                       server is not known, or its listing failed): nothing lost, each said by name
      * @param refused        copies the server did not delete: they stay for the next sweep
-     * @param busy           apps still held by another operation after the sweep waited for them, or whose restore
-     *                       is recorded: swept the next time
+     * @param busy           apps still held by another operation after the sweep waited {@link
+     *                       InstanceOperationLock#QUEUE_SECONDS} for them, or whose restore is recorded: swept the next
+     *                       time; an app the sweep waited for and then swept is not busy
      */
     public record Swept(int deleted, int young, int notUnderstood, int unread, int refused, int busy) {
     }
@@ -218,11 +221,11 @@ public final class ReleaseCopies {
             }
         }
         for (Row app : held) {
-            Blast.log("RELEASE COPIES: application", app.get(InstanceModel.ID), "is held by another operation;"
-                + " its copies are swept once it lets go");
+            Blast.log("RELEASE COPIES:", named(app), "is held by another operation; once the other apps are swept,"
+                + " the sweep waits up to", InstanceOperationLock.QUEUE_SECONDS, "seconds for it to let go");
             if (!sweepUnder(instances, InstanceOperationLock.Contention.QUEUE, snapshots, app, cutoff, tally)) {
                 tally[5]++;
-                Blast.log("RELEASE COPIES: application", app.get(InstanceModel.ID), "was still held after",
+                Blast.log("RELEASE COPIES:", named(app), "was still held after",
                     InstanceOperationLock.QUEUE_SECONDS, "seconds; its copies are swept at the next daily cleaning");
             }
         }
@@ -240,6 +243,35 @@ public final class ReleaseCopies {
     }
 
     /**
+     * @return the app as every line of this sweep names it: its code, then its name; a code that cannot be read now
+     *         leaves its id, as a line said from a catch must never throw
+     */
+    private static @NonNull String named(@NonNull Row app) {
+        return named(app.get(InstanceModel.ID), app.get(InstanceModel.NAME));
+    }
+
+    /** {@link #named(Row)} of an app known by its id alone, in the trash too. */
+    private static @NonNull String named(int id) {
+        Row app;
+        try {
+            app = Models.get(InstanceModel.class).find().withTrashed().where(InstanceModel.ID.eq(id)).first();
+        } catch (RuntimeException unread) {
+            app = null;
+        }
+        return app == null ? named(id, null) : named(app);
+    }
+
+    private static @NonNull String named(int id, @Nullable Object name) {
+        String code;
+        try {
+            code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
+        } catch (RuntimeException unread) {
+            code = null;
+        }
+        return (code == null ? "application " + id : code) + (name == null ? "" : " " + name);
+    }
+
+    /**
      * Sweeps one app under its claim, taken as {@code contention} says; a sweep that fails is counted unread and said.
      *
      * @return false when another operation held the app and nothing of it was swept
@@ -250,7 +282,12 @@ public final class ReleaseCopies {
                                       int @NonNull [] tally) {
         int owner = app.get(InstanceModel.ID);
         try {
-            instances.operations().exclusive(owner, contention, () -> sweepOne(snapshots, app, cutoff, tally));
+            instances.operations().exclusive(owner, contention, () -> {
+                if (contention == InstanceOperationLock.Contention.QUEUE) {
+                    Blast.log("RELEASE COPIES:", named(app), "was let go; sweeping its copies now");
+                }
+                sweepOne(snapshots, app, cutoff, tally);
+            });
             return true;
         } catch (RuntimeException unswept) {
             if (unswept instanceof Violations refused && InstanceOperationLock.refusedAsBusy(refused)) {
@@ -258,7 +295,7 @@ public final class ReleaseCopies {
             }
             // One app's failure is never the end of the others' sweep; nothing of it was deleted past what it said.
             tally[3]++;
-            Blast.log("RELEASE COPIES: the copies of application", owner, "were not swept -",
+            Blast.log("RELEASE COPIES: the copies of", named(app), "were not swept -",
                 HohenheimViolations.reasonOf(unswept));
             return true;
         }
@@ -290,7 +327,7 @@ public final class ReleaseCopies {
         Row now = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(owner)).first();
         if (now == null || now.get(InstanceModel.RESTORE_SETTLED) != null) {
             tally[5]++;
-            Blast.log("RELEASE COPIES: application", owner, now == null ? "is gone" : "has a restore recorded",
+            Blast.log("RELEASE COPIES:", named(app), now == null ? "is gone" : "has a restore recorded",
                 "- its copies are left whole until it ends");
             return;
         }
@@ -306,6 +343,8 @@ public final class ReleaseCopies {
             folders = InstanceVolumes.copiesOf(owner, serverName);
         } catch (RuntimeException unknownServer) {
             tally[3]++;
+            Blast.log("RELEASE COPIES: the copies of", named(app), "on", serverName, "could not be listed -",
+                HohenheimViolations.reasonOf(unknownServer));
             return;
         }
         Set<String> recorded = InstanceSnapshots.keptPathsOf(owner);
@@ -314,6 +353,8 @@ public final class ReleaseCopies {
             List<VolumeOperations.FoundCopy> copies = folder.copies();
             if (copies == null) {
                 tally[3]++;
+                Blast.log("RELEASE COPIES: the copies of folder", folder.volume().get(InstanceVolumeModel.NAME), "of",
+                    named(app), "on", serverName, "could not be read; none of them is deleted");
                 continue;
             }
             List<String> old = new ArrayList<>();
@@ -340,14 +381,14 @@ public final class ReleaseCopies {
                     InstanceVolumes.deleteSnapshots(serverName, List.of(path));
                     tally[0]++;
                     Blast.log("RELEASE COPIES: deleted", path, "of folder",
-                        folder.volume().get(InstanceVolumeModel.NAME), "of application", owner, "on", serverName);
+                        folder.volume().get(InstanceVolumeModel.NAME), "of", named(app), "on", serverName);
                 } catch (RuntimeException kept) {
                     tally[4]++;
                     Blast.log("RELEASE COPIES: could not delete", path, "-", HohenheimViolations.reasonOf(kept));
                 }
             }
         }
-        keepNewest(snapshots, owner, serverName, cutoff, standing, tally);
+        keepNewest(snapshots, owner, app, serverName, cutoff, standing, tally);
     }
 
     /** @return whether a stamped copy's name after its folder's is a release's ({@link #LABEL}), not a restore's */
@@ -363,9 +404,11 @@ public final class ReleaseCopies {
      * two releases joined as one only keep more. A release taken at the same instant as the oldest one kept is kept
      * too, as the two cannot be told apart by age.
      *
+     * @param app      the app, named in each line said
      * @param standing the copies without a record under a release's label that the age rule left
      */
-    private static void keepNewest(@NonNull InstanceSnapshots snapshots, int owner, @NonNull String serverName,
+    private static void keepNewest(@NonNull InstanceSnapshots snapshots, int owner, @NonNull Row app,
+                                   @NonNull String serverName,
                                    @Nullable Instant cutoff, @NonNull List<Unrecorded> standing,
                                    int @NonNull [] tally) {
         List<Release> releases = new ArrayList<>();
@@ -406,8 +449,8 @@ public final class ReleaseCopies {
                 try {
                     InstanceVolumes.deleteSnapshots(serverName, List.of(copy.path()));
                     tally[0]++;
-                    Blast.log("RELEASE COPIES: deleted", copy.path(), "of folder", copy.folder(), "of application",
-                        owner, "on", serverName, "- older than its", KEPT_NEWEST, "newest");
+                    Blast.log("RELEASE COPIES: deleted", copy.path(), "of folder", copy.folder(), "of", named(app),
+                        "on", serverName, "- older than its", KEPT_NEWEST, "newest");
                 } catch (RuntimeException refused) {
                     tally[4]++;
                     Blast.log("RELEASE COPIES: could not delete", copy.path(), "-",
