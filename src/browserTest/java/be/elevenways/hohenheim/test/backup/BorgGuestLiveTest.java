@@ -779,7 +779,10 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
     /** The kept machine changed: its marker gone, a file added, the key its TPM holds deleted. */
     private static final String WINDOWS_CHANGE = "Remove-Item C:\\bg8-marker.txt\n"
         + "Set-Content -Path C:\\bg8-added.txt -Value 'bg8-added'\n"
-        + "Get-ChildItem Cert:\\LocalMachine\\My | Where-Object Subject -eq 'CN=bg8-tpm-key' | Remove-Item -DeleteKey\n"
+        // A certificate's -DeleteKey is the Cert: provider's dynamic parameter: it binds only with a path given, never
+        // to an object piped in (Windows PowerShell 5.1, run 300).
+        + "Get-ChildItem Cert:\\LocalMachine\\My | Where-Object Subject -eq 'CN=bg8-tpm-key'"
+        + " | ForEach-Object { Remove-Item -Path $_.PSPath -DeleteKey }\n"
         + "'changed'";
 
     /** What {@link #WINDOWS_CHANGE} changes, as {@code NAME=VALUE} lines. */
@@ -894,6 +897,12 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         int copy = restored.instanceId();
         repo.made().add(copy);
         String copyHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, copy);
+        // A found archive cannot say which databases its app used: the new machine waits stopped for a person's
+        // deploy (RestoreWaits, RB2), which this step gives it.
+        System.out.println("BG8 LIVE WIN AS NEW: restored in " + restoredMs + " ms, waiting "
+            + remote.hostCommand("incus", "list", copyHandle, "-c", "ns", "-f", "csv").strip());
+        assertThat(repo.service().deploy(copy, DeployTrigger.MANUAL).running())
+            .as("step 2: the waiting copy deployed by a person, running").isTrue();
         String copyIp = windowsAnswering(remote, venv, copyHandle, Duration.ofMinutes(4));
         long answeredMs = millisSince(restoring);
         Map<String, String> back = windowsFacts(remote, venv, copyIp);
