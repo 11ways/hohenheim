@@ -596,6 +596,11 @@ public final class InstanceBackups {
         private BorgBackups.@Nullable Begun begun;
         /** What the capture hands to the Borg sending once the claim is let go. */
         private BorgBackups.@Nullable Capture borg;
+        /**
+         * The Borg backup's row id once sent INSIDE the claim, its app stood stopped for its Docker volumes; null when
+         * the sending follows the claim.
+         */
+        private @Nullable Integer sent;
         /** Where its steps are reported. */
         private @NonNull BackupRun run = BackupRun.SILENT;
 
@@ -685,7 +690,7 @@ public final class InstanceBackups {
             }
             NativeSnapshotSupport guest = resolved.runtime() instanceof NativeSnapshotSupport held ? held : null;
             Microcopy refused = BorgBackups.captureRefusal(app, guest == null ? null
-                : guest.guestFacts(resolved.spec()), !captureVolumes(resolved, application, guest != null).isEmpty());
+                : guest.guestFacts(resolved.spec()));
             return refused == null ? null : OptionRefusal.refused(refused);
         } catch (IOException | Violations | DomainRefusal unread) {
             // AIDEV-NOTE: the words name the app alone: what failed is the server's, which an editor of the app may
@@ -727,7 +732,7 @@ public final class InstanceBackups {
                     throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, unread);
                 }
             }
-            Microcopy refused = BorgBackups.captureRefusal(owner, guestFacts, !volumes.isEmpty());
+            Microcopy refused = BorgBackups.captureRefusal(owner, guestFacts);
             if (refused != null) {
                 throw Violations.ofForm(refused);
             }
@@ -932,6 +937,11 @@ public final class InstanceBackups {
             boolean owesStart = false;
             Instant stoppedAt = null;
             Exception captureFailure = null;
+            // AIDEV-NOTE: BG8 wave 4: Docker's own volumes go to a Borg repository read by name while the app stands
+            // stopped, so the sending runs HERE, inside the claim and the stop; the finally below starts the app again
+            // however it ended (sent, failed, Stop). Its failure is thrown once the app was started.
+            boolean sendsStopped = attempt.begun != null && cold;
+            Violations notSent = null;
             InstanceVolumes.Held[] held = new InstanceVolumes.Held[1];
             this.instances.leases().requireFence(resolved.serverId());
             ImageIdentity knownImage = applicationImage;
@@ -954,15 +964,30 @@ public final class InstanceBackups {
                         InstanceMaintenanceWindow.Failure.HAND_BACK),
                     () -> {
                         Files.createDirectories(staging);
-                        List<VolumeSnapshotSupport.CapturedVolume> volumeTars =
-                            support.captureVolumes(resolved.spec(), volumes, staging,
-                                cap);
+                        List<VolumeSnapshotSupport.CapturedVolume> volumeTars = attempt.begun != null ? List.of()
+                            : support.captureVolumes(resolved.spec(), volumes, staging, cap);
                         capturedHolder.add(volumeTars);
                         if (holds) {
                             held[0] = SnapshotInstant.take(owner, pause, () -> holdFolders(attempt, instanceId,
                                 serverName));
                         }
                     });
+                if (sendsStopped) {
+                    attempt.held = held[0];
+                    Map<String, String> named = new LinkedHashMap<>();
+                    support.daemonVolumeNames(resolved.spec(), volumes).values()
+                        .forEach(daemonName -> named.put(daemonName, VOLUMES_BOUND + "/" + (named.size() + 1)));
+                    try {
+                        handOverToRepository(attempt, instanceId, owner, imageHolder.get(0), applicationEntry,
+                            applicationFiles, staging, started, pause == null ? null
+                                : SnapshotInstant.Taken.of(owner, pause, true, null),
+                            null, new BorgVolumes(volumes, named));
+                        attempt.sent = BorgBackups.send(Objects.requireNonNull(attempt.borg), attempt.run,
+                            attempt.keepsFailed);
+                    } catch (Violations refused) {
+                        notSent = refused;
+                    }
+                }
             } catch (IOException | RuntimeException error) {
                 captureFailure = error;
                 Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
@@ -990,9 +1015,11 @@ public final class InstanceBackups {
                             HohenheimViolations.reasonOf(restartFailed));
                     }
                     Microcopy notRestarted = notRestarted(restartFailed);
-                    failedRow(attempt, instanceId, targetId, started, null, stored(notRestarted));
-                    if (captureFailure != null) {
-                        restartFailed.addSuppressed(captureFailure);
+                    if (attempt.sent == null && notSent == null) {
+                        failedRow(attempt, instanceId, targetId, started, null, stored(notRestarted));
+                    }
+                    if (captureFailure != null || notSent != null) {
+                        restartFailed.addSuppressed(captureFailure != null ? captureFailure : notSent);
                     }
                     // The caller is told in the row's words; the failure (the capture's beside it) stays its cause.
                     Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
@@ -1011,6 +1038,12 @@ public final class InstanceBackups {
                     failedRow(attempt, instanceId, targetId, started, null,
                         stored(captureWords(owner, captureFailure)));
                 }
+            }
+            if (notSent != null) {
+                throw notSent;
+            }
+            if (attempt.sent != null) {
+                return attempt.sent;
             }
             taken = pause == null && !holds ? null : SnapshotInstant.Taken.of(owner, pause, cold,
                 stoppedAt == null ? null : Duration.between(stoppedAt, Now.instant()));
@@ -1047,7 +1080,7 @@ public final class InstanceBackups {
         if (attempt.begun != null) {
             return handOverToRepository(attempt, instanceId, owner, imageHolder.get(0), applicationEntry,
                 applicationFiles, staging, started, taken, guestHold == null ? null
-                    : new Guest(guestHold, Objects.requireNonNull(guestFacts), resolved.spec().rootDiskGb()));
+                    : new Guest(guestHold, Objects.requireNonNull(guestFacts), resolved.spec().rootDiskGb()), null);
         }
         // The app's own folders, each held at an instant of its own now: no computer and not the app stops for them.
         // A backup reads them straight into its archive; a move carries their tars.
@@ -4062,6 +4095,35 @@ public final class InstanceBackups {
     }
 
     /**
+     * Whether a volume mount's source is one of the app's own Docker volumes that the row {@code label} names sends:
+     * that row must be this app's and still sending, and the name one its definition's volumes materialize as
+     * ({@link VolumeSnapshotSupport#daemonVolumeNames}), recomputed, never taken from the caller.
+     *
+     * AIDEV-NOTE: asked by the bind guard (ContainerHardening.refuseEscapes) for a read-only volume mount of a container
+     * labelled with the hold it reads (a Borg helper sending a container stopped for its volumes). Anything it cannot
+     * read answers false.
+     */
+    public static boolean isOwnDockerVolumeOf(@NonNull String source, int instanceId, @NonNull String label) {
+        Integer backupId = BorgBackups.backupOfLabel(label);
+        if (backupId == null) {
+            return false;
+        }
+        try {
+            Row backup = Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.ID.eq(backupId)).first();
+            if (backup == null || !Integer.valueOf(instanceId).equals(backup.get(InstanceBackupModel.INSTANCE_ID))
+                    || !InstanceBackupModel.STATUS_UPLOADING.equals(backup.get(InstanceBackupModel.STATUS))) {
+                return false;
+            }
+            Resolved resolved = new InstanceService().resolve(instanceId);
+            return resolved.runtime() instanceof VolumeSnapshotSupport support && support.daemonVolumeNames(
+                resolved.spec(), InstanceSnapshots.logicalVolumes(resolved)).containsValue(source);
+        } catch (IOException | RuntimeException unjudged) {
+            return false;
+        }
+    }
+
+    /**
      * Whether a bind source is the folder of a guest a restore fills: the guest {@code handle} of the record, which
      * must be that record's own and restoring, its folder recomputed from its daemon, which must say it is stopped
      * ({@link NativeSnapshotSupport#guestFolder}), never taken from the caller.
@@ -4111,16 +4173,29 @@ public final class InstanceBackups {
                          NativeSnapshotSupport.@NonNull GuestFacts facts, @Nullable Integer rootDiskGb) {
     }
 
+    /**
+     * A container's Docker volumes read by name for a repository, the app stopped.
+     *
+     * @param logical each logical volume to its path inside the container, in the definition's order
+     * @param named   each daemon volume name to where its helper binds it, {@code /volumes/<position>} in that order
+     */
+    private record BorgVolumes(@NonNull Map<String, String> logical, @NonNull Map<String, String> named) {
+    }
+
+    /** Where a container's Docker volumes are bound inside its backup's helper, the archive's {@code volumes/}. */
+    private static final String VOLUMES_BOUND = "/volumes";
+
     /** Where a guest's hold is bound inside its backup's helper, the archive's {@code guest/}. */
     private static final String GUEST_BOUND = "/guest";
 
     /**
      * Ends a Borg backup's capture inside the claim: the folders the app owns held too, its manifest written with
      * each folder as the archive will carry it, and everything the sending needs handed over; nothing is archived.
-     * A guest held whole is bound at {@code /guest}, each data disk at {@code /disks/<position>}: no device name
-     * becomes a path.
+     * A guest held whole is bound at {@code /guest}, each data disk at {@code /disks/<position>}, each Docker volume by
+     * its daemon name at {@code /volumes/<position>}: no device or volume name becomes a path.
      *
-     * @param guest the guest held whole, null for an app whose folders are what it keeps
+     * @param guest   the guest held whole, null for an app whose folders are what it keeps
+     * @param volumes the container's Docker volumes read by name while it stands stopped, null for none
      * @return the backup's row id, still UPLOADING
      * @throws Violations naming the failure, its row FAILED and its copies and hold removed
      */
@@ -4129,7 +4204,7 @@ public final class InstanceBackups {
                                      BackupManifest.@Nullable ApplicationEntry applicationEntry,
                                      @NonNull Map<String, Path> applicationFiles, @NonNull Path staging,
                                      @NonNull Instant started, SnapshotInstant.@Nullable Taken taken,
-                                     @Nullable Guest guest) {
+                                     @Nullable Guest guest, @Nullable BorgVolumes volumes) {
         BorgBackups.Begun begun = Objects.requireNonNull(attempt.begun, "a Borg backup's row was begun");
         InstanceVolumes.Held held = attempt.held != null ? attempt.held : new InstanceVolumes.Held();
         attempt.held = held;
@@ -4172,8 +4247,16 @@ public final class InstanceBackups {
                     List.of()), new BackupManifest.PayloadEntry(name, "", used == null || used < 0 ? null : used),
                     used));
             }
-            BackupManifest manifest = manifestOf(owner, image, guest == null ? BackupManifest.PAYLOAD_BORG_ARCHIVE
-                : BackupManifest.PAYLOAD_BORG_GUEST, List.of(), List.of(), hostVolumes, applicationEntry, folders);
+            List<BackupManifest.VolumeEntry> volumeEntries = new ArrayList<>();
+            if (volumes != null) {
+                for (Map.Entry<String, String> volume : volumes.logical().entrySet()) {
+                    volumeEntries.add(new BackupManifest.VolumeEntry(volume.getKey(), volume.getValue(),
+                        String.valueOf(volumeEntries.size() + 1), "", -1));
+                }
+            }
+            BackupManifest manifest = manifestOf(owner, image, guest != null ? BackupManifest.PAYLOAD_BORG_GUEST
+                : volumes != null ? BackupManifest.PAYLOAD_BORG_VOLUMES : BackupManifest.PAYLOAD_BORG_ARCHIVE,
+                volumeEntries, List.of(), hostVolumes, applicationEntry, folders);
             // A machine's state files as its helper finds them in the bound hold before Borg reads it, null for a
             // container: their check is the sending's first step, and the manifest names exactly them.
             List<String> machineState = null;
@@ -4213,7 +4296,8 @@ public final class InstanceBackups {
             summary.put(InstanceBackupModel.SUMMARY_DATABASES, RestoreWaits.summaryOf(instanceId));
             attempt.borg = new BorgBackups.Capture(Objects.requireNonNull(attempt.repository), begun, instanceId,
                 String.valueOf((Object) owner.get(InstanceModel.NAME)), held, binds, files, staging, summary,
-                dataBytes, heldAt, taken == null ? null : taken.words(), machineState);
+                dataBytes, heldAt, taken == null ? null : taken.words(), machineState,
+                volumes == null ? Map.of() : volumes.named());
             return begun.backupId();
         } catch (IOException | RuntimeException error) {
             throw captureFailed(attempt, instanceId, null, started, owner, staging, error);

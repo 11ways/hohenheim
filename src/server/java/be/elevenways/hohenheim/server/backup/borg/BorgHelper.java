@@ -250,31 +250,35 @@ public final class BorgHelper {
      * @param fillsGuest the handle of the app's own guest whose folder it writes ({@link #fillingGuest},
      *                   {@link #fillingMachine}), null for any other helper
      * @param machine    whether the guest it fills is a virtual machine, under the machine filler's profile
+     * @param volumes    the app's own Docker volumes by their daemon names to the path inside, each read only
      */
     public record Launch(@Nullable Integer instanceId, @Nullable String holdLabel, @NonNull Map<String, String> binds,
                          @NonNull Map<String, Path> files, @Nullable Integer backupId,
                          @Nullable String workingDir, @NonNull Map<String, String> writes,
                          @NonNull Map<String, Path> collect, long limit, boolean cache, @Nullable String fillsGuest,
-                         boolean machine) {
+                         boolean machine, @NonNull Map<String, String> volumes) {
 
         /** A helper of one command that reads nothing of an app. */
-        public static final Launch PLAIN = new Launch(null, null, Map.of(), Map.of(), null, null);
+        public static final Launch PLAIN = new Launch(null, null, Map.of(), Map.of(), null, null, Map.of());
 
-        /** A helper reading held copies and given files, with the cache. */
+        /** A helper reading held copies, the app's own Docker volumes and given files, with the cache. */
         public Launch(@Nullable Integer instanceId, @Nullable String holdLabel, @NonNull Map<String, String> binds,
-                      @NonNull Map<String, Path> files, @Nullable Integer backupId, @Nullable String workingDir) {
-            this(instanceId, holdLabel, binds, files, backupId, workingDir, Map.of(), Map.of(), 0, true, null, false);
+                      @NonNull Map<String, Path> files, @Nullable Integer backupId, @Nullable String workingDir,
+                      @NonNull Map<String, String> volumes) {
+            this(instanceId, holdLabel, binds, files, backupId, workingDir, Map.of(), Map.of(), 0, true, null, false,
+                volumes);
         }
 
         /** @return a helper that only reads the repository, without the cache, collecting files up to a limit */
         public static @NonNull Launch reading(@NonNull Map<String, Path> collect, long limit) {
-            return new Launch(null, null, Map.of(), Map.of(), null, "/", Map.of(), collect, limit, false, null, false);
+            return new Launch(null, null, Map.of(), Map.of(), null, "/", Map.of(), collect, limit, false, null, false,
+                Map.of());
         }
 
         /** @return a helper writing one folder of an app, bound at {@code inside}, without the cache */
         public static @NonNull Launch writing(int instanceId, @NonNull String hostPath, @NonNull String inside) {
             return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", Map.of(hostPath, inside), Map.of(), 0,
-                false, null, false);
+                false, null, false, Map.of());
         }
 
         /**
@@ -283,7 +287,7 @@ public final class BorgHelper {
          */
         public static @NonNull Launch fillingGuest(int instanceId, @NonNull String handle, @NonNull String folder) {
             return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", Map.of(folder, "/guest"), Map.of(), 0,
-                false, handle, false);
+                false, handle, false, Map.of());
         }
 
         /**
@@ -299,7 +303,7 @@ public final class BorgHelper {
                 writes.put(disks.get(at), "/disks/" + (at + 1));
             }
             return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", writes, Map.of(), 0, false, handle,
-                true);
+                true, Map.of());
         }
     }
 
@@ -927,6 +931,10 @@ public final class BorgHelper {
             mounts.add(Map.of("Type", "volume", "Source", cache, "Target", BASE_DIR, "ReadOnly", false));
         }
         launch.binds().forEach((source, target) -> mounts.add(Map.of("Type", "bind", "Source", source,
+            "Target", target, "ReadOnly", true)));
+        // AIDEV-NOTE: the app's own Docker volumes by the daemon's names, read only; ContainerHardening admits only
+        // those its definition names, recomputed (InstanceBackups.isOwnDockerVolumeOf).
+        launch.volumes().forEach((source, target) -> mounts.add(Map.of("Type", "volume", "Source", source,
             "Target", target, "ReadOnly", true)));
         launch.writes().forEach((source, target) -> mounts.add(Map.of("Type", "bind", "Source", source,
             "Target", target, "ReadOnly", false)));

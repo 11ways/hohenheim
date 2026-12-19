@@ -110,4 +110,18 @@ public interface VolumeSnapshotSupport extends ImageIdentitySupport {
     default @NonNull List<String> removeImageVolumes(@NonNull InstanceSpec spec) throws IOException {
         return List.of();
     }
+
+    /**
+     * The daemon's own name of each of the workload's named volumes, read from its definition alone: what a Borg helper
+     * binds by name, never a host path guessed from it.
+     *
+     * @return logical name to the daemon's volume name, in the order given
+     * @throws IOException when one of them is no named volume of the definition (a bind of a host folder, say), or
+     *                     the runtime keeps no named volumes
+     */
+    default @NonNull Map<String, String> daemonVolumeNames(@NonNull InstanceSpec spec,
+                                                           @NonNull Map<String, String> logicalVolumes)
+            throws IOException {
+        throw new IOException("This runtime keeps no named volumes a helper could bind by name");
+    }
 }

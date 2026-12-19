@@ -1450,6 +1450,22 @@ public final class DockerInstanceRuntime
     }
 
     @Override
+    public @NonNull Map<String, String> daemonVolumeNames(@NonNull InstanceSpec spec,
+                                                          @NonNull Map<String, String> logicalVolumes)
+            throws IOException {
+        Map<String, String> names = new LinkedHashMap<>();
+        for (Map.Entry<String, String> volume : logicalVolumes.entrySet()) {
+            String materialized = requireMaterialized(spec, volume.getKey(), volume.getValue());
+            if (spec.binds().containsKey(materialized)) {
+                throw new IOException("Volume '" + volume.getKey() + "' of '" + spec.handle() + "' is a bind of a"
+                    + " host folder, no named volume of the daemon");
+            }
+            names.put(volume.getKey(), materialized);
+        }
+        return names;
+    }
+
+    @Override
     public <T> T readVolume(@NonNull InstanceSpec spec, @NonNull String containerPath,
                             @NonNull StreamRead<T> reading) throws IOException {
         requireMaterialized(spec, containerPath);

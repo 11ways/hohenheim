@@ -226,21 +226,17 @@ public final class BorgBackups {
 
     /**
      * Why an app cannot be backed up to a Borg repository at all, said before anything stops (FO144 screen 6): a
-     * container whose data are Docker's own volumes, a guest whose root or any data disk lies in a pool whose
-     * snapshots are no folder ({@link IncusPools#snapshotIsFolder}, an unknown driver refused too), named the first
-     * such pool, or a machine one of whose disks has no size its daemon declares or is larger than the helper's
-     * memory lets Borg read as one file.
+     * guest whose root or any data disk lies in a pool whose snapshots are no folder
+     * ({@link IncusPools#snapshotIsFolder}, an unknown driver refused too), named the first such pool, or a machine one
+     * of whose disks has no size its daemon declares or is larger than the helper's memory lets Borg read as one file.
+     * A container keeping Docker's own volumes is no refusal: it stands stopped while it is sent (BG8 wave 4).
      *
      * @param guest the facts of a guest held whole, null for an app whose folders are what it keeps
      * @return the refusal, null when what it keeps can be held
      */
     public static @Nullable Microcopy captureRefusal(@NonNull Row app,
-                                                     NativeSnapshotSupport.@Nullable GuestFacts guest,
-                                                     boolean dockerVolumes) {
+                                                     NativeSnapshotSupport.@Nullable GuestFacts guest) {
         String name = String.valueOf((Object) app.get(InstanceModel.NAME));
-        if (dockerVolumes) {
-            return words("borg_backup_refused_volumes").withArg("name", name);
-        }
         if (guest == null) {
             return null;
         }
@@ -405,12 +401,15 @@ public final class BorgBackups {
      * @param took      how the app was held still, said by the run; null when nothing was held still
      * @param machine   the paths inside its helper of the firmware and TPM state files a machine's bound hold must
      *                  carry ({@code GuestFacts.stateFiles}), null for an archive of anything but a machine
+     * @param volumes   the app's own Docker volumes by their daemon names to {@code /volumes/<position>}, read by name
+     *                  while the app stands stopped; empty for every other app
      */
     public record Capture(@NonNull Repository repository, @NonNull Begun begun, int instanceId,
                           @NonNull String appName, InstanceVolumes.@NonNull Held held,
                           @NonNull Map<String, String> binds, @NonNull Map<String, Path> files, @Nullable Path staging,
                           @NonNull Map<String, Object> summary, @Nullable Long dataBytes, @NonNull Instant heldAt,
-                          @Nullable Microcopy took, @Nullable List<String> machine) {
+                          @Nullable Microcopy took, @Nullable List<String> machine,
+                          @NonNull Map<String, String> volumes) {
     }
 
     /**
@@ -456,7 +455,7 @@ public final class BorgBackups {
         boolean refollow = false;
         try {
             run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_snapshot_taken").withArg("count",
-                capture.binds().size()).withArg("at", capture.heldAt()));
+                capture.binds().size() + capture.volumes().size()).withArg("at", capture.heldAt()));
             // Said once the snapshot established it: the app kept running for it, so it runs while this sends.
             Microcopy lead = InstanceBackups.leadOf(capture.summary(), capture.appName());
             if (lead != null) {
@@ -479,9 +478,11 @@ public final class BorgBackups {
                 arguments.addAll(List.of("--chunker-params", MACHINE_CHUNKER, "--sparse"));
             }
             arguments.addAll(List.of(BorgHelper.ARCHIVE_PREFIX + capture.begun().archive(), "hohenheim"));
-            // Each top folder the binds fill (guest, disks, data, shared), once, in the order they were bound.
+            // Each top folder the binds fill (guest, disks, data, shared, volumes), once, in the order they were bound.
             Set<String> tops = new LinkedHashSet<>();
-            for (String target : capture.binds().values()) {
+            List<String> bound = new ArrayList<>(capture.binds().values());
+            bound.addAll(capture.volumes().values());
+            for (String target : bound) {
                 tops.add(target.substring(1).split("/", 2)[0]);
             }
             arguments.addAll(tops);
@@ -489,7 +490,7 @@ public final class BorgBackups {
             try {
                 BorgHelper.start(repository.serverName(), repository.address(), repository.pinned(),
                     repository.secrets(), arguments, new BorgHelper.Launch(capture.instanceId(),
-                        capture.begun().label(), capture.binds(), capture.files(), id, "/"),
+                        capture.begun().label(), capture.binds(), capture.files(), id, "/", capture.volumes()),
                     capture.begun().helper());
             } catch (IOException notStarted) {
                 capture.held().close();

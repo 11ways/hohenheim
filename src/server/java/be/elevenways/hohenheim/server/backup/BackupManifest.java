@@ -261,6 +261,14 @@ public record BackupManifest(int version,
      */
     public static final String PAYLOAD_BORG_GUEST = "borg_guest";
 
+    /**
+     * {@link #payload()}: one Borg archive holding a container's Docker volumes, each read by its daemon name while the
+     * app stood stopped, at {@code volumes/<position>/..}, its kept folders as {@link #PAYLOAD_BORG_ARCHIVE} holds them,
+     * and this manifest. Each volume entry names its logical volume, its path inside the container and its position as
+     * its file; its checksum is empty (Borg checks every chunk itself) and its size -1: Borg counts it, nothing here.
+     */
+    public static final String PAYLOAD_BORG_VOLUMES = "borg_volumes";
+
     /** The key {@link #payload()} is written under, in the manifest's instance section and in a backup's summary. */
     public static final String PAYLOAD_KEY = "payload";
 
@@ -784,7 +792,8 @@ public record BackupManifest(int version,
         String kind = requireText(instance.get("kind"), "instance.kind");
         String payload = requireText(instance.get(PAYLOAD_KEY), "instance.payload");
         if (!PAYLOAD_VOLUME_TARS.equals(payload) && !PAYLOAD_INSTANCE_EXPORT.equals(payload)
-                && !PAYLOAD_BORG_ARCHIVE.equals(payload) && !PAYLOAD_BORG_GUEST.equals(payload)) {
+                && !PAYLOAD_BORG_ARCHIVE.equals(payload) && !PAYLOAD_BORG_GUEST.equals(payload)
+                && !PAYLOAD_BORG_VOLUMES.equals(payload)) {
             throw new IOException("Backup manifest payload kind '" + payload
                 + "' is not one this build can unpack; the backup is refused whole");
         }
@@ -819,6 +828,7 @@ public record BackupManifest(int version,
             ? proto : "tcp";
 
         List<VolumeEntry> volumes = new ArrayList<>();
+        boolean borgVolumes = PAYLOAD_BORG_VOLUMES.equals(payload);
         if (root.get("volumes") instanceof List<?> list) {
             for (Object element : list) {
                 if (!(element instanceof Map<?, ?> entry)) {
@@ -827,15 +837,20 @@ public record BackupManifest(int version,
                 String volumeName = requireText(entry.get("name"), "volumes[].name");
                 String path = requireText(entry.get("path"), "volumes[].path");
                 String file = requireText(entry.get("file"), "volumes[].file");
-                String sha = requireText(entry.get("sha256"), "volumes[].sha256");
+                String sha = borgVolumes ? Texts.stringOrNull(entry.get("sha256")) : requireText(entry.get("sha256"),
+                    "volumes[].sha256");
                 if (!(entry.get("size") instanceof Number size)) {
                     throw new IOException("Backup manifest volume '" + volumeName + "' has no size");
                 }
-                volumes.add(new VolumeEntry(volumeName, path, file, sha, size.longValue()));
+                volumes.add(new VolumeEntry(volumeName, path, file, sha == null ? "" : sha, size.longValue()));
                 requireSegment(volumeName, "volume name");
                 requireSegment(file, "volume file");
-                if (size.longValue() < 0 || !DigestAlgorithm.SHA_256.isHex(sha)
-                        || volumes.stream().filter(v -> v.name().equals(volumeName)
+                // AIDEV-NOTE: a Borg archive's volume is named by its POSITION (volumes/<n>), its size uncounted (-1)
+                // and no checksum; never a name a manifest chose becomes a path.
+                boolean shaped = borgVolumes ? (sha == null || sha.isEmpty()) && size.longValue() == -1
+                    && String.valueOf(volumes.size()).equals(file)
+                    : size.longValue() >= 0 && DigestAlgorithm.SHA_256.isHex(sha);
+                if (!shaped || volumes.stream().filter(v -> v.name().equals(volumeName)
                             || v.file().equals(file)).count() > 1) {
                     throw new IOException("Invalid or duplicate backup volume inventory");
                 }
@@ -846,7 +861,7 @@ public record BackupManifest(int version,
             throw new IOException("Backup manifest carries data disks for a '" + payload
                 + "' payload; only an instance export names devices to point them at");
         }
-        boolean folders = PAYLOAD_BORG_ARCHIVE.equals(payload) || PAYLOAD_BORG_GUEST.equals(payload);
+        boolean folders = PAYLOAD_BORG_ARCHIVE.equals(payload) || PAYLOAD_BORG_GUEST.equals(payload) || borgVolumes;
         List<HostVolumeEntry> hostVolumes = hostVolumesFrom(root.get("host_volumes"), folders);
 
         InstanceProfile profile = version.intValue() > VERSION_WITHOUT_PROFILE

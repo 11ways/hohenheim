@@ -220,6 +220,12 @@ public final class BorgRestores {
         }
         BorgBackups.Repository repository = BorgBackups.repositoryOf(storage, HostModel.LOCAL_HOST_NAME);
         BackupManifest manifest = readManifest(repository, archive);
+        if (BackupManifest.PAYLOAD_BORG_VOLUMES.equals(manifest.payload())) {
+            // AIDEV-TODO: BG8 wave 4b: Docker volumes put back as new (fresh volumes filled by name) and in place
+            // (filled beside, swapped while stopped). Until then refused in words, before anything is made or stops.
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_volumes_next")
+                .withArg("name", manifest.instanceName()));
+        }
         boolean guest = BackupManifest.PAYLOAD_BORG_GUEST.equals(manifest.payload());
         // A system container and a virtual machine come back from their archive, each by its own fill.
         requireSafe(manifest, storageName, archive);

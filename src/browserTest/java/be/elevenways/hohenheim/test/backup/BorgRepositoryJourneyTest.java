@@ -1275,7 +1275,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             }
         }
         Microcopy refusal = BorgBackups.captureRefusal(app, new NativeSnapshotSupport.GuestFacts(machine, "default",
-            driver, null, diskDriver == null ? Map.of() : Map.of("fast", diskDriver), disks, List.of()), false);
+            driver, null, diskDriver == null ? Map.of() : Map.of("fast", diskDriver), disks, List.of()));
         String said = refusal == null ? null : TenantConduits.operator().text(refusal);
         if (!machine && "btrfs".equals(driver) && "btrfs".equals(diskDriver) || machine && diskDriver == null
                 && Integer.valueOf(1).equals(rootGb)) {

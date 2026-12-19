@@ -842,6 +842,19 @@ public final class ContainerHardening {
                 }
                 Map<String, Object> foldedMount = caseFolded(entry);
                 Object type = foldedMount.get(fold("Type"));
+                Integer volumeHolder = OwnerLabels.instanceIdOf(owner);
+                if (type instanceof String kind && kind.equalsIgnoreCase("volume") && readsHold != null
+                        && Boolean.TRUE.equals(foldedMount.get(fold("ReadOnly")))) {
+                    // A helper reading its app's hold reads a Docker volume only as one its app's definition names,
+                    // for the row still sending, recomputed (a container stopped for its backup, BG8 wave 4).
+                    Object source = foldedMount.get(fold("Source"));
+                    if (volumeHolder == null || !(source instanceof String named)
+                            || !InstanceBackups.isOwnDockerVolumeOf(named.trim(), volumeHolder, readsHold)) {
+                        throw new Refused("REFUSED to create container: it reads the Docker volume '" + source
+                            + "', which is no volume of its own app's definition sent by the hold it reads.");
+                    }
+                    continue;
+                }
                 if (type instanceof String text && text.equalsIgnoreCase("bind")) {
                     Object source = foldedMount.get(fold("Source"));
                     Integer holder = OwnerLabels.instanceIdOf(owner);
