@@ -260,7 +260,7 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             waitForHydration();
             //    The kinds as the board draws their cards (FO144 2a), in the card a 1280 px window gives the form (step
             //    1's width): the four in one row in their order, no icon, a file store's card its name alone and the
-            //    Borg repository's saying what it is for.
+            //    Borg repository's saying what it is for, and all four as tall as the Borg repository's.
             page.setViewportSize(1265, 900);
             String kindCards = "pl-choice-group[name='kind'] pl-choice-card";
             assertThat(page.locator(kindCards).evaluateAll("cards => cards.map(card => card.dataset.value)"))
@@ -278,6 +278,10 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             assertThat(new HashSet<>((List<?>) page.locator(kindCards)
                 .evaluateAll("cards => cards.map(card => Math.round(card.getBoundingClientRect().top))")))
                 .as("step 3: the four in one row").hasSize(1);
+            assertThat(new HashSet<>((List<?>) page.locator(kindCards)
+                .evaluateAll("cards => cards.map(card => Math.round(card.querySelector(':scope > button')"
+                    + ".getBoundingClientRect().height))")))
+                .as("step 3: the four cards equally tall").hasSize(1);
             shoot("storage-add-kinds");
             chooseKind(S3StorageKind.ID.toString());
             page.waitForSelector("pl-input[name='settings.bucket']");
