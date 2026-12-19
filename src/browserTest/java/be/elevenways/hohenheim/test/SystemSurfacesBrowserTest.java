@@ -102,13 +102,13 @@ class SystemSurfacesBrowserTest extends HohenheimTestBase {
     /** The differences later landings made to the stored entries, each declared with the landing that made it. */
     private static void declareDifferences(SurfaceBaselines stored) {
         // Borg health events: a channel may subscribe to an overdue or on-time backup and a damaged or sound
-        // repository.
+        // repository; and to a network's way out through which nothing leaves (WayOutWatch).
         // A record's case holds the entry's create form beside the record's own.
         for (String[] events : new String[][] {{ADMIN + "." + CHANNELS + ".operator", "CREATE events"},
                 {ADMIN + "." + CHANNELS + ".operator.channel", "CREATE events"},
                 {ADMIN + "." + CHANNELS + ".operator.channel", "EDIT events"}}) {
             for (String event : List.of("backup_overdue", "backup_on_time", "repository_damaged",
-                    "repository_sound")) {
+                    "repository_sound", "way_out_silent")) {
                 stored.addedOption(events[0], events[1], event);
             }
         }

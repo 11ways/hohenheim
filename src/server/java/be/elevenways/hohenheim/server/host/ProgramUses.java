@@ -216,8 +216,12 @@ public final class ProgramUses {
         server -> Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID)).stream()
             .anyMatch(folder -> folder.get(SharedFolderModel.REMOTE_KIND) == null));
 
-    /** The route table of a network's way out through one of its apps (OwnNetworks), where a network leaves so. */
-    public static final ProgramUse NETWORK_WAY_OUT = everywhere("network_way_out", List.of(ServerPrograms.IP),
+    /**
+     * The route table of a network's way out through one of its apps (OwnNetworks) and the probe of whether anything
+     * leaves through it (WayOutWatch), where a network leaves so.
+     */
+    public static final ProgramUse NETWORK_WAY_OUT = everywhere("network_way_out", List.of(ServerPrograms.IP,
+        ServerPrograms.DIG),
         server -> Models.get(NetworkModel.class).findOnServers(List.of(server.get(HostModel.ID))).stream()
             .anyMatch(network -> network.get(NetworkModel.GATEWAY_INSTANCE_ID) != null));
 

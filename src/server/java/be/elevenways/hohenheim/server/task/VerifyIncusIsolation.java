@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.task;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -12,6 +13,7 @@ import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.network.PortReach;
+import be.elevenways.hohenheim.server.network.WayOutWatch;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -213,6 +215,14 @@ public class VerifyIncusIsolation extends ScheduledTask {
             for (OwnNetworks.Swept network : swept) {
                 outcomes.add(new HostOutcome("network " + network.network(), network.verifiable(), network.enforced(),
                     network.repaired(), network.stopped(), network.errors()));
+            }
+            // A way out through an app whose tunnel died passes nothing while its container runs on: probed here, on
+            // the same cadence, and restarted once by the restart a person's Restart runs (WayOutWatch).
+            try {
+                WayOutWatch.sweep(id -> new InstanceService().restart(id, DeployTrigger.SYSTEM,
+                    InstanceService.Bring.START));
+            } catch (RuntimeException failed) {
+                Blast.log(SWEEP, "could not watch the networks' ways out -", failed.getMessage());
             }
         }
         return List.copyOf(outcomes);

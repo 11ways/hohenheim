@@ -78,7 +78,8 @@ public final class NetworkParts {
     public static final PanelRecordWrites WRITES = PanelRecordWrites.of("network", NetworkModel.MODEL_ID, NETWORK,
             NetworkModel.ID, HohenheimSlugs.NETWORKS)
         .parent("server", HohenheimMicrocopy.HELP.of("network_server"), NetworkModel.SERVER_ID, HostModel.MODEL_ID)
-        .settings(List.of(NetworkModel.NAME, NetworkModel.WAY_OUT, NetworkModel.RESOLVERS))
+        .settings(List.of(NetworkModel.NAME, NetworkModel.WAY_OUT, NetworkModel.RESOLVERS,
+            NetworkModel.WAY_OUT_RESTARTS))
         .createOnly(List.of(NetworkModel.SUBNET))
         .link("gateway_app", HohenheimMicrocopy.HELP.of("network_gateway_app"), NetworkModel.GATEWAY_INSTANCE_ID,
             InstanceModel.MODEL_ID, false)
@@ -285,9 +286,12 @@ public final class NetworkParts {
                 .withHelp(record -> HohenheimMicrocopy.OWN_NETWORK.of("net_subnet_change_help")))
             .add(NetworkModel.VPN)
             .add(NetworkModel.RESOLVERS)
+            .add(NetworkModel.WAY_OUT_RESTARTS)
             .showWhen(NetworkModel.GATEWAY_INSTANCE_ID.getName(), NetworkModel.WAY_OUT.getName(),
                 NetworkWayOut.APP.token())
             .showWhen(NetworkModel.RESOLVERS.getName(), NetworkModel.WAY_OUT.getName(), NetworkWayOut.APP.token())
+            .showWhen(NetworkModel.WAY_OUT_RESTARTS.getName(), NetworkModel.WAY_OUT.getName(),
+                NetworkWayOut.APP.token())
             .build();
         TableSpec<Row> table = TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(NetworkModel.NAME).build())

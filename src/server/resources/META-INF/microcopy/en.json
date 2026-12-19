@@ -27921,5 +27921,18 @@
   "files_write_cut_short": {"text": "Only {$landed :bytes} of the {$bytes :bytes} sent arrived, so nothing was written: the file there is as it was. Send it again", "scope": "violations"},
   "files_write_no_room": {"text": "Only {$free :bytes} are free where the file goes and it needs {$bytes :bytes} beside the file it replaces, so nothing was written. Make room there first", "scope": "violations"},
   "files_write_stopped_replace": {"text": "No command runs in the app's container right now (it is stopped, or its image carries no shell), so a file already there is not replaced by an upload: a write cut off midway would leave it short. Start the app, or delete the file first", "scope": "violations"},
-  "files_write_cut_short_new": {"text": "Only {$landed :bytes} of the {$bytes :bytes} sent arrived, and no command runs in the app's container to remove what did: the new file stands short at its path. Delete it, or send it again", "scope": "violations"}
+  "files_write_cut_short_new": {"text": "Only {$landed :bytes} of the {$bytes :bytes} sent arrived, and no command runs in the app's container to remove what did: the new file stands short at its path. Delete it, or send it again", "scope": "violations"},
+  "net_way_out_restarts": {"text": "Restart the way out when nothing leaves through it", "scope": "own_network"},
+  "net_way_out_restarts_help": {"text": "With way out through an app: when nothing has left through the app for five minutes while it runs, Hohenheim restarts it, at most once an hour, and tells you when that does not bring it back. Turned off, it only tells you.", "scope": "own_network"},
+  "net_gateway_passes_nothing": {"text": "nothing has left through {$app} since {$since :datetime style=numeric}", "scope": "own_network"},
+  "net_gateway_passes_nothing_restarted": {"text": "nothing has left through {$app} since {$since :datetime style=numeric}; Hohenheim restarted it at {$restarted :datetime style=numeric}", "scope": "own_network"},
+  "net_app_passes_nothing": {"text": "nothing has left network {$network} through this app since {$since :datetime style=numeric}", "scope": "own_network"},
+  "net_member_shut": {"text": "network {$network} has let nothing out since {$since :datetime style=numeric}", "scope": "own_network"},
+  "way_out_silent_subject": {"text": "Nothing leaves network {$network} through {$app}", "scope": "alert"},
+  "way_out_silent_body_restarted": {"text": "Nothing has left network {$network} through {$app} since {$since :datetime style=numeric}, while it runs. Hohenheim restarts it at most once an hour and last restarted it at {$restarted :datetime style=numeric}; it still lets nothing through. Check its log and its tunnel's settings.", "scope": "alert"},
+  "way_out_silent_body_kept": {"text": "Nothing has left network {$network} through {$app} since {$since :datetime style=numeric}, while it runs. The network is set not to restart it: restart it, or check its log and its tunnel's settings.", "scope": "alert"},
+  "way_out_silent_body_unrestarted": {"text": "Nothing has left network {$network} through {$app} since {$since :datetime style=numeric}, while it runs, and Hohenheim could not restart it; its history says why. Restart it, or check its log and its tunnel's settings.", "scope": "alert"},
+  "way_out_back_subject": {"text": "Something leaves network {$network} through {$app} again", "scope": "alert"},
+  "way_out_back_body": {"text": "Nothing left through it for {$duration :duration style=hours precision=second}.", "scope": "alert"},
+  "way_out_silent": {"text": "Nothing leaves a network through its way out", "scope": "notification_event"}
 }

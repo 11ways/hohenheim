@@ -351,7 +351,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `sqlite3` | `sqlite3` | base | controller | the installer and your own look at the server |
 | `gpg` | `gnupg` | base | every server | the installer and your own look at the server; a server routing its local network into the VPN |
 | `unzip` | `unzip` | base | controller | the installer and your own look at the server |
-| `dig` | `dnsutils` | base | controller | the installer and your own look at the server |
+| `dig` | `dnsutils` | base | every server | the installer and your own look at the server; the probe of a network's way out through an app |
 | `curl` | `curl` | base | every server | checking an app's published ports |
 | `zstd` | `zstd` | base | every server | importing a machine backup |
 | `smartctl` | `smartmontools` | base | every server | drive health |

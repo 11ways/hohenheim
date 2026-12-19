@@ -69,8 +69,8 @@ public final class ServerPrograms {
     /** Taking the installer out of the jar on a machine without Java yet. */
     public static final ServerProgram UNZIP = controller("unzip", "unzip", InstallerStep.BASE);
 
-    /** An operator's look at what a name resolves to. */
-    public static final ServerProgram DIG = controller("dig", "dnsutils", InstallerStep.BASE);
+    /** An operator's look at what a name resolves to, and the probe of a network's way out on its machine. */
+    public static final ServerProgram DIG = server("dig", "dnsutils", InstallerStep.BASE);
 
     /** Asking an app's published port over HTTP. */
     public static final ServerProgram CURL = server("curl", "curl", InstallerStep.BASE);

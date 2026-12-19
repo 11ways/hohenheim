@@ -142,6 +142,16 @@ public final class OwnNetworks {
         default @NonNull GuestCardOutcome settleCards(int instanceId) throws IOException {
             return GuestCardOutcome.NONE;
         }
+
+        /**
+         * Asks the network's resolvers through its way out the way its members' names leave (WayOutWatch).
+         *
+         * @return what the probe established; unknown where the machine cannot be asked
+         */
+        default WayOutWatch.@NonNull Probe probeWayOut(@NonNull OwnNetworkState state,
+                                                      @NonNull OwnNetworkMachine machine) {
+            return WayOutWatch.Probe.UNKNOWN;
+        }
     }
 
     private static final String DOOMED = "hohenheim.network.doomed";
@@ -179,6 +189,11 @@ public final class OwnNetworks {
     private static @NonNull Applier applier() {
         Applier installedOne = override;
         return installedOne != null ? installedOne : MACHINE;
+    }
+
+    /** @return what a probe of the network's way out through an app established ({@link Applier#probeWayOut}) */
+    static WayOutWatch.@NonNull Probe probeWayOut(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) {
+        return applier().probeWayOut(state, machine);
     }
 
     /** Installs the rules on both schemas; idempotent. */
@@ -251,7 +266,7 @@ public final class OwnNetworks {
             List<RecordReadLines.Line> lines = new ArrayList<>();
             lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_way_out")),
                 access.text(state.wayOut().description())));
-            lines.addAll(wayOutLines(state, appsById, names, access));
+            lines.addAll(wayOutLines(state, networksById.get(state.networkId()), appsById, names, access));
             OwnNetworkState.Member gatewayMember = state.gatewayMember();
             Row server = servers.get((Integer) networksById.get(state.networkId()).get(NetworkModel.SERVER_ID));
             lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of(
@@ -338,16 +353,18 @@ public final class OwnNetworks {
         List<Row> marked = members.stream().filter(member -> member.get(NetworkMemberModel.CARD_WAITS_SINCE) != null)
             .toList();
         Map<Integer, Row> runtimes = marked.isEmpty() ? Map.of() : ApplicationReleases.runtimeRows(apps);
-        Map<Integer, String> names = new HashMap<>();
+        Map<Integer, Row> networks = new HashMap<>();
         for (Row network : Models.get(NetworkModel.class).find().where(NetworkModel.ID.in(members.stream()
                 .map(member -> (Integer) member.get(NetworkMemberModel.NETWORK_ID)).distinct().toList())).all()) {
-            names.put(network.get(NetworkModel.ID), network.get(NetworkModel.NAME));
+            networks.put(network.get(NetworkModel.ID), network);
         }
         String cardLabel = access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_card"));
         String waitsLabel = access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_card_waits"));
+        String wayOutLabel = access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_way_out"));
         Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
         for (Row member : members) {
-            String network = names.getOrDefault((Integer) member.get(NetworkMemberModel.NETWORK_ID), "");
+            Row networkRow = networks.get((Integer) member.get(NetworkMemberModel.NETWORK_ID));
+            String network = networkRow == null ? "" : networkRow.get(NetworkModel.NAME);
             List<RecordReadLines.Line> own = lines.computeIfAbsent(String.valueOf((Object) member.get(
                 NetworkMemberModel.INSTANCE_ID)), key -> new ArrayList<>());
             String inside = NetworkCard.nameInsideOf(member.get(NetworkMemberModel.NETWORK_ID),
@@ -361,9 +378,34 @@ public final class OwnNetworks {
                     NetworkMemberModel.INSTANCE_ID)))) {
                 own.add(new RecordReadLines.Line(waitsLabel, access.text(nextStartWords(network))));
             }
+            Microcopy shut = networkRow == null ? null : shutWords(networkRow, member);
+            if (shut != null) {
+                own.add(new RecordReadLines.Line(wayOutLabel, access.text(shut)));
+            }
         }
         lines.values().removeIf(List::isEmpty);
         return lines;
+    }
+
+    /**
+     * @return an app's read words that nothing has left through its network's way out since then: the way out's own,
+     *         or a member's taking it; null while Hohenheim does not hold that, or for a member keeping its own way out
+     */
+    private static @Nullable Microcopy shutWords(@NonNull Row network, @NonNull Row member) {
+        Instant since = NetworkModel.wayOutOf(network) == NetworkWayOut.APP ? WayOutWatch.passesNothingSince(network)
+            : null;
+        if (since == null) {
+            return null;
+        }
+        Object app = member.get(NetworkMemberModel.INSTANCE_ID);
+        if (app.equals(network.get(NetworkModel.GATEWAY_INSTANCE_ID))) {
+            return HohenheimMicrocopy.OWN_NETWORK.of("net_app_passes_nothing").withArg("network",
+                String.valueOf((Object) network.get(NetworkModel.NAME))).withArg("since", since);
+        }
+        return Boolean.TRUE.equals(member.get(NetworkMemberModel.TAKES_WAY_OUT))
+            ? HohenheimMicrocopy.OWN_NETWORK.of("net_member_shut").withArg("network",
+                String.valueOf((Object) network.get(NetworkModel.NAME))).withArg("since", since)
+            : null;
     }
 
     /**
@@ -665,6 +707,7 @@ public final class OwnNetworks {
      * @param names their names as a network's screens say them ({@link #shownNameOf}), by id
      */
     private static @NonNull List<RecordReadLines.Line> wayOutLines(@NonNull OwnNetworkState state,
+                                                                   @NonNull Row network,
                                                                    @NonNull Map<Integer, Row> apps,
                                                                    @NonNull Map<Integer, String> names,
                                                                    @NonNull AccessContext access) {
@@ -685,6 +728,11 @@ public final class OwnNetworks {
         if (!InstanceResize.isLive(app.get(InstanceModel.STATUS))) {
             lines.add(new RecordReadLines.Line(label, access.text(HohenheimMicrocopy.OWN_NETWORK.of(
                 "net_gateway_not_running").withArg("app", name))));
+        } else {
+            Instant since = WayOutWatch.passesNothingSince(network);
+            if (since != null) {
+                lines.add(new RecordReadLines.Line(label, access.text(WayOutWatch.networkWords(network, name, since))));
+            }
         }
         return lines;
     }
@@ -1816,6 +1864,24 @@ public final class OwnNetworks {
             return NetworkSubnets.usedOn(
                 dockerRow == null ? null : new HostService().clientFor((String) dockerRow.get(HostModel.NAME)),
                 incusRow == null ? null : IncusClients.forHost(incusRow), machine.shell());
+        }
+
+        /**
+         * AIDEV-NOTE: run as the machine's shell's own user, never through the helper: binding the bridge's own
+         * address and sending to port 53 needs no root, and the route table's rule for that source does the rest.
+         */
+        @Override
+        public WayOutWatch.@NonNull Probe probeWayOut(@NonNull OwnNetworkState state,
+                                                     @NonNull OwnNetworkMachine machine) {
+            String script = WayOutWatch.probeScript(state);
+            if (script == null || state.routeGateway() == null || !machine.kernelReachable()) {
+                return WayOutWatch.Probe.UNKNOWN;
+            }
+            try {
+                return WayOutWatch.probeOf(machine.shell().run(script, WayOutWatch.probeSeconds(state)).exitCode());
+            } catch (IOException away) {
+                return WayOutWatch.Probe.UNKNOWN;
+            }
         }
 
         /**

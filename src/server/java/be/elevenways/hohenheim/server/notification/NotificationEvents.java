@@ -153,7 +153,12 @@ public enum NotificationEvents {
     /** BorgChecks raises this ONCE when a check of a Borg repository finds damage. */
     REPOSITORY_DAMAGED("repository_damaged"),
     /** BorgChecks raises this when a check of a repository it told damaged finds it sound again. */
-    REPOSITORY_SOUND("repository_sound");
+    REPOSITORY_SOUND("repository_sound"),
+    /**
+     * WayOutWatch raises this ONCE per outage when nothing leaves through a network's way out while its app runs and
+     * no restart Hohenheim may make brings it back, and again, under the same event, when something leaves again.
+     */
+    WAY_OUT_SILENT("way_out_silent");
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

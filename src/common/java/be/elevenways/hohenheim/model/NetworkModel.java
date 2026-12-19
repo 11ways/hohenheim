@@ -135,12 +135,39 @@ public class NetworkModel extends Model {
     public static final StringField VPN_NAMESERVER_GROUP = SCHEMA.addField(StringField.builder()
         .name("vpn_nameserver_group").build());
 
+    /**
+     * Whether Hohenheim restarts the way out through an app once it established that nothing leaves through it while
+     * it runs (WayOutWatch); on by default, as the coordinator ruled: such an app already passes nothing.
+     */
+    public static final BooleanField WAY_OUT_RESTARTS = SCHEMA.addField(BooleanField.builder("way_out_restarts")
+        .defaultValue(true).inputHint(InputType.CHECKBOX)
+        .label(HohenheimMicrocopy.OWN_NETWORK.of("net_way_out_restarts"))
+        .help(HohenheimMicrocopy.OWN_NETWORK.of("net_way_out_restarts_help"))
+        .build());
+
+    /** How many probes in a row got no answer through the way out while its app ran; null for none (WayOutWatch). */
+    public static final IntegerField WAY_OUT_UNANSWERED = SCHEMA.addField(IntegerField.builder()
+        .name("way_out_unanswered").build());
+
+    /** When the first of those probes was made; null while the way out answers. */
+    public static final DateTimeField WAY_OUT_UNANSWERED_SINCE = SCHEMA.addField(DateTimeField.builder()
+        .name("way_out_unanswered_since").build());
+
+    /** When Hohenheim last restarted the way out's app because nothing left through it. */
+    public static final DateTimeField WAY_OUT_RESTARTED_AT = SCHEMA.addField(DateTimeField.builder()
+        .name("way_out_restarted_at").build());
+
+    /** When the owner was told that nothing leaves, once per outage; null while not told. */
+    public static final DateTimeField WAY_OUT_TOLD_AT = SCHEMA.addField(DateTimeField.builder()
+        .name("way_out_told_at").build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
-    /** What VpnWayIns keeps of the VPN is no one's change: those columns get no activity line. */
+    /** What VpnWayIns keeps of the VPN and what WayOutWatch observes are no one's change: no activity line. */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
-        .except(VPN_GROUP, VPN_SETUP_KEY, VPN_NETWORK, VPN_RESOURCE, VPN_ROUTER, VPN_NAMESERVER_GROUP));
+        .except(VPN_GROUP, VPN_SETUP_KEY, VPN_NETWORK, VPN_RESOURCE, VPN_ROUTER, VPN_NAMESERVER_GROUP,
+            WAY_OUT_UNANSWERED, WAY_OUT_UNANSWERED_SINCE, WAY_OUT_RESTARTED_AT, WAY_OUT_TOLD_AT));
 
     /** @return the columns holding what Hohenheim made in the VPN for a network, in the order they are made */
     public static @NonNull List<StringField> vpnMade() {

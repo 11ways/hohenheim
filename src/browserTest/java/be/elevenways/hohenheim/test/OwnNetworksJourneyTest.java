@@ -44,6 +44,9 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.network.WayOutWatch;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
@@ -75,6 +78,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.task.DefaultTaskContext;
 import be.elevenways.zenit.common.task.TaskStatus;
@@ -96,6 +100,7 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -103,6 +108,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -132,6 +138,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * @since  0.10.0
  */
 class OwnNetworksJourneyTest extends HohenheimTestBase {
+
+    /** A moment in the product's date form, 2026-12-18 03:15. */
+    private static final String DAY_TIME = "\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}";
 
     private static final String DIALOG = ".pl-alertdialog-modal[data-open]";
     private static final String OK = DIALOG + " pl-button[data-cms-confirm-ok]";
@@ -708,6 +717,121 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 gateCode, "resolvers", "")).error()).as("step 4e: through the gate again, the default").isFalse();
             assertThat(machine.last().dnsmasqLines()).as("step 4e: the default again")
                 .endsWith("no-resolv", "server=1.1.1.1@" + gw, "server=9.9.9.9@" + gw);
+
+            times.step("4f");
+            // 4f. Whether anything leaves through the gate is established on the isolation sweep's cadence by asking
+            //     the network's resolvers the way its members' names leave, which the machine plays: (1) it answers,
+            //     nothing said; (2) it stops answering while the gate runs: one silent probe is not enough, the second
+            //     holds that nothing leaves, the network's, the gate's and the web app's reads say since when, and
+            //     the gate is restarted once, by the restart a person's Restart runs; an answer clears it; (3) it
+            //     stays silent: one restart only within the hour, the owner told once, and told again when it
+            //     answers; (4) a probe that cannot be made, or a gate that does not run, is unknown: nothing stored,
+            //     restarted or said; (5) its network's switch off, told and never restarted.
+            String gateStatus = Objects.requireNonNull(Models.get(InstanceModel.class).findById(gate))
+                .get(InstanceModel.STATUS);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(gate))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+            List<Integer> wayOutRestarts = new ArrayList<>();
+            String passesNothing = "way out app: nothing has left through " + gateShown + " since ";
+            machine.probe = WayOutWatch.Probe.ANSWERED;
+            assertThat(watchOf(name, wayOutRestarts)).as("step 4f1: THE ASSERTION, it answers")
+                .isEqualTo(new WayOutWatch.Watched(name, WayOutWatch.Probe.ANSWERED, false, false, false, false));
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text()).as("step 4f1: nothing said")
+                .doesNotContain("nothing has left");
+            machine.probe = WayOutWatch.Probe.SILENT;
+            Instant firstSilent = Now.instant();
+            assertThat(watchOf(name, wayOutRestarts)).as("step 4f2: one silent probe holds nothing yet")
+                .isEqualTo(new WayOutWatch.Watched(name, WayOutWatch.Probe.SILENT, false, false, false, false));
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text()).as("step 4f2: nor says it")
+                .doesNotContain("nothing has left");
+            assertThat(watchOf(name, wayOutRestarts)).as("step 4f2: THE ASSERTION, the second holds it, restarted")
+                .isEqualTo(new WayOutWatch.Watched(name, WayOutWatch.Probe.SILENT, true, true, false, false));
+            assertThat(Collections.frequency(wayOutRestarts, gate)).as("step 4f2: the gate restarted once").isOne();
+            Row shut = Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId));
+            Instant shutSince = Objects.requireNonNull(WayOutWatch.passesNothingSince(shut), "step 4f2: since");
+            assertThat(shutSince).as("step 4f2: since the first silent probe")
+                .isAfterOrEqualTo(firstSilent.minusSeconds(1))
+                .isBefore(Objects.requireNonNull(shut.get(NetworkModel.WAY_OUT_RESTARTED_AT)).plusSeconds(1));
+            String shutRead = admin.call("read", Map.of("codes", List.of(networkCode))).text();
+            assertThat(shutRead).as("step 4f2: THE ASSERTION, the network's read says since when\n" + shutRead)
+                .contains("way out app: " + operator.text(WayOutWatch.networkWords(shut, gateShown, shutSince)))
+                .containsPattern(Pattern.quote(passesNothing) + DAY_TIME + "; Hohenheim restarted it at " + DAY_TIME);
+            assertThat(admin.call("read", Map.of("codes", List.of(gateCode))).text())
+                .as("step 4f2: THE ASSERTION, the gate's read says it")
+                .contains("way out: nothing has left network " + name + " through this app since ");
+            assertThat(admin.call("read", Map.of("codes", List.of(webCode))).text())
+                .as("step 4f2: THE ASSERTION, a member's read says its network lets nothing out")
+                .contains("way out: network " + name + " has let nothing out since ");
+            machine.probe = WayOutWatch.Probe.ANSWERED;
+            assertThat(watchOf(name, wayOutRestarts)).as("step 4f2: an answer after the restart")
+                .isEqualTo(new WayOutWatch.Watched(name, WayOutWatch.Probe.ANSWERED, false, false, false, false));
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode, gateCode, webCode))).text())
+                .as("step 4f2: THE ASSERTION, and every line is gone").doesNotContain("nothing has left")
+                .doesNotContain("has let nothing out");
+
+            // An hour and more since that restart: the next outage may restart the gate once again.
+            Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
+                .assign(NetworkModel.WAY_OUT_RESTARTED_AT, Now.instant().minus(Duration.ofHours(2))).updateAll();
+            wayOutRestarts.clear();
+            machine.probe = WayOutWatch.Probe.SILENT;
+            List<WayOutWatch.Watched> dead = new ArrayList<>();
+            for (int sweep = 0; sweep < 4; sweep++) {
+                dead.add(watchOf(name, wayOutRestarts));
+            }
+            assertThat(dead.stream().map(watch -> List.of(watch.passesNothing(), watch.restarted(), watch.told())))
+                .as("step 4f3: THE ASSERTION, restarted once, then told once, then neither")
+                .containsExactly(List.of(false, false, false), List.of(true, true, false), List.of(true, false, true),
+                    List.of(true, false, false));
+            assertThat(Collections.frequency(wayOutRestarts, gate)).as("step 4f3: one restart within the hour")
+                .isOne();
+            String about = Alerts.about(NetworkModel.MODEL_ID, networkId);
+            assertThat(Models.get(NotificationInboxModel.class).find().noCache().where(NotificationInboxModel
+                .REPEAT_KEY.eq(NotificationEvents.WAY_OUT_SILENT.token() + ":" + about)).first())
+                .as("step 4f3: THE ASSERTION, the owner's inbox holds it").isNotNull();
+            machine.probe = WayOutWatch.Probe.ANSWERED;
+            assertThat(watchOf(name, wayOutRestarts)).as("step 4f3: THE ASSERTION, told it answers again")
+                .isEqualTo(new WayOutWatch.Watched(name, WayOutWatch.Probe.ANSWERED, false, false, false, true));
+
+            machine.probe = WayOutWatch.Probe.UNKNOWN;
+            for (int sweep = 0; sweep < 3; sweep++) {
+                assertThat(watchOf(name, wayOutRestarts)).as("step 4f4: THE ASSERTION, unknown claims nothing")
+                    .isEqualTo(new WayOutWatch.Watched(name, WayOutWatch.Probe.UNKNOWN, false, false, false, false));
+            }
+            machine.probe = WayOutWatch.Probe.SILENT;
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(gate))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED).updateAll();
+            int probedBefore = machine.probed.size();
+            for (int sweep = 0; sweep < 3; sweep++) {
+                assertThat(watchOf(name, wayOutRestarts)).as("step 4f4: a stopped gate is not probed")
+                    .isEqualTo(new WayOutWatch.Watched(name, WayOutWatch.Probe.UNKNOWN, false, false, false, false));
+            }
+            assertThat(machine.probed.size()).as("step 4f4: nothing asked of it").isEqualTo(probedBefore);
+            Row unknown = Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId));
+            assertThat(Arrays.asList(unknown.get(NetworkModel.WAY_OUT_UNANSWERED),
+                    unknown.get(NetworkModel.WAY_OUT_UNANSWERED_SINCE)))
+                .as("step 4f4: nothing stored").containsOnlyNulls();
+            assertThat(Collections.frequency(wayOutRestarts, gate)).as("step 4f4: nothing restarted").isOne();
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text())
+                .as("step 4f4: no line claims an outage").doesNotContain("nothing has left");
+
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(gate))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+            assertThat(admin.call("network_set", Map.of("code", networkCode, "way_out_restarts", false)).error())
+                .as("step 4f5: its switch off by the network's own tool").isFalse();
+            wayOutRestarts.clear();
+            watchOf(name, wayOutRestarts);
+            assertThat(watchOf(name, wayOutRestarts)).as("step 4f5: THE ASSERTION, told, never restarted")
+                .isEqualTo(new WayOutWatch.Watched(name, WayOutWatch.Probe.SILENT, true, false, true, false));
+            assertThat(wayOutRestarts).as("step 4f5: no restart").doesNotContain(gate);
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text())
+                .as("step 4f5: THE ASSERTION, the line, with no restart in it").contains(passesNothing)
+                .doesNotContain("Hohenheim restarted it at");
+            machine.probe = WayOutWatch.Probe.ANSWERED;
+            assertThat(watchOf(name, wayOutRestarts).back()).as("step 4f5: back").isTrue();
+            assertThat(admin.call("network_set", Map.of("code", networkCode, "way_out_restarts", true)).error())
+                .as("step 4f5: switched on again").isFalse();
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(gate))
+                .assign(InstanceModel.STATUS, gateStatus).updateAll();
 
             times.step("5");
             // 5. A read of the network says its server by code and name and its apps by name and address; a list names
@@ -1774,6 +1898,12 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         return id;
     }
 
+    /** @return one sweep of the ways out's watch for the network named {@code network}, restarts kept in a list */
+    private static WayOutWatch.Watched watchOf(String network, List<Integer> restarts) {
+        return WayOutWatch.sweep(restarts::add).stream().filter(watch -> watch.network().equals(network))
+            .findFirst().orElseThrow();
+    }
+
     /** Ticks or unticks "Reachable over the VPN" on a network, as its page's switch does. */
     private static void tick(int networkId, boolean on) {
         Row network = Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId));
@@ -1874,6 +2004,10 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         /** What the next settle of an app's cards says it did. */
         private volatile GuestCardOutcome settleOutcome = GuestCardOutcome.NONE;
 
+        /** What the next probe of a way out answers; every network probed is kept in {@code probed}. */
+        private volatile WayOutWatch.Probe probe = WayOutWatch.Probe.UNKNOWN;
+        private final List<String> probed = new CopyOnWriteArrayList<>();
+
         @Override
         public synchronized void apply(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) {
             this.applied.add(state);
@@ -1908,6 +2042,13 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         public @NonNull GuestCardOutcome settleCards(int instanceId) {
             this.settled.add(instanceId);
             return this.settleOutcome;
+        }
+
+        @Override
+        public WayOutWatch.@NonNull Probe probeWayOut(@NonNull OwnNetworkState state,
+                                                     @NonNull OwnNetworkMachine machine) {
+            this.probed.add(state.name());
+            return this.probe;
         }
 
         synchronized OwnNetworkState last() {

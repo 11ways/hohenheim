@@ -87,6 +87,10 @@ import java.util.List;
  * module 6): instances.backup_overdue_at and managed_databases.backup_overdue_at, when the overdue alert was told,
  * null for every existing row; instances.backup_not_needed, false for every existing row through the column's
  * default. Three added columns only, so down() drops them first.
+ * A way out through an app that passes nothing (lane hh-pool, 2026-12-19, wave WO1): networks.way_out_restarts, the
+ * switch of its automatic restart, true for every existing row through the column's default, and way_out_unanswered,
+ * way_out_unanswered_since, way_out_restarted_at and way_out_told_at, what WayOutWatch established, null for every
+ * existing row. Five added columns only, so down() drops them first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -291,10 +295,27 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         });
         builder.alterTable("managed_databases", table -> table.addColumn("backup_overdue_at", ColumnType.DATETIME,
             column -> column.nullable(true)));
+        // A way out through an app that passes nothing (lane hh-pool, 2026-12-19, wave WO1).
+        builder.alterTable("networks", table -> {
+            table.addColumn("way_out_restarts", ColumnType.BOOLEAN,
+                column -> column.nullable(false).defaultValue(true));
+            table.addColumn("way_out_unanswered", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("way_out_unanswered_since", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("way_out_restarted_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("way_out_told_at", ColumnType.DATETIME, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A way out through an app that passes nothing (lane hh-pool, 2026-12-19, wave WO1).
+        builder.alterTable("networks", table -> {
+            table.dropColumn("way_out_told_at");
+            table.dropColumn("way_out_restarted_at");
+            table.dropColumn("way_out_unanswered_since");
+            table.dropColumn("way_out_unanswered");
+            table.dropColumn("way_out_restarts");
+        });
         // A backup that is overdue told once, and an app that needs no backup (lane hh-drive, 2026-12-17, Borg 6).
         builder.alterTable("managed_databases", table -> table.dropColumn("backup_overdue_at"));
         builder.alterTable("instances", table -> {
