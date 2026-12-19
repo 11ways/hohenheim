@@ -472,8 +472,8 @@ class BorgDumpJourneyTest extends HohenheimHttpTestBase {
     }
 
     /** @return Borg's own account of one archive, read by a client of the test's own */
-    private static @NonNull Map<String, Object> archiveInfo(@NonNull String path, @NonNull String passphrase,
-                                                            @NonNull String archive) throws IOException {
+    static @NonNull Map<String, Object> archiveInfo(@NonNull String path, @NonNull String passphrase,
+                                                    @NonNull String archive) throws IOException {
         BorgHelper.Outcome read = BorgRepositoryJourneyTest.borg(path, passphrase, "info", "--json",
             BorgHelper.ARCHIVE_PREFIX + archive);
         assertThat(read.exitCode()).as("borg info " + read.errors()).isZero();

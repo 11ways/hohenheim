@@ -1076,6 +1076,8 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
      * folder the helper binds read only, goes as one archive, is COMPLETE once found in the whole list and its hold is
      * let go; its restore names the way back by hand; a run a dead process left is settled and its hold goes, as does
      * a hold whose row is settled; a guest on a pool whose snapshots are no folder is refused before anything is held.
+     * A virtual machine (wave 3a) goes the same way, its disk image cut in fixed blocks and its firmware variables and
+     * TPM state found in its hold first: a hold lacking one sends nothing, and its archive's restore is refused.
      */
     @Test
     void aGuestIsHeldWholeSentFoundAndLetGo() throws Exception {
@@ -1189,6 +1191,57 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(Models.get(InstanceBackupModel.class).find().noCache()
                 .where(InstanceBackupModel.INSTANCE_ID.eq(guest)).count()).as("step 4: no row").isEqualTo(rowsBefore);
             assertThat(daemon.backupHolds(resolved.spec())).as("step 4: nothing held").isEmpty();
+
+            // 5. It turns out a virtual machine that ran (BG8 wave 3a), on btrfs: COMPLETE once found, its image read
+            //    in fixed blocks with its holes as holes, its firmware variables and TPM state in the archive and
+            //    named by its manifest; no hold left.
+            FakeNativeDaemons.FakeWorkload vm = FakeNativeDaemons.daemonOf(resolved.serverId())
+                .get(resolved.spec().handle());
+            vm.poolDriver = "btrfs";
+            vm.machine = true;
+            Row machineRow = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(
+                backups.backupNow(guest)));
+            String machineName = machineRow.get(InstanceBackupModel.REMOTE_KEY);
+            assertThat((String) machineRow.get(InstanceBackupModel.STATUS)).as("step 5").isEqualTo("complete");
+            assertThat(RawValues.map(machineRow.get(InstanceBackupModel.SUMMARY))).as("step 5: a machine")
+                .containsEntry(InstanceBackupModel.SUMMARY_GUEST, BackupManifest.GuestEntry.TYPE_MACHINE);
+            assertThat(borg(path, passphrase, "list", "--short", BorgHelper.ARCHIVE_PREFIX + machineName).output()
+                .lines().toList()).as("step 5: THE ASSERTION, its image, firmware variables and TPM state").contains(
+                "guest/root.img", "guest/qemu.nvram", "guest/OVMF_VARS.4m.fd", "guest/tpm.hohtpm/tpm2-00.permall");
+            assertThat(BorgDumpJourneyTest.chunkerOf(BorgDumpJourneyTest.archiveInfo(path, passphrase, machineName)))
+                .as("step 5: fixed blocks, no header (Borg's 0)").isEqualTo(BorgBackups.MACHINE_CHUNKER + ",0");
+            assertThat(borg(path, passphrase, "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX + machineName,
+                "guest/root.img").output()).as("step 5: its image whole").hasSize((int) (long) vm.rootBytes)
+                .startsWith("hostname=" + guestName);
+            BackupManifest machineManifest = BackupManifest.fromMap(new Dry().parse(borg(path, passphrase,
+                "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX + machineName, BackupManifest.BORG_MANIFEST_PATH)
+                .output()));
+            assertThat(machineManifest.guest()).as("step 5: the manifest's machine").isNotNull()
+                .extracting(BackupManifest.GuestEntry::type, BackupManifest.GuestEntry::rootBytes,
+                    BackupManifest.GuestEntry::chunker, BackupManifest.GuestEntry::stateFiles)
+                .containsExactly(BackupManifest.GuestEntry.TYPE_MACHINE, vm.rootBytes, BorgBackups.MACHINE_CHUNKER,
+                    List.of("qemu.nvram", "tpm.hohtpm/tpm2-00.permall"));
+            assertThat(daemon.backupHolds(resolved.spec())).as("step 5: no hold left").isEmpty();
+
+            // 6. Its hold lacks its TPM state: nothing is sent, in words naming it; no archive, no hold left.
+            vm.stateLeftOut.add("tpm.hohtpm/tpm2-00.permall");
+            long archivesBefore = borg(path, passphrase, "list", "--short").output().lines().count();
+            Throwable lacking = catchThrowable(() -> backups.backupNow(guest));
+            assertThat(operator.text(HohenheimViolations.wordsOf(lacking))).as("step 6: THE ASSERTION, in words")
+                .contains("The snapshot of the virtual machine lacked tpm.hohtpm/tpm2-00.permall (its firmware"
+                    + " variables or TPM state), so no backup was made: Hohenheim never sends a machine without them.");
+            assertThat(borg(path, passphrase, "list", "--short").output().lines().count()).as("step 6: no archive")
+                .isEqualTo(archivesBefore);
+            assertThat(daemon.backupHolds(resolved.spec())).as("step 6: no hold left").isEmpty();
+            assertThat(Files.exists(holds) ? Files.list(holds).toList() : List.of()).as("step 6: no folder").isEmpty();
+            vm.stateLeftOut.clear();
+
+            // 7. The machine's archive is not restored yet, in the words that name the way back by hand.
+            assertThat(operator.text(HohenheimViolations.wordsOf(catchThrowable(() -> BorgRestores.open(
+                machineRow))))).as("step 7: THE ASSERTION, restore refused").startsWith("This backup in ")
+                .contains(" holds a whole virtual machine. Hohenheim does not restore a virtual machine from a Borg"
+                    + " repository yet; that comes next. Until then, restore it with Borg itself, using the address,"
+                    + " the passphrase and the commands on the storage's sheet (archive " + machineName + ").");
             System.out.println("BG8 COST aGuestIsHeldWholeSentFoundAndLetGo: " + millisSince(began) + " ms");
         } finally {
             try {
@@ -1200,30 +1253,44 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * What a repository refuses a guest by, one row per fact (BG8 wave 1): a virtual machine in the old words, and
-     * every pool driver whose snapshots are no folder (btrfs alone is one: the journey above), an unknown one too,
-     * whether the root or a data disk lies in that pool: the refusal names the pool; disks on btrfs too are taken.
+     * What a repository refuses a guest by, one row per fact (BG8 waves 1 and 3a): every pool driver whose snapshots
+     * are no folder (btrfs alone is one: the journey above), an unknown one too, whether the root or a data disk lies
+     * in that pool: the refusal names the pool; disks on btrfs too are taken. A machine is taken unless one of its
+     * disks has no declared size or is larger than the helper's memory lets Borg read as one file (BG8 2f).
      */
-    @ParameterizedTest(name = "{0} machine={1} disk={2}")
-    @CsvSource({"btrfs,true,", "zfs,false,", "lvm,false,", "dir,false,", "ceph,false,", "lvmcluster,false,",
-        "a-driver-not-born-yet,false,", "btrfs,false,zfs", "btrfs,false,a-driver-not-born-yet", "btrfs,false,btrfs"})
-    void aGuestIsRefusedByWhatItsPoolAndKindAre(String driver, boolean machine, String diskDriver) {
+    @ParameterizedTest(name = "{0} machine={1} disk={2} root={3} GiB")
+    @CsvSource({"btrfs,true,,1", "btrfs,true,,200", "btrfs,true,,", "btrfs,true,zfs,1", "zfs,false,,",
+        "lvm,false,,", "dir,false,,", "ceph,false,,", "lvmcluster,false,,", "a-driver-not-born-yet,false,,",
+        "btrfs,false,zfs,", "btrfs,false,a-driver-not-born-yet,", "btrfs,false,btrfs,"})
+    void aGuestIsRefusedByWhatItsPoolAndKindAre(String driver, boolean machine, String diskDriver, Integer rootGb) {
         Row app = Models.get(InstanceModel.class).createEmptyRow();
         app.set(InstanceModel.NAME, "bg8 guest");
         Microcopy refusal = BorgBackups.captureRefusal(app, new NativeSnapshotSupport.GuestFacts(machine, "default",
-            driver, null, diskDriver == null ? Map.of() : Map.of("fast", diskDriver)), false);
-        if ("btrfs".equals(driver) && "btrfs".equals(diskDriver)) {
-            assertThat(refusal).as("a data disk on btrfs is held with its guest").isNull();
+            driver, null, diskDriver == null ? Map.of() : Map.of("fast", diskDriver), machine
+            ? List.of(new NativeSnapshotSupport.SizedDisk("root", rootGb == null ? null : (long) rootGb << 30))
+            : List.of(), List.of()), false);
+        String said = refusal == null ? null : TenantConduits.operator().text(refusal);
+        if ("btrfs".equals(driver) && "btrfs".equals(diskDriver) || machine && diskDriver == null
+                && Integer.valueOf(1).equals(rootGb)) {
+            assertThat(said).as("a data disk on btrfs, and a machine of 1 GiB, are held whole").isNull();
+            return;
+        }
+        if (machine && diskDriver == null && rootGb == null) {
+            assertThat(said).as("no size declared").isEqualTo("The daemon declares no size for the disk root of"
+                + " bg8 guest, so the memory Borg needs to read it cannot be judged: nothing was held or sent.");
+            return;
+        }
+        if (machine && diskDriver == null) {
+            assertThat(said).as("larger than the memory lets Borg read").startsWith("bg8 guest has the disk root of ")
+                .endsWith(", more than backup_borg_memory_mb (1024 MB) allows. Raise the setting, then back up"
+                    + " again; nothing was held or sent.");
             return;
         }
         String pool = diskDriver == null ? "default" : "fast";
         String poolDriver = diskDriver == null ? driver : diskDriver;
-        assertThat(TenantConduits.operator().text(Objects.requireNonNull(refusal))).as(driver).isEqualTo(machine
-            ? "bg8 guest is a virtual machine or a whole system: a Borg repository takes the folders of apps, not"
-                + " whole machines yet."
-            : "bg8 guest lies in the storage pool " + pool + ", whose driver " + poolDriver + " keeps its guests"
-                + " where Hohenheim cannot hold a copy of one instant: a Borg repository takes guests on btrfs pools"
-                + " only.");
+        assertThat(said).as(driver).isEqualTo("bg8 guest lies in the storage pool " + pool + ", whose driver "
+            + poolDriver + " keeps its guests where Hohenheim cannot hold a copy of one instant: a Borg repository"
+            + " takes guests on btrfs pools only.");
     }
 
     /**

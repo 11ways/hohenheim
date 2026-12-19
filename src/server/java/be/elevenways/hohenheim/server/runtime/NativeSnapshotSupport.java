@@ -302,9 +302,23 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * @param idmap      its {@code volatile.last_state.idmap} as read now, null where it has none
      * @param diskPools  every pool a data disk of it lies in, to that pool's driver, in definition order: its hold
      *                   lies in each of them too
+     * @param disks      a machine's disks a backup reads as files, its root first, each with its size as its daemon
+     *                   declares it; none for a system container
+     * @param stateFiles a machine's firmware variables and TPM state, as paths below its own folder that a hold of it
+     *                   carries; none for a system container or a machine that never ran
      */
     record GuestFacts(boolean machine, @NonNull String pool, @NonNull String poolDriver, @Nullable String idmap,
-                      @NonNull Map<String, String> diskPools) {
+                      @NonNull Map<String, String> diskPools, @NonNull List<SizedDisk> disks,
+                      @NonNull List<String> stateFiles) {
+    }
+
+    /**
+     * One disk of a machine as its daemon declares it.
+     *
+     * @param device its device name in the machine's definition, {@code root} for its root disk
+     * @param bytes  its size, null where the daemon declares none
+     */
+    record SizedDisk(@NonNull String device, @Nullable Long bytes) {
     }
 
     /** @return the guest's facts a backup to a repository is judged by */

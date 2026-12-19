@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.HostPreparation;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
@@ -63,6 +64,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -288,6 +290,12 @@ public final class FakeNativeDaemons {
         public Long exportBytes;
         /** Its {@code volatile.last_state.idmap} as its daemon answers it. */
         public String idmap = "[]";
+        /** A machine's root disk size as its daemon declares it, null for none: its hold's {@code root.img}. */
+        public Long rootBytes = 4L << 20;
+        /** Whether a machine ran once: only then does its hold carry its firmware variables and TPM state. */
+        public boolean ran = true;
+        /** The state files of a machine its hold lacks, as a test plants them: none by default. */
+        public final Set<String> stateLeftOut = ConcurrentHashMap.newKeySet();
     }
 
     /**
@@ -1128,22 +1136,53 @@ public final class FakeNativeDaemons {
         public @NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException {
             FakeWorkload workload = require(spec.handle());
             return new GuestFacts(workload.machine, workload.storagePool == null ? "default" : workload.storagePool,
-                workload.poolDriver, workload.idmap, new LinkedHashMap<>(workload.diskPools));
+                workload.poolDriver, workload.idmap, new LinkedHashMap<>(workload.diskPools),
+                workload.machine ? List.of(new SizedDisk("root", workload.rootBytes)) : List.of(),
+                workload.machine && workload.ran ? MACHINE_STATE : List.of());
         }
 
-        /** Holds the guest as a real folder holding its data as files under {@code rootfs}, which a helper binds. */
+        /**
+         * Holds the guest as a real folder a helper binds: a system container's data as files under {@code rootfs}, a
+         * machine's as its sparse {@code root.img}, each data entry at a block of its own, beside its firmware
+         * variables and TPM state as Incus keeps them (bar those a test left out).
+         */
         @Override
         public @NonNull BackupHold holdForBackup(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
             FakeWorkload workload = require(spec.handle());
             keepWayBack(spec, name);
             Path folder = Path.of(backupHoldOf(spec, name).guest());
-            Path rootfs = Files.createDirectories(folder.resolve("rootfs"));
-            for (Map.Entry<String, String> entry : workload.data.entrySet()) {
-                Files.writeString(rootfs.resolve(entry.getKey()), entry.getValue());
+            Files.createDirectories(folder);
+            if (workload.machine) {
+                try (RandomAccessFile image = new RandomAccessFile(folder.resolve("root.img").toFile(), "rw")) {
+                    image.setLength(workload.rootBytes);
+                    long block = 0;
+                    for (Map.Entry<String, String> entry : workload.data.entrySet()) {
+                        image.seek(block++ * BorgBackups.MACHINE_BLOCK);
+                        image.write((entry.getKey() + "=" + entry.getValue()).getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+                if (workload.ran) {
+                    if (!workload.stateLeftOut.contains("qemu.nvram")) {
+                        Files.writeString(folder.resolve("OVMF_VARS.4m.fd"), "firmware variables of " + spec.handle());
+                        Files.createSymbolicLink(folder.resolve("qemu.nvram"), Path.of("OVMF_VARS.4m.fd"));
+                    }
+                    Path tpm = Files.createDirectories(folder.resolve("tpm.hohtpm"));
+                    if (!workload.stateLeftOut.contains("tpm.hohtpm/tpm2-00.permall")) {
+                        Files.writeString(tpm.resolve("tpm2-00.permall"), "tpm state of " + spec.handle());
+                    }
+                }
+            } else {
+                Path rootfs = Files.createDirectories(folder.resolve("rootfs"));
+                for (Map.Entry<String, String> entry : workload.data.entrySet()) {
+                    Files.writeString(rootfs.resolve(entry.getKey()), entry.getValue());
+                }
             }
             Files.writeString(folder.resolve("backup.yaml"), "name: " + spec.handle() + "\n");
             return backupHoldOf(spec, name);
         }
+
+        /** The state files a machine that ran keeps in its folder, as Incus names them (measured on Daystrom). */
+        private static final List<String> MACHINE_STATE = List.of("qemu.nvram", "tpm.hohtpm/tpm2-00.permall");
 
         @Override
         public @NonNull BackupHold backupHoldOf(@NonNull InstanceSpec spec, @NonNull String name) {

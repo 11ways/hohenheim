@@ -272,9 +272,15 @@ public record BackupManifest(int version,
      * @param rootDiskGb the root disk size it declared, null for none
      * @param idmap      its {@code volatile.last_state.idmap} as read at the hold, null where it had none
      * @param disks      its data disks in archive position order ({@code disks/1} first)
+     * @param rootBytes  a machine's root disk image's size as its daemon declared it before the hold, null for a
+     *                   system container
+     * @param chunker    Borg's {@code --chunker-params} the archive was made with, null for Borg's default
+     * @param stateFiles a machine's firmware variables and TPM state files below {@code guest/}, each found in the
+     *                   hold before Borg read it; none for a system container or a machine that never ran
      */
     public record GuestEntry(@NonNull String type, @NonNull String pool, @NonNull String poolDriver,
-                             @Nullable Integer rootDiskGb, @Nullable String idmap, @NonNull List<GuestDisk> disks) {
+                             @Nullable Integer rootDiskGb, @Nullable String idmap, @NonNull List<GuestDisk> disks,
+                             @Nullable Long rootBytes, @Nullable String chunker, @NonNull List<String> stateFiles) {
 
         /** {@link #type()} of a system container. */
         public static final String TYPE_CONTAINER = "container";
@@ -652,6 +658,15 @@ public record BackupManifest(int version,
                 guestDiskList.add(entry);
             }
             held.put("disks", guestDiskList);
+            if (this.guest.rootBytes() != null) {
+                held.put("root_bytes", this.guest.rootBytes());
+            }
+            if (this.guest.chunker() != null) {
+                held.put("chunker", this.guest.chunker());
+            }
+            if (!this.guest.stateFiles().isEmpty()) {
+                held.put("state_files", this.guest.stateFiles());
+            }
             root.put(GUEST_KEY, held);
         }
         if (this.profile != null) {
@@ -903,7 +918,29 @@ public record BackupManifest(int version,
             }
             disks.add(new GuestDisk(device, sizeOf(disk.get("size_gb"), "guest.disks[].size_gb")));
         }
-        return new GuestEntry(type, pool, driver, rootGb, (String) idmap, List.copyOf(disks));
+        Object rootBytes = entry.get("root_bytes");
+        if (rootBytes != null && (!(rootBytes instanceof Number number) || number.doubleValue() != number.longValue()
+                || number.longValue() < 0)) {
+            throw new IOException("Backup manifest 'guest.root_bytes' is not a size");
+        }
+        Object chunker = entry.get("chunker");
+        if (chunker != null && !(chunker instanceof String)) {
+            throw new IOException("Backup manifest 'guest.chunker' is not a text");
+        }
+        List<String> stateFiles = new ArrayList<>();
+        Object files = entry.get("state_files");
+        if (files != null && !(files instanceof List<?>)) {
+            throw new IOException("Backup manifest 'guest.state_files' is not a list");
+        }
+        for (Object file : files == null ? List.of() : (List<?>) files) {
+            String path = requireText(file, "guest.state_files[]");
+            if (path.startsWith("/") || ("/" + path + "/").contains("/../") || ("/" + path + "/").contains("/./")) {
+                throw new IOException("Backup manifest 'guest.state_files' names a path outside guest/");
+            }
+            stateFiles.add(path);
+        }
+        return new GuestEntry(type, pool, driver, rootGb, (String) idmap, List.copyOf(disks),
+            rootBytes == null ? null : ((Number) rootBytes).longValue(), (String) chunker, List.copyOf(stateFiles));
     }
 
     /** @return a size in GiB a manifest gives, null for none; a negative or fractional one refused */

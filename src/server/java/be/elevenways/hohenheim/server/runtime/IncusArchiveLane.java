@@ -511,22 +511,64 @@ final class IncusArchiveLane {
         deleteSnapshot(spec, name);
     }
 
-    /** @return the guest's kind, its root pool and each data disk's pool with their drivers, and its idmap as read now */
+    /**
+     * @return the guest's kind, its root pool and each data disk's pool with their drivers, its idmap as read now, and
+     *         for a machine its disks' sizes and the firmware and TPM state files its folder keeps
+     */
     NativeSnapshotSupport.@NonNull GuestFacts guestFacts(@NonNull InstanceSpec spec) throws IOException {
         Map<String, Object> instance = this.incus.instance(spec.handle());
         String pool = rootPoolOf(instance);
-        Object idmap = instance.get("config") instanceof Map<?, ?> config
-            ? config.get("volatile.last_state.idmap") : null;
+        Map<?, ?> config = instance.get("config") instanceof Map<?, ?> map ? map : Map.of();
+        Object idmap = config.get("volatile.last_state.idmap");
         Map<String, String> diskPools = new LinkedHashMap<>();
-        for (DataDisk disk : dataDisks(instance)) {
+        List<DataDisk> dataDisks = dataDisks(instance);
+        for (DataDisk disk : dataDisks) {
             if (!diskPools.containsKey(disk.pool())) {
                 diskPools.put(disk.pool(), IncusPools.driverOf(this.incus, disk.pool()));
             }
         }
-        return new NativeSnapshotSupport.GuestFacts(this.type == IncusWorkloadType.VIRTUAL_MACHINE, pool,
-            IncusPools.driverOf(this.incus, pool), idmap == null ? null : String.valueOf(idmap),
-            Collections.unmodifiableMap(diskPools));
+        boolean machine = this.type == IncusWorkloadType.VIRTUAL_MACHINE;
+        List<NativeSnapshotSupport.SizedDisk> disks = new ArrayList<>();
+        List<String> stateFiles = new ArrayList<>();
+        if (machine) {
+            Long root = this.incus.volumeTotalBytes(pool, this.type.apiType(), spec.handle());
+            if (root == null && instance.get("devices") instanceof Map<?, ?> devices
+                    && devices.get(IncusDefinitions.ROOT_DEVICE) instanceof Map<?, ?> rootDevice
+                    && rootDevice.get("size") != null) {
+                root = IncusDefinitions.parseSizeBytes(String.valueOf(rootDevice.get("size")).trim());
+            }
+            disks.add(new NativeSnapshotSupport.SizedDisk(IncusDefinitions.ROOT_DEVICE, root));
+            for (DataDisk disk : dataDisks) {
+                Map<String, Object> definition = this.incus.customVolume(disk.pool(), disk.volume());
+                Object size = definition != null && definition.get("config") instanceof Map<?, ?> volume
+                    ? volume.get("size") : null;
+                disks.add(new NativeSnapshotSupport.SizedDisk(disk.device(), size == null ? null
+                    : IncusDefinitions.parseSizeBytes(String.valueOf(size).trim())));
+            }
+            // AIDEV-NOTE: measured on Daystrom (Incus 7.3, btrfs, 2026-12-19): the daemon writes a VM's firmware
+            // variables (OVMF_VARS*.fd, qemu.nvram links to it) and each TPM's swtpm state (tpm.<device>/
+            // tpm2-00.permall) into the VM's own folder at its first start, and records its power state from then
+            // on; a VM that never ran has neither file, nor that key. Its snapshot holds both files.
+            if (config.get("volatile.last_state.power") != null) {
+                stateFiles.add(FIRMWARE_VARIABLES);
+                Map<?, ?> expanded = instance.get("expanded_devices") instanceof Map<?, ?> map ? map : Map.of();
+                for (Map.Entry<?, ?> device : expanded.entrySet()) {
+                    if (device.getValue() instanceof Map<?, ?> keys && "tpm".equals(keys.get("type"))) {
+                        stateFiles.add("tpm." + device.getKey() + "/" + TPM_STATE);
+                    }
+                }
+            }
+        }
+        return new NativeSnapshotSupport.GuestFacts(machine, pool, IncusPools.driverOf(this.incus, pool),
+            idmap == null ? null : String.valueOf(idmap), Collections.unmodifiableMap(diskPools), List.copyOf(disks),
+            List.copyOf(stateFiles));
     }
+
+    /** A machine's firmware variables, as its daemon links them in its folder. */
+    private static final String FIRMWARE_VARIABLES = "qemu.nvram";
+
+    /** The file swtpm keeps a TPM 2.0's whole state in, inside the folder its daemon gives it. */
+    private static final String TPM_STATE = "tpm2-00.permall";
 
     /**
      * @return where the hold {@code name} of the guest and of each data disk lies on its server, computed from its

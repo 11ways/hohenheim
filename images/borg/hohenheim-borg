@@ -372,6 +372,32 @@ hohenheim-swap)
     echo "hohenheim-swap: kept-aside"
     exit 4
     ;;
+hohenheim-carrying)
+    # hohenheim-carrying PATH... -- BORG-ARGS: a machine's sending (BorgBackups). Each PATH, a firmware variables or
+    # TPM state file below the hold bound at /guest, must be there (a link followed to its file) before Borg reads
+    # the hold: one missing ends it with "hohenheim-missing: PATH" and no archive, never one lacking it silently.
+    shift
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+        case "$1" in
+            /guest/?*) ;;
+            *) echo "hohenheim-read-back: $1 is not inside the guest bound" >&2; exit 2 ;;
+        esac
+        case "$1/" in
+            */./*|*/../*) echo "hohenheim-read-back: $1 is not inside the guest bound" >&2; exit 2 ;;
+        esac
+        if [ ! -e "$1" ]; then
+            echo "hohenheim-missing: ${1#/guest/}" >&2
+            exit 2
+        fi
+        shift
+    done
+    if [ "${1:-}" != "--" ]; then
+        echo "hohenheim-read-back: hohenheim-carrying takes PATH... -- BORG-ARGS" >&2
+        exit 2
+    fi
+    shift
+    exec /usr/local/bin/borg "$@"
+    ;;
 esac
 
 exec /usr/local/bin/borg "$@"

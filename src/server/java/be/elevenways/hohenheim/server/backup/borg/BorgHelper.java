@@ -902,8 +902,7 @@ public final class BorgHelper {
         if (secrets.keyFile() != null) {
             env.add("BORG_KEY_FILE=/" + SECRETS + "repository_key");
         }
-        long memory = 1024L * 1024L * Math.max(64,
-            HohenheimSettings.positiveOrDefault(HohenheimSettings.Backup.BORG_MEMORY_MB));
+        long memory = memoryBytes();
         List<Map<String, Object>> mounts = new ArrayList<>();
         if (cache != null) {
             mounts.add(Map.of("Type", "volume", "Source", cache, "Target", BASE_DIR, "ReadOnly", false));
@@ -1024,6 +1023,12 @@ public final class BorgHelper {
         } catch (IOException unread) {
             return true;
         }
+    }
+
+    /** @return the memory every helper is given, as the memory setting says */
+    static long memoryBytes() {
+        return 1024L * 1024L * Math.max(64,
+            HohenheimSettings.positiveOrDefault(HohenheimSettings.Backup.BORG_MEMORY_MB));
     }
 
     /** @return the memory setting's text, for a run the kernel ended */

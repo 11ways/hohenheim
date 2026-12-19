@@ -1488,6 +1488,23 @@ public class IncusClient {
     }
 
     /**
+     * The size of a block volume of a pool ({@code usage.total} of {@code GET .../volumes/<type>/<name>/state}): a
+     * virtual machine's root disk.
+     *
+     * AIDEV-NOTE: measured on Incus 7.3 over btrfs (Daystrom 2026-12-19): a VM's root reads its block size (10 GiB for
+     * one whose definition declares none), while a custom block volume reads 0; its size is its {@code config.size}.
+     *
+     * @return null when the daemon reports none
+     */
+    public @Nullable Long volumeTotalBytes(@NonNull String pool, @NonNull String type, @NonNull String volume)
+            throws IOException {
+        Map<String, Object> state = syncMetadata("GET", "/1.0/storage-pools/" + pool + "/volumes/" + type + "/"
+            + volume + "/state", null, DEFAULT_TIMEOUT_MS);
+        return state.get("usage") instanceof Map<?, ?> usage && usage.get("total") instanceof Number total
+            && total.longValue() > 0 ? total.longValue() : null;
+    }
+
+    /**
      * One call whose envelope may be sync (settled) or async (an operation to wait on)
      * -- pool drivers differ on volume operations, so both shapes are legal.
      */

@@ -3976,6 +3976,9 @@ public final class InstanceBackups {
                          NativeSnapshotSupport.@NonNull GuestFacts facts, @Nullable Integer rootDiskGb) {
     }
 
+    /** Where a guest's hold is bound inside its backup's helper, the archive's {@code guest/}. */
+    private static final String GUEST_BOUND = "/guest";
+
     /**
      * Ends a Borg backup's capture inside the claim: the folders the app owns held too, its manifest written with
      * each folder as the archive will carry it, and everything the sending needs handed over; nothing is archived.
@@ -4002,7 +4005,7 @@ public final class InstanceBackups {
             Map<String, String> binds = new LinkedHashMap<>();
             List<BackupManifest.GuestDisk> guestDisks = new ArrayList<>();
             if (guest != null) {
-                binds.put(guest.hold().guest(), "/guest");
+                binds.put(guest.hold().guest(), GUEST_BOUND);
                 for (NativeSnapshotSupport.HeldDisk disk : guest.hold().disks()) {
                     guestDisks.add(new BackupManifest.GuestDisk(disk.device(), disk.sizeGb()));
                     binds.put(disk.folder(), "/disks/" + guestDisks.size());
@@ -4036,11 +4039,24 @@ public final class InstanceBackups {
             }
             BackupManifest manifest = manifestOf(owner, image, guest == null ? BackupManifest.PAYLOAD_BORG_ARCHIVE
                 : BackupManifest.PAYLOAD_BORG_GUEST, List.of(), List.of(), hostVolumes, applicationEntry, folders);
+            // A machine's state files as its helper finds them in the bound hold before Borg reads it, null for a
+            // container: their check is the sending's first step, and the manifest names exactly them.
+            List<String> machineState = null;
             if (guest != null) {
-                manifest = manifest.withGuest(new BackupManifest.GuestEntry(guest.facts().machine()
+                boolean machine = guest.facts().machine();
+                Long rootBytes = null;
+                if (machine) {
+                    machineState = new ArrayList<>();
+                    for (String file : guest.facts().stateFiles()) {
+                        machineState.add(GUEST_BOUND + "/" + file);
+                    }
+                    rootBytes = guest.facts().disks().isEmpty() ? null : guest.facts().disks().get(0).bytes();
+                }
+                manifest = manifest.withGuest(new BackupManifest.GuestEntry(machine
                     ? BackupManifest.GuestEntry.TYPE_MACHINE : BackupManifest.GuestEntry.TYPE_CONTAINER,
                     guest.facts().pool(), guest.facts().poolDriver(), guest.rootDiskGb(), guest.facts().idmap(),
-                    List.copyOf(guestDisks)));
+                    List.copyOf(guestDisks), rootBytes, machine ? BorgBackups.MACHINE_CHUNKER : null,
+                    guest.facts().stateFiles()));
             }
             Files.createDirectories(staging);
             Path written = staging.resolve("manifest.json");
@@ -4062,7 +4078,7 @@ public final class InstanceBackups {
             summary.put(InstanceBackupModel.SUMMARY_DATABASES, RestoreWaits.summaryOf(instanceId));
             attempt.borg = new BorgBackups.Capture(Objects.requireNonNull(attempt.repository), begun, instanceId,
                 String.valueOf((Object) owner.get(InstanceModel.NAME)), held, binds, files, staging, summary,
-                dataBytes, heldAt, taken == null ? null : taken.words());
+                dataBytes, heldAt, taken == null ? null : taken.words(), machineState);
             return begun.backupId();
         } catch (IOException | RuntimeException error) {
             throw captureFailed(attempt, instanceId, null, started, owner, staging, error);

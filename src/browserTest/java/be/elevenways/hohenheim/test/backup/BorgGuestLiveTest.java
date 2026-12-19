@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
@@ -62,6 +63,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * machine and the repository's server beside it there; a helper killed half way leaves no {@code borg-bk} snapshot, a
  * backup then holds the guest's own files, and the next one after one changed file adds only that change; restored
  * as a new guest, then in place (wave 2b) with its MAC kept, and a fill killed half way leaves it running as it was.
+ * A small Debian virtual machine with a TPM and a data disk (wave 3a) is sent while it runs, as a power cut: its
+ * disk images in fixed blocks, its firmware variables and TPM state with them; the next backup adds only the blocks
+ * its guest wrote.
  *
  * AIDEV-NOTE: the Incus and the Docker record are two records of the ONE machine, each enrolled through the product's
  * own ceremony under a name of its own (as CertificateHandOverLiveTest); the repository's server publishes its port on
@@ -82,6 +86,16 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
 
     @Test
     void aContainerIsSentWholeThenOnlyItsChangeAndAKilledRunLeavesNoSnapshot() throws Exception {
+        live(this::containerSteps);
+    }
+
+    @Test
+    void aRunningMachineIsSentAsAPowerCutThenOnlyTheBlocksItWrote() throws Exception {
+        live(this::machineSteps);
+    }
+
+    /** One live run: both records enrolled on the test server, a repository attached there, the steps, all removed. */
+    private void live(@NonNull Steps steps) throws Exception {
         LiveIncusHost remote = LiveIncusHost.requirePrimary();
         long began = System.nanoTime();
         String tag = McpCalls.letters();
@@ -90,7 +104,7 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
             BorgLiveMachine.inDatabase(APP.database(), () -> {
                 fingerprint.set(remote.enrollThroughProduct(INCUS_HOST, "hohenheim-bg8-live"));
                 remote.enrollDockerThroughProduct(DOCKER_HOST);
-                steps(remote, tag, began);
+                onRepository(remote, tag, began, steps);
             });
         } finally {
             System.out.println("=== cleanup: shared objects -> " + remote.releaseControllerSharedObjects());
@@ -111,7 +125,25 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         }
     }
 
-    private void steps(@NonNull LiveIncusHost remote, @NonNull String tag, long began) throws Exception {
+    /** The steps of one live run, given its repository. */
+    @FunctionalInterface
+    private interface Steps {
+        void run(@NonNull Repo repo) throws Exception;
+    }
+
+    /**
+     * A live run's repository on the test server and what its steps work with.
+     *
+     * @param made every app a step made, removed with its data after the steps, the last first
+     */
+    private record Repo(@NonNull LiveIncusHost remote, @NonNull String tag, long began, @NonNull Row incus,
+                        @NonNull DockerClient docker, @NonNull BorgServer repositories, @NonNull String path,
+                        @NonNull String passphrase, int storageId, @NonNull InstanceService service,
+                        @NonNull InstanceBackups backups, @NonNull List<Integer> made) {
+    }
+
+    private void onRepository(@NonNull LiveIncusHost remote, @NonNull String tag, long began, @NonNull Steps steps)
+            throws Exception {
         Row incus = Objects.requireNonNull(Models.get(HostModel.class).findByName(INCUS_HOST));
         Row dockerServer = Objects.requireNonNull(Models.get(HostModel.class).findByName(DOCKER_HOST));
         assertThat(ServerMachines.sameMachine(incus, dockerServer)).as("setup: one machine, two records").isTrue();
@@ -121,8 +153,7 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
         InstanceBackups backups = new InstanceBackups();
         BorgServer repositories = null;
         String storageName = "bg8 live " + tag;
-        Integer guest = null;
-        Integer copy = null;
+        List<Integer> made = new ArrayList<>();
         // The repository's server answers on the machine's private address: this boot permits private networks.
         PrivateNetworkBootFixture networks = new PrivateNetworkBootFixture();
         PrivateNetworkBootFixture.declare(StorageKinds.PRIVATE_NETWORKS, true);
@@ -150,148 +181,9 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
                 .where(BackupTargetModel.NAME.eq(storageName)).first()).get(BackupTargetModel.ID);
             System.out.println("BG8 LIVE repository attached in " + millisSince(began) + " ms");
 
-            Row row = Models.get(InstanceModel.class).createEmptyRow();
-            row.set(InstanceModel.NAME, "bg8-live-" + tag);
-            row.set(InstanceModel.KIND, "hohenheim:system_container");
-            row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "debian/13", "memory_limit_mb", 256)));
-            row.set(InstanceModel.HOST_ID, incus.get(HostModel.ID));
-            row.set(InstanceModel.BACKUP_TARGET_ID, storageId);
-            Models.get(InstanceModel.class).save(row);
-            int id = row.get(InstanceModel.ID);
-            guest = id;
-            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
-            service.deploy(id);
-            remote.exec(handle, "echo one > /root/one.txt && head -c " + BLOB_BYTES
-                + " /dev/urandom > /root/blob.bin && sync");
-            // What a restore must keep, written on the machine into the guest's own folder (its image has no ACL or
-            // capability tools): a set-group-id file of a group no helper is in, a set-group-id folder, an ACL and a
-            // file capability, each under owners the guest never gave.
-            InstanceService.Resolved resolved = service.resolve(id);
-            String root = IncusStores.instanceFolder(INCUS_HOST, ((NativeSnapshotSupport) resolved.runtime())
-                .guestFacts(resolved.spec()).pool(), handle, false) + "/rootfs";
-            remote.hostCommand("sh", "-c", HostShell.quote("set -e; cd " + HostShell.quote(root) + "/root"
-                + " && mkdir bg8 && echo sgid > bg8/sgid && chown 1234:4321 bg8/sgid && chmod 2755 bg8/sgid"
-                + " && mkdir bg8/shared && chown 1234:4321 bg8/shared && chmod 2775 bg8/shared"
-                + " && echo acl > bg8/acl.txt && chown 1001:1002 bg8/acl.txt && chmod 0640 bg8/acl.txt"
-                + " && setfacl -m u:2345:r bg8/acl.txt && cp /bin/true bg8/cap.bin && chown 1001:1002 bg8/cap.bin"
-                + " && setcap cap_net_bind_service+ep bg8/cap.bin && sync"));
-            assertThat(BorgBackups.serverOf(row)).as("setup: its helper runs on the machine's one Docker")
-                .isEqualTo(DOCKER_HOST);
-            System.out.println("BG8 LIVE guest " + handle + " deployed in " + millisSince(began) + " ms");
-
-            // 1. Its helper killed half way: the backup fails, and no borg-bk snapshot of the guest is left.
-            Racers.Running<Integer> killed = BorgLiveMachine.background(APP.database(), "the backup killed",
-                () -> backups.backupNow(id));
-            AtomicReference<String> helper = new AtomicReference<>();
-            // Started, not only made: a helper is made before its secrets go in, and a stop then is a no-op.
-            Poll.until("step 1: its helper sends", Duration.ofMinutes(4), () -> {
-                helper.set(sendingHelper(id));
-                return helper.get() != null && started(docker, helper.get());
-            });
-            docker.stopContainer(helper.get(), 0);
-            Racers.Outcome<Integer> outcome = killed.await(Duration.ofMinutes(3));
-            Row failed = latest(id);
-            System.out.println("BG8 LIVE STEP 1 (" + millisSince(began) + " ms): " + outcome.failure() + "; "
-                + BorgLiveMachine.facts(failed) + "; snapshots " + snapshots(remote, handle));
-            assertThat(outcome.failure()).as("step 1: killed").isNotNull();
-            assertThat((String) failed.get(InstanceBackupModel.STATUS)).as("step 1: failed").isEqualTo("failed");
-            assertThat(snapshots(remote, handle)).as("step 1: THE ASSERTION, no borg-bk snapshot left")
-                .doesNotContain(NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
-
-            // 2. Sent whole: COMPLETE, the guest's own file in its archive, no snapshot left.
-            Row first = BorgLiveMachine.row(backups.backupNow(id));
-            String firstArchive = first.get(InstanceBackupModel.REMOTE_KEY);
-            System.out.println("BG8 LIVE STEP 2 (" + millisSince(began) + " ms): " + BorgLiveMachine.facts(first));
-            assertThat((String) first.get(InstanceBackupModel.STATUS)).as("step 2: complete").isEqualTo("complete");
-            assertThat(borg(repositories, passphrase, "extract --stdout \"$2::$3\" guest/rootfs/root/one.txt", path,
-                firstArchive)).as("step 2: THE ASSERTION, its own file").isEqualTo("one");
-            assertThat(snapshots(remote, handle)).as("step 2: no snapshot left").doesNotContain(
-                NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
-
-            // 3. One file changed: the next backup adds only that change, and holds the file as it is now.
-            remote.exec(handle, "echo two > /root/one.txt && sync");
-            Row second = BorgLiveMachine.row(backups.backupNow(id));
-            System.out.println("BG8 LIVE STEP 3 (" + millisSince(began) + " ms): " + BorgLiveMachine.facts(second));
-            assertThat((String) second.get(InstanceBackupModel.STATUS)).as("step 3: complete").isEqualTo("complete");
-            assertThat(added(first)).as("step 3: the first added the blob").isGreaterThan(BLOB_BYTES / 2);
-            assertThat(added(second)).as("step 3: THE ASSERTION, only the change").isLessThan(5_000_000L);
-            assertThat(borg(repositories, passphrase, "extract --stdout \"$2::$3\" guest/rootfs/root/one.txt", path,
-                second.get(InstanceBackupModel.REMOTE_KEY))).as("step 3: as it is now").isEqualTo("two");
-            assertThat(snapshots(remote, handle)).as("step 3: no snapshot left").doesNotContain(
-                NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
-
-            // 4. The newer backup restored as a NEW guest on the same server: it starts, holding the file as it was,
-            //    and every owner, mode, set-id bit, ACL and file capability is the source's.
-            long restoring = System.nanoTime();
-            InstanceBackups.Restored restored = backups.restoreToNew(second.get(InstanceBackupModel.ID),
-                "bg8-live-" + tag + "-new", incus.get(HostModel.ID));
-            copy = restored.instanceId();
-            System.out.println("BG8 LIVE STEP 4 (" + millisSince(began) + " ms): restored as new in "
-                + millisSince(restoring) + " ms, not restored " + restored.notRestored());
-            String copyHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, copy);
-            String copyRoot = IncusStores.instanceFolder(INCUS_HOST, ((NativeSnapshotSupport) resolved.runtime())
-                .guestFacts(resolved.spec()).pool(), copyHandle, false) + "/rootfs";
-            assertThat(List.of(String.valueOf((Object) Objects.requireNonNull(Models.get(InstanceModel.class)
-                    .find().noCache().where(InstanceModel.ID.eq(copy)).first()).get(InstanceModel.STATUS)),
-                    remote.exec(copyHandle, "cat /root/one.txt").strip()))
-                .as("step 4: it starts, holding the file as it was backed up").containsExactly(
-                    InstanceModel.STATUS_RUNNING, "two");
-            String kept = "cd %s/root && stat -c '%%a %%u %%g %%n' bg8/* && getfacl -n -p -R bg8 && getcap -r bg8";
-            String source = remote.hostCommand("sh", "-c", HostShell.quote(String.format(kept,
-                HostShell.quote(root))));
-            String copied = remote.hostCommand("sh", "-c", HostShell.quote(String.format(kept,
-                HostShell.quote(copyRoot))));
-            System.out.println("BG8 LIVE STEP 4 source:\n" + source + "\nrestored:\n" + copied);
-            assertThat(copied).as("step 4: THE ASSERTION, owners, modes, set-id bits, ACL and capability as the source's")
-                .isEqualTo(source).contains("2755 1234 4321 bg8/sgid", "2775 1234 4321 bg8/shared",
-                    "user:2345:r--", "cap_net_bind_service=ep");
-            // The copy goes before the guest is restored in place: the test server's pool holds a stand-in beside it.
-            service.destroyWithData(copy);
-            copy = null;
-
-            // 5. A file changed, then the same backup IN PLACE: a stand-in filled beside the running guest and swapped
-            //    in, the file as backed up, the same MAC, running; how long it took and how long the guest stood still.
-            remote.exec(handle, "echo three > /root/one.txt && sync");
-            // The MAC as the running guest's own interface has it: its definition may name it under another key.
-            String mac = remote.exec(handle, "cat /sys/class/net/eth0/address").strip();
-            String marker = "/tmp/bg8-watch-" + tag;
-            Racers.Running<String> watch = BorgLiveMachine.background(APP.database(), "the guest watched",
-                () -> remote.hostCommand(900, "sh", "-c", HostShell.quote("while [ ! -e " + marker + " ]; do"
-                    + " echo \"$(date +%s%3N) $(incus list " + handle + " -c s -f csv)\"; sleep 0.2; done; rm -f "
-                    + marker)));
-            long placing = System.nanoTime();
-            InstanceBackups.InPlace inPlace = backups.restoreInPlace(second.get(InstanceBackupModel.ID), () -> { });
-            long placed = millisSince(placing);
-            remote.hostCommand("touch", marker);
-            String watched = Objects.requireNonNull(watch.await(Duration.ofMinutes(1)).value(), "the guest's watch");
-            System.out.println("BG8 LIVE STEP 5 (" + millisSince(began) + " ms): in place in " + placed + " ms, the"
-                + " guest stood still " + stoodStill(watched) + "; not restored " + inPlace.notRestored());
-            assertThat(List.of(remote.exec(handle, "cat /root/one.txt").strip(),
-                    remote.exec(handle, "cat /sys/class/net/eth0/address").strip(), guestStatus(id),
-                    remote.hostCommand("incus", "list", handle + "-", "-c", "n", "-f", "csv")))
-                .as("step 5: THE ASSERTION, the file as backed up, the same MAC, running, no stand-in")
-                .containsExactly("two", mac, InstanceModel.STATUS_RUNNING, "");
-
-            // 6. A fill killed half way (its helper running, then stopped): refused, the guest as it was and running,
-            //    no stand-in and no helper left.
-            remote.exec(handle, "echo four > /root/one.txt && sync");
-            Racers.Running<InstanceBackups.InPlace> cut = BorgLiveMachine.background(APP.database(),
-                "the fill killed", () -> backups.restoreInPlace(second.get(InstanceBackupModel.ID), () -> { }));
-            AtomicReference<String> filler = new AtomicReference<>();
-            Poll.until("step 6: its filler runs", Duration.ofMinutes(4), () -> {
-                filler.set(fillingHelper(docker));
-                return filler.get() != null && started(docker, filler.get());
-            });
-            docker.stopContainer(filler.get(), 0);
-            Racers.Outcome<InstanceBackups.InPlace> stopped = cut.await(Duration.ofMinutes(3));
-            System.out.println("BG8 LIVE STEP 6 (" + millisSince(began) + " ms): " + stopped.failure());
-            assertThat(List.of(stopped.failure() != null, remote.exec(handle, "cat /root/one.txt").strip(),
-                    guestStatus(id), remote.hostCommand("incus", "list", handle + "-", "-c", "n", "-f", "csv"),
-                    String.valueOf(fillingHelper(docker))))
-                .as("step 6: THE ASSERTION, refused, as it was and running, no stand-in, no helper")
-                .containsExactly(true, "four", InstanceModel.STATUS_RUNNING, "", "null");
-            System.out.println("BG8 COST aContainerIsSentWholeThenOnlyItsChangeAndAKilledRunLeavesNoSnapshot: "
-                + millisSince(began) + " ms");
+            Repo repo = new Repo(remote, tag, began, incus, docker, repositories, path, passphrase, storageId, service,
+                backups, made);
+            steps.run(repo);
         } finally {
             // Its rows go first: one a failed step left sending would refuse the guest's delete.
             Row storage = Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(storageName))
@@ -300,18 +192,11 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
                 Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(
                     storage.get(BackupTargetModel.ID))).delete();
             }
-            if (copy != null) {
+            for (int at = made.size() - 1; at >= 0; at--) {
                 try {
-                    service.destroyWithData(copy);
+                    service.destroyWithData(made.get(at));
                 } catch (RuntimeException left) {
-                    System.out.println("=== cleanup: restored guest " + copy + " -> " + left.getMessage());
-                }
-            }
-            if (guest != null) {
-                try {
-                    service.destroyWithData(guest);
-                } catch (RuntimeException left) {
-                    System.out.println("=== cleanup: guest " + guest + " -> " + left.getMessage());
+                    System.out.println("=== cleanup: app " + made.get(at) + " -> " + left.getMessage());
                 }
             }
             if (storage != null) {
@@ -333,6 +218,264 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
                 }
             }
         }
+    }
+
+    /** The container half (waves 1 and 2). */
+    private void containerSteps(@NonNull Repo repo) throws Exception {
+        LiveIncusHost remote = repo.remote();
+        String tag = repo.tag();
+        long began = repo.began();
+        Row incus = repo.incus();
+        DockerClient docker = repo.docker();
+        BorgServer repositories = repo.repositories();
+        String path = repo.path();
+        String passphrase = repo.passphrase();
+        InstanceService service = repo.service();
+        InstanceBackups backups = repo.backups();
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, "bg8-live-" + tag);
+        row.set(InstanceModel.KIND, "hohenheim:system_container");
+        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "debian/13", "memory_limit_mb", 256)));
+        row.set(InstanceModel.HOST_ID, incus.get(HostModel.ID));
+        row.set(InstanceModel.BACKUP_TARGET_ID, repo.storageId());
+        Models.get(InstanceModel.class).save(row);
+        int id = row.get(InstanceModel.ID);
+        repo.made().add(id);
+        String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+        service.deploy(id);
+        remote.exec(handle, "echo one > /root/one.txt && head -c " + BLOB_BYTES
+            + " /dev/urandom > /root/blob.bin && sync");
+        // What a restore must keep, written on the machine into the guest's own folder (its image has no ACL or
+        // capability tools): a set-group-id file of a group no helper is in, a set-group-id folder, an ACL and a
+        // file capability, each under owners the guest never gave.
+        InstanceService.Resolved resolved = service.resolve(id);
+        String root = IncusStores.instanceFolder(INCUS_HOST, ((NativeSnapshotSupport) resolved.runtime())
+            .guestFacts(resolved.spec()).pool(), handle, false) + "/rootfs";
+        remote.hostCommand("sh", "-c", HostShell.quote("set -e; cd " + HostShell.quote(root) + "/root"
+            + " && mkdir bg8 && echo sgid > bg8/sgid && chown 1234:4321 bg8/sgid && chmod 2755 bg8/sgid"
+            + " && mkdir bg8/shared && chown 1234:4321 bg8/shared && chmod 2775 bg8/shared"
+            + " && echo acl > bg8/acl.txt && chown 1001:1002 bg8/acl.txt && chmod 0640 bg8/acl.txt"
+            + " && setfacl -m u:2345:r bg8/acl.txt && cp /bin/true bg8/cap.bin && chown 1001:1002 bg8/cap.bin"
+            + " && setcap cap_net_bind_service+ep bg8/cap.bin && sync"));
+        assertThat(BorgBackups.serverOf(row)).as("setup: its helper runs on the machine's one Docker")
+            .isEqualTo(DOCKER_HOST);
+        System.out.println("BG8 LIVE guest " + handle + " deployed in " + millisSince(began) + " ms");
+
+        // 1. Its helper killed half way: the backup fails, and no borg-bk snapshot of the guest is left.
+        Racers.Running<Integer> killed = BorgLiveMachine.background(APP.database(), "the backup killed",
+            () -> backups.backupNow(id));
+        AtomicReference<String> helper = new AtomicReference<>();
+        // Started, not only made: a helper is made before its secrets go in, and a stop then is a no-op.
+        Poll.until("step 1: its helper sends", Duration.ofMinutes(4), () -> {
+            helper.set(sendingHelper(id));
+            return helper.get() != null && started(docker, helper.get());
+        });
+        docker.stopContainer(helper.get(), 0);
+        Racers.Outcome<Integer> outcome = killed.await(Duration.ofMinutes(3));
+        Row failed = latest(id);
+        System.out.println("BG8 LIVE STEP 1 (" + millisSince(began) + " ms): " + outcome.failure() + "; "
+            + BorgLiveMachine.facts(failed) + "; snapshots " + snapshots(remote, handle));
+        assertThat(outcome.failure()).as("step 1: killed").isNotNull();
+        assertThat((String) failed.get(InstanceBackupModel.STATUS)).as("step 1: failed").isEqualTo("failed");
+        assertThat(snapshots(remote, handle)).as("step 1: THE ASSERTION, no borg-bk snapshot left")
+            .doesNotContain(NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
+
+        // 2. Sent whole: COMPLETE, the guest's own file in its archive, no snapshot left.
+        Row first = BorgLiveMachine.row(backups.backupNow(id));
+        String firstArchive = first.get(InstanceBackupModel.REMOTE_KEY);
+        System.out.println("BG8 LIVE STEP 2 (" + millisSince(began) + " ms): " + BorgLiveMachine.facts(first));
+        assertThat((String) first.get(InstanceBackupModel.STATUS)).as("step 2: complete").isEqualTo("complete");
+        assertThat(borg(repositories, passphrase, "extract --stdout \"$2::$3\" guest/rootfs/root/one.txt", path,
+            firstArchive)).as("step 2: THE ASSERTION, its own file").isEqualTo("one");
+        assertThat(snapshots(remote, handle)).as("step 2: no snapshot left").doesNotContain(
+            NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
+
+        // 3. One file changed: the next backup adds only that change, and holds the file as it is now.
+        remote.exec(handle, "echo two > /root/one.txt && sync");
+        Row second = BorgLiveMachine.row(backups.backupNow(id));
+        System.out.println("BG8 LIVE STEP 3 (" + millisSince(began) + " ms): " + BorgLiveMachine.facts(second));
+        assertThat((String) second.get(InstanceBackupModel.STATUS)).as("step 3: complete").isEqualTo("complete");
+        assertThat(added(first)).as("step 3: the first added the blob").isGreaterThan(BLOB_BYTES / 2);
+        assertThat(added(second)).as("step 3: THE ASSERTION, only the change").isLessThan(5_000_000L);
+        assertThat(borg(repositories, passphrase, "extract --stdout \"$2::$3\" guest/rootfs/root/one.txt", path,
+            second.get(InstanceBackupModel.REMOTE_KEY))).as("step 3: as it is now").isEqualTo("two");
+        assertThat(snapshots(remote, handle)).as("step 3: no snapshot left").doesNotContain(
+            NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
+
+        // 4. The newer backup restored as a NEW guest on the same server: it starts, holding the file as it was,
+        //    and every owner, mode, set-id bit, ACL and file capability is the source's.
+        long restoring = System.nanoTime();
+        InstanceBackups.Restored restored = backups.restoreToNew(second.get(InstanceBackupModel.ID),
+            "bg8-live-" + tag + "-new", incus.get(HostModel.ID));
+        int copy = restored.instanceId();
+        repo.made().add(copy);
+        System.out.println("BG8 LIVE STEP 4 (" + millisSince(began) + " ms): restored as new in "
+            + millisSince(restoring) + " ms, not restored " + restored.notRestored());
+        String copyHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, copy);
+        String copyRoot = IncusStores.instanceFolder(INCUS_HOST, ((NativeSnapshotSupport) resolved.runtime())
+            .guestFacts(resolved.spec()).pool(), copyHandle, false) + "/rootfs";
+        assertThat(List.of(String.valueOf((Object) Objects.requireNonNull(Models.get(InstanceModel.class)
+                .find().noCache().where(InstanceModel.ID.eq(copy)).first()).get(InstanceModel.STATUS)),
+                remote.exec(copyHandle, "cat /root/one.txt").strip()))
+            .as("step 4: it starts, holding the file as it was backed up").containsExactly(
+                InstanceModel.STATUS_RUNNING, "two");
+        String kept = "cd %s/root && stat -c '%%a %%u %%g %%n' bg8/* && getfacl -n -p -R bg8 && getcap -r bg8";
+        String source = remote.hostCommand("sh", "-c", HostShell.quote(String.format(kept,
+            HostShell.quote(root))));
+        String copied = remote.hostCommand("sh", "-c", HostShell.quote(String.format(kept,
+            HostShell.quote(copyRoot))));
+        System.out.println("BG8 LIVE STEP 4 source:\n" + source + "\nrestored:\n" + copied);
+        assertThat(copied).as("step 4: THE ASSERTION, owners, modes, set-id bits, ACL and capability as the source's")
+            .isEqualTo(source).contains("2755 1234 4321 bg8/sgid", "2775 1234 4321 bg8/shared",
+                "user:2345:r--", "cap_net_bind_service=ep");
+        // The copy goes before the guest is restored in place: the test server's pool holds a stand-in beside it.
+        service.destroyWithData(copy);
+        repo.made().remove(Integer.valueOf(copy));
+
+        // 5. A file changed, then the same backup IN PLACE: a stand-in filled beside the running guest and swapped
+        //    in, the file as backed up, the same MAC, running; how long it took and how long the guest stood still.
+        remote.exec(handle, "echo three > /root/one.txt && sync");
+        // The MAC as the running guest's own interface has it: its definition may name it under another key.
+        String mac = remote.exec(handle, "cat /sys/class/net/eth0/address").strip();
+        String marker = "/tmp/bg8-watch-" + tag;
+        Racers.Running<String> watch = BorgLiveMachine.background(APP.database(), "the guest watched",
+            () -> remote.hostCommand(900, "sh", "-c", HostShell.quote("while [ ! -e " + marker + " ]; do"
+                + " echo \"$(date +%s%3N) $(incus list " + handle + " -c s -f csv)\"; sleep 0.2; done; rm -f "
+                + marker)));
+        long placing = System.nanoTime();
+        InstanceBackups.InPlace inPlace = backups.restoreInPlace(second.get(InstanceBackupModel.ID), () -> { });
+        long placed = millisSince(placing);
+        remote.hostCommand("touch", marker);
+        String watched = Objects.requireNonNull(watch.await(Duration.ofMinutes(1)).value(), "the guest's watch");
+        System.out.println("BG8 LIVE STEP 5 (" + millisSince(began) + " ms): in place in " + placed + " ms, the"
+            + " guest stood still " + stoodStill(watched) + "; not restored " + inPlace.notRestored());
+        assertThat(List.of(remote.exec(handle, "cat /root/one.txt").strip(),
+                remote.exec(handle, "cat /sys/class/net/eth0/address").strip(), guestStatus(id),
+                remote.hostCommand("incus", "list", handle + "-", "-c", "n", "-f", "csv")))
+            .as("step 5: THE ASSERTION, the file as backed up, the same MAC, running, no stand-in")
+            .containsExactly("two", mac, InstanceModel.STATUS_RUNNING, "");
+
+        // 6. A fill killed half way (its helper running, then stopped): refused, the guest as it was and running,
+        //    no stand-in and no helper left.
+        remote.exec(handle, "echo four > /root/one.txt && sync");
+        Racers.Running<InstanceBackups.InPlace> cut = BorgLiveMachine.background(APP.database(),
+            "the fill killed", () -> backups.restoreInPlace(second.get(InstanceBackupModel.ID), () -> { }));
+        AtomicReference<String> filler = new AtomicReference<>();
+        Poll.until("step 6: its filler runs", Duration.ofMinutes(4), () -> {
+            filler.set(fillingHelper(docker));
+            return filler.get() != null && started(docker, filler.get());
+        });
+        docker.stopContainer(filler.get(), 0);
+        Racers.Outcome<InstanceBackups.InPlace> stopped = cut.await(Duration.ofMinutes(3));
+        System.out.println("BG8 LIVE STEP 6 (" + millisSince(began) + " ms): " + stopped.failure());
+        assertThat(List.of(stopped.failure() != null, remote.exec(handle, "cat /root/one.txt").strip(),
+                guestStatus(id), remote.hostCommand("incus", "list", handle + "-", "-c", "n", "-f", "csv"),
+                String.valueOf(fillingHelper(docker))))
+            .as("step 6: THE ASSERTION, refused, as it was and running, no stand-in, no helper")
+            .containsExactly(true, "four", InstanceModel.STATUS_RUNNING, "", "null");
+        System.out.println("BG8 COST aContainerIsSentWholeThenOnlyItsChangeAndAKilledRunLeavesNoSnapshot: "
+            + millisSince(began) + " ms");
+    }
+
+    /** The data disk the live machine is given, its volume named after it. */
+    private static final String DATA_DISK = "data";
+
+    /**
+     * The virtual machine half (wave 3a): a Debian VM with a TPM and a 1 GB data disk, sent while it runs, as a
+     * power cut; the next backup adds only the blocks its guest wrote.
+     */
+    private void machineSteps(@NonNull Repo repo) throws Exception {
+        LiveIncusHost remote = repo.remote();
+        long began = repo.began();
+        InstanceService service = repo.service();
+        InstanceBackups backups = repo.backups();
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, "bg8-live-vm-" + repo.tag());
+        row.set(InstanceModel.KIND, "hohenheim:vm");
+        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "debian/13", "memory_limit_mb", 512,
+            "cpu_limit", 1.0, "tpm", true)));
+        row.set(InstanceModel.HOST_ID, repo.incus().get(HostModel.ID));
+        row.set(InstanceModel.BACKUP_TARGET_ID, repo.storageId());
+        Models.get(InstanceModel.class).save(row);
+        int id = row.get(InstanceModel.ID);
+        repo.made().add(id);
+        String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+        String volume = handle + "-" + DATA_DISK;
+        new InstanceDevices(service).attachDisk(id, DATA_DISK, 1);
+        assertThat(service.deploy(id).running()).as("setup: the machine runs").isTrue();
+        Poll.until("setup: its guest agent answers", Duration.ofMinutes(3), () -> answers(remote, handle));
+        System.out.println("BG8 LIVE machine " + handle + " deployed in " + millisSince(began) + " ms");
+
+        // 1. Its helper killed half way: the backup fails, and no borg-bk snapshot of it or its disk is left.
+        Racers.Running<Integer> killed = BorgLiveMachine.background(APP.database(), "the machine's backup killed",
+            () -> backups.backupNow(id));
+        AtomicReference<String> helper = new AtomicReference<>();
+        Poll.until("step 1: its helper sends", Duration.ofMinutes(4), () -> {
+            helper.set(sendingHelper(id));
+            return helper.get() != null && started(repo.docker(), helper.get());
+        });
+        repo.docker().stopContainer(helper.get(), 0);
+        Racers.Outcome<Integer> outcome = killed.await(Duration.ofMinutes(3));
+        System.out.println("BG8 LIVE VM STEP 1 (" + millisSince(began) + " ms): " + outcome.failure() + "; "
+            + BorgLiveMachine.facts(latest(id)));
+        assertThat(outcome.failure()).as("step 1: killed").isNotNull();
+        assertThat(snapshots(remote, handle) + volumeSnapshots(remote, volume))
+            .as("step 1: THE ASSERTION, no borg-bk snapshot left").doesNotContain(
+                NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
+
+        // 2. Sent while it runs: it never stopped nor booted again; its image, firmware variables, TPM state and
+        //    data disk are in the archive, cut in fixed blocks.
+        String boot = remote.exec(handle, "cat /proc/sys/kernel/random/boot_id").strip();
+        long sending = System.nanoTime();
+        Row first = BorgLiveMachine.row(backups.backupNow(id));
+        long firstMs = millisSince(sending);
+        String firstArchive = first.get(InstanceBackupModel.REMOTE_KEY);
+        System.out.println("BG8 LIVE VM STEP 2 (" + millisSince(began) + " ms): sent in " + firstMs + " ms, added "
+            + added(first) + " bytes; " + BorgLiveMachine.facts(first));
+        assertThat(List.of(String.valueOf((Object) first.get(InstanceBackupModel.STATUS)), guestStatus(id),
+                remote.exec(handle, "cat /proc/sys/kernel/random/boot_id").strip()))
+            .as("step 2: complete, and the machine ran on through it").containsExactly("complete",
+                InstanceModel.STATUS_RUNNING, boot);
+        List<String> listed = borg(repo.repositories(), repo.passphrase(), "list --short \"$2::$3\"", repo.path(),
+            firstArchive).lines().toList();
+        assertThat(listed).as("step 2: THE ASSERTION, its image, firmware variables, TPM state and data disk")
+            .contains("guest/root.img", "guest/qemu.nvram", "guest/tpm.hohtpm/tpm2-00.permall", "disks/1/root.img")
+            .anyMatch(path -> path.startsWith("guest/OVMF_VARS"));
+        assertThat(borg(repo.repositories(), repo.passphrase(), "info --json \"$2::$3\" | tr -d ' \\n'",
+            repo.path(), firstArchive)).as("step 2: fixed blocks").contains("\"chunker_params\":[\"fixed\",65536");
+        assertThat(snapshots(remote, handle) + volumeSnapshots(remote, volume)).as("step 2: no snapshot left")
+            .doesNotContain(NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
+
+        // 3. A megabyte written inside: the next backup adds far less than the first.
+        remote.exec(handle, "head -c 1048576 /dev/urandom > /root/bg8.bin && sync");
+        long again = System.nanoTime();
+        Row second = BorgLiveMachine.row(backups.backupNow(id));
+        long secondMs = millisSince(again);
+        System.out.println("BG8 LIVE VM STEP 3 (" + millisSince(began) + " ms): first added " + added(first)
+            + " bytes in " + firstMs + " ms, second added " + added(second) + " bytes in " + secondMs + " ms");
+        assertThat((String) second.get(InstanceBackupModel.STATUS)).as("step 3: complete").isEqualTo("complete");
+        assertThat(added(second)).as("step 3: THE ASSERTION, far less than the first").isLessThan(added(first) / 4);
+        assertThat(snapshots(remote, handle) + volumeSnapshots(remote, volume)).as("step 3: no snapshot left")
+            .doesNotContain(NativeSnapshotSupport.BACKUP_HOLD_PREFIX);
+        System.out.println("BG8 COST aRunningMachineIsSentAsAPowerCutThenOnlyTheBlocksItWrote: " + millisSince(began)
+            + " ms");
+    }
+
+    /** @return whether the machine's guest agent runs a command */
+    private static boolean answers(@NonNull LiveIncusHost remote, @NonNull String handle) {
+        try {
+            remote.exec(handle, "true");
+            return true;
+        } catch (IOException | RuntimeException notYet) {
+            return false;
+        }
+    }
+
+    /** @return a custom volume's snapshots as its daemon lists them */
+    private static @NonNull String volumeSnapshots(@NonNull LiveIncusHost remote, @NonNull String volume)
+            throws IOException {
+        return remote.hostCommand("incus", "query", "/1.0/storage-pools/default/volumes/custom/" + volume
+            + "/snapshots");
     }
 
     /** @return the helper sending the guest's backup now, null before one was named */

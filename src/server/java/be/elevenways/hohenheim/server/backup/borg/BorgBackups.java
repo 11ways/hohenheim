@@ -132,6 +132,12 @@ public final class BorgBackups {
     /** The journal's name of the snapshot a guest held whole is held by, taken out once it is released. */
     private static final String GUEST = "guest";
     private static final String STAGING = "staging";
+
+    /** The helper's word for a machine's sending: the state files it must find in the hold, then Borg's create. */
+    private static final String CARRYING = "hohenheim-carrying";
+
+    /** What the helper says of a state file a machine's hold lacks ({@code hohenheim-missing: PATH}). */
+    private static final String MISSING = "hohenheim-missing: ";
     private static final String DATA_BYTES = "data_bytes";
 
     /** Who follows the helpers of runs a stopped Hohenheim left; this server's stop leaves them running. */
@@ -206,11 +212,24 @@ public final class BorgBackups {
             number(settings, BorgStorageKind.KEEP_MONTHLY.getName(), 3));
     }
 
+    /** The fixed block a machine's disk images are cut into (BG8 2f): its chunker's, and its memory's measure. */
+    public static final int MACHINE_BLOCK = 65536;
+
+    /** Borg's chunker for an archive of a machine, whose disk images it reads as files (with {@code --sparse}). */
+    public static final String MACHINE_CHUNKER = "fixed," + MACHINE_BLOCK;
+
+    /** What Borg holds while it sends, beside its index of the blocks of the largest file (BG8 2f, measured). */
+    private static final long MACHINE_BASE_MEMORY = 128L << 20;
+
+    /** What Borg holds per block of the largest file it reads (BG8 2f, a line through two measured points). */
+    private static final long MACHINE_BLOCK_MEMORY = 400;
+
     /**
      * Why an app cannot be backed up to a Borg repository at all, said before anything stops (FO144 screen 6): a
-     * virtual machine, a container whose data are Docker's own volumes, or a guest whose root or any data disk lies in
-     * a pool whose snapshots are no folder ({@link IncusPools#snapshotIsFolder}, an unknown driver refused too), named
-     * the first such pool.
+     * container whose data are Docker's own volumes, a guest whose root or any data disk lies in a pool whose
+     * snapshots are no folder ({@link IncusPools#snapshotIsFolder}, an unknown driver refused too), named the first
+     * such pool, or a machine one of whose disks has no size its daemon declares or is larger than the helper's
+     * memory lets Borg read as one file.
      *
      * @param guest the facts of a guest held whole, null for an app whose folders are what it keeps
      * @return the refusal, null when what it keeps can be held
@@ -219,9 +238,6 @@ public final class BorgBackups {
                                                      NativeSnapshotSupport.@Nullable GuestFacts guest,
                                                      boolean dockerVolumes) {
         String name = String.valueOf((Object) app.get(InstanceModel.NAME));
-        if (guest != null && guest.machine()) {
-            return words("borg_backup_refused_machine").withArg("name", name);
-        }
         if (dockerVolumes) {
             return words("borg_backup_refused_volumes").withArg("name", name);
         }
@@ -235,6 +251,24 @@ public final class BorgBackups {
             if (!IncusPools.snapshotIsFolder(pool.getValue())) {
                 return words("borg_backup_refused_pool").withArg("name", name).withArg("pool", pool.getKey())
                     .withArg("driver", pool.getValue());
+            }
+        }
+        NativeSnapshotSupport.SizedDisk largest = null;
+        for (NativeSnapshotSupport.SizedDisk disk : guest.disks()) {
+            if (disk.bytes() == null) {
+                return words("borg_backup_machine_size_unknown").withArg("name", name).withArg("disk", disk.device());
+            }
+            if (largest == null || disk.bytes() > Objects.requireNonNull(largest.bytes())) {
+                largest = disk;
+            }
+        }
+        if (largest != null) {
+            long bytes = Objects.requireNonNull(largest.bytes());
+            long needed = Math.addExact(MACHINE_BASE_MEMORY,
+                Math.multiplyExact(MACHINE_BLOCK_MEMORY, Math.ceilDiv(bytes, (long) MACHINE_BLOCK)));
+            if (needed > BorgHelper.memoryBytes()) {
+                return words("borg_backup_machine_memory").withArg("name", name).withArg("disk", largest.device())
+                    .withArg("size", bytes).withArg("needed", needed).withArg("setting", BorgHelper.memorySetting());
             }
         }
         return null;
@@ -369,12 +403,14 @@ public final class BorgBackups {
      * @param summary   the row's summary as the manifest gives it, with how the app was held still
      * @param dataBytes what the app's folders held, as their storage counts them; null when one could not say
      * @param took      how the app was held still, said by the run; null when nothing was held still
+     * @param machine   the paths inside its helper of the firmware and TPM state files a machine's bound hold must
+     *                  carry ({@code GuestFacts.stateFiles}), null for an archive of anything but a machine
      */
     public record Capture(@NonNull Repository repository, @NonNull Begun begun, int instanceId,
                           @NonNull String appName, InstanceVolumes.@NonNull Held held,
                           @NonNull Map<String, String> binds, @NonNull Map<String, Path> files, @Nullable Path staging,
                           @NonNull Map<String, Object> summary, @Nullable Long dataBytes, @NonNull Instant heldAt,
-                          @Nullable Microcopy took) {
+                          @Nullable Microcopy took, @Nullable List<String> machine) {
     }
 
     /**
@@ -427,9 +463,22 @@ public final class BorgBackups {
                 run.lead(lead);
             }
             journalCaptured(id, capture.summary(), capture.dataBytes());
-            List<String> arguments = new ArrayList<>(List.of("create", "--json", "--log-json", "--progress",
-                "--compression", "zstd,3", "--numeric-ids", "--lock-wait", LOCK_WAIT,
-                BorgHelper.ARCHIVE_PREFIX + capture.begun().archive(), "hohenheim"));
+            List<String> arguments = new ArrayList<>();
+            if (capture.machine() != null) {
+                // A machine's firmware variables and TPM state are checked in its bound hold before Borg reads it: an
+                // archive never lacks them silently (the helper's hohenheim-carrying).
+                arguments.add(CARRYING);
+                arguments.addAll(capture.machine());
+                arguments.add("--");
+            }
+            arguments.addAll(List.of("create", "--json", "--log-json", "--progress",
+                "--compression", "zstd,3", "--numeric-ids", "--lock-wait", LOCK_WAIT));
+            if (capture.machine() != null) {
+                // Its disks are raw images read as files: fixed blocks find a changed block again where it lay, and
+                // their holes are read as holes (BG8 2c).
+                arguments.addAll(List.of("--chunker-params", MACHINE_CHUNKER, "--sparse"));
+            }
+            arguments.addAll(List.of(BorgHelper.ARCHIVE_PREFIX + capture.begun().archive(), "hohenheim"));
             // Each top folder the binds fill (guest, disks, data, shared), once, in the order they were bound.
             Set<String> tops = new LinkedHashSet<>();
             for (String target : capture.binds().values()) {
@@ -1575,6 +1624,12 @@ public final class BorgBackups {
         String said = messagesOf(outcome.errors());
         String last = BorgHelper.lastLine(said);
         int exit = outcome.exitCode();
+        for (String line : said.split("\n")) {
+            if (line.startsWith(MISSING)) {
+                return words("borg_backup_machine_state_missing").withArg("file",
+                    Microcopy.literal(line.substring(MISSING.length()).strip()));
+            }
+        }
         if (exit == 73 || said.contains("Failed to create/acquire the lock")) {
             return words("borg_backup_busy");
         }
