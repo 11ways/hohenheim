@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.stack.StackServiceSecretsTest;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -34,6 +35,7 @@ import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.cms.common.render.table.SynthesizedRowActions;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.common.Zenit;
@@ -249,9 +251,15 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
                 .doesNotContain(SftpTestServer.PASSWORD);
             assertThat(page.locator("pl-usage-bar").count())
                 .as("step 2: the room as a usage bar").isPositive();
-            assertThat(page.locator(".cms-record-head-actions pl-button[data-action-id='"
-                + BackupTargetParts.DELETE.id() + "']").getAttribute("variant"))
-                .as("step 2: nothing uses it, so its Delete stands in its danger tone").isEqualTo("destructive");
+            //    Test, Edit and Delete stand in the heading as secondary buttons in words alone (FO144 3a); nothing
+            //    uses this storage, so its Delete keeps its danger tone.
+            for (Identifier action : List.of(BackupTargetParts.TEST.id(), SynthesizedRowActions.EDIT,
+                    BackupTargetParts.DELETE.id())) {
+                Locator button = page.locator(".cms-record-head-actions pl-button[data-action-id='" + action + "']");
+                assertThat(button.getAttribute("variant")).as("step 2: " + action + "'s tone")
+                    .isEqualTo(action.equals(BackupTargetParts.DELETE.id()) ? "destructive" : "secondary");
+                assertThat(button.locator("pl-icon").count()).as("step 2: " + action + " in words alone").isZero();
+            }
             shoot("storage-page");
 
             // 3. Adding a storage: the kind's own form; the S3 one filled for the Garage test server and Tested in its
