@@ -88,6 +88,9 @@ public final class IncusSftp implements AutoCloseable {
     /** How long one request may wait for its answer before the session is closed under it. */
     private static final long REQUEST_TIMEOUT_MS = 60_000;
 
+    /** How long a room question may take, its session's opening included: an unread room never holds a write long. */
+    private static final long ROOM_TIMEOUT_MS = 10_000;
+
     private final IncusTransport.@NonNull RawStream stream;
     private final @NonNull DataInputStream in;
     private final @NonNull OutputStream out;
@@ -496,6 +499,30 @@ public final class IncusSftp implements AutoCloseable {
     }
 
     /**
+     * The bytes free to an unprivileged writer on the filesystem holding {@code path} of {@code instance}, asked on a
+     * session of its own within {@link #ROOM_TIMEOUT_MS}.
+     *
+     * AIDEV-NOTE: never asked on the session a write goes on: a request that does not answer in time has its session
+     * closed under it ({@link #exchange}), so a slow room question there would turn an unread room into a failed
+     * write. Every failure here (no session, a refused or unserved extension, no answer in time) is the unread room.
+     *
+     * @return null when the room could not be read
+     */
+    public static @Nullable Long roomAt(@NonNull IncusClient incus, @NonNull String instance, @NonNull String path) {
+        return roomAt(incus, instance, path, ROOM_TIMEOUT_MS);
+    }
+
+    /** {@link #roomAt(IncusClient, String, String)} within {@code timeoutMs}. */
+    static @Nullable Long roomAt(@NonNull IncusClient incus, @NonNull String instance, @NonNull String path,
+                                 long timeoutMs) {
+        try (IncusSftp sftp = open(incus, instance, timeoutMs, Now.deadline(Duration.ofMillis(timeoutMs)))) {
+            return sftp.freeBytes(path);
+        } catch (IOException | RuntimeException unread) {
+            return null;
+        }
+    }
+
+    /**
      * The bytes free to an unprivileged writer on the filesystem holding {@code path}: the
      * {@code statvfs@openssh.com} extension (f_bavail times f_frsize), which Incus 7.3's sftp serves.
      *
@@ -506,7 +533,7 @@ public final class IncusSftp implements AutoCloseable {
      *         long, or an answer too short for the five figures read
      * @throws Refused when the server does not serve the extension or refuses the path
      */
-    public @Nullable Long freeBytes(@NonNull String path) throws IOException {
+    private @Nullable Long freeBytes(@NonNull String path) throws IOException {
         Buffer answer = expect(this.request(SSH_FXP_EXTENDED, request -> {
             request.putString("statvfs@openssh.com");
             request.putString(path);

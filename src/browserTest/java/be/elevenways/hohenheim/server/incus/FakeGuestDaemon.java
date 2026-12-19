@@ -14,6 +14,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
@@ -27,9 +28,13 @@ import static org.apache.sshd.sftp.common.SftpConstants.SSH_FILEXFER_ATTR_ACMODT
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FILEXFER_ATTR_PERMISSIONS;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FILEXFER_ATTR_SIZE;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FILEXFER_ATTR_UIDGID;
+import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXF_WRITE;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_ATTRS;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_CLOSE;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_DATA;
+import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_EXTENDED;
+import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_EXTENDED_REPLY;
+import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_FSETSTAT;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_HANDLE;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_INIT;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_LSTAT;
@@ -40,6 +45,7 @@ import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_READ;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_READDIR;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_STATUS;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_VERSION;
+import static org.apache.sshd.sftp.common.SftpConstants.SSH_FXP_WRITE;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FX_FAILURE;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FX_OK;
 import static org.apache.sshd.sftp.common.SftpConstants.SSH_FX_OP_UNSUPPORTED;
@@ -51,7 +57,8 @@ import static org.apache.sshd.sftp.common.SftpConstants.S_IFREG;
  * An Incus daemon holding one guest the way the shell and file lanes reach it: the guest's state, an interactive
  * exec whose operation runs until it is failed or cancelled (its terminal and control websockets in memory), and the
  * guest's sftp endpoint, whose "/" is a folder that never ends, "/locked" one the server refuses to list (and to
- * close), and every file one whose READ answers no bytes.
+ * close), every file one whose READ answers no bytes, and whose writes, renames over and free room are held in
+ * memory ({@link #files}, {@link #ROOM_BYTES}); its room question can be left unanswered ({@link #roomSilent}).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -66,6 +73,18 @@ public final class FakeGuestDaemon implements IncusTransport {
 
     /** How many files one READDIR answer of {@link #ENDLESS} holds. */
     public static final int BATCH = 100;
+
+    /** The fragment size a statvfs@openssh.com answer names. */
+    private static final long FRAGMENT = 4_096;
+
+    /** The bytes free a statvfs@openssh.com answer names: f_bavail fragments of {@link #FRAGMENT}. */
+    public static final long ROOM_BYTES = 1_000 * FRAGMENT;
+
+    /** Whether a statvfs@openssh.com question goes unanswered, as a guest whose filesystem hangs leaves it. */
+    public volatile boolean roomSilent;
+
+    /** Every file written over sftp, by path, as it stands. */
+    public final Map<String, byte[]> files = new ConcurrentHashMap<>();
 
     /** What {@code GET /1.0/instances/<name>/state} answers. */
     public volatile String instanceStatus = "Running";
@@ -222,8 +241,16 @@ public final class FakeGuestDaemon implements IncusTransport {
 
         private final InputStream in = new InputStream() {
             @Override
-            public int read() {
+            public int read() throws IOException {
                 synchronized (Sftp.this) {
+                    try {
+                        while (!Sftp.this.closed && Sftp.this.answers.isEmpty()) {
+                            Sftp.this.wait();
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("interrupted", interrupted);
+                    }
                     Byte next = Sftp.this.closed ? null : Sftp.this.answers.poll();
                     return next == null ? -1 : next & 0xff;
                 }
@@ -264,8 +291,9 @@ public final class FakeGuestDaemon implements IncusTransport {
         }
 
         @Override
-        public void close() {
+        public synchronized void close() {
             this.closed = true;
+            this.notifyAll();
         }
 
         private synchronized void answerPending() {
@@ -278,6 +306,9 @@ public final class FakeGuestDaemon implements IncusTransport {
                 FakeGuestDaemon.this.sftpRequests.computeIfAbsent(type, key -> new AtomicInteger()).incrementAndGet();
                 ByteArrayBuffer answer = type == SSH_FXP_INIT ? version() : this.answer(type, request);
                 request.rpos(end);
+                if (answer == null) {
+                    continue;
+                }
                 byte[] bytes = answer.array();
                 int size = answer.wpos() - 4;
                 bytes[0] = (byte) (size >>> 24);
@@ -288,21 +319,45 @@ public final class FakeGuestDaemon implements IncusTransport {
                     this.answers.add(bytes[i]);
                 }
             }
+            this.notifyAll();
         }
 
-        private @NonNull ByteArrayBuffer answer(int type, @NonNull Buffer request) {
+        /** @return the answer to one request, null for one left unanswered */
+        private @Nullable ByteArrayBuffer answer(int type, @NonNull Buffer request) {
             int id = request.getInt();
             return switch (type) {
                 case SSH_FXP_LSTAT -> {
+                    byte[] file = FakeGuestDaemon.this.files.get(request.getString());
                     ByteArrayBuffer attrs = packet(SSH_FXP_ATTRS, id);
-                    putAttributes(attrs, S_IFDIR | 0755, 0);
+                    if (file == null) {
+                        putAttributes(attrs, S_IFDIR | 0755, 0);
+                    } else {
+                        putAttributes(attrs, S_IFREG | 0644, file.length);
+                    }
                     yield attrs;
                 }
                 case SSH_FXP_OPENDIR, SSH_FXP_OPEN -> {
+                    String path = request.getString();
+                    if (type == SSH_FXP_OPEN && (request.getInt() & SSH_FXF_WRITE) != 0) {
+                        FakeGuestDaemon.this.files.put(path, new byte[0]);
+                    }
                     ByteArrayBuffer handle = packet(SSH_FXP_HANDLE, id);
-                    handle.putString((type == SSH_FXP_OPENDIR ? "dir:" : "file:") + request.getString());
+                    handle.putString((type == SSH_FXP_OPENDIR ? "dir:" : "file:") + path);
                     yield handle;
                 }
+                case SSH_FXP_WRITE -> {
+                    String path = request.getString().substring("file:".length());
+                    long offset = request.getLong();
+                    byte[] data = request.getBytes();
+                    FakeGuestDaemon.this.files.compute(path, (key, held) -> {
+                        byte[] grown = Arrays.copyOf(held, (int) Math.max(held.length, offset + data.length));
+                        System.arraycopy(data, 0, grown, (int) offset, data.length);
+                        return grown;
+                    });
+                    yield status(id, SSH_FX_OK, "");
+                }
+                case SSH_FXP_FSETSTAT -> status(id, SSH_FX_OK, "");
+                case SSH_FXP_EXTENDED -> this.extended(id, request);
                 case SSH_FXP_READDIR -> {
                     String handle = request.getString();
                     if (handle.equals("dir:" + LOCKED)) {
@@ -328,6 +383,34 @@ public final class FakeGuestDaemon implements IncusTransport {
                     : status(id, SSH_FX_OK, "");
                 default -> status(id, SSH_FX_OP_UNSUPPORTED, "not exercised");
             };
+        }
+
+        /** @return the answer to an extension request: the room question and the rename over, held in memory */
+        private @Nullable ByteArrayBuffer extended(int id, @NonNull Buffer request) {
+            String name = request.getString();
+            if ("statvfs@openssh.com".equals(name)) {
+                if (FakeGuestDaemon.this.roomSilent) {
+                    return null;
+                }
+                ByteArrayBuffer room = packet(SSH_FXP_EXTENDED_REPLY, id);
+                long fragments = ROOM_BYTES / FRAGMENT;
+                for (long figure : new long[] {FRAGMENT, FRAGMENT, 10 * fragments, fragments, fragments, 0, 0, 0, 0,
+                    0, 255}) {
+                    room.putLong(figure);
+                }
+                return room;
+            }
+            if ("posix-rename@openssh.com".equals(name)) {
+                String from = request.getString();
+                String to = request.getString();
+                byte[] moved = FakeGuestDaemon.this.files.remove(from);
+                if (moved == null) {
+                    return status(id, SSH_FX_FAILURE, "no such file");
+                }
+                FakeGuestDaemon.this.files.put(to, moved);
+                return status(id, SSH_FX_OK, "");
+            }
+            return status(id, SSH_FX_OP_UNSUPPORTED, "not exercised");
         }
     }
 

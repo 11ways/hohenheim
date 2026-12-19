@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
@@ -29,8 +30,9 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The shell and file lanes of an Incus guest against an in-memory daemon ({@link FakeGuestDaemon}), for what a real
- * daemon cannot be made to do on demand: a folder that never ends, an sftp server that answers no bytes or refuses
- * its own close, and a virtual machine whose agent fails the shell only after it was believed started.
+ * daemon cannot be made to do on demand: a folder that never ends, an sftp server that answers no bytes, refuses its
+ * own close or never answers a room question, and a virtual machine whose agent fails the shell only after it was
+ * believed started.
  * {@code IncusGuestAccessLiveTest} is the same lanes on a real daemon.
  *
  * @author Jelle De Loecker
@@ -137,6 +139,42 @@ class IncusGuestAccessTest {
             .hasMessageContaining("the build agent of the image crashed");
         assertThat((Object) GuestUnreachable.refusalOf(plain)).as("step 4: no guest refusal to read").isNull();
         other.close();
+    }
+
+    /**
+     * A room question the guest never answers is an unread room, never a failure: it is asked on a session of its
+     * own, so only that session is closed at its bound, and a write's session goes on to land its file whole.
+     */
+    @Test
+    void aRoomQuestionNeverAnsweredIsAnUnreadRoomAndLeavesTheWritesSessionWhole() throws Exception {
+        FakeGuestDaemon daemon = new FakeGuestDaemon();
+        IncusClient incus = new IncusClient(daemon);
+
+        // 1. An answered room question reads the guest's free room.
+        assertThat(IncusSftp.roomAt(incus, HANDLE, "/srv", 300)).as("step 1: the room read")
+            .isEqualTo(FakeGuestDaemon.ROOM_BYTES);
+
+        daemon.roomSilent = true;
+        try (IncusSftp write = IncusSftp.open(incus, HANDLE, 300)) {
+            // 2. Left unanswered, the question ends at its bound as the unread room.
+            assertThat(IncusSftp.roomAt(incus, HANDLE, "/srv", 300)).as("step 2: the room unread").isNull();
+
+            // 3. Each question had a session of its own beside the write's: three sessions in all.
+            assertThat(daemon.requests.stream().filter(request -> request.startsWith("UPGRADE ")).count())
+                .as("step 3: the sessions opened").isEqualTo(3);
+
+            // 4. The write's session still writes its part whole and renames it over the target.
+            byte[] body = new byte[3 * IncusSftp.CHUNK + 7];
+            for (int i = 0; i < body.length; i++) {
+                body[i] = (byte) i;
+            }
+            assertThat(write.write("/srv/.a.part", new ByteArrayInputStream(body), null))
+                .as("step 4: the bytes written").isEqualTo(body.length);
+            assertThat(write.lstat("/srv/.a.part").size()).as("step 4: the part's length").isEqualTo(body.length);
+            write.posixRename("/srv/.a.part", "/srv/a");
+            assertThat(daemon.files).as("step 4: the file landed whole, the part gone").containsOnlyKeys("/srv/a");
+            assertThat(daemon.files.get("/srv/a")).as("step 4: its bytes").isEqualTo(body);
+        }
     }
 
     private static String keyOf(Violations violations) {
