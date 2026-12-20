@@ -12607,7 +12607,7 @@
     "scope": "violations"
   },
   "container_volumes_move_unfinished": {
-    "text": "The volumes of {$name} are on its Hohenheim folders, checked, but a Docker named volume could not be removed afterwards. It holds an old copy only; remove it on the host by hand. What went wrong: {$reason}",
+    "text": "The volumes of {$name} are on its Hohenheim folders, checked, but a Docker named volume could not be removed afterwards. It holds an old copy only: the app's read names it, and delete code={$code} old_volumes=true removes it. What went wrong: {$reason}",
     "scope": "violations"
   },
   "container_volumes_move_settle_failed": {
@@ -27912,7 +27912,7 @@
   "restored_in_place_unknown": {"text": "Restored the backup from {$at}, but whether the app runs on it could not be established: the copies of its Docker volumes from before are kept at its server ({$kept}), and the backup taken just before, from {$before}, is a way back too", "scope": "instance_backup"},
   "restore_left_kept": {"text": "Kept from an in-place restore whose outcome could not be established, the only copy of what the app held before it: {$left}. Remove them with the app's removal of old volumes once nothing in them is wanted", "scope": "instance_backup"},
   "restore_left_stuck": {"text": "Made by a restore at the app's server and not removed when it ended: {$left}. Remove them with the app's removal of old volumes", "scope": "instance_backup"},
-  "restore_left_remove_failed": {"text": "What a restore left could not all be removed, still at the server: {$left}; the server log has why", "scope": "violations"},
+  "restore_left_remove_failed": {"text": "What a restore or a move of the app's volumes left could not all be removed, still at the server: {$left}; the server log has why", "scope": "violations"},
   "restored_in_place_unbacked": {"text": "Restored the backup from {$at}; the app was stopped, so nothing has started it on the restored data yet. The copies of its Docker volumes from before are kept at its server ({$kept}) because the backup taken just before, from {$before}, could not be confirmed complete", "scope": "instance_backup"},
   "app_file_upload": {"text": "Uploaded file", "scope": "hohenheim"},
   "app_file_upload_help": {"text": "The reference of a file you uploaded beforehand (request_upload_path answers it, like U001), written as the file byte for byte instead of content: any size the upload took, binary included. The upload is used up once the write succeeds.", "scope": "hohenheim"},
@@ -27942,5 +27942,7 @@
   "instance_restore_way_back_gone": {"text": "Restore of {$name} failed, and its way back is gone, so what it holds now is not established: it stays stopped, held in error, and was not started again: {$reason}", "scope": "violations"},
   "incus_pool_counting_again": {"text": "{$pool}: Hohenheim is counting what this pool holds again, so the root disk sizes on it cannot be read until that ends", "scope": "storage_area"},
   "volume_copies_unread": {"text": "The copies at {$path} on its {$backend} storage could not be read: {$reason}", "scope": "violations"},
-  "volume_copies_place_closed": {"text": "this controller may not look into that place, nor into the folder above it", "scope": "violations"}
+  "volume_copies_place_closed": {"text": "this controller may not look into that place, nor into the folder above it", "scope": "violations"},
+  "volumes_move_left": {"text": "Left by the move of its volumes onto its folders, an old copy only: the Docker named volumes {$left}. delete code={$code} old_volumes=true removes them", "scope": "instance_backup"},
+  "old_volume_refused_unowned": {"text": "Docker names no owner for it, so it is not established as this app's", "scope": "violations"}
 }

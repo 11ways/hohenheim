@@ -12607,7 +12607,7 @@
     "scope": "violations"
   },
   "container_volumes_move_unfinished": {
-    "text": "De volumes van {$name} staan op zijn Hohenheim-mappen, nagekeken, maar een Docker named volume kon daarna niet verwijderd worden. Het bevat alleen een oude kopie; verwijder het met de hand op de host. Wat er misging: {$reason}",
+    "text": "De volumes van {$name} staan op zijn Hohenheim-mappen, nagekeken, maar een Docker named volume kon daarna niet verwijderd worden. Het bevat alleen een oude kopie: de app noemt het bij het lezen, en delete code={$code} old_volumes=true verwijdert het. Wat er misging: {$reason}",
     "scope": "violations"
   },
   "container_volumes_move_settle_failed": {
@@ -27912,7 +27912,7 @@
   "restored_in_place_unknown": {"text": "De back-up van {$at} is teruggezet, maar of de app erop draait kon niet worden vastgesteld: de kopies van de Docker-volumes van ervoor blijven bewaard op de server ({$kept}), en de back-up die vlak ervoor is gemaakt, van {$before}, is ook een weg terug", "scope": "instance_backup"},
   "restore_left_kept": {"text": "Bewaard van een terugzetting ter plaatse waarvan de uitkomst niet kon worden vastgesteld, de enige kopie van wat de app ervoor bevatte: {$left}. Verwijder ze met het verwijderen van oude volumes van de app zodra u niets meer nodig hebt dat erin staat", "scope": "instance_backup"},
   "restore_left_stuck": {"text": "Door een terugzetting gemaakt op de server van de app en niet verwijderd toen die eindigde: {$left}. Verwijder ze met het verwijderen van oude volumes van de app", "scope": "instance_backup"},
-  "restore_left_remove_failed": {"text": "Wat een terugzetting achterliet kon niet helemaal worden verwijderd en staat nog op de server: {$left}; het serverlogboek zegt waarom", "scope": "violations"},
+  "restore_left_remove_failed": {"text": "Wat een terugzetting of een verplaatsing van de volumes van de app achterliet kon niet helemaal worden verwijderd en staat nog op de server: {$left}; het serverlogboek zegt waarom", "scope": "violations"},
   "restored_in_place_unbacked": {"text": "De back-up van {$at} is teruggezet; de app stond stil, dus nog niets heeft ze op de teruggezette gegevens gestart. De kopies van de Docker-volumes van ervoor blijven bewaard op de server ({$kept}), omdat niet kon worden bevestigd dat de back-up die net ervoor werd gemaakt, van {$before}, volledig is", "scope": "instance_backup"},
   "app_file_upload": {"text": "Geupload bestand", "scope": "hohenheim"},
   "app_file_upload_help": {"text": "De verwijzing naar een bestand dat u vooraf uploadde (request_upload_path geeft ze, zoals U001), byte voor byte als het bestand geschreven in plaats van content: elke grootte die de upload aannam, binair inbegrepen. De upload is opgebruikt zodra het schrijven lukt.", "scope": "hohenheim"},
@@ -27942,5 +27942,7 @@
   "instance_restore_way_back_gone": {"text": "Herstel van {$name} mislukt en de weg terug is verdwenen, dus wat er nu in staat is niet vastgesteld: de app blijft gestopt, in fout gehouden, en is niet opnieuw gestart: {$reason}", "scope": "violations"},
   "incus_pool_counting_again": {"text": "{$pool}: Hohenheim telt opnieuw wat deze pool bevat, dus de groottes van de hoofdschijven erop kunnen niet gelezen worden tot dat klaar is", "scope": "storage_area"},
   "volume_copies_unread": {"text": "De kopieen in {$path} op de {$backend}-opslag konden niet gelezen worden: {$reason}", "scope": "violations"},
-  "volume_copies_place_closed": {"text": "deze controller mag niet in die plaats kijken, en ook niet in de map erboven", "scope": "violations"}
+  "volume_copies_place_closed": {"text": "deze controller mag niet in die plaats kijken, en ook niet in de map erboven", "scope": "violations"},
+  "volumes_move_left": {"text": "Achtergelaten door de verplaatsing van de volumes naar de mappen, alleen een oude kopie: de Docker named volumes {$left}. delete code={$code} old_volumes=true verwijdert ze", "scope": "instance_backup"},
+  "old_volume_refused_unowned": {"text": "Docker noemt er geen eigenaar voor, dus het is niet vastgesteld als van deze app", "scope": "violations"}
 }

@@ -211,6 +211,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     private final Set<String> stopFails = new LinkedHashSet<>();
     /** Handles whose removal the daemon refuses; see {@link #refuseRemovalOf}. */
     private final Set<String> removalFails = ConcurrentHashMap.newKeySet();
+    /** Volumes whose removal the daemon refuses as in use; see {@link #refuseVolumeRemovalOf}. */
+    private final Set<String> volumeRemovalFails = ConcurrentHashMap.newKeySet();
     /** Device files the host lacks, which a create naming one is refused for; see {@link #lacksDevice}. */
     private final Set<String> missingDevices = ConcurrentHashMap.newKeySet();
     /** Per container, the port a dead predecessor of its handle still holds (killWorkloadHoldingItsPort). */
@@ -591,6 +593,16 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     /** Let this handle be removed again. */
     public void allowRemovalOf(@NonNull String handle) {
         this.removalFails.remove(handle);
+    }
+
+    /** Refuse every removal of this volume on BOTH faces, as a daemon answers for one a container still mounts. */
+    public void refuseVolumeRemovalOf(@NonNull String volume) {
+        this.volumeRemovalFails.add(volume);
+    }
+
+    /** Let this volume be removed again. */
+    public void allowVolumeRemovalOf(@NonNull String volume) {
+        this.volumeRemovalFails.remove(volume);
     }
 
     /**
@@ -1634,11 +1646,17 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 if (spec.binds().containsValue(path)) {
                     throw new IOException("Owner-managed bind volumes must be restored through their owner");
                 }
-                spec.volumes().forEach((volume, mounted) -> {
-                    if (mounted.equals(path) && FakeDockerDaemon.this.volumes.remove(volume) != null) {
-                        FakeDockerDaemon.this.calls.add("volume-remove:" + volume);
+                for (Map.Entry<String, String> mounted : spec.volumes().entrySet()) {
+                    if (!mounted.getValue().equals(path)) {
+                        continue;
                     }
-                });
+                    if (FakeDockerDaemon.this.volumeRemovalFails.contains(mounted.getKey())) {
+                        throw new IOException("remove " + mounted.getKey() + ": volume is in use");
+                    }
+                    if (FakeDockerDaemon.this.volumes.remove(mounted.getKey()) != null) {
+                        FakeDockerDaemon.this.calls.add("volume-remove:" + mounted.getKey());
+                    }
+                }
                 removeKeptImageVolume(spec, name, path);
             }
         }
@@ -2250,6 +2268,10 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 : json(404, Map.of("message", "no such volume: " + name));
         }
         if ("DELETE".equals(method) && path.startsWith("/volumes/")) {
+            if (this.volumeRemovalFails.contains(path.substring("/volumes/".length()))) {
+                return json(409, Map.of("message", "remove " + path.substring("/volumes/".length())
+                    + ": volume is in use"));
+            }
             this.volumes.remove(path.substring("/volumes/".length()));
             this.volumeOptions.remove(path.substring("/volumes/".length()));
             this.volumeFiles.remove(path.substring("/volumes/".length()));

@@ -215,7 +215,7 @@ public final class KeptOldVolumes {
                 while (!left.isEmpty()) {
                     Kept kept = left.getFirst();
                     removeFrom(new HostService().clientFor(HostModel.canonicalNameOf(kept.server())), kept.volume(),
-                        kept.path(), instanceId);
+                        kept.path(), instanceId, false);
                     left.removeFirst();
                     removed++;
                 }
@@ -253,7 +253,7 @@ public final class KeptOldVolumes {
                 DockerClient docker = new HostService().clientFor(String.valueOf((Object) server.get(HostModel.NAME)));
                 while (!left.isEmpty()) {
                     OnServer kept = left.getFirst();
-                    removeFrom(docker, kept.volume(), kept.path(), null);
+                    removeFrom(docker, kept.volume(), kept.path(), null, false);
                     left.removeFirst();
                     removed++;
                 }
@@ -261,6 +261,32 @@ public final class KeptOldVolumes {
                 writeOnServer(serverId, left);
             }
             return removed;
+        }
+    }
+
+    /**
+     * Removes one Docker named volume a move of the app's volumes onto its folders left (InstanceSnapshots
+     * keepMovedVolumes); one already gone counts as removed.
+     *
+     * AIDEV-NOTE: a named volume is this app's only when the daemon's own owner labels name this app: one without
+     * them, or naming another record, is refused and stays, and one a container mounts the daemon refuses itself.
+     *
+     * @throws Violations {@code old_volumes_remove_failed} naming the volume when the daemon refused it or it is not
+     *                    established as this app's
+     */
+    static void removeNamed(@NonNull String server, @NonNull String volume, int instanceId) {
+        removeFrom(new HostService().clientFor(HostModel.canonicalNameOf(server)), volume, volume, instanceId, true);
+    }
+
+    /** @return whether the server's daemon answered that it holds no volume of that name; false when unknown */
+    static boolean absent(@NonNull String server, @NonNull String volume) {
+        try {
+            new HostService().clientFor(HostModel.canonicalNameOf(server)).inspectVolume(volume);
+            return false;
+        } catch (DockerClient.ApiException e) {
+            return e.isNotFound();
+        } catch (IOException | RuntimeException unknown) {
+            return false;
         }
     }
 
@@ -300,6 +326,9 @@ public final class KeptOldVolumes {
         /** The daemon no longer holds it as an anonymous volume. */
         NOT_ANONYMOUS("old_volume_refused_not_anonymous"),
 
+        /** A named volume whose owner labels name no record, so it is not established as the app's. */
+        UNOWNED("old_volume_refused_unowned"),
+
         /** The daemon answered otherwise or could not be asked. */
         DAEMON("old_volume_refused_daemon");
 
@@ -315,9 +344,10 @@ public final class KeptOldVolumes {
      * labels name another record; one already gone counts as removed.
      *
      * @param instanceId the app it is kept by, null for a server's list (no owner labels allowed then)
+     * @param named      whether it is a named volume, removed only when its owner labels name {@code instanceId}
      */
     private static void removeFrom(@NonNull DockerClient docker, @NonNull String volume, @NonNull String path,
-                                   @Nullable Integer instanceId) {
+                                   @Nullable Integer instanceId, boolean named) {
         try {
             Map<String, Object> inspect = docker.inspectVolume(volume);
             Map<?, ?> labels = inspect.get("Labels") instanceof Map<?, ?> held ? held : Map.of();
@@ -326,6 +356,9 @@ public final class KeptOldVolumes {
                     instanceId))) {
                 throw refused(path, volume, Refusal.OWNED_BY_ANOTHER, "the daemon names " + OwnerLabels.heldBy(owner)
                     + " its owner");
+            }
+            if (owner == null && named) {
+                throw refused(path, volume, Refusal.UNOWNED, "the daemon names no owner for it");
             }
             if (owner == null && !labels.containsKey(ANONYMOUS_LABEL)) {
                 throw refused(path, volume, Refusal.NOT_ANONYMOUS, "the daemon no longer holds it as anonymous");

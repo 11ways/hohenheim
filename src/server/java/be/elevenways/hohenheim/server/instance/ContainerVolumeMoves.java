@@ -149,7 +149,19 @@ public final class ContainerVolumeMoves {
      * FILES, never into the answer (R10 Q3).
      */
     private static @NonNull Violations refusal(@NonNull String key, @NonNull Row app, @Nullable Throwable cause) {
-        Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(key).withArg("name", OwnedInstances.knownAs(app).said());
+        return refusal(HohenheimMicrocopy.VIOLATIONS.of(key), app, cause);
+    }
+
+    /** @return the refusal of a committed move whose end did not finish, naming the call that removes what it left */
+    private static @NonNull Violations unfinished(@NonNull Row app, @NonNull Throwable cause) {
+        return refusal(HohenheimMicrocopy.VIOLATIONS.of("container_volumes_move_unfinished").withArg("code",
+            RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf((Object) app.get(InstanceModel.ID)))),
+            app, cause);
+    }
+
+    /** {@link #refusal(String, Row, Throwable)} in words that carry more than the app's name. */
+    private static @NonNull Violations refusal(@NonNull Microcopy key, @NonNull Row app, @Nullable Throwable cause) {
+        Microcopy words = key.withArg("name", OwnedInstances.knownAs(app).said());
         if (cause != null && !(cause instanceof Violations)) {
             Blast.log("FILES: the volume move of instance", app.get(InstanceModel.ID), "failed -",
                 HohenheimViolations.reasonOf(cause));
@@ -230,6 +242,11 @@ public final class ContainerVolumeMoves {
         Map<String, String> logical = new LinkedHashMap<>();
         namedOf(instance).forEach((name, volume) -> logical.put(name, volume.containerPath()));
         return logical;
+    }
+
+    /** @return whether the app declares that daemon name as one of its named volumes now */
+    static boolean declaresNamed(@NonNull Row instance, @NonNull String volume) {
+        return namedVolumesOf(instance).containsKey(volume);
     }
 
     /**
@@ -496,9 +513,11 @@ public final class ContainerVolumeMoves {
             try {
                 support.removeVolumesForRestore(named, logical, logical.keySet());
             } catch (IOException | RuntimeException kept) {
+                // An old copy only, the app on its folders: noted on the app, whose read names it and whose removal
+                // of old volumes takes it (InstanceSnapshots.removeLeft), never removed here on a guess.
+                InstanceSnapshots.keepMovedVolumes(instanceId, serverName, namedVolumesOf(stored).keySet());
                 if (unfinished == null) {
-                    unfinished = refusal("container_volumes_move_unfinished", stored,
-                        kept);
+                    unfinished = unfinished(stored, kept);
                 } else {
                     unfinished.addSuppressed(kept);
                 }
@@ -524,7 +543,7 @@ public final class ContainerVolumeMoves {
         } catch (IOException | RuntimeException error) {
             if (committed[0]) {
                 throw error instanceof Violations refused ? refused
-                    : refusal("container_volumes_move_unfinished", stored, error);
+                    : unfinished(stored, error);
             }
             throw error instanceof Violations refused && declaredHere.isEmpty() ? refused
                 : refusal("container_volumes_move_failed", stored, error);

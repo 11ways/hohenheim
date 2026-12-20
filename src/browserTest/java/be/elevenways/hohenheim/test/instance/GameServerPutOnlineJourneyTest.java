@@ -1332,6 +1332,70 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(fastArea)).delete();
             }
 
+            // 5m. A move whose last act, the removal of the named volume, its daemon refuses (a container still mounts
+            //     it): the app is on its folders and the refusal names the call that removes what it left; the app's
+            //     read names that volume as an old copy; the call refused while it is in use keeps it named; once free
+            //     it removes exactly that volume and a second call finds nothing; a volume it did not record, of the
+            //     same app, stays; a recorded name the daemon gives another record's owner is refused and stays.
+            int stuck = namedVolumeApp(PREFIX + "kept-stuck");
+            String stuckCode = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(stuck));
+            String stuckHandle = daemon.seedRunning(stuck);
+            String stuckNamed = stuckHandle + "-vol-data";
+            running(stuck, InstanceModel.STATUS_RUNNING);
+            daemon.filesOf(stuckHandle).directory("/data", "1000:1000").file("/data/kept.txt", "kept\n");
+            String unrecorded = PREFIX + "stuck-unrecorded";
+            daemon.seedVolume(unrecorded, OwnerLabels.of(InstanceModel.MODEL_ID, stuck));
+            daemon.refuseVolumeRemovalOf(stuckNamed);
+            Throwable unfinished = catchThrowable(() -> new ContainerVolumeMoves().move(stuck));
+            assertThat(List.of(((Violations) unfinished).all().getFirst().message().key(),
+                    MicrocopyText.say(((Violations) unfinished).all().getFirst().message()).contains(
+                        "delete code=" + stuckCode + " old_volumes=true"),
+                    daemon.hasVolume(stuckNamed), String.valueOf(daemon.filesOf(stuckHandle).text("/data/kept.txt")),
+                    InstanceVolumes.declaredPaths(stuck)))
+                .as("step 5m: THE ASSERTION, moved onto its folder, its named volume kept, the refusal naming the call")
+                .containsExactly("container_volumes_move_unfinished", true, true, "kept\n", Map.of("data", "/data"));
+            String recorded = Models.get(InstanceModel.class).findById(stuck).get(InstanceModel.RESTORE_MADE);
+            assertThat(String.valueOf(McpCalls.readLines(InstanceModel.MODEL_ID, stuck, TenantConduits.operator())
+                    .get(InstanceSnapshots.MOVED_VOLUME)))
+                .as("step 5m: THE ASSERTION, its read names the volume and the call that removes it")
+                .contains(stuckNamed).contains("delete code=" + stuckCode + " old_volumes=true")
+                .doesNotContain(unrecorded);
+            Throwable inUse = catchThrowable(() -> dropOldVolumes(stuck));
+            assertThat(List.of(violationKey(inUse), daemon.hasVolume(stuckNamed),
+                    String.valueOf(McpCalls.readLines(InstanceModel.MODEL_ID, stuck, TenantConduits.operator())
+                        .get(InstanceSnapshots.MOVED_VOLUME)).contains(stuckNamed)))
+                .as("step 5m: in use, its removal is refused and it stays, still named")
+                .containsExactly("restore_left_remove_failed", true, true);
+            daemon.allowVolumeRemovalOf(stuckNamed);
+            Object dropped = dropOldVolumes(stuck);
+            assertThat(List.of(String.valueOf(dropped), daemon.hasVolume(stuckNamed), daemon.hasVolume(unrecorded),
+                    McpCalls.readLines(InstanceModel.MODEL_ID, stuck, TenantConduits.operator())
+                        .containsKey(InstanceSnapshots.MOVED_VOLUME)))
+                .as("step 5m: THE ASSERTION, free, exactly the recorded volume goes, the read quiet")
+                .containsExactly("1", false, true, false);
+            Object secondDrop;
+            try {
+                secondDrop = dropOldVolumes(stuck);
+            } catch (RuntimeException nothingApplies) {
+                secondDrop = "refused";
+            }
+            assertThat(List.of(String.valueOf(secondDrop).equals("0") || "refused".equals(secondDrop),
+                    daemon.hasVolume(unrecorded)))
+                .as("step 5m: a second call finds nothing and removes nothing").containsExactly(true, true);
+            String foreign = PREFIX + "stuck-foreign";
+            daemon.seedVolume(foreign, OwnerLabels.of(InstanceModel.MODEL_ID, appId));
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(stuck))
+                .assign(InstanceModel.RESTORE_MADE, recorded.replace(stuckNamed, foreign)).bypassBehaviours()
+                .updateAll();
+            Throwable notTheApps = catchThrowable(() -> dropOldVolumes(stuck));
+            assertThat(List.of(violationKey(notTheApps), daemon.hasVolume(foreign)))
+                .as("step 5m: THE ASSERTION, a recorded name Docker gives another app is refused and stays")
+                .containsExactly("restore_left_remove_failed", true);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(stuck))
+                .assign(InstanceModel.RESTORE_MADE, (String) null).bypassBehaviours().updateAll();
+            // Its memory on the shared host is given back for the steps and journeys after it.
+            new InstanceService().destroyWithData(stuck);
+
             // 6. Another app on named volumes deleted with its data: its named volume goes with it.
             int other = namedVolumeApp(PREFIX + "kept-other");
             String otherNamed = FakeDockerDaemon.handleOf(other) + "-vol-data";
@@ -1592,6 +1656,24 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         int id = row.get(InstanceModel.ID);
         daemon.seedVolume(FakeDockerDaemon.handleOf(id) + "-vol-data", OwnerLabels.of(InstanceModel.MODEL_ID, id));
         return id;
+    }
+
+    /** @return what the app's removal of old volumes answers, as {@code delete code=AP.. old_volumes=true} runs it */
+    private static Object dropOldVolumes(int appId) {
+        return OperationPipeline.invoke(OperationRequest.of(InstanceOperations.DROP_OLD_VOLUMES,
+                CmsPlacementSurface.ADMIN_ACTION)
+            .caller(TestAccessContexts.allAllowed())
+            .subjects(List.of(Models.get(InstanceModel.class).findById(appId)))).value();
+    }
+
+    /** @return the key of the first refusal in {@code thrown} or its causes, "none" when it holds none */
+    private static String violationKey(Throwable thrown) {
+        for (Throwable cause = thrown; cause != null; cause = cause.getCause()) {
+            if (cause instanceof Violations words) {
+                return words.all().getFirst().message().key();
+            }
+        }
+        return "none";
     }
 
     /** Where the postgres engine of a row naming no image keeps its data inside its container. */

@@ -1436,6 +1436,36 @@ public final class InstanceSnapshots {
     static final String LEFT_STUCK = "left_stuck";
 
     /**
+     * What an app's journal keeps, as "left_stuck moved_volume SERVER NAME", of a Docker named volume a move of its
+     * volumes onto its folders could not remove: an old copy only, which only a person removes ({@link #removeLeft}).
+     */
+    public static final String MOVED_VOLUME = "moved_volume";
+
+    /**
+     * Notes on the app the Docker named volumes a committed move of its volumes onto its folders could not remove,
+     * each one its server's daemon did not answer absent.
+     */
+    static void keepMovedVolumes(int instanceId, @NonNull String serverName, @NonNull Collection<String> volumes) {
+        InstanceOperationLock.holdingStored(instanceId, () -> {
+            Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId))
+                .first();
+            String journal = row == null ? null : row.get(InstanceModel.RESTORE_MADE);
+            for (String volume : volumes) {
+                String rest = MOVED_VOLUME + " " + serverName + " " + volume;
+                boolean noted = RecordJournal.lines(journal).stream()
+                    .anyMatch(line -> LEFT_STUCK.equals(line.kind()) && rest.equals(line.rest()));
+                if (!noted && !KeptOldVolumes.absent(serverName, volume)) {
+                    RecordJournal.append(instanceId, InstanceModel.RESTORE_MADE, LEFT_STUCK, MOVED_VOLUME, serverName,
+                        volume);
+                    Blast.log("VOLUMES: kept the named volume", volume, "of instance", instanceId, "on", serverName,
+                        "- its move onto its folders could not remove it");
+                }
+            }
+            return null;
+        });
+    }
+
+    /**
      * What the restore's journal ({@link InstanceModel#RESTORE_MADE}) holds.
      *
      * @param folders        each folder's rollback snapshot, by folder name
@@ -1760,6 +1790,20 @@ public final class InstanceSnapshots {
                     ? dropAside(support, line.values(1).getFirst()) : List.of(LEFT_STUCK + " " + each));
             } else if (STAND_IN.equals(line.kind()) || STAND_IN_VOLUME.equals(line.kind())) {
                 standIn.add(each);
+            } else if (MOVED_VOLUME.equals(line.kind()) && line.values(2).size() == 2) {
+                // A name the app declares as its named volume again is its live data, never this old copy.
+                if (ContainerVolumeMoves.declaresNamed(row, line.values(2).getLast())) {
+                    stays.add(LEFT_STUCK + " " + each);
+                    continue;
+                }
+                try {
+                    KeptOldVolumes.removeNamed(line.values(2).getFirst(), line.values(2).getLast(), instanceId);
+                } catch (RuntimeException refused) {
+                    // Refused or unknown, it stays recorded: nothing established it gone.
+                    Blast.log("VOLUMES: the named volume", line.values(2).getLast(), "the move of instance",
+                        instanceId, "left stays -", refused.getMessage());
+                    stays.add(LEFT_STUCK + " " + each);
+                }
             } else {
                 others.add(each);
             }
@@ -1800,7 +1844,8 @@ public final class InstanceSnapshots {
 
     /**
      * What an app's read says of what its restores left: one line for what was kept as the only copy of what it held,
-     * one for what could not be removed; nothing for an app that keeps none, or while a restore of it is recorded.
+     * one for what could not be removed, one for the named volumes a move of its volumes onto its folders left;
+     * nothing for an app that keeps none, or while a restore of it is recorded.
      *
      * @return per app key its lines
      */
@@ -1813,8 +1858,11 @@ public final class InstanceSnapshots {
             }
             List<String> kept = new ArrayList<>();
             List<String> stuck = new ArrayList<>();
+            List<String> moved = new ArrayList<>();
             for (String line : leftOf(app.get(InstanceModel.RESTORE_MADE))) {
-                (line.startsWith(LEFT_KEPT + " ") ? kept : stuck).add(line);
+                boolean fromMove = RecordJournal.lines(RecordJournal.lines(line).getFirst().rest()).getFirst().kind()
+                    .equals(MOVED_VOLUME);
+                (fromMove ? moved : line.startsWith(LEFT_KEPT + " ") ? kept : stuck).add(line);
             }
             List<RecordReadLines.Line> said = new ArrayList<>();
             if (!kept.isEmpty()) {
@@ -1824,6 +1872,12 @@ public final class InstanceSnapshots {
             if (!stuck.isEmpty()) {
                 said.add(new RecordReadLines.Line(LEFT_STUCK, access.text(HohenheimMicrocopy.INSTANCE_BACKUP
                     .of("restore_left_stuck").withArg("left", String.join(", ", leftNames(stuck))))));
+            }
+            if (!moved.isEmpty()) {
+                said.add(new RecordReadLines.Line(MOVED_VOLUME, access.text(HohenheimMicrocopy.INSTANCE_BACKUP
+                    .of("volumes_move_left").withArg("left", String.join(", ", leftNames(moved)))
+                    .withArg("code", RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
+                        String.valueOf((Object) app.get(InstanceModel.ID)))))));
             }
             lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), said);
         }
