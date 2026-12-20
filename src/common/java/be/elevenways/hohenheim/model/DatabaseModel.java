@@ -41,7 +41,7 @@ import java.util.Map;
  * as its own constant and resolves through {@code Engine.forToken}; a drift test binds the
  * two sets, so adding an engine on one side alone fails the build.
  */
-public class DatabaseModel extends Model {
+public class DatabaseModel extends Model implements GeneratedRowsHoldNoData {
 
     public static final Identifier MODEL_ID = HohenheimIds.id("database");
     /** The database model's reference: its class and MODEL_ID, resolved at first use. */
@@ -260,6 +260,15 @@ public class DatabaseModel extends Model {
     /** Whether this record is a logical database on a shared engine. */
     public static boolean isShared(Row row) {
         return PLACEMENT_SHARED.equals(row.get(PLACEMENT));
+    }
+
+    /**
+     * A shared database's data is on its shared database server: a dedicated engine row it still owns is the old copy
+     * a move onto that server left, never its data.
+     */
+    @Override
+    public boolean rowsHoldNoDataOf(@NonNull Row owner) {
+        return isShared(owner);
     }
 
     /**

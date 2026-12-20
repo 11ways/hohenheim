@@ -16,6 +16,8 @@ import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.instance.InstanceQuota;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
+import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
@@ -29,15 +31,18 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -296,8 +301,9 @@ public final class DatabaseServerMoves {
         String shown = shownName(database);
         Integer unsettled = database.get(DatabaseModel.MOVE_SERVER_ID);
         if (unsettled != null) {
-            throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_unsettled")
-                .withArg("database", shown).withArg("server", HostModel.nameOf(unsettled)));
+            throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_copy_left")
+                .withArg("database", shown).withArg("server", HostModel.nameOf(unsettled))
+                .withArg("code", codeOf(database)));
         }
         List<String> others = new ArrayList<>();
         for (Row user : InstanceDatabaseLinks.liveInstances(database.get(DatabaseModel.ID))) {
@@ -651,21 +657,42 @@ public final class DatabaseServerMoves {
 
     /**
      * Removes the old copy a switched record's stamp names, then clears the stamp and records a move to another server
-     * in the record's history; a removal that fails keeps the stamp, for the boot's retry, and alerts the operator by
-     * name.
+     * in the record's history; a removal that fails keeps the stamp, for the boot's retry and the database's own
+     * removal of it ({@link #retireRequested}), and alerts the operator by name.
      */
     public void retire(@NonNull Row database) {
+        String kept = removeOldCopy(database, UnfinishedDestroys.Policy.AUTOMATIC);
+        if (kept != null) {
+            alertKept(database, kept);
+        }
+    }
+
+    /**
+     * {@link #retire}'s removal under {@code policy}, without its alert.
+     *
+     * AIDEV-NOTE: an old engine instance goes only once it is established that it serves no database
+     * ({@link DatabaseInstances#servedBy}): the stamp names the copy that does NOT serve, and a stamp that outlived a
+     * change of where the record lives must never cost the copy that serves. Its data folder stays: the instance goes
+     * to the trash, whose delete for good removes it (InstancePurges). Only the instance on the old server, never
+     * another server's.
+     *
+     * @return why the old copy stays, null when it is gone or no stamp stood
+     */
+    private @Nullable String removeOldCopy(@NonNull Row database, UnfinishedDestroys.@NonNull Policy policy) {
         int recordId = database.get(DatabaseModel.ID);
         Integer oldServer = database.get(DatabaseModel.MOVE_SERVER_ID);
         if (oldServer == null) {
-            return;
+            return null;
         }
-        String name = database.get(DatabaseModel.NAME);
         int serving = HostModel.canonicalHostId(database.get(DatabaseModel.HOST_ID));
-        boolean otherServer = HostModel.canonicalHostId(oldServer) != serving;
         try {
             Integer oldEngine = database.get(DatabaseModel.MOVE_ENGINE_ID);
             if (oldEngine != null) {
+                if (DatabaseModel.isShared(database) && oldEngine.equals(database.get(DatabaseModel.ENGINE_ID))
+                        && HostModel.canonicalHostId(oldServer) == serving) {
+                    throw new IOException("The stamped shared database server " + oldEngine
+                        + " is the one that serves it, so its copy there is kept");
+                }
                 Row engine = Models.get(DatabaseEngineModel.class).findById(oldEngine);
                 if (engine != null) {
                     EngineHost old = EngineHost.ofEngine(engine);
@@ -673,32 +700,52 @@ public final class DatabaseServerMoves {
                         database.get(DatabaseModel.DB_USER), "the move left");
                 }
             } else {
-                // Its data folder stays: the instance goes to the trash, whose permanent delete removes it. Only the
-                // instance on the old server: never another server's, which is the copy that serves.
                 EngineHost old = EngineHost.dedicated(database).onServer(oldServer);
-                if (DatabaseInstances.ownedOn(old) != null) {
-                    DatabaseInstances.destroyFor(old, false);
+                Row instance = DatabaseInstances.ownedOn(old);
+                if (instance != null) {
+                    List<Integer> served = DatabaseInstances.servedBy(instance);
+                    if (!served.isEmpty()) {
+                        throw new IOException("Its engine instance " + instance.get(InstanceModel.NAME)
+                            + " still serves database " + served + ", so it is kept");
+                    }
+                    DatabaseInstances.destroyFor(old, false, policy);
                 }
             }
         } catch (IOException | RuntimeException kept) {
             String reason = ConsoleRedaction.reasonOf(DatabaseModel.MODEL_ID, recordId, kept);
-            Blast.log("DB-SERVER-MOVE: the old copy of", name, "on", HostModel.nameOf(oldServer),
-                "could not be removed -", reason);
-            Alerts.trySend(NotificationEvents.DATABASE_MOVE_LEFTOVER, Alerts.about(DatabaseModel.MODEL_ID, name),
-                HohenheimMicrocopy.ALERT.of("database_move_leftover_subject").withArg("name", name),
-                otherServer ? HohenheimMicrocopy.ALERT.of("database_server_move_leftover_body").withArg("name", name)
-                        .withArg("server", HostModel.nameOf(serving)).withArg("old", HostModel.nameOf(oldServer))
-                        .withArg("reason", reason)
-                    : HohenheimMicrocopy.ALERT.of("database_move_leftover_body").withArg("name", name)
-                        .withArg("engine", servingEngineName(database)).withArg("reason", reason));
-            return;
+            Blast.log("DB-SERVER-MOVE: the old copy of", database.get(DatabaseModel.NAME), "on",
+                HostModel.nameOf(oldServer), "could not be removed -", reason);
+            return reason;
         }
         clearStamp(recordId);
-        if (otherServer) {
+        if (HostModel.canonicalHostId(oldServer) != serving) {
             History.event(Models.get(DatabaseModel.class), recordId, Change.fact(HohenheimActivityAction.MIGRATED,
                 Map.of(HohenheimActivityAction.FROM_KEY, HostModel.nameOf(oldServer),
                     HohenheimActivityAction.TO_KEY, HostModel.nameOf(serving))));
         }
+        return null;
+    }
+
+    /** Alerts the operator by name that the old copy of a stamped record stays, and how it is removed. */
+    private static void alertKept(@NonNull Row database, @NonNull String reason) {
+        String name = database.get(DatabaseModel.NAME);
+        int oldServer = HostModel.canonicalHostId(database.get(DatabaseModel.MOVE_SERVER_ID));
+        int serving = HostModel.canonicalHostId(database.get(DatabaseModel.HOST_ID));
+        String code = codeOf(database);
+        Alerts.trySend(NotificationEvents.DATABASE_MOVE_LEFTOVER, Alerts.about(DatabaseModel.MODEL_ID, name),
+            HohenheimMicrocopy.ALERT.of("database_move_leftover_subject").withArg("name", name),
+            oldServer != serving ? HohenheimMicrocopy.ALERT.of("database_server_move_leftover_body")
+                    .withArg("name", name).withArg("server", HostModel.nameOf(serving))
+                    .withArg("old", HostModel.nameOf(oldServer)).withArg("reason", reason).withArg("code", code)
+                : HohenheimMicrocopy.ALERT.of("database_move_leftover_body").withArg("name", name)
+                    .withArg("engine", servingEngineName(database)).withArg("reason", reason)
+                    .withArg("code", code));
+    }
+
+    /** @return the code an operator names the database by in its tools */
+    private static @NonNull String codeOf(@NonNull Row database) {
+        return String.valueOf(RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID,
+            String.valueOf((Object) database.get(DatabaseModel.ID))));
     }
 
     private static @NonNull String servingEngineName(@NonNull Row database) {
@@ -716,6 +763,23 @@ public final class DatabaseServerMoves {
     public static @NonNull List<Row> leftBehind() {
         List<Row> stamped = Models.get(DatabaseModel.class).find().where(DatabaseModel.MOVE_SERVER_ID.isNotNull())
             .orderBy(DatabaseModel.ID, SortOrder.ASC).all();
+        Set<Integer> left = leftBehindAmong(stamped);
+        return stamped.stream().filter(database -> left.contains((Integer) database.get(DatabaseModel.ID))).toList();
+    }
+
+    /**
+     * Which of these records' stamps outlived the window that wrote them ({@link #leftBehind}): no read for records
+     * without a stamp, else one of the apps in a move and, while one is, one of the stamped records' links.
+     *
+     * @return their ids
+     */
+    public static @NonNull Set<Integer> leftBehindAmong(@NonNull Collection<? extends Row> databases) {
+        Set<Integer> stamped = new LinkedHashSet<>();
+        for (Row database : databases) {
+            if (database.get(DatabaseModel.MOVE_SERVER_ID) != null) {
+                stamped.add(database.get(DatabaseModel.ID));
+            }
+        }
         if (stamped.isEmpty()) {
             return stamped;
         }
@@ -724,18 +788,88 @@ public final class DatabaseServerMoves {
                 .where(InstanceModel.STATUS.eq(InstanceModel.STATUS_MIGRATING)).all()) {
             moving.add(ApplicationReleases.linkOwnerOf(instance));
         }
-        List<Row> left = new ArrayList<>();
-        for (Row database : stamped) {
-            boolean inWindow = false;
+        if (!moving.isEmpty()) {
             for (Row link : Models.get(InstanceDatabaseModel.class).find()
-                    .where(InstanceDatabaseModel.DATABASE_ID.eq(database.get(DatabaseModel.ID))).all()) {
-                inWindow |= moving.contains((Integer) link.get(InstanceDatabaseModel.INSTANCE_ID));
-            }
-            if (!inWindow) {
-                left.add(database);
+                    .where(InstanceDatabaseModel.DATABASE_ID.in(List.copyOf(stamped))).all()) {
+                if (moving.contains((Integer) link.get(InstanceDatabaseModel.INSTANCE_ID))) {
+                    stamped.remove((Integer) link.get(InstanceDatabaseModel.DATABASE_ID));
+                }
             }
         }
-        return left;
+        return stamped;
+    }
+
+    /**
+     * What a read of these databases says of the old copy a move left and could not remove, while its stamp stands
+     * past its window: which copy, on which server, why its removal failed when its engine instance recorded why,
+     * and the call that removes it. No read for a page without a stamp.
+     *
+     * @return per database id its words; one without a left copy is absent
+     */
+    public static @NonNull Map<Integer, Microcopy> leftCopies(@NonNull List<? extends Row> databases) {
+        Set<Integer> left = leftBehindAmong(databases);
+        if (left.isEmpty()) {
+            return Map.of();
+        }
+        List<Integer> engineIds = new ArrayList<>();
+        for (Row database : databases) {
+            Integer engine = database.get(DatabaseModel.MOVE_ENGINE_ID);
+            if (engine != null && left.contains((Integer) database.get(DatabaseModel.ID))) {
+                engineIds.add(engine);
+            }
+        }
+        Map<Integer, Row> engines = new HashMap<>();
+        if (!engineIds.isEmpty()) {
+            for (Row engine : Models.get(DatabaseEngineModel.class).find()
+                    .where(DatabaseEngineModel.ID.in(engineIds)).all()) {
+                engines.put(engine.get(DatabaseEngineModel.ID), engine);
+            }
+        }
+        Map<Integer, List<Row>> owned = OwnedInstances.allOwnedAmong(DatabaseModel.MODEL_ID, List.copyOf(left));
+        Map<Integer, Microcopy> said = new LinkedHashMap<>();
+        for (Row database : databases) {
+            int id = database.get(DatabaseModel.ID);
+            if (!left.contains(id)) {
+                continue;
+            }
+            int oldServer = HostModel.canonicalHostId(database.get(DatabaseModel.MOVE_SERVER_ID));
+            Integer engineId = database.get(DatabaseModel.MOVE_ENGINE_ID);
+            if (engineId != null) {
+                Row engine = engines.get(engineId);
+                said.put(id, HohenheimMicrocopy.DATABASE_OVERVIEW.of("database_move_left_copy")
+                    .withArg("database", String.valueOf((Object) database.get(DatabaseModel.DB_NAME)))
+                    .withArg("engine", engine == null ? String.valueOf(engineId)
+                        : String.valueOf((Object) engine.get(DatabaseEngineModel.NAME)))
+                    .withArg("server", HostModel.nameOf(oldServer)).withArg("code", codeOf(database)));
+                continue;
+            }
+            Row instance = null;
+            for (Row candidate : owned.getOrDefault(id, List.of())) {
+                if (HostModel.canonicalHostId(candidate.get(InstanceModel.HOST_ID)) == oldServer) {
+                    instance = candidate;
+                    break;
+                }
+            }
+            String why = instance == null ? null : removalFailureOf(instance);
+            Microcopy words = HohenheimMicrocopy.DATABASE_OVERVIEW.of(why == null ? "database_move_left_engine"
+                    : "database_move_left_engine_why")
+                .withArg("engine", instance == null ? EngineHost.dedicated(database).name()
+                    : String.valueOf((Object) instance.get(InstanceModel.NAME)))
+                .withArg("server", HostModel.nameOf(oldServer)).withArg("code", codeOf(database));
+            said.put(id, why == null ? words : words.withArg("reason", why));
+        }
+        return said;
+    }
+
+    /**
+     * @return what the engine instance recorded when its removal failed (the destroy's own error, or its end held
+     *         after failed attempts), null when it recorded no such failure
+     */
+    private static @Nullable String removalFailureOf(@NonNull Row instance) {
+        HohenheimActivityAction cause = InstanceModel.stoppageCauseOf(instance);
+        return cause == HohenheimActivityAction.WORKLOAD_REMOVE_FAILED
+                || cause == HohenheimActivityAction.DESTROY_UNFINISHED
+            ? instance.get(InstanceModel.STOPPAGE_DETAIL) : null;
     }
 
     /**
@@ -743,28 +877,65 @@ public final class DatabaseServerMoves {
      * the link networks of its apps on the server it left; a database a running operation holds is left to it.
      */
     public void retireLeftBehind(@NonNull Row database) {
-        int recordId = database.get(DatabaseModel.ID);
         try {
-            DatabaseContentLock.exclusive(recordId, InstanceOperationLock.Contention.REFUSE, () -> {
-                Row fresh = Models.get(DatabaseModel.class).findById(recordId);
-                Integer oldServer = fresh == null ? null : fresh.get(DatabaseModel.MOVE_SERVER_ID);
-                if (oldServer == null) {
-                    return null;
-                }
-                retire(fresh);
-                if (HostModel.canonicalHostId(oldServer) != HostModel.canonicalHostId(fresh.get(DatabaseModel.HOST_ID))) {
-                    for (Row link : Models.get(InstanceDatabaseModel.class).find()
-                            .where(InstanceDatabaseModel.DATABASE_ID.eq(recordId)).all()) {
-                        InstanceDatabaseNetworks.sweepFor(link.get(InstanceDatabaseModel.INSTANCE_ID), true,
-                            Set.of(HostModel.canonicalHostId(oldServer)));
-                    }
-                }
-                return null;
-            });
+            Kept kept = retireUnderLease(database.get(DatabaseModel.ID), UnfinishedDestroys.Policy.AUTOMATIC);
+            if (kept != null) {
+                alertKept(kept.database(), kept.reason());
+            }
         } catch (IOException | DomainRefusal held) {
             Blast.log("DB-SERVER-MOVE: the old copy of", database.get(DatabaseModel.NAME),
                 "is left to the operation holding it -", held.getMessage());
         }
+    }
+
+    /**
+     * The database's own removal of the old copy its read names ({@link #leftCopies}): {@link #retireLeftBehind} as
+     * an operator's requested finish, which also ends an engine instance whose automatic retries were held back. A
+     * record whose stamp is gone has nothing left, and the call does nothing.
+     *
+     * @throws Violations {@code database_old_engine_failed} naming why the old copy stays
+     * @throws IOException when the database's content lease could not be taken, or an app's move still settles it
+     */
+    public void retireRequested(int recordId) throws IOException {
+        Kept kept = retireUnderLease(recordId, UnfinishedDestroys.Policy.REQUESTED);
+        if (kept != null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_old_engine_failed")
+                .withArg("name", shownName(kept.database())).withArg("reason", kept.reason()));
+        }
+    }
+
+    /**
+     * An old copy that stays, with why.
+     *
+     * @param database the record as read under its lease
+     * @param reason   why its removal failed
+     */
+    private record Kept(@NonNull Row database, @NonNull String reason) {
+    }
+
+    /** @return the old copy that stays, null when it is gone or no stamp stood */
+    private @Nullable Kept retireUnderLease(int recordId, UnfinishedDestroys.@NonNull Policy policy)
+            throws IOException {
+        return DatabaseContentLock.exclusive(recordId, InstanceOperationLock.Contention.REFUSE, () -> {
+            Row fresh = Models.get(DatabaseModel.class).findById(recordId);
+            Integer oldServer = fresh == null ? null : fresh.get(DatabaseModel.MOVE_SERVER_ID);
+            if (oldServer == null) {
+                return null;
+            }
+            if (!leftBehindAmong(List.of(fresh)).contains(recordId)) {
+                // Its app's move window is still open: that move's settle decides this copy, never this call.
+                throw new IOException("The move of an app using it is still settling its old copy");
+            }
+            String reason = removeOldCopy(fresh, policy);
+            if (HostModel.canonicalHostId(oldServer) != HostModel.canonicalHostId(fresh.get(DatabaseModel.HOST_ID))) {
+                for (Row link : Models.get(InstanceDatabaseModel.class).find()
+                        .where(InstanceDatabaseModel.DATABASE_ID.eq(recordId)).all()) {
+                    InstanceDatabaseNetworks.sweepFor(link.get(InstanceDatabaseModel.INSTANCE_ID), true,
+                        Set.of(HostModel.canonicalHostId(oldServer)));
+                }
+            }
+            return reason == null ? null : new Kept(fresh, reason);
+        });
     }
 
     private static void clearStamp(int recordId) {

@@ -9,25 +9,34 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupKeys;
+import be.elevenways.hohenheim.server.cms.DatabaseParts;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
+import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.docker.TestImages;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.protoblast.testsupport.text.InOrder;
 import be.elevenways.protoblast.testsupport.thread.Racers;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -58,7 +67,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * nowhere to be backed up, refused when such a name appears after the plan without anything being dropped, busy for
  * every other operation while its move holds it, and then backed up, landed, compared and switched, its old copy
  * dropped last; the same database carried to another server of the cluster (CarriedDatabases), refused there in
- * its words, landed under its code and taken back; and the move's content fingerprint is never taken as empty.
+ * its words, landed under its code and taken back; the move's content fingerprint is never taken as empty; and an old
+ * engine a move could not remove is named on the database's read and removed by its own call, never while it serves.
  *
  * AIDEV-NOTE: the copy through real engines (a dedicated Mongo, there and back) is AppMoveWithDatabasesLiveTest's;
  * this class proves on fakes what that one cannot reach in its budget: the shared landing, with the real commands.
@@ -242,6 +252,102 @@ class DatabaseServerMovesTest {
             DockerClient.overrideLocalTransportForTest(null);
             daemon.close();
         }
+    }
+
+    /**
+     * A database moved onto its server's shared MySQL server whose old engine the move could not remove: its read names
+     * that engine, its server, why and the call; the call removes exactly that engine, never while it serves the
+     * database, and once removed it has nothing left to do; the Trash then deletes the old engine for good.
+     */
+    @Test
+    void anOldEngineAMoveCouldNotRemoveIsNamedOnItsReadAndRemovedByItsOwnCall() throws Exception {
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        DockerClient.overrideLocalTransportForTest(() -> daemon);
+        try {
+            int server = HostFixtures.admittedDockerHost("dsm-left-src", 16_384);
+            int sharedEngine = engine("dsm-left-shared", server);
+            String sharedHandle = EngineHandles.plantEngine(sharedEngine, "dsm-left-shared", "mysql",
+                InstanceModel.STATUS_RUNNING, server);
+            daemon.seedRunning(sharedHandle);
+            int databaseId = dedicatedDatabase("dsm-left", MYSQL.token(), server, "leftdb", "leftuser");
+            String oldHandle = EngineHandles.plant(databaseId, "dsm-left", "mysql", InstanceModel.STATUS_RUNNING,
+                server);
+            daemon.seedRunning(oldHandle);
+            int oldEngine = DatabaseInstances.owned(databaseId).get(InstanceModel.ID);
+            String code = RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID, String.valueOf(databaseId));
+            String call = "database_move_to_shared code=" + code + " cleanup_only=true";
+            DatabaseServerMoves moves = new DatabaseServerMoves(new DatabaseService());
+            // The switch save of a move onto the shared server: the record shared, its old engine stamped.
+            placeShared(databaseId, sharedEngine, server);
+
+            // 1. The daemon refuses to remove the old engine: the stamp stays, and the read names the engine, its
+            //    server, what went wrong and the call that removes it.
+            daemon.refuseRemovalOf(oldHandle);
+            moves.retire(Models.get(DatabaseModel.class).findById(databaseId));
+            assertThat(List.of(String.valueOf(stampOf(databaseId)), daemon.exists(oldHandle)))
+                .as("step 1: the stamp stands and the old engine stays").containsExactly(String.valueOf(server), true);
+            InOrder.assertThat(leftLine(databaseId)).as("step 1: the read names it")
+                .contains("db-dsm-left", "dsm-left-src", "What went wrong last time:", call);
+
+            // 2. Where the stamped engine serves the record (its placement changed back), the call refuses and the
+            //    engine and its stamp stay.
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(databaseId))
+                .assign(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_DEDICATED)
+                .assign(DatabaseModel.ENGINE_ID, null).updateAll();
+            daemon.allowRemovalOf(oldHandle);
+            assertRefusal(() -> finishOldEngine(databaseId), "database_old_engine_failed",
+                "step 2: an engine that serves the database is never removed");
+            assertThat(List.of(String.valueOf(stampOf(databaseId)), daemon.exists(oldHandle)))
+                .as("step 2: the engine and the stamp stay").containsExactly(String.valueOf(server), true);
+            placeShared(databaseId, sharedEngine, server);
+
+            // 3. The call removes exactly the old engine: its container gone, its row in the trash, the shared server
+            //    untouched, the stamp cleared and the read's line gone.
+            finishOldEngine(databaseId);
+            Row trashed = Models.get(InstanceModel.class).find().withTrashed().noCache()
+                .where(InstanceModel.ID.eq(oldEngine)).first();
+            assertThat(List.of(daemon.exists(oldHandle), InstanceModel.SOFT_DELETE.isTrashed(trashed),
+                    daemon.exists(sharedHandle), daemon.execsOn(sharedHandle).isEmpty(), stampOf(databaseId) == null))
+                .as("step 3: the old engine is removed and trashed, the shared server untouched, the stamp cleared")
+                .containsExactly(false, true, true, true, true);
+            assertThat(leftLine(databaseId)).as("step 3: the read names nothing left").isNull();
+
+            // 4. A second call finds nothing to remove: it is not offered.
+            assertThat(catchThrowable(() -> finishOldEngine(databaseId))).as("step 4: nothing left to remove")
+                .isInstanceOf(DomainRefusal.class);
+
+            // 5. The Trash deletes the old engine for good: the shared database's data is on its shared server.
+            OperationPipeline.invoke(OperationRequest.of(InstancePurges.PURGE, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator()).subjects(List.of(trashed))).value();
+            assertThat(Models.get(InstanceModel.class).find().withTrashed().noCache()
+                    .where(InstanceModel.ID.eq(oldEngine)).first())
+                .as("step 5: the old engine's row is deleted for good").isNull();
+        } finally {
+            DockerClient.overrideLocalTransportForTest(null);
+            daemon.close();
+        }
+    }
+
+    /** Makes the record a logical database on the shared server, its old engine on that server stamped. */
+    private static void placeShared(int databaseId, int engineId, int serverId) {
+        Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(databaseId))
+            .assign(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_SHARED)
+            .assign(DatabaseModel.ENGINE_ID, engineId)
+            .assign(DatabaseModel.MOVE_SERVER_ID, serverId)
+            .assign(DatabaseModel.MOVE_ENGINE_ID, null).updateAll();
+    }
+
+    /** The database's own removal of what a move left, as an operator asks it. */
+    private static void finishOldEngine(int databaseId) {
+        OperationPipeline.invoke(OperationRequest.of(DatabaseParts.FINISH_OLD_ENGINE, CmsPlacementSurface.ADMIN_ACTION)
+            .caller(TenantConduits.operator())
+            .subjects(List.of(Models.get(DatabaseModel.class).findById(databaseId)))).value();
+    }
+
+    /** @return the line an operator's read of the database by its code gives what a move left, null for none */
+    private static @Nullable String leftLine(int databaseId) {
+        return McpCalls.readLines(DatabaseModel.MODEL_ID, databaseId, TenantConduits.operator()).values().stream()
+            .filter(value -> value.contains("cleanup_only=true")).findFirst().orElse(null);
     }
 
     /**

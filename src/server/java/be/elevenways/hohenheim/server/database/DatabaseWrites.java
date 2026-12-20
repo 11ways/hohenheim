@@ -232,7 +232,9 @@ public final class DatabaseWrites {
     }
 
     /**
-     * The operator's requested retry of the dedicated engine a move onto a shared engine left held; the database stays.
+     * The operator's requested removal of the old copy a move left: the one its stamp names, through the move's own
+     * retire (DatabaseServerMoves.retireRequested), else the dedicated engine a move onto a shared engine left held;
+     * the database stays.
      *
      * @throws Violations {@code instance_destroy_unfinished} when the end still fails, else
      *                    {@code database_old_engine_failed} when the teardown is unconfirmed
@@ -240,7 +242,11 @@ public final class DatabaseWrites {
     public static void finishOldEngine(@NonNull Row database) {
         String name = database.get(DatabaseModel.NAME);
         try {
-            new DatabaseService().finishOldEngine(name, UnfinishedDestroys.Policy.REQUESTED);
+            if (database.get(DatabaseModel.MOVE_SERVER_ID) != null) {
+                new DatabaseServerMoves(new DatabaseService()).retireRequested(database.get(DatabaseModel.ID));
+            } else {
+                new DatabaseService().finishOldEngine(name, UnfinishedDestroys.Policy.REQUESTED);
+            }
         } catch (IOException e) {
             if (e.getCause() instanceof Violations named) {
                 throw named;

@@ -15510,7 +15510,7 @@
     "scope": "alert"
   },
   "database_move_leftover_body": {
-    "text": "Database {$name} now lives on shared database server {$engine}, but its old dedicated database server could not be removed and still holds its port, memory and a copy of the data. Remove the old engine container by hand. What went wrong: {$reason}",
+    "text": "Database {$name} now lives on shared database server {$engine}, but its old dedicated database server could not be removed and still holds its port, memory and a copy of the data. The database's read names it, and database_move_to_shared code={$code} cleanup_only=true removes it. What went wrong: {$reason}",
     "scope": "alert"
   },
   "site_files_leftover_subject": {
@@ -17941,7 +17941,7 @@
   "back_up_database": {"text": "{$actor} backed up database {$subject}", "scope": "hohenheim", "target": "happened"},
   "finish_database_old_engine": {"text": "{$actor} finished removing the old database server of database {$subject}", "scope": "hohenheim", "target": "happened"},
   "finish_old_engine": {"text": "Finish removing the old database server", "scope": "database"},
-  "finish_old_engine_hint": {"text": "Removes the dedicated database server a move onto a shared database server could not remove; the database itself stays.", "scope": "database"},
+  "finish_old_engine_hint": {"text": "Removes the old copy a move of the database left and could not remove, which its read names: its old database server, or its old copy on another server; the database itself stays.", "scope": "database"},
   "change_password": {"text": "Change password", "scope": "database"},
   "change_password_hint": {"text": "Sets a new password inside this database's database server; apps that use it get it at their next deploy or restart.", "scope": "database"},
   "change_password_confirm": {"text": "Change the password of '{$name}'? The database server takes the new password at once. Apps that use it keep the old one until their next deploy or restart, and connections they open meanwhile are refused.", "scope": "database"},
@@ -17964,7 +17964,7 @@
   "probe_answered": {"text": "What its connection answered: {$reason}", "scope": "violations"},
   "finish_old_engine_done": {"text": "Removed the old database server of {$name}", "scope": "database"},
   "act_finish_old_engine": {"text": "Open {$name} and finish removing its old database server", "scope": "attention_action"},
-  "database_old_engine_failed": {"text": "The old database server of '{$name}' could not be removed. The database itself is untouched; retry once the host answers. What went wrong: {$reason}", "scope": "violations"},
+  "database_old_engine_failed": {"text": "The old copy a move of '{$name}' left could not be removed. The database itself is untouched; retry once the host answers. What went wrong: {$reason}", "scope": "violations"},
   "runs_on_column": {"text": "Runs on", "scope": "database_list"},
   "project_none": {"text": "No project", "scope": "database_list"},
   "database_host": {"text": "The host it runs on. Leave blank for the host of its database server; a database with a server of its own then runs where its project's apps run, or on this machine.", "scope": "help"},
@@ -21352,9 +21352,9 @@
   "restored_revision": {"text": "{$site} restored to revision {$revision :number}", "scope": "site"},
   "already_paused": {"text": "{$site} is already paused; nothing changed.", "scope": "site"},
   "already_online": {"text": "{$site} is already online; nothing changed.", "scope": "site"},
-  "mcp_tool_database_move_to_shared": {"text": "Moves a dedicated database onto its server's shared database server of the same kind, as a logical database with its own login; or, with cleanup_only, removes the old dedicated database container a move could not remove. The database must be running, on a kind with logical databases (not Redis). The move runs in the background (read DB12 shows Provisioning until done): every app attached to it is stopped during dump and restore, and the dump and old data volume are kept as a rollback. Answers that the move started, or that the old database container was removed.", "scope": "hohenheim"},
+  "mcp_tool_database_move_to_shared": {"text": "Moves a dedicated database onto its server's shared database server of the same kind, as a logical database with its own login; or, with cleanup_only, removes the old copy a move of it could not remove, which its read names. The database must be running, on a kind with logical databases (not Redis). The move runs in the background (read DB12 shows Provisioning until done): every app attached to it is stopped during dump and restore, and the dump and old data volume are kept as a rollback. Answers that the move started, or that the old copy was removed.", "scope": "hohenheim"},
   "mcp_code_database_move": {"text": "The database's code (DB12).", "scope": "hohenheim"},
-  "mcp_cleanup_only": {"text": "True moves nothing and only removes the dedicated database container an earlier move left behind; refused when no move left one.", "scope": "hohenheim"},
+  "mcp_cleanup_only": {"text": "True moves nothing and only removes the old copy an earlier move left behind, which the database's read names; refused when no move left one.", "scope": "hohenheim"},
   "mcp_tool_database_dump_restore": {"text": "Restores a database dump. A stored dump's code (DD41): into a new database called name on its source's server, where placement says (shared: on a database server; dedicated: in a database container of its own); left out, where the database it was taken from lives, on its database server when that can hold it (it serves and runs the dump's version), else in a container of its own, saying why; the dump's read says where before anything is made. Or with in_place over its source database after a fresh dump of it. A database's code (DB12) with in_place, app or address, and path: loads a dump made elsewhere (plain or .gz, its unpacked size held to the server setting database.max_dump_mb, 2048 MB unless changed, whatever the .gz file's own size; a pg_dump or mysqldump of one database or a mongodump --archive of one under any database name, put there by SFTP) from those files over the database, after a fresh dump of it, refused first when the database's engine has too little memory for a dump that size. In place cannot be undone except by restoring that fresh dump. Administrators only. Answers a RUN code: follow it with run_read.", "scope": "hohenheim"},
   "mcp_code_database_dump": {"text": "The stored dump's code (DD41), or the code of the database (DB12) a dump file is restored into.", "scope": "hohenheim"},
   "mcp_in_place_dump": {"text": "True replaces the database's contents after a fresh dump, needed with a database's code; false restores a stored dump into name.", "scope": "hohenheim"},
@@ -21377,7 +21377,7 @@
   "migrate_database_server_elsewhere": {"text": "The database server {$engine} is not on {$server}. Name one of the shared database servers on the host the app moves to.", "scope": "violations"},
   "migrate_database_password_changed": {"text": "The password of the database {$database} changed while it was being copied. The app stays where it was; move it again.", "scope": "violations"},
   "migrate_database_room": {"text": "The database {$database} cannot move with the app to {$server}: {$reason}", "scope": "violations"},
-  "database_server_move_leftover_body": {"text": "Database {$name} moved with its app to {$server}, but its old copy on {$old} could not be removed and still holds its space. Remove it by hand. What went wrong: {$reason}", "scope": "alert"},
+  "database_server_move_leftover_body": {"text": "Database {$name} moved with its app to {$server}, but its old copy on {$old} could not be removed and still holds its space. The database's read names it, and database_move_to_shared code={$code} cleanup_only=true removes it. What went wrong: {$reason}", "scope": "alert"},
   "migrated_toast_databases": {"text": "{$name} now runs on {$host}. A backup of each of its databases was taken first; it is in that database's Backups tab.", "scope": "instance"},
   "migrate_database_name_unrecorded": {"text": "{$engine} on {$server} already holds a database or a user called {$name} that Hohenheim has no record of: remove or rename it there first.", "scope": "violations"},
   "migrate_database_name_unchecked": {"text": "{$engine} on {$server} could not be asked whether it already holds the name or user of the database {$database}. Nothing was moved; try again when it answers.", "scope": "violations"},
@@ -27944,5 +27944,10 @@
   "volume_copies_unread": {"text": "The copies at {$path} on its {$backend} storage could not be read: {$reason}", "scope": "violations"},
   "volume_copies_place_closed": {"text": "this controller may not look into that place, nor into the folder above it", "scope": "violations"},
   "volumes_move_left": {"text": "Left by the move of its volumes onto its folders, an old copy only: the Docker named volumes {$left}. delete code={$code} old_volumes=true removes them", "scope": "instance_backup"},
-  "old_volume_refused_unowned": {"text": "Docker names no owner for it, so it is not established as this app's", "scope": "violations"}
+  "old_volume_refused_unowned": {"text": "Docker names no owner for it, so it is not established as this app's", "scope": "violations"},
+  "database_move_left": {"text": "Left by a move", "scope": "database_overview"},
+  "database_move_left_engine": {"text": "Its old database server {$engine} on {$server} could not be removed and still holds its port, memory and a copy of the data. database_move_to_shared code={$code} cleanup_only=true removes it", "scope": "database_overview"},
+  "database_move_left_engine_why": {"text": "Its old database server {$engine} on {$server} could not be removed and still holds its port, memory and a copy of the data. What went wrong last time: {$reason}. database_move_to_shared code={$code} cleanup_only=true removes it", "scope": "database_overview"},
+  "database_move_left_copy": {"text": "Its old copy {$database} on shared database server {$engine} on {$server} could not be removed and still holds its space. database_move_to_shared code={$code} cleanup_only=true removes it", "scope": "database_overview"},
+  "migrate_database_copy_left": {"text": "The database {$database} still has an old copy on {$server} from an earlier move. Its read names it, and database_move_to_shared code={$code} cleanup_only=true removes it", "scope": "violations"}
 }

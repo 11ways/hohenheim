@@ -42,6 +42,7 @@ import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
+import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
@@ -339,8 +340,9 @@ public final class DatabaseParts {
             .register();
 
     /**
-     * Finishes removing the dedicated engine a move onto a shared engine left held; applies only while one is, and
-     * the database itself stays (DatabaseService.finishOldEngine).
+     * Removes the old copy a move of the database left: the one its stamp names (its read names it), else the
+     * dedicated engine a move onto a shared engine left held; applies only while one is, and the database itself stays
+     * (DatabaseWrites.finishOldEngine).
      */
     public static final Operation<Row, Void, Void> FINISH_OLD_ENGINE =
         Operation.declare(HohenheimIds.id("finish_database_old_engine"))
@@ -524,7 +526,7 @@ public final class DatabaseParts {
             });
         OperationHandlers.attach(FINISH_OLD_ENGINE)
             // The leftovers of the page's databases read once.
-            .applies(Applicability.batch((databases, access, source) -> DatabaseInstances.holdOldEngines(databases)))
+            .applies(Applicability.batch((databases, access, source) -> oldCopiesLeft(databases)))
             .handle(call -> {
                 DatabaseWrites.finishOldEngine(call.subject());
                 return null;
@@ -648,6 +650,9 @@ public final class DatabaseParts {
         // When the nightly dump runs next, the schedules read once for them all.
         Function<Instant, @Nullable Instant> nextRuns = BackupDatabases.nextRuns();
         Instant now = Now.instant();
+        // The old copies moves left and could not remove, to an operator, whose call removes them: read once.
+        Map<Integer, Microcopy> leftCopies = HohenheimAccess.isAdmin(access) ? DatabaseServerMoves.leftCopies(databases)
+            : Map.of();
         for (Row database : databases) {
             int id = database.get(DatabaseModel.ID);
             List<RecordReadLines.Line> said = new ArrayList<>();
@@ -676,6 +681,11 @@ public final class DatabaseParts {
             if (left != null) {
                 said.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_left")),
                     access.text(left)));
+            }
+            Microcopy copyLeft = leftCopies.get(id);
+            if (copyLeft != null) {
+                said.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.DATABASE_OVERVIEW
+                    .of("database_move_left")), access.text(copyLeft)));
             }
             Row engine = DatabaseModel.isShared(database) ? null : servingEngine;
             if (engine != null) said.addAll(engineLines(engine, access));
@@ -1255,6 +1265,20 @@ public final class DatabaseParts {
                     .withArg("name", PageShownNames.ofDatabase(database)),
                 ActionStyle.PRIMARY))
             .build();
+    }
+
+    /**
+     * @return per database, in order, whether a move left an old copy its finish removes: one its stamp names past
+     *         its window, or a dedicated engine held after a move onto a shared engine
+     */
+    private static @NonNull List<Boolean> oldCopiesLeft(@NonNull List<? extends Row> databases) {
+        List<Boolean> held = DatabaseInstances.holdOldEngines(databases);
+        Set<Integer> stamped = DatabaseServerMoves.leftBehindAmong(databases);
+        List<Boolean> left = new ArrayList<>(held.size());
+        for (int i = 0; i < held.size(); i++) {
+            left.add(held.get(i) || stamped.contains((Integer) databases.get(i).get(DatabaseModel.ID)));
+        }
+        return left;
     }
 
     /** "Finish removing the old engine", in the More menus only: it applies once in a database's life, if ever. */

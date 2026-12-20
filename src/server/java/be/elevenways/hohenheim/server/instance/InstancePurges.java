@@ -70,11 +70,11 @@ import java.util.Set;
  *
  * AIDEV-NOTE: the delete for good takes every trashed row, generated ones too, but a generated row only where its owner
  * leaves it ({@link #keptByOwner}): an owner that is gone; a live owner holding another live row of its own, so this
- * one is a leftover; or a live owner whose model declares its rows hold none of its data ({@link
- * GeneratedRowsHoldNoData}, a stack service). An owner in the trash keeps it (they come back together), and so does a
- * live owner it is the only row of that holds its data (a database's engine). Found on Feeny 2026-12-06: the trashed
- * engine and stack-service rows their owners left (instances 3 and 26 to 28) were listed nowhere and deletable by
- * nothing, as the purge took only a person's apps.
+ * one is a leftover; or a live owner whose rows hold none of its data ({@link GeneratedRowsHoldNoData}: a stack
+ * service, a shared database, whose old dedicated engine a move left is an old copy only). An owner in the trash keeps
+ * it (they come back together), and so does a live owner it is the only row of that holds its data (a dedicated
+ * database's engine). Found on Feeny 2026-12-06: the trashed engine and stack-service rows their owners left (instances
+ * 3 and 26 to 28) were listed nowhere and deletable by nothing, as the purge took only a person's apps.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -124,25 +124,29 @@ public final class InstancePurges {
             // Every owning model is keyed by an integer id (GENERATED_FOR_ID), so its key field takes these as-is.
             Field<Object, ?> key = (Field<Object, ?>) model.getPrimaryKeyField();
             Set<Integer> live = new HashSet<>();
+            Set<Integer> holding = new HashSet<>();
             Set<Integer> owners = new HashSet<>();
             for (Row owner : model.find().withTrashed().noCache().where(key.in(List.<Object>copyOf(ids))).all()) {
                 if (model.getPrimaryKeyValue(owner) instanceof Number id) {
                     owners.add(id.intValue());
                     if (!trashed(model, owner)) {
                         live.add(id.intValue());
+                        if (!(model instanceof GeneratedRowsHoldNoData none) || !none.rowsHoldNoDataOf(owner)) {
+                            holding.add(id.intValue());
+                        }
                     }
                 }
             }
             Set<Integer> keeps = new HashSet<>(owners);
             keeps.removeAll(live);
-            if (!(model instanceof GeneratedRowsHoldNoData) && !live.isEmpty()) {
+            if (!holding.isEmpty()) {
                 Set<Integer> withLiveRow = new HashSet<>();
                 for (Row row : Models.get(InstanceModel.class).find().noCache()
                         .where(InstanceModel.GENERATED_FOR_MODEL.eq(token))
-                        .where(InstanceModel.GENERATED_FOR_ID.in(List.copyOf(live))).all()) {
+                        .where(InstanceModel.GENERATED_FOR_ID.in(List.copyOf(holding))).all()) {
                     withLiveRow.add(row.get(InstanceModel.GENERATED_FOR_ID));
                 }
-                for (Integer owner : live) {
+                for (Integer owner : holding) {
                     if (!withLiveRow.contains(owner)) {
                         keeps.add(owner);
                     }
