@@ -157,8 +157,9 @@ public final class HostAttention {
      * does not do what this controller asks of it ({@link PrivilegedHelperCheck}: missing, older, ungranted, or
      * installed without an area it keeps folders on), a btrfs volume root that counts nothing or does not keep its
      * count ({@link VolumeBackends#ACCOUNTING_CHECK}), and a btrfs storage pool whose count is not kept or not known
-     * ({@link IncusRootDiskCount#POOL_ACCOUNTING_CHECK}). Each finding names the command that clears it; a server that
-     * stores no such check (a root controller, another filesystem) raises nothing.
+     * ({@link IncusRootDiskCount#POOL_ACCOUNTING_CHECK}, a pool not kept being counted again by Hohenheim itself).
+     * Each other finding names what clears it; a server that stores no such check (a root controller, another
+     * filesystem) raises nothing.
      */
     private static final Map<String, String> WARNING_CHECKS = Map.of(
         PrivilegedHelperCheck.NAME, "helper_behind",

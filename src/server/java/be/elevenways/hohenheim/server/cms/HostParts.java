@@ -51,6 +51,7 @@ import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.panel.NavGroup;
 import be.elevenways.hohenheim.server.incus.IncusTrust;
+import be.elevenways.hohenheim.server.runtime.IncusRootDiskCount;
 import be.elevenways.hohenheim.server.sandbox.Sandboxes;
 import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
@@ -269,6 +270,8 @@ public final class HostParts {
             };
             StorageAreas.readLines(keys, access).forEach((key, areas) -> lines.merge(key, areas, both));
             IncusPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
+            // Each of its btrfs pools Hohenheim is counting again, none while every one counts (IncusRootDiskCount).
+            IncusRootDiskCount.readLines(keys, access).forEach((key, counting) -> lines.merge(key, counting, both));
             HostDrives.readLines(keys, access).forEach((key, drives) -> lines.merge(key, drives, both));
             // What it runs from: its system mirror, each half by drive, and its state (SystemMirror).
             SystemMirror.readLines(keys, access).forEach((key, mirror) -> lines.merge(key, mirror, both));

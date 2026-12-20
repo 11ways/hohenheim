@@ -1511,7 +1511,7 @@ public final class IncusInstanceRuntime
         releaseSharedObjects();
         if (sizedPool != null) {
             new IncusRootDiskCount(this.incus, this.serverName, ProgressSink.SILENT, IncusRootDiskCount.BUDGET)
-                .afterDelete(sizedPool);
+                .countAgain(sizedPool);
         }
     }
 

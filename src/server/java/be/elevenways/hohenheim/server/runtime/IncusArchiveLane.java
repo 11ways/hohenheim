@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.server.operation.OperationTold;
@@ -82,6 +83,22 @@ final class IncusArchiveLane {
     void restoreSnapshot(@NonNull InstanceSpec spec, @NonNull String snapshotName)
             throws IOException {
         this.incus.restoreSnapshot(spec.handle(), snapshotName);
+        countPoolAgain(spec);
+    }
+
+    /**
+     * Asks the guest's root pool to be counted again where Incus's restore left its count inconsistent
+     * ({@link IncusRootDiskCount#countAgain}): it drops the subvolume it replaced, born a snapshot and written since,
+     * while a snapshot of it holds its tree (measured on Daystrom 2026-12-20). Never fails what was restored.
+     */
+    private void countPoolAgain(@NonNull InstanceSpec spec) {
+        try {
+            new IncusRootDiskCount(this.incus, this.runtime.serverName(), ProgressSink.SILENT,
+                IncusRootDiskCount.BUDGET).countAgain(rootPoolOf(this.incus.instance(spec.handle())));
+        } catch (IOException | RuntimeException unasked) {
+            Blast.log("INCUS ROOT DISK: the pool of", spec.handle(), "was not asked to count again after its restore -",
+                unasked.getMessage());
+        }
     }
 
     /**
@@ -542,6 +559,7 @@ final class IncusArchiveLane {
         } else {
             returnTo(spec, name);
         }
+        countPoolAgain(spec);
     }
 
     /** Restores each data disk the workload's definition attaches from its snapshot {@code name}, where one stands. */

@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.network.PortReach;
 import be.elevenways.hohenheim.server.network.WayOutWatch;
+import be.elevenways.hohenheim.server.runtime.IncusRootDiskCount;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -122,6 +123,13 @@ public class VerifyIncusIsolation extends ScheduledTask {
         // VerifyWorkloadIsolation#sweep's note.
         if (ctx.stopAtCheckpoint()) return;
         report(sweep(new IsolationFindings.StopCut(() -> IsolationFindings.draining(ctx)))).publish(ctx);
+        // A btrfs pool whose quota groups read inconsistent (an Incus snapshot restore marks them) is counted again on
+        // the same cadence, in the background (IncusRootDiskCount#sweep).
+        try {
+            IncusRootDiskCount.sweep();
+        } catch (RuntimeException failed) {
+            Blast.log(SWEEP, "could not ask the servers' pools to be counted again -", failed.getMessage());
+        }
     }
 
     /**

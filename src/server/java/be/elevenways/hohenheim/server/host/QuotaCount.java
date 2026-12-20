@@ -512,6 +512,16 @@ public final class QuotaCount {
         });
     }
 
+    /**
+     * Waits until no count asked through {@link #afterDelete} is queued or running, for a caller that must know they
+     * ended before it reads what they left.
+     *
+     * @return false when one still ran at the timeout
+     */
+    public static boolean awaitCounts(@NonNull Duration timeout) {
+        return AFTER_DELETE.awaitIdle(timeout);
+    }
+
     /** @return whether a record names the machine a shell reaches ({@link HostShell#machine}); ours always is */
     public static boolean machineRecorded(@NonNull String machine) {
         if (machine.isEmpty()) {

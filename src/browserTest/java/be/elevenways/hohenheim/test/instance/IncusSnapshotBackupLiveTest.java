@@ -26,6 +26,10 @@ import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.QuotaCount;
+import be.elevenways.hohenheim.server.runtime.IncusRootDiskCount;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -617,6 +621,167 @@ class IncusSnapshotBackupLiveTest {
                 cleanupAtDaemon(handle);
             }
         });
+    }
+
+    /**
+     * A pool whose quota groups read inconsistent is counted again by Hohenheim itself, never by a command an operator
+     * types: by the five-minute sweep, at once after a refusal that found it so and after its own snapshot restore; a
+     * pool that reads consistent is asked and nothing is started. The kernel's own lines are the evidence: "qgroup
+     * marked inconsistent" and "qgroup scan completed".
+     *
+     * AIDEV-NOTE: Incus's own restore marks the pool only on some trees: measured on Daystrom 2026-12-20 (run 354 and
+     * by hand), a fresh Debian container's snapshot, 20 MB, snapshot, restore marked nothing, while qg2's P1 had; so
+     * its steps judge by what the kernel said, and the steps that must see a mark make it the way that always does: a
+     * quota group assigned without a rescan (IncusDiskSignalLiveTest).
+     */
+    @Test
+    void aPoolAnIncusRestoreMarkedInconsistentIsCountedAgainByHohenheim() {
+        Db.run(datasource, () -> {
+            int id = instanceRecord("incus-recount");
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            InstanceService service = new InstanceService();
+            InstanceSnapshots snapshots = new InstanceSnapshots();
+            try {
+                // 1. A Debian system container running with a root size of 3 GiB on a btrfs pool that counts. (Run 356:
+                //    its deploy's drop of a subvolume marked the pool, and the size's unverified save asked the count
+                //    that cleared it a second later; so the pool is judged once what was asked has ended.)
+                service.deploy(id);
+                remote.enrollSshLaneThroughProduct(HOST);
+                String pool = host("incus", "profile", "device", "get", "default", "root", "pool").trim();
+                Row server = Models.get(HostModel.class).findByName(HOST);
+                saveRootGb(id, 3);
+                assertThat(QuotaCount.awaitCounts(Duration.ofMinutes(3))).as("step 1: what was asked ended").isTrue();
+                assertThat(List.of(limitOnPool(handle, pool, "step 1"), flag(pool)))
+                    .as("step 1: sized, the pool consistent").containsExactly("3221225472", "0");
+
+                // 2. A pool that reads consistent is asked by the sweep and nothing is started.
+                String quiet = kernelMark();
+                assertThat(IncusRootDiskCount.sweep()).as("step 2: the sweep asks the server's btrfs pools")
+                    .isPositive();
+                assertThat(QuotaCount.awaitCounts(Duration.ofMinutes(3))).as("step 2: its asks ended").isTrue();
+                assertThat(kernelSaid(quiet, "qgroup scan completed"))
+                    .as("step 2: THE ASSERTION, no count started while the pool was consistent").isZero();
+
+                // 3. Incus's own restore, Hohenheim not involved: a snapshot, 20 MB written, another, the first put
+                //    back. Where the kernel marked the pool the sweep counts it again, once; where not, nothing.
+                String incus = kernelMark();
+                restoreByIncus(handle, "qh1-a");
+                String marked = flag(pool);
+                int marks = kernelSaid(incus, "qgroup marked inconsistent");
+                System.out.println("=== step 3: Incus's restore left the flag " + marked + ", kernel marks " + marks);
+                IncusRootDiskCount.sweep();
+                assertThat(QuotaCount.awaitCounts(Duration.ofMinutes(3))).as("step 3: the sweep's asks ended").isTrue();
+                assertThat(List.of(flag(pool), kernelSaid(incus, "qgroup scan completed")))
+                    .as("step 3: THE ASSERTION, counted again by the sweep where it was marked, never where not")
+                    .containsExactly("0", "1".equals(marked) ? 1 : 0);
+                host("incus", "snapshot", "delete", handle, "qh1-a2");
+                host("incus", "snapshot", "delete", handle, "qh1-a1");
+
+                // 4. Hohenheim's own snapshot restore asks the count at once: counted again where the kernel marked
+                //    the pool, nothing started where it did not.
+                String own = kernelMark();
+                int first = snapshots.create(id, null);
+                exec(handle, "head -c 20971520 /dev/urandom > /root/written; sync; echo written");
+                int second = snapshots.create(id, null);
+                snapshots.restore(first);
+                assertThat(QuotaCount.awaitCounts(Duration.ofMinutes(3))).as("step 4: the asked count ended").isTrue();
+                int ownMarks = kernelSaid(own, "qgroup marked inconsistent");
+                System.out.println("=== step 4: Hohenheim's restore, kernel marks " + ownMarks);
+                assertThat(List.of(kernelSaid(own, "qgroup scan completed"), flag(pool)))
+                    .as("step 4: THE ASSERTION, counted again once where its restore marked the pool, else never")
+                    .containsExactly(ownMarks > 0 ? 1 : 0, "0");
+                snapshots.delete(second);
+                snapshots.delete(first);
+
+                // 5. A pool marked inconsistent (a quota group assigned without a rescan): the sweep counts it again,
+                //    once, the read says nothing any more, and a lowering then holds. (After the restores: a snapshot
+                //    of a root in such a group marks the pool again, and a restore leaves its relation dangling,
+                //    which btrfs-progs then cannot list, so the pool reads unknown.)
+                String sweep = kernelMark();
+                markByQuotaGroup(handle, pool, "1/4701");
+                assertThat(flag(pool)).as("step 5: the pool marked inconsistent").isEqualTo("1");
+                IncusRootDiskCount.sweep();
+                assertThat(QuotaCount.awaitCounts(Duration.ofMinutes(3))).as("step 5: the sweep's asks ended").isTrue();
+                assertThat(List.of(flag(pool), kernelSaid(sweep, "qgroup scan completed"),
+                        IncusRootDiskCount.countingAgain(server, pool)))
+                    .as("step 5: THE ASSERTION, counted again by the sweep, once").containsExactly("0", 1, false);
+                saveRootGb(id, 2);
+                assertThat(limitOnPool(handle, pool, "step 5 after the lowering"))
+                    .as("step 5: then a lowering is judged and holds").isEqualTo("2147483648");
+
+                // 6. Marked again, a lowering is refused in words saying Hohenheim counts the pool again (no command),
+                //    which that refusal asked; once counted, the same lowering holds.
+                String refusal = kernelMark();
+                markByQuotaGroup(handle, pool, "1/4702");
+                assertThat(flag(pool)).as("step 6: marked again").isEqualTo("1");
+                Throwable refused = catchThrowable(() -> saveRootGb(id, 1));
+                System.out.println("=== step 6 refusal: " + refused);
+                assertThat(reasonIn(refused)).as("step 6: refused in words naming no command")
+                    .contains("Hohenheim is counting the pool again").doesNotContain("btrfs");
+                assertThat(QuotaCount.awaitCounts(Duration.ofMinutes(3))).as("step 6: the asked count ended").isTrue();
+                assertThat(List.of(flag(pool), kernelSaid(refusal, "qgroup scan completed")))
+                    .as("step 6: THE ASSERTION, counted again at the refusal, once").containsExactly("0", 1);
+                saveRootGb(id, 1);
+                assertThat(limitOnPool(handle, pool, "step 6 after the lowering"))
+                    .as("step 6: then the lowering holds").isEqualTo("1073741824");
+            } finally {
+                // The test's own quota groups go before the root does, and the pool is counted again by Hohenheim.
+                host("sh", "-c", HostShell.quote("M=" + PrivilegedHelper.INCUS_POOLS + "/default; id=$(btrfs"
+                    + " subvolume show $M/containers/" + handle + " 2>/dev/null | awk '/Subvolume ID:/{print $3}');"
+                    + " for g in 1/4701 1/4702; do btrfs qgroup remove --no-rescan 0/$id $g $M >/dev/null 2>&1;"
+                    + " btrfs qgroup destroy $g $M >/dev/null 2>&1; done; true"));
+                destroyQuietly(service, id);
+                cleanupAtDaemon(handle);
+                IncusRootDiskCount.sweep();
+                QuotaCount.awaitCounts(Duration.ofMinutes(3));
+            }
+        });
+    }
+
+    /** Incus's restore by hand: a snapshot, 20 MB written, a second snapshot, the first put back; both kept. */
+    private static void restoreByIncus(String handle, String prefix) {
+        host("incus", "snapshot", "create", handle, prefix + "1");
+        exec(handle, "head -c 20971520 /dev/urandom > /root/" + prefix + "; sync; echo written");
+        host("incus", "snapshot", "create", handle, prefix + "2");
+        host("incus", "snapshot", "restore", handle, prefix + "1");
+    }
+
+    /** Marks the pool's quota groups inconsistent the way that always does: its root assigned to a parent unscanned. */
+    private static void markByQuotaGroup(String handle, String pool, String parent) {
+        host("sh", "-c", HostShell.quote("M=" + PrivilegedHelper.INCUS_POOLS + "/" + pool + "; id=$(btrfs subvolume"
+            + " show $M/containers/" + handle + " | awk '/Subvolume ID:/{print $3}') && btrfs qgroup create " + parent
+            + " $M && btrfs qgroup assign --no-rescan 0/$id " + parent + " $M; true"));
+    }
+
+    /** @return the cursor of the remote host's newest kernel line, after which its kernel's lines are counted */
+    private static String kernelMark() {
+        return host("sh", "-c", HostShell.quote("journalctl -k -n 1 --show-cursor --no-pager"
+            + " | sed -n 's/^-- cursor: //p'")).trim();
+    }
+
+    /** @return how many kernel lines after the cursor {@code mark} say {@code words} */
+    private static int kernelSaid(String mark, String words) {
+        return Integer.parseInt(host("sh", "-c", HostShell.quote("journalctl -k --no-pager --after-cursor=\"" + mark
+            + "\" | grep -c \"" + words + "\" || true")).trim());
+    }
+
+    /** @return btrfs's flag for the pool's qgroups, once what was deleted there was dropped */
+    private static String flag(String pool) {
+        try {
+            return remote.qgroupsInconsistentOnPool(pool);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** @return the reason of the refusal a throwable carries, itself or as a cause, else what it says */
+    private static String reasonIn(Throwable thrown) {
+        for (Throwable cause = thrown; cause != null; cause = cause.getCause()) {
+            if (cause instanceof Violations violations) {
+                return HohenheimViolations.reasonOf(violations);
+            }
+        }
+        return String.valueOf(thrown);
     }
 
     // -- plumbing -------------------------------------------------------------

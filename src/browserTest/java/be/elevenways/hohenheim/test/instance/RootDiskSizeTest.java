@@ -86,6 +86,7 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationTold;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -289,8 +290,10 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
             assertThat(rescans(scripts)).as("step 4f: THE ASSERTION, an unknown read is counted again").isEqualTo(1);
 
             // 4g. (KC1b R2) A count that ends with the pool idle and still inconsistent is started ONCE more, never
-            //     per poll; then the deploy fails in words naming the pool's state as read and the command.
-            String command = "btrfs quota rescan -w /var/lib/incus/storage-pools/ssd-pool";
+            //     per poll; then the deploy fails in words naming the pool's state as read, and that Hohenheim counts
+            //     an inconsistent pool again by itself: no command for an operator to type.
+            String recount = "Hohenheim counts a pool whose count is inconsistent again by itself within a few"
+                + " minutes; then deploy again";
             scripts.clear();
             daemon.rootUsedBytes.clear();
             counts[0] = false;
@@ -300,10 +303,9 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
             assertThat(rescans(scripts)).as("step 4g: THE ASSERTION, two counts at most").isEqualTo(2);
             assertThat(DeployFailure.of(stuck)).as("step 4g: an uncounted root")
                 .isEqualTo(DeployFailure.ROOT_DISK_UNCOUNTED);
-            assertThat(say(DeployFailure.reasonOf(stuck))).as("step 4g: in words naming the state and the command")
+            assertThat(say(DeployFailure.reasonOf(stuck))).as("step 4g: in words naming the state and the recount")
                 .isEqualTo("the pool ssd-pool could not count what this app's root disk holds (it said: running no,"
-                    + " consistent no), so its size limit would count nothing. Run " + command + " on the server as"
-                    + " root, then deploy again");
+                    + " consistent no), so its size limit would count nothing. " + recount);
 
             // 4d. A count that does not end within its budget fails the deploy the same way; a pool whose quotas are
             //     off fails too, never passes silently.
@@ -314,12 +316,12 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
             assertThat(late).as("step 4d: THE ASSERTION, the deploy fails as an uncounted root")
                 .isInstanceOf(DeployFailure.Named.class);
             assertThat(rescans(scripts)).as("step 4d: a count already running is waited for, not started").isZero();
-            assertThat(say(DeployFailure.reasonOf(late))).as("step 4d: in words naming the command")
+            assertThat(say(DeployFailure.reasonOf(late))).as("step 4d: in words naming the recount")
                 .isEqualTo("the pool ssd-pool could not count what this app's root disk holds (it said: running yes,"
-                    + " consistent no), so its size limit would count nothing. Run " + command + " on the server as"
-                    + " root, then deploy again");
+                    + " consistent no), so its size limit would count nothing. " + recount);
             assertThat(DeployFailure.reasonOf(late).resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver()))
-                .as("step 4d: and in Dutch").contains(command).contains("running yes, consistent no");
+                .as("step 4d: and in Dutch").contains("Hohenheim telt").contains("running yes, consistent no")
+                .doesNotContain("btrfs");
             said[0] = "running no\nconsistent off\n";
             assertThat(DeployFailure.of(catchThrowable(() -> count.settle(ct, FakeIncusTransport.SECOND_POOL,
                     IncusWorkloadType.CONTAINER))))
@@ -374,8 +376,7 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
             assertThat(say(DeployFailure.reasonOf(laneless))).as("step 4h: THE ASSERTION, named as the missing lane")
                 .isEqualTo("Hohenheim reaches this server's Incus over https without an ssh lane, so it cannot ask the"
                     + " pool ssd-pool to count, and this app's root disk reads nothing there, so its size limit would"
-                    + " count nothing. Give the server an ssh lane, or run " + command + " on the server as root,"
-                    + " then deploy again");
+                    + " count nothing. Give the server an ssh lane, then deploy again");
             daemon.rootUsedBytes.put(FakeIncusTransport.SECOND_POOL + "/container/" + ct, 629_661_696L);
             overHttps.settle(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.CONTAINER);
 
@@ -566,8 +567,8 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                 .containsExactly("The pool ssd-pool is counting what its disks hold, so what this app's root disk"
                         + " holds cannot be read now: try again in a minute",
                     "The pool ssd-pool has not counted what its disks hold, so what this app's root disk holds cannot"
-                        + " be read and no size limit holds there now. Run btrfs quota rescan -w " + mount + " on the"
-                        + " server as root, then try again",
+                        + " be read and no size limit holds there now. Hohenheim is counting the pool again: try again"
+                        + " shortly",
                     "Quotas are switched off on the pool ssd-pool, so it cannot say what this app's root disk holds"
                         + " and no size limit holds there. Switch them on with btrfs quota enable " + mount + " on the"
                         + " server as root, let the pool count, then try again",
@@ -591,6 +592,51 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                 assertThat(sentences.subList(1, sentences.size())).as("step 6: each standing its own words in "
                     + language).doesNotHaveDuplicates();
             }
+
+            // 6b. A pool whose count reads inconsistent is counted again by Hohenheim itself, never by a command an
+            //     operator types: the refusal asks it, in the background, ONE count started however often it is
+            //     asked while that runs; the server's read says it meanwhile and nothing once the pool counts again,
+            //     and the lowering refused above then goes through. A pool that reads counted is asked and nothing
+            //     is started.
+            assertThat(QuotaCount.awaitCounts(Duration.ofSeconds(15))).as("step 6b: step 6's asks ended").isTrue();
+            String localKey = String.valueOf(HostModel.localHostId());
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch countHeld = new CountDownLatch(1);
+            pool.scripts.clear();
+            pool.rescanStarted = started;
+            pool.rescanHeld = countHeld;
+            pool.afterRescan = "running no\nconsistent yes\n";
+            pool.state = "running no\nconsistent no\n";
+            for (int ask = 0; ask < 2; ask++) {
+                assertThat(violationKeyOf(catchThrowable(() -> lxc.changeRootDisk(pooled(ct,
+                        FakeIncusTransport.SECOND_POOL, 2), 2, 3, bound))))
+                    .as("step 6b: refused while it is not counted, ask " + ask)
+                    .isEqualTo("root_disk_pool_not_counted");
+                ThreadWaits.await(started, Duration.ofSeconds(10), "the count the refusal asked");
+            }
+            assertThat(countingLines(localKey)).as("step 6b: the server's read says the pool is counted again")
+                .containsExactly("incus storage pool ssd-pool count: ssd-pool: Hohenheim is counting what this pool"
+                    + " holds again, so the root disk sizes on it cannot be read until that ends");
+            countHeld.countDown();
+            assertThat(QuotaCount.awaitCounts(Duration.ofSeconds(15))).as("step 6b: the count ended").isTrue();
+            assertThat(List.of(rescans(pool.scripts), countingLines(localKey)))
+                .as("step 6b: THE ASSERTION, counted again ONCE, and the read is quiet again").containsExactly(1L,
+                    List.of());
+            lxc.changeRootDisk(pooled(ct, FakeIncusTransport.SECOND_POOL, 2), 2, 3, bound);
+            assertThat(List.of(rootSize(daemon, ct), pool.limit(ct))).as("step 6b: then the lowering goes through")
+                .containsExactly("2GiB", String.valueOf(2 * GIB));
+            lxc.changeRootDisk(pooled(ct, FakeIncusTransport.SECOND_POOL, 3), 3, 2, bound);
+            pool.scripts.clear();
+            new IncusRootDiskCount(new IncusClient(daemon), null, ProgressSink.SILENT, Duration.ofSeconds(10))
+                .countAgain(FakeIncusTransport.SECOND_POOL);
+            assertThat(QuotaCount.awaitCounts(Duration.ofSeconds(15))).as("step 6b: the counted pool's ask ended")
+                .isTrue();
+            assertThat(List.of(pool.scripts.stream().anyMatch(script -> script.contains("action=state")),
+                    rescans(pool.scripts))).as("step 6b: a counted pool is asked, and nothing is started")
+                .containsExactly(true, 0L);
+            pool.rescanStarted = null;
+            pool.rescanHeld = null;
+            pool.afterRescan = null;
 
             // 7. A FIRST size below what the root references and its room is refused, running and stopped; above
             //    it a stopped container's first size is written at the save and held.
@@ -885,6 +931,7 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                 pool.referencedOf.clear();
             }
         } finally {
+            pool.quiet();
             HostShell.SHELLS.restoreInstalled(shellsBefore);
         }
     }
@@ -1199,6 +1246,7 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                     .as("step 12: THE ASSERTION, the size reached the container inside the save's transaction")
                     .containsExactly(SystemContainerKind.ID.toString(), 3, "3GiB", true);
             } finally {
+                pool.quiet();
                 Model instances = Models.get(InstanceModel.class);
                 for (Row row : instances.find().withTrashed().where(InstanceModel.NAME.startsWith(PREFIX)).all()) {
                     HardDeletes.byId(instances, row.get(InstanceModel.ID));
@@ -1227,6 +1275,7 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
         try {
             assertThat(run.observe(world)).as(row).containsExactlyElementsOf(expected);
         } finally {
+            world.pool.quiet();
             HostShell.SHELLS.restoreInstalled(shellsBefore);
             for (Path file : world.files) {
                 Files.deleteIfExists(file);
@@ -1567,6 +1616,7 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                     rootSize(socket.daemon, handle), RootDisk.declaredGb(InstanceModel.settingsOf(
                         Models.get(InstanceModel.class).findById(id))), world.toldLine(start));
             } finally {
+                pool.quiet();
                 if (snapshotId != null) {
                     HardDeletes.byId(Models.get(InstanceSnapshotModel.class), snapshotId);
                 }
@@ -1779,6 +1829,12 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
         /** Told the count of root reads so far, at each one. */
         volatile IntConsumer onRead;
         volatile int reads;
+        /** Counted down as a count of the pool starts, where set. */
+        volatile CountDownLatch rescanStarted;
+        /** Awaited by a count of the pool before it answers, where set. */
+        volatile CountDownLatch rescanHeld;
+        /** The state a count of the pool leaves, where set. */
+        volatile String afterRescan;
         /** What a named root references where it differs from {@link #referenced}: a restore's stand-in. */
         final Map<String, Long> referencedOf = new ConcurrentHashMap<>();
 
@@ -1790,6 +1846,20 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
             this.scripts.add(script);
             if (script.contains("action=state")) {
                 return new HostShell.Result(0, this.state);
+            }
+            if (script.contains("action=rescan")) {
+                CountDownLatch startedCount = this.rescanStarted;
+                if (startedCount != null) {
+                    startedCount.countDown();
+                }
+                CountDownLatch hold = this.rescanHeld;
+                if (hold != null) {
+                    ThreadWaits.hold(hold);
+                }
+                if (this.afterRescan != null) {
+                    this.state = this.afterRescan;
+                }
+                return new HostShell.Result(0, "started\n");
             }
             Matcher named = Pattern.compile("name='([^']+)'").matcher(script);
             if (script.contains("action=root") && named.find()) {
@@ -1832,6 +1902,23 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                 }
             }
             return limit;
+        }
+
+        /**
+         * Leaves the pool counted and waits, a bounded while, until every count asked of it in the background has
+         * ended; never fails, so a test's own failure is the one said.
+         */
+        void quiet() {
+            CountDownLatch hold = this.rescanHeld;
+            if (hold != null) {
+                hold.countDown();
+            }
+            this.rescanHeld = null;
+            this.afterRescan = null;
+            this.state = "running no\nconsistent yes\n";
+            if (!QuotaCount.awaitCounts(Duration.ofSeconds(15))) {
+                System.out.println("=== a background count of the fake pool still ran after 15 s");
+            }
         }
     }
 
@@ -1886,6 +1973,16 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
     /** @return how many of the scripts started a count of the pool */
     private static long rescans(List<String> scripts) {
         return scripts.stream().filter(script -> script.contains("action=rescan")).count();
+    }
+
+    /** @return what the server's read says of the pools Hohenheim counts again, each as name and value */
+    private static List<String> countingLines(String serverKey) {
+        List<String> said = new ArrayList<>();
+        for (RecordReadLines.Line line : IncusRootDiskCount.readLines(List.of(serverKey), TenantConduits.operator())
+                .getOrDefault(serverKey, List.of())) {
+            said.add(line.name() + ": " + line.value());
+        }
+        return said;
     }
 
     /** @return a shell of a controller that is no root, whose helper answers every call with {@code answer} */

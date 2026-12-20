@@ -11,13 +11,16 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.QuotaCount;
 import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.OperationTold;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -25,14 +28,19 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Makes a btrfs pool count a container's root disk Hohenheim gave a size before the deploy says done, through the one
  * {@link QuotaCount}: when the pool says it is not counted or the root reads nothing, it is counted again, and the
  * deploy fails in words naming the cause and what an operator does when it does not end counted within its budget.
- * After a sized container is deleted the pool is counted again where the delete left it inconsistent.
+ * A pool whose count reads inconsistent (after a delete, a restore, or found by a sweep) is counted again by Hohenheim
+ * itself ({@link #countAgain}).
  *
  * AIDEV-NOTE: measured on Kumulus 2026-12-07: the first root size of an existing container on a btrfs pool counted
  * nothing (the quota group read 0 with the data in it), and a manual {@code btrfs quota rescan} (1 minute) made it
@@ -122,48 +130,160 @@ public final class IncusRootDiskCount {
         OperationTold.tell(counted);
     }
 
+    /** The longest one background count waits for its pool before the next request or sweep asks again. */
+    static final Duration AGAIN_BUDGET = Duration.ofMinutes(2);
+
     /**
-     * Counts the btrfs pool again once a container whose root had a size was deleted from it, where the cleaning of
-     * that delete left its count inconsistent: no size limit on the pool's filesystem holds until it is counted. Run
-     * in the background after the delete answered ({@link QuotaCount#afterDelete}), one job per pool.
-     *
-     * AIDEV-NOTE: best-effort, as the container IS gone: a count that cannot run is logged once and shows on the
-     * server's next check ({@link #POOL_ACCOUNTING_CHECK}); the next limit given on that filesystem asks before it says
-     * done (a sized root's deploy, a folder's limit).
+     * The pools a background count found not counted and has not yet seen counted, by server record and pool
+     * ({@link #key}): what a server's read says while Hohenheim counts one again.
      */
-    public void afterDelete(@NonNull String pool) {
+    private static final Set<String> COUNTING_AGAIN = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Counts the btrfs pool again in the background where it says its count is inconsistent, so no size limit holds
+     * there until it is counted: after a sized container's delete, after a restore of a guest's root, at a refusal
+     * that says the pool is not counted and at every {@link #sweep}. One job per filesystem at a time, a request
+     * while it runs folded into one more round ({@link QuotaCount#afterDelete}); a count is started only where the
+     * pool reads inconsistent and no count runs, never where it reads counted, off or unknown.
+     *
+     * AIDEV-NOTE: measured on Daystrom 2026-12-20 (kernel 7.1.5): btrfs marks the pool's quota groups inconsistent
+     * when its cleaner drops a subvolume born as a snapshot and written since while a later snapshot of it still
+     * holds its tree; every Incus container is born a snapshot of its image, so Incus's own {@code snapshot restore}
+     * does it. The live groups' numbers then equal a rescan's and a rescan took under a second, so the pool is
+     * counted again by Hohenheim itself, never left for an operator's command. A server reached without a shell
+     * of its own is asked nothing.
+     */
+    public void countAgain(@NonNull String pool) {
         HostShell shell = shell();
-        String machine = shell == null ? "https " + this.serverName : shell.machine();
-        QuotaCount.afterDelete(machine, shell, PrivilegedHelper.INCUS_POOLS + "/" + pool,
-            () -> this.serverName == null || server() != null, () -> countAfterDelete(pool));
+        if (shell == null) {
+            return;
+        }
+        QuotaCount.afterDelete(shell.machine(), shell, PrivilegedHelper.INCUS_POOLS + "/" + pool,
+            () -> this.serverName == null || server() != null, () -> countAgainNow(pool));
     }
 
-    private void countAfterDelete(@NonNull String pool) {
+    /** One round of {@link #countAgain}: the cleaning awaited, the pool asked, counted again where inconsistent. */
+    private void countAgainNow(@NonNull String pool) {
         try {
             if (!isBtrfs(pool)) {
+                String key = key(pool);
+                if (key != null) {
+                    COUNTING_AGAIN.remove(key);
+                }
                 return;
             }
         } catch (IOException unlisted) {
-            Blast.log("INCUS ROOT DISK: the pools could not be listed after a delete -", unlisted.getMessage());
+            Blast.log("INCUS ROOT DISK: the pools could not be listed to count", pool, "again -",
+                unlisted.getMessage());
             return;
         }
-        QuotaCount count = count(pool);
-        String unsynced = new QuotaCount(shell(), pool, PrivilegedHelper.QUOTA_AREAS_SINCE, this.budget, () -> { },
+        String unsynced = new QuotaCount(shell(), pool, PrivilegedHelper.QUOTA_AREAS_SINCE, AGAIN_BUDGET, () -> { },
             () -> { }).sync();
         if (unsynced != null) {
-            Blast.log("INCUS ROOT DISK: the pool", pool, "was not waited for after a delete -", unsynced);
+            Blast.log("INCUS ROOT DISK: what was deleted on the pool", pool, "was not waited for -", unsynced);
+        }
+        QuotaCount count = new QuotaCount(shell(), pool, PrivilegedHelper.Verb.INCUS_QUOTA.since(), AGAIN_BUDGET,
+            () -> { }, () -> { });
+        QuotaCount.Asked asked = count.ask();
+        QuotaCount.State state = asked.state();
+        String key = key(pool);
+        QuotaCount.Standing standing = state == null ? QuotaCount.Standing.UNKNOWN : state.standing();
+        switch (standing) {
+            case COUNTED, OFF, UNKNOWN -> {
+                // Unknown stays unknown: nothing is started and nothing is claimed of it, counted or not.
+                if (key != null && COUNTING_AGAIN.remove(key)) {
+                    Blast.log("INCUS ROOT DISK: the pool", pool, "of", this.serverName, "reads", asked.said(),
+                        "again");
+                }
+                return;
+            }
+            case COUNTING, INCONSISTENT -> {
+                if (key != null && COUNTING_AGAIN.add(key)) {
+                    Blast.log("INCUS ROOT DISK: the pool", pool, "of", this.serverName, "is not counted (",
+                        asked.said(), "): Hohenheim counts it again");
+                }
+            }
         }
         try {
-            QuotaCount.Asked asked = count.ask();
-            QuotaCount.State state = count.settle(asked, false);
-            Blast.log("INCUS ROOT DISK: the pool", pool, "counts after a delete:", state.said(),
-                asked.state() != null && asked.state().counted() ? "(no count was needed)" : "(counted again)");
+            QuotaCount.State settled = count.settle(asked, false);
+            if (key != null) {
+                COUNTING_AGAIN.remove(key);
+            }
+            Blast.log("INCUS ROOT DISK: the pool", pool, "of", this.serverName, "is counted again:", settled.said());
         } catch (QuotaCount.Uncounted failed) {
-            Blast.log("INCUS ROOT DISK: the pool", pool, "is not counted after a delete -", failed.getMessage());
+            Blast.log("INCUS ROOT DISK: the pool", pool, "of", this.serverName, "is not counted yet -",
+                failed.getMessage());
         } catch (InterruptedIOException interrupted) {
             Thread.currentThread().interrupt();
-            Blast.log("INCUS ROOT DISK: the count of the pool", pool, "after a delete was interrupted");
+            Blast.log("INCUS ROOT DISK: the count of the pool", pool, "was interrupted");
         }
+    }
+
+    /** @return the key of {@code pool} of this daemon's server record in {@link #COUNTING_AGAIN}, null for none */
+    private @Nullable String key(@NonNull String pool) {
+        Row server = server();
+        return server == null ? null : key(server, pool);
+    }
+
+    private static @NonNull String key(@NonNull Row server, @NonNull String pool) {
+        return server.get(HostModel.ID) + "\t" + pool;
+    }
+
+    /**
+     * Asks {@link #countAgain} of every btrfs pool of every Incus server that is not quarantined, as the five-minute
+     * sweep of Incus servers runs it: a pool that reads counted is asked and nothing is started there.
+     *
+     * @return how many pools were handed to {@link #countAgain}
+     */
+    public static int sweep() {
+        int asked = 0;
+        for (Row server : Models.get(HostModel.class).find().all()) {
+            if (!HostModel.isIncus(server) || server.get(HostModel.QUARANTINED_AT) != null) {
+                continue;
+            }
+            try {
+                IncusClient client = IncusClients.forHost(server).capped(IncusPools.READ_TIMEOUT_MS);
+                IncusRootDiskCount pools = new IncusRootDiskCount(client,
+                    String.valueOf((Object) server.get(HostModel.NAME)), ProgressSink.SILENT, AGAIN_BUDGET);
+                for (IncusPools.Pool pool : IncusPools.listed(client)) {
+                    if (IncusPools.BTRFS.equals(pool.driver())) {
+                        pools.countAgain(pool.name());
+                        asked++;
+                    }
+                }
+            } catch (IOException | RuntimeException unreachable) {
+                // A server whose daemon does not answer has no pool to ask; its own checks say it does not answer.
+            }
+        }
+        return asked;
+    }
+
+    /**
+     * What a server's read says of its btrfs pools Hohenheim is counting again: one line each, none for a pool that
+     * reads counted, or that no count found not counted.
+     *
+     * @return per server key its lines
+     */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                            @NonNull AccessContext access) {
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        for (String key : keys) {
+            String prefix = key + "\t";
+            for (String counting : COUNTING_AGAIN) {
+                if (counting.startsWith(prefix)) {
+                    String pool = counting.substring(prefix.length());
+                    lines.computeIfAbsent(key, unused -> new ArrayList<>()).add(new RecordReadLines.Line(
+                        IncusPools.READ_LINE + pool + " count", access.text(HohenheimMicrocopy.STORAGE_AREA
+                            .of("incus_pool_counting_again").withArg("pool", pool))));
+                }
+            }
+        }
+        return lines;
+    }
+
+    /** @return whether a background count found {@code pool} of {@code server} not counted, not yet seen counted */
+    public static boolean countingAgain(@NonNull Row server, @NonNull String pool) {
+        return COUNTING_AGAIN.contains(key(server, pool));
     }
 
     /** The Incus check saying whether the server's btrfs pools keep the size limits given their roots. */
@@ -171,8 +291,9 @@ public final class IncusRootDiskCount {
 
     /**
      * The {@link #POOL_ACCOUNTING_CHECK} of a server: passed where each btrfs pool counts (or counts nothing, its
-     * quotas off), a warning naming the pools whose count is not kept with the command that counts them, and one naming
-     * those whose state could not be read, as it is not known whether their limits hold.
+     * quotas off), a warning naming the pools whose count is not kept, which the five-minute {@link #sweep} counts
+     * again (a check starts nothing itself), and one naming those whose state could not be read, as it is not known
+     * whether their limits hold.
      *
      * AIDEV-NOTE: quotas off is kept whatever the rescan's status says, short of a count that runs: no count can run
      * there, and helper 27 answered "running no" to any status but a running one, so a pool that never had quotas
@@ -187,7 +308,6 @@ public final class IncusRootDiskCount {
         List<String> kept = new ArrayList<>();
         List<String> uncounted = new ArrayList<>();
         List<String> unknown = new ArrayList<>();
-        List<String> commands = new ArrayList<>();
         try {
             for (IncusPools.Pool pool : IncusPools.listed(client)) {
                 if (!IncusPools.BTRFS.equals(pool.driver())) {
@@ -199,7 +319,6 @@ public final class IncusRootDiskCount {
                     kept.add(pool.name());
                 } else if (state != null && (state.counting() || "no".equals(state.consistent()))) {
                     uncounted.add(pool.name());
-                    commands.add("sudo " + command(pool.name()));
                 } else {
                     unknown.add(pool.name() + " (" + asked.said() + ")");
                 }
@@ -209,8 +328,7 @@ public final class IncusRootDiskCount {
         }
         if (!uncounted.isEmpty()) {
             return HostPreflight.Check.of(POOL_ACCOUNTING_CHECK, HostPreflight.STATUS_WARN, false,
-                PreflightFinding.POOL_ACCOUNTING_UNCOUNTED.with("pools", String.join(", ", uncounted),
-                    "command", String.join("; ", commands)));
+                PreflightFinding.POOL_ACCOUNTING_UNCOUNTED.with("pools", String.join(", ", uncounted)));
         }
         if (!unknown.isEmpty()) {
             return HostPreflight.Check.of(POOL_ACCOUNTING_CHECK, HostPreflight.STATUS_WARN, false,
@@ -275,9 +393,13 @@ public final class IncusRootDiskCount {
 
     /**
      * @return the words saying a limit on a container root of {@code pool} cannot be judged while the pool's count
-     *         stands as {@code state} says, each standing in its own words with what an operator does
+     *         stands as {@code state} says, each standing in its own words; an inconsistent pool is asked to be
+     *         counted again ({@link #countAgain}), which its words then say
      */
     public @NonNull Microcopy notCounted(@NonNull String pool, QuotaCount.@NonNull State state) {
+        if (state.standing() == QuotaCount.Standing.INCONSISTENT) {
+            countAgain(pool);
+        }
         String mount = PrivilegedHelper.INCUS_POOLS + "/" + pool;
         String command = switch (state.standing()) {
             case OFF -> "btrfs quota enable " + mount;
