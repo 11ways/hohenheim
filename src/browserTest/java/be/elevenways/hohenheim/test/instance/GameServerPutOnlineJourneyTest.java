@@ -2069,13 +2069,14 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 assertThat(List.of(answered.online(), answered.capacity())).as("step 1: its headline count")
                     .containsExactly(2, 20);
 
-                // 2. Play draws the package's cards: the players with their menus, the World facts.
+                // 2. Play draws the package's cards: the players with their menus, the World facts. A menu's actions
+                //    are drawn when it first opens (plumage's closed menus send none of their rows with the page),
+                //    so they are asserted below, in the browser, by opening the menu as an operator does.
                 String play = adminGet("/admin/instances/" + appId + "/page/play").body();
-                assertThat(play).as("step 2: the players card lists who is online")
-                    .contains("data-game-player=\"skerit\"").contains("data-game-player=\"Woutie_\"");
-                assertThat(play).as("step 2: each with Kick, Make operator and Ban")
-                    .contains("data-game-action=\"kick\"").contains("data-game-action=\"op\"")
-                    .contains("data-game-action=\"ban\"");
+                assertThat(play).as("step 2: the players card lists who is online, each with a menu")
+                    .contains("data-game-player=\"skerit\"").contains("data-game-player=\"Woutie_\"")
+                    .contains("aria-label=\"What to do with skerit\"")
+                    .contains("aria-label=\"What to do with Woutie_\"");
                 assertThat(play).as("step 2: and the World card its version").contains("World")
                     .contains("data-game-fact=\"version\"").contains("Paper 1.21.4");
                 assertThat(play).as("step 2: the players card counts who is online and links the Players tab")
@@ -2088,6 +2089,13 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 shoot(reporter, "play-package-1440", 1440, 900);
                 shoot(reporter, "play-package-1280", 1280, 800);
                 shoot(reporter, "play-package-390", 390, 1500);
+                page.locator("button[aria-label=\"What to do with skerit\"]").click();
+                page.waitForSelector("form[data-game-action=\"kick\"]");
+                assertThat((List<?>) page.locator("form.hh-game-action").evaluateAll(
+                        "forms => forms.map(form => form.dataset.gameAction + '=' + (form.player || {}).value)"))
+                    .as("step 2: THE ASSERTION, skerit's menu opened offers Kick, Make operator and Ban for him")
+                    .isEqualTo(List.of("kick=skerit", "op=skerit", "ban=skerit"));
+                page.keyboard().press("Escape");
 
                 // 2b. Nobody had the Players tab open, so its lists were never asked. A Players tab's viewer joins
                 //     the same ONE asking: the next RCON exchange carries the lists' lines with the players line,
@@ -2156,8 +2164,8 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                         .contains("data-cms-child-list-beside").contains(GameFactTypes.MAX_PLAYERS + " players");
                     assertThat(tab).as("step 2b: THE ASSERTION, and how many more it has, in the words a read ends with")
                         .contains("data-game-lists-more").contains("490 more");
-                    assertThat(tab).as("step 2b: the menu of each online row, the whitelist with its field")
-                        .contains("data-game-action=\"kick\"").contains("data-game-list-add=\"whitelist\"");
+                    assertThat(tab).as("step 2b: each online row with its menu, the whitelist with its field")
+                        .contains("aria-label=\"What to do with skerit\"").contains("data-game-list-add=\"whitelist\"");
                     assertThat(tab).as("step 2b: THE ASSERTION, a whitelist row's one action is its cross")
                         .containsPattern("<form[^>]*class=\"hh-game-action hh-game-action-alone\"[^>]*"
                             + "data-game-action=\"whitelist_remove\"");
@@ -2197,6 +2205,13 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                         .as("step 2b: how many are online").isEqualTo("2 of 20 online");
                     shoot(reporter, "players-1440", 1440, 1010);
                     shoot(reporter, "players-390", 390, 1500);
+                    page.locator("button[aria-label=\"What to do with skerit\"]").first().click();
+                    page.waitForSelector("form.hh-game-action:not(.hh-game-action-alone)[data-game-action=\"kick\"]");
+                    assertThat(List.<Object>copyOf((List<?>) page.locator("form.hh-game-action:has([name=player])")
+                            .evaluateAll("forms => forms.map(f => f.dataset.gameAction + '=' + f.player.value)")))
+                        .as("step 2b: an online row's menu opened offers Kick for its player")
+                        .contains("kick=skerit");
+                    page.keyboard().press("Escape");
 
                     // 2c. A press of the switch sends the package's line turning the whitelist off, by RCON, as the
                     //     game action every other row action posts.
@@ -2409,9 +2424,10 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             assertThat(stopped).as("step 4: with nothing in them").doesNotContain("data-game-player=")
                 .doesNotContain("data-game-fact=");
             String stoppedTab = adminGet("/admin/instances/" + appId + "/page/players").body();
+            // No <pl-alert> box: the shell's own closed sign-in dialog (pl-alert-dialog) stands on every page.
             assertThat(stoppedTab).as("step 4: the Players tab says quietly that it is stopped, listing nobody")
                 .contains("data-game-lists-quiet").contains("Stopped").doesNotContain("data-game-row=")
-                .doesNotContain("pl-alert");
+                .doesNotContainPattern("<pl-alert[\\s>]");
 
             // 5. A second game's package draws its own facts, read by its own lines.
             server.answer("status", "fighters 7/24 bots 4");
