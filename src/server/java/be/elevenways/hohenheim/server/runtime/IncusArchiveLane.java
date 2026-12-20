@@ -484,7 +484,8 @@ final class IncusArchiveLane {
      * the machine's snapshot nothing is restored, and a disk without one keeps what it holds, which is what it held.
      * Root and data disks never end up from different moments. The refresh that replaces the machine keeps the
      * workload's own snapshots (proven by IncusSnapshotBackupLiveTest step 12 on Incus 7.3, btrfs), and this way back
-     * stands on that.
+     * stands on that. Where the keeping stood whole (InstanceSnapshots journals it), the restore asks for the way
+     * back by name first ({@link #wayBackMissing}) and never comes here without it.
      * AIDEV-NOTE: the way back is not converged to the rows as a snapshot's restore is: it was kept by the same
      * restore under the app's claim a moment before, so it brings back exactly the devices the machine held when that
      * restore began; a device without a row it holds was there before and is kept, as a deploy keeps one.
@@ -498,6 +499,24 @@ final class IncusArchiveLane {
             this.incus.whenIdle(Duration.ofMinutes(1), () -> this.incus.restoreSnapshot(spec.handle(), name));
             returnDisks(spec, name);
         }
+    }
+
+    /**
+     * {@link NativeSnapshotSupport#wayBackMissing}: the disks are read off the machine's snapshot, never off a
+     * definition a refresh may have left naming the stand-in's volumes.
+     */
+    @NonNull List<String> wayBackMissing(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        List<Map<String, Object>> machine = new ArrayList<>(1);
+        if (!IncusClient.found(() -> machine.add(this.incus.snapshot(spec.handle(), name)))) {
+            return List.of("the snapshot " + name + " of " + spec.handle());
+        }
+        List<String> missing = new ArrayList<>();
+        for (DataDisk disk : dataDisks(machine.getFirst())) {
+            if (!this.incus.volumeSnapshotExists(disk.pool(), disk.volume(), name)) {
+                missing.add("the snapshot " + name + " of data disk " + disk.volume() + " in pool " + disk.pool());
+            }
+        }
+        return missing;
     }
 
     /**

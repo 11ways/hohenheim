@@ -537,6 +537,12 @@ public final class FakeNativeDaemons {
      */
     public static final AtomicBoolean FAIL_SWAP = new AtomicBoolean();
 
+    /**
+     * Consumed by the next refresh of {@code replaceFromStandIn}: the copy drops the workload's way back snapshot, as
+     * a refresh that syncs the source's snapshots over the target's own (no {@code instance_only}) would.
+     */
+    public static final AtomicBoolean DROP_WAY_BACK = new AtomicBoolean();
+
     /** While set, the helper says a machine's pools cannot clone without writing, so its swap is a refresh. */
     public static final AtomicBoolean CANNOT_REFLINK = new AtomicBoolean();
 
@@ -1257,6 +1263,23 @@ public final class FakeNativeDaemons {
             }
         }
 
+        /** As the Incus lane: the machine's way back by its name, then each data disk's. */
+        @Override
+        public @NonNull List<String> wayBackMissing(@NonNull InstanceSpec spec, @NonNull String name)
+                throws IOException {
+            FakeWorkload workload = require(spec.handle());
+            if (!workload.snapshots.contains(name) || !WAY_BACKS.containsKey(spec.handle() + "@" + name)) {
+                return List.of("the snapshot " + name + " of " + spec.handle());
+            }
+            List<String> missing = new ArrayList<>();
+            for (String volume : workload.disks.values()) {
+                if (!WAY_BACKS.containsKey(volume + "@" + name)) {
+                    missing.add("the snapshot " + name + " of data disk " + volume);
+                }
+            }
+            return missing;
+        }
+
         @Override
         public void forgetWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
             FakeWorkload workload = require(spec.handle());
@@ -1447,6 +1470,9 @@ public final class FakeNativeDaemons {
                 case REFLINK -> reflinkFrom(spec.handle(), standInFolder, stateFiles, diskImages);
                 case REFRESH -> {
                     SWAPS.add("refresh " + spec.handle());
+                    if (DROP_WAY_BACK.getAndSet(false)) {
+                        workload.snapshots.removeIf(snapshot -> snapshot.startsWith("hib-restore-"));
+                    }
                     QUICK_CHECK_ALIKE.forEach(name -> {
                         if (workload.data.containsKey(name) && filled.containsKey(name)) {
                             filled.put(name, workload.data.get(name));

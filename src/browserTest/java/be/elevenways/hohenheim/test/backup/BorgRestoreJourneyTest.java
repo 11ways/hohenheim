@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.backup;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
@@ -39,7 +40,9 @@ import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Retry;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
@@ -1023,6 +1026,37 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                     + " root disk holds " + live.rootBytes + " bytes and the new machine's " + (live.rootBytes + 65536)
                     + "; its definition would then not say the size it runs with.",
                     Map.of("hostname", "changed again"), true, InstanceModel.STATUS_RUNNING, false, false, "null");
+            FakeNativeDaemons.EMPTY_MACHINE_BYTES.set(live.rootBytes);
+
+            // 6. As 4d, the refresh failing half way, and the refresh dropped the machine's way back as well (as a
+            //    copy that syncs the source's snapshots over the target's would): nothing can put it back, so the run
+            //    claims neither "as it was" nor done but an outcome unknown, in words saying the way back is gone and
+            //    naming the backup taken before; the machine stays stopped, held in error for a failed restore with
+            //    those words, never started again; the stand-in taken back, no restore left recorded.
+            FakeNativeDaemons.CANNOT_REFLINK.set(true);
+            FakeNativeDaemons.FAIL_SWAP.set(true);
+            FakeNativeDaemons.DROP_WAY_BACK.set(true);
+            int startsBeforeGone = FakeNativeDaemons.STARTS.size();
+            Throwable gone = catchThrowable(() -> m.backups.restoreInPlace(m.machineBackup, () -> { }));
+            Row held = Objects.requireNonNull(Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.ID.eq(m.guest)).first());
+            String goneWords = gone instanceof DomainRefusal refusal ? m.operator.text(refusal.words())
+                : String.valueOf(gone);
+            assertThat(List.of(gone instanceof DomainRefusal refusal && refusal.is(ZenitRefusalReason.OUTCOME_UNKNOWN),
+                    goneWords.contains("its way back is gone, so what it holds now is not established"),
+                    goneWords.contains("as it was before the restore"), live.running,
+                    FakeNativeDaemons.STARTS.size() - startsBeforeGone, String.valueOf((Object) held.get(
+                        InstanceModel.STATUS)), String.valueOf((Object) held.get(InstanceModel.STOPPAGE_CAUSE)),
+                    m.daemon.containsKey(m.standIn), Files.exists(m.standInFolder),
+                    String.valueOf(restoreRecorded(m.guest))))
+                .as("step 6: THE ASSERTION, a way back gone is said as such, never put back as it was, held stopped")
+                .containsExactly(true, true, false, false, 0, InstanceModel.STATUS_ERROR,
+                    HohenheimActivityAction.WORKLOAD_RESTORE_FAILED.id().getPath(), false, false, "null");
+            assertThat(String.valueOf((Object) held.get(InstanceModel.STOPPAGE_DETAIL)))
+                .as("step 6: its error names what is gone and the backup taken before")
+                .contains("is gone (the snapshot hib-restore-")
+                .contains("the backup taken just before the restore is ");
+            FakeNativeDaemons.CANNOT_REFLINK.set(false);
         }
     }
 

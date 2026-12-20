@@ -205,6 +205,15 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
     void forgetWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException;
 
     /**
+     * What of the way back {@link #keepWayBack} kept under {@code name} the daemon no longer holds, each asked by its
+     * name on this workload: its machine's snapshot, and each data disk's that the machine's snapshot attaches.
+     *
+     * @return each piece that is gone, in words; none when the way back stands whole
+     * @throws IOException when the daemon cannot be asked: nothing is established then
+     */
+    @NonNull List<String> wayBackMissing(@NonNull InstanceSpec spec, @NonNull String name) throws IOException;
+
+    /**
      * Replace the STOPPED workload's machine and the data disks named in {@code disks} with an exported backup's,
      * keeping the workload itself: its handle, its definition (MAC and address included) and its snapshots.
      *

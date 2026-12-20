@@ -602,8 +602,8 @@ public final class InstanceSnapshots {
                                @NonNull Map<String, String> unpacked, boolean wasRunning, int backupBefore) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         replaceInPlace(instances, resolved, new MachineContent(support, "hib-restore-" + UtcStamp.now(), instanceId,
-                spec -> support.replaceFromBackup(spec, export, disks, extraNics, notingStandIn(instanceId)),
-                new ArrayList<>()),
+                backupBefore, spec -> support.replaceFromBackup(spec, export, disks, extraNics,
+                    notingStandIn(instanceId)), new ArrayList<>(), new ArrayList<>()),
             Map.of(), unpacked, wasRunning, backupBefore, true);
     }
 
@@ -631,7 +631,7 @@ public final class InstanceSnapshots {
                              boolean wasRunning, int backupBefore) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         replaceInPlace(instances, resolved, new MachineContent(support, "hib-restore-" + UtcStamp.now(), instanceId,
-                spec -> {
+                backupBefore, spec -> {
                     notingAside(instanceId, spec, way);
                     support.replaceFromStandIn(spec, standIn, devices, stateFiles, way);
                     Row stored = Models.get(InstanceModel.class).find().noCache()
@@ -642,7 +642,7 @@ public final class InstanceSnapshots {
                     LandingSupport.Made notes = notingStandIn(instanceId);
                     notes.notWorkload(standIn);
                     volumes.forEach(notes::notVolume);
-                }, new ArrayList<>()),
+                }, new ArrayList<>(), new ArrayList<>()),
             Map.of(), unpacked, wasRunning, backupBefore, true);
     }
 
@@ -1154,25 +1154,53 @@ public final class InstanceSnapshots {
      * own pools ({@link NativeSnapshotSupport#keepWayBack}), which a restart puts back ({@link
      * #settleInterruptedRestore}). The stand-in the replace lands (an export imported) or was given (a guest filled)
      * is noted in the restore's journal as it is made, and only what was noted is ever taken back.
+     * AIDEV-NOTE: the way back is asked for by its name on the guest once it is kept (then journaled, {@link
+     * #WAY_BACK}), again once the swap is done and again before a put back: a refresh is Incus's copy, and a copy
+     * that dropped the guest's snapshots would otherwise leave a put back that restores nothing and says the guest is
+     * as it was. One that is gone ends the restore as what it is ({@link #lost}): nothing claimed, nothing started.
+     *
+     * @param missing what of the way back a put back found gone, filled by it; empty while it stands
      */
     private record MachineContent(@NonNull NativeSnapshotSupport support, @NonNull String wayBack, int instanceId,
-                                  @NonNull Replacing replacing, @NonNull List<String> stuck)
+                                  int backupBefore, @NonNull Replacing replacing, @NonNull List<String> stuck,
+                                  @NonNull List<String> missing)
             implements ReplacedContent {
 
         @Override
         public void keep(@NonNull InstanceSpec spec) throws IOException {
             this.support.keepWayBack(spec, this.wayBack);
+            requireWayBack(this.support, spec, this.wayBack);
+            RecordJournal.append(this.instanceId, InstanceModel.RESTORE_MADE, WAY_BACK, this.wayBack);
         }
 
         @Override
         public void replace(@NonNull InstanceSpec spec) throws IOException {
             this.replacing.replace(spec);
+            requireWayBack(this.support, spec, this.wayBack);
         }
 
         @Override
         public void putBack(@NonNull InstanceSpec spec) throws IOException {
-            returnBefore(this.support, spec, this.wayBack, Models.get(InstanceModel.class).find().noCache()
-                .where(InstanceModel.ID.eq(this.instanceId)).first());
+            Row before = Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.ID.eq(this.instanceId)).first();
+            try {
+                requireWayBack(this.support, spec, this.wayBack);
+            } catch (WayBackGone gone) {
+                this.missing.addAll(gone.missing);
+                // The stand-in goes by its notes even so; one that stays is left for a person by its lines.
+                if (before != null) {
+                    try {
+                        takeBackStandIn(this.support, before);
+                    } catch (IOException | RuntimeException stuck) {
+                        Blast.log("SNAPSHOT: the stand-in of", this.instanceId, "a restore whose way back is gone"
+                            + " made could not be taken back, kept as what the restore left -", stuck.getMessage());
+                        standInLines(before.get(InstanceModel.RESTORE_MADE)).forEach(line ->
+                            this.stuck.add(LEFT_STUCK + " " + line));
+                    }
+                }
+                throw gone;
+            }
+            returnBefore(this.support, spec, this.wayBack, before);
             Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(this.instanceId))
                 .first();
             if (row != null) {
@@ -1182,13 +1210,30 @@ public final class InstanceSnapshots {
 
         /**
          * Lets go of the way back and of the old subvolume a container's swap by subvolume left aside: after the
-         * container was seen running on what came in, or handed back stopped, as its way back goes.
+         * container was seen running on what came in, or handed back stopped, as its way back goes. A way back a put
+         * back found gone keeps what lies aside ({@link #LEFT_KEPT}), the only old copy then, and what stands of it
+         * goes only once the backup taken before is found complete.
          */
         @Override
         public void forget(@NonNull InstanceSpec spec) {
-            forgetQuietly(this.support, spec, this.wayBack);
             Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(this.instanceId))
                 .first();
+            if (!this.missing.isEmpty()) {
+                if (backupComplete(this.backupBefore)) {
+                    forgetQuietly(this.support, spec, this.wayBack);
+                } else {
+                    Blast.log("SNAPSHOT: what stands of the way back", this.wayBack, "of", spec.handle(), "is kept:"
+                        + " the rest is gone and the backup taken before is not found complete");
+                }
+                for (RecordJournal.Line line : RecordJournal.lines(row == null ? null
+                        : row.get(InstanceModel.RESTORE_MADE))) {
+                    if (SWAP_ASIDE.equals(line.kind()) && line.values(1).size() == 1) {
+                        this.stuck.add(LEFT_KEPT + " " + line);
+                    }
+                }
+                return;
+            }
+            forgetQuietly(this.support, spec, this.wayBack);
             try {
                 this.stuck.addAll(dropAside(this.support, row == null ? null : Journal.of(row).swapAside()));
             } catch (IOException unread) {
@@ -1226,6 +1271,26 @@ public final class InstanceSnapshots {
                     + " not be taken back, kept as what the restore left -", stuck.getMessage());
                 return made.stream().map(line -> LEFT_STUCK + " " + line).toList();
             }
+        }
+    }
+
+    /** A machine's way back that is gone where it must stand whole, each missing piece named. */
+    private static final class WayBackGone extends IOException {
+        private final @NonNull List<String> missing;
+
+        WayBackGone(@NonNull String wayBack, @NonNull String handle, @NonNull List<String> missing) {
+            super("the way back " + wayBack + " of " + handle + " is gone (" + String.join("; ", missing) + "), so"
+                + " what it holds now is not established");
+            this.missing = List.copyOf(missing);
+        }
+    }
+
+    /** @throws WayBackGone naming each piece of the way back {@code wayBack} the daemon no longer holds */
+    private static void requireWayBack(@NonNull NativeSnapshotSupport support, @NonNull InstanceSpec spec,
+                                       @NonNull String wayBack) throws IOException {
+        List<String> missing = support.wayBackMissing(spec, wayBack);
+        if (!missing.isEmpty()) {
+            throw new WayBackGone(wayBack, spec.handle(), missing);
         }
     }
 
@@ -1319,6 +1384,12 @@ public final class InstanceSnapshots {
     /** A line of the restore's journal: a volume of that stand-in, "standin_volume POOL NAME". */
     private static final String STAND_IN_VOLUME = "standin_volume";
 
+    /**
+     * A line of the restore's journal: a machine's way back, asked for by its name once kept and found whole,
+     * "way_back NAME"; a settle without it finds the keep cut off, which nothing of the machine followed.
+     */
+    private static final String WAY_BACK = "way_back";
+
     /** A line of the restore's journal: a volume filled beside an app's Docker volume, "beside_volume NAME". */
     private static final String BESIDE_VOLUME = "beside_volume";
 
@@ -1375,12 +1446,13 @@ public final class InstanceSnapshots {
      * @param volumeCopies   each Docker volume's whole proven copy, by volume
      * @param swapping       the Docker volumes whose swap began
      * @param swapped        the swapped Docker volumes the app was seen running on
+     * @param wayBackKept    whether a machine's way back stood whole once kept ({@link #WAY_BACK})
      */
     record Journal(@NonNull Map<String, String> folders, @NonNull Map<String, Path> began,
                            @Nullable String standIn, @NonNull List<LandingSupport.MadeVolume> standInVolumes,
                            @NonNull Map<String, String> copying, @NonNull Map<String, String> volumeCopies,
                            @NonNull List<String> swapping, @NonNull Set<String> swapped,
-                           @Nullable String swapAside, boolean helperless) {
+                           @Nullable String swapAside, boolean helperless, boolean wayBackKept) {
 
         /**
          * @throws IOException for a line it cannot read, or a begun volume or a Docker volume whose swap began without
@@ -1399,6 +1471,7 @@ public final class InstanceSnapshots {
             Set<String> swapped = new LinkedHashSet<>();
             String swapAside = null;
             boolean helperless = false;
+            boolean wayBackKept = false;
             for (RecordJournal.Line line : RecordJournal.lines(row.get(InstanceModel.RESTORE_MADE))) {
                 List<String> values = line.values(2);
                 LandingSupport.MadeVolume volume = STAND_IN_VOLUME.equals(line.kind())
@@ -1425,6 +1498,8 @@ public final class InstanceSnapshots {
                     swapAside = values.getFirst();
                 } else if (NO_HELPER.equals(line.kind()) && values.isEmpty()) {
                     helperless = true;
+                } else if (WAY_BACK.equals(line.kind()) && values.size() == 1) {
+                    wayBackKept = true;
                 } else if (InstanceVolumes.UNPACKING.equals(line.kind()) || InstanceVolumes.UNPACKED.equals(line.kind())
                         || InstanceVolumes.UNPACKING_ON.equals(line.kind())
                         || InstanceVolumes.UNPACKED_ON.equals(line.kind())
@@ -1451,7 +1526,7 @@ public final class InstanceSnapshots {
                 }
             }
             return new Journal(folders, began, standIn, standInVolumes, copying, volumeCopies, List.copyOf(swapping),
-                Set.copyOf(swapped), swapAside, helperless);
+                Set.copyOf(swapped), swapAside, helperless, wayBackKept);
         }
 
         /** @return whether a swap of Docker volumes began and the app was not seen running on every one of them */
@@ -1793,7 +1868,7 @@ public final class InstanceSnapshots {
      * stand-in are removed, the app is handed back as it ran and its history says the restore was undone. A put back
      * that fails holds the app in error, in words naming every way back, which is kept, and leaves the restore
      * recorded and marked, so nothing starts it ({@link InstanceOperationGuard#requireOperable}) and the next boot
-     * tries again.
+     * tries again. A machine's way back kept whole and gone now ends the restore as {@link #settleLost} says.
      *
      * @return whether the app now stands as it was before the restore, running if it ran
      */
@@ -1821,6 +1896,14 @@ public final class InstanceSnapshots {
             InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, folders).putBack();
             if (resolved.runtime() instanceof NativeSnapshotSupport support) {
                 if (wayBack != null) {
+                    // A way back kept whole and gone now puts nothing back: the machine's state is not established.
+                    List<String> missing = journal.wayBackKept() ? support.wayBackMissing(resolved.spec(), wayBack)
+                        : List.of();
+                    if (!missing.isEmpty()) {
+                        return settleLost(instances, resolved, support, journal,
+                            new WayBackGone(wayBack, resolved.spec().handle(), missing), backupBefore, folders,
+                            unconfirmed);
+                    }
                     returnBefore(support, resolved.spec(), wayBack, row);
                 }
                 endFillers(resolved, journal);
@@ -1850,6 +1933,40 @@ public final class InstanceSnapshots {
             Change.fact(HohenheimActivityAction.RESTORE_UNDONE, Map.of()));
         Blast.log("SNAPSHOT: put back the interrupted restore of", name, "->", settled);
         return !restart || startAfterRestore(instances, resolved);
+    }
+
+    /**
+     * Ends at boot a restore to put back whose machine's way back, kept whole, is gone: nothing puts the machine back,
+     * so what it holds is not established; it is held stopped in error, never started, and the restore ends, its
+     * folders already put back, its stand-in taken back and what stays named by its journal ({@link #LEFT_KEPT},
+     * {@link #LEFT_STUCK}). What stands of the way back goes only once the backup taken before is found complete.
+     *
+     * @return false: the app does not stand as it was
+     */
+    private static boolean settleLost(@NonNull InstanceService instances, @NonNull Resolved resolved,
+                                      @NonNull NativeSnapshotSupport support, @NonNull Journal journal,
+                                      @NonNull WayBackGone gone, @Nullable Integer backupBefore,
+                                      @NonNull Map<String, String> folders, @NonNull Map<String, String> unconfirmed) {
+        Row row = resolved.row();
+        int instanceId = row.get(InstanceModel.ID);
+        List<String> left = new ArrayList<>();
+        try {
+            endFillers(resolved, journal);
+            journal.takeBackStandIn(support);
+        } catch (IOException | RuntimeException stuck) {
+            Blast.log("SNAPSHOT: the stand-in of", instanceId, "a restore whose way back is gone made could not be"
+                + " taken back, kept as what the restore left -", stuck.getMessage());
+            standInLines(row.get(InstanceModel.RESTORE_MADE)).forEach(line -> left.add(LEFT_STUCK + " " + line));
+        }
+        String wayBack = backupBefore != null && backupComplete(backupBefore)
+            ? row.get(InstanceModel.RESTORE_WAY_BACK) : null;
+        left.addAll(forgetRecorded(resolved, wayBack, folders, unconfirmed, true));
+        endRestore(instanceId, left);
+        InstanceOperationGuard.stampError(instances.leases(), instanceId, resolved.serverId(),
+            row.get(InstanceModel.NAME), HohenheimActivityAction.WORKLOAD_RESTORE_FAILED, lostWords(gone, backupBefore));
+        Blast.log("SNAPSHOT: the interrupted restore of", row.get(InstanceModel.NAME), "cannot be put back -",
+            gone.getMessage());
+        return false;
     }
 
     /** Puts the named volumes whose replace began back from their whole copies, the container made again for them. */
@@ -2084,9 +2201,15 @@ public final class InstanceSnapshots {
                             resolved.handler().volumeOwnerUid(instanceId, serverName));
                     });
             } catch (IOException | RuntimeException failed) {
-                if (replacing[0] && !putBack(resolved, claimed, point[0], content, failed)) {
-                    stranded = true;
-                    throw held(instances, resolved, point[0], content, backupBefore, failed);
+                if (replacing[0]) {
+                    try {
+                        if (!putBack(resolved, claimed, point[0], content, failed)) {
+                            stranded = true;
+                            throw held(instances, resolved, point[0], content, backupBefore, failed);
+                        }
+                    } catch (WayBackGone gone) {
+                        throw lost(instances, resolved, backupBefore, gone, failed);
+                    }
                 }
                 if (wasRunning) {
                     // The window's end may be what failed (its settled stamp): settled once more, so the start below
@@ -2112,9 +2235,13 @@ public final class InstanceSnapshots {
                         content.confirm(claimed);
                     }
                 } catch (IOException | RuntimeException notStarted) {
-                    if (!putBack(resolved, claimed, point[0], content, notStarted)) {
-                        stranded = true;
-                        throw held(instances, resolved, point[0], content, backupBefore, notStarted);
+                    try {
+                        if (!putBack(resolved, claimed, point[0], content, notStarted)) {
+                            stranded = true;
+                            throw held(instances, resolved, point[0], content, backupBefore, notStarted);
+                        }
+                    } catch (WayBackGone gone) {
+                        throw lost(instances, resolved, backupBefore, gone, notStarted);
                     }
                     startAgain(instances, instanceId, notStarted);
                     throw HohenheimViolations.instanceRefusal("instance_restore_undone", resolved.row(), notStarted);
@@ -2171,10 +2298,11 @@ public final class InstanceSnapshots {
      * not do rides on the failure.
      *
      * @return whether everything was put back
+     * @throws WayBackGone when a machine's way back is gone: nothing puts it back, its folders were put back first
      */
     private static boolean putBack(@NonNull Resolved resolved, @NonNull InstanceSpec spec,
                                    InstanceVolumes.@Nullable RollbackPoint point, @Nullable ReplacedContent content,
-                                   @NonNull Throwable failure) {
+                                   @NonNull Throwable failure) throws WayBackGone {
         int instanceId = resolved.row().get(InstanceModel.ID);
         try {
             markPutBack(instanceId, true);
@@ -2186,6 +2314,10 @@ public final class InstanceSnapshots {
             }
             markPutBack(instanceId, false);
             return true;
+        } catch (WayBackGone gone) {
+            Blast.log("SNAPSHOT: a failed restore of instance", instanceId, "finds its way back gone -",
+                gone.getMessage());
+            throw gone;
         } catch (IOException | RuntimeException notPutBack) {
             failure.addSuppressed(notPutBack);
             Blast.log("SNAPSHOT: a failed restore could not put the data of instance", instanceId, "back -",
@@ -2229,6 +2361,37 @@ public final class InstanceSnapshots {
         }
         return RefusalReports.interrupted("restore", HohenheimViolations.instanceRefusal("instance_restore_stranded",
             resolved.row(), new IOException(words + " - " + HohenheimViolations.reasonOf(failed), failed)));
+    }
+
+    /**
+     * Holds the app stopped in error after a failed restore whose put back found its machine's way back gone: what it
+     * holds now is not established, so nothing starts it and nothing says it is as it was; the restore ends, what it
+     * leaves named by its journal ({@link #LEFT_KEPT}, {@link #LEFT_STUCK}), as no later start can put it back.
+     *
+     * AIDEV-NOTE: an outcome nobody established, as {@link #held}'s: the run ends ABANDONED, never failed or done.
+     *
+     * @return the refusal the restore answers with
+     */
+    private static @NonNull DomainRefusal lost(@NonNull InstanceService instances, @NonNull Resolved resolved,
+                                               @Nullable Integer backupBefore, @NonNull WayBackGone gone,
+                                               @NonNull Throwable failed) {
+        int instanceId = resolved.row().get(InstanceModel.ID);
+        failed.addSuppressed(gone);
+        String words = lostWords(gone, backupBefore) + " - " + HohenheimViolations.reasonOf(failed);
+        try {
+            InstanceOperationGuard.stampError(instances.leases(), instanceId, resolved.serverId(),
+                resolved.row().get(InstanceModel.NAME), HohenheimActivityAction.WORKLOAD_RESTORE_FAILED, words);
+        } catch (RuntimeException fenced) {
+            failed.addSuppressed(fenced);
+        }
+        return RefusalReports.interrupted("restore", HohenheimViolations.instanceRefusal(
+            "instance_restore_way_back_gone", resolved.row(), new IOException(words, failed)));
+    }
+
+    /** @return the words naming what of a machine's way back is gone and the backup taken just before its restore */
+    private static @NonNull String lostWords(@NonNull WayBackGone gone, @Nullable Integer backupBefore) {
+        String before = wayBackWords(null, true, backupBefore, Map.of());
+        return gone.getMessage() + " and nothing started it" + (before.isEmpty() ? "" : "; " + before);
     }
 
     /** Starts an app that ran again after a failed restore, as every start is; a refusal rides on the failure. */
