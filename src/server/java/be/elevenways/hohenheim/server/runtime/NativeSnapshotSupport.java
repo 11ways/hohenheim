@@ -234,11 +234,12 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      * each of the archive's size, every state file named one the helper's reflink takes; by its subvolume only for a
      * system container on a btrfs pool whose server's helper says its folder can be exchanged; a refresh for anything
      * else. Asked again once the stand-in is filled, before the workload stops, the helper judges the stand-in's own
-     * files too.
+     * files too, and a system container's root against its root size limit (GuestSwap#probed).
      *
      * @param rootBytes  the archive's root disk size; a system container's is not judged
      * @param disksGb    the archive's data disks by device, each in GiB
      * @param stateFiles the state files the archive names ({@link GuestFacts#stateFiles})
+     * @throws Violations where a system container's root would not fit its root size limit, or that is not known
      */
     GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes, @NonNull Map<String, Integer> disksGb,
                                   @NonNull Collection<String> stateFiles) throws IOException;
@@ -250,6 +251,8 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      *
      * @return the bytes, null where they could not be measured: an unknown is never taken as nothing written
      * @throws IOException where {@code spec} is no system container, or its definition could not be read
+     * @throws Violations where its root on a btrfs pool would not fit its root size limit, or that is not known
+     *                    (GuestSwap#measured)
      */
     @Nullable Long refreshBytes(@NonNull InstanceSpec spec) throws IOException;
 

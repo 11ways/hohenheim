@@ -3288,7 +3288,8 @@ public final class InstanceBackups {
      * Judges, once a system container's stand-in is filled and before the container stops, that its root pool has
      * room for what the refresh writes: the files of the stand-in that differ from the container's own, measured by
      * its server's helper (GuestSwap#refreshBytes). Where that could not be measured the refresh is counted as the
-     * whole restore written once more, the bound it never exceeds, and the run says so.
+     * whole restore written once more, the bound it never exceeds, and the run says so; on a btrfs pool such a refresh
+     * is refused instead, its root size limit not judged (GuestSwap#measured).
      *
      * @param wholeBytes  what the whole restore writes: a Borg archive's guest, or a backup's export
      * @param notRestored the run's lines, given the one that says the refresh was counted whole

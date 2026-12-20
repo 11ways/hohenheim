@@ -307,6 +307,13 @@ public final class FakeNativeDaemons {
         public boolean ran = true;
         /** The state files of a machine its hold lacks, as a test plants them: none by default. */
         public final Set<String> stateLeftOut = ConcurrentHashMap.newKeySet();
+        /**
+         * A system container's root size limit as btrfs holds it, its subvolume's referenced limit; null for none. Its
+         * helper says it (GuestSwap#ROOM) only while {@link #SUBVOLUME_SWAP} makes its pool btrfs with quotas.
+         */
+        public Long rootLimit;
+        /** What btrfs reads a system container's subvolume to reference, as its helper says it; null for unread. */
+        public Long referenced = 4096L;
         /** Files a test plants beside the guest in its hold, as an archive no hold of Incus makes: none by default. */
         public final Set<String> heldBeside = ConcurrentHashMap.newKeySet();
         /** A machine's state files found in its folder at its last start, as Incus would have found them. */
@@ -1518,8 +1525,8 @@ public final class FakeNativeDaemons {
                                              @NonNull Collection<String> stateFiles) throws IOException {
             FakeWorkload workload = require(spec.handle());
             if (!workload.machine) {
-                return SUBVOLUME_SWAP.get() ? GuestSwap.answered(spec.handle(), true, GuestSwap.SAID
-                    + GuestSwap.Way.SUBVOLUME.word(), GuestSwap.Way.SUBVOLUME) : GuestSwap.Way.REFRESH;
+                return SUBVOLUME_SWAP.get() ? GuestSwap.probed(spec.handle(), true, roomSaid(spec) + "\n"
+                    + GuestSwap.SAID + GuestSwap.Way.SUBVOLUME.word(), GuestSwap.Way.SUBVOLUME) : GuestSwap.Way.REFRESH;
             }
             String pool = workload.storagePool == null ? FAKE_POOL : workload.storagePool;
             Long root = GuestSwap.sizeOf(spec.handle(), "root disk", () -> {
@@ -1671,7 +1678,8 @@ public final class FakeNativeDaemons {
                 throw new IOException("'" + spec.handle() + "' is no system container");
             }
             if (REFRESH_UNMEASURED.get()) {
-                return null;
+                return GuestSwap.measured(spec.handle(), false, roomSaid(spec) + "\nrsync's dry run named no bytes",
+                    SUBVOLUME_SWAP.get());
             }
             String standIn = NativeSnapshotSupport.standInOf(spec).handle();
             Path rootfs = Path.of(guestFolder(standIn)).resolve("rootfs");
@@ -1682,7 +1690,8 @@ public final class FakeNativeDaemons {
                         bytes += entry.getValue().getBytes(StandardCharsets.UTF_8).length;
                     }
                 }
-                return bytes;
+                return GuestSwap.measured(spec.handle(), true, roomSaid(spec) + "\n" + GuestSwap.SAID
+                    + GuestSwap.WRITTEN + " " + bytes, SUBVOLUME_SWAP.get());
             }
             try (var files = Files.walk(rootfs)) {
                 for (Path file : files.filter(Files::isRegularFile).toList()) {
@@ -1691,7 +1700,23 @@ public final class FakeNativeDaemons {
                     }
                 }
             }
-            return bytes;
+            return GuestSwap.measured(spec.handle(), true, roomSaid(spec) + "\n" + GuestSwap.SAID + GuestSwap.WRITTEN
+                + " " + bytes, SUBVOLUME_SWAP.get());
+        }
+
+        /**
+         * The room line the helper (since 73) says of a system container on a btrfs pool with quotas: its stand-in's
+         * referenced bytes ({@code -} while none stands), its own, and its root size limit.
+         */
+        private @NonNull String roomSaid(@NonNull InstanceSpec spec) throws IOException {
+            FakeWorkload workload = require(spec.handle());
+            FakeWorkload standIn = this.daemon.get(NativeSnapshotSupport.standInOf(spec).handle());
+            return GuestSwap.SAID + GuestSwap.ROOM + " " + (standIn == null ? "-" : figure(standIn.referenced)) + " "
+                + figure(workload.referenced) + " " + (workload.rootLimit == null ? "none" : workload.rootLimit);
+        }
+
+        private static @NonNull String figure(@Nullable Long bytes) {
+            return bytes == null ? "unread" : String.valueOf(bytes);
         }
 
         @Override

@@ -27936,5 +27936,7 @@
   "way_out_back_body": {"text": "Nothing left through it for {$duration :duration style=hours precision=second}.", "scope": "alert"},
   "way_out_silent": {"text": "Nothing leaves a network through its way out", "scope": "notification_event"},
   "use_ssh_penalties": {"text": "keeping the addresses Hohenheim never bans out of sshd's penalties", "scope": "host_program"},
-  "refused_ssh_penalties": {"text": "The addresses Hohenheim never bans are not kept out of sshd's penalties", "scope": "host_program"}
+  "refused_ssh_penalties": {"text": "The addresses Hohenheim never bans are not kept out of sshd's penalties", "scope": "host_program"},
+  "guest_swap_over_root_size": {"text": "Put back, this container would hold {$held :bytes} and need {$needed :bytes} to start, more than its root disk size of {$limit :bytes} allows, so it was left as it is and still runs if it ran. You can raise its root disk size to at least {$needed :bytes} and restore again, or restore the backup as a new guest.", "scope": "violations"},
+  "guest_swap_root_size_unknown": {"text": "Whether this container still fits its root disk size once put back could not be established, so it was left as it is and still runs if it ran: put back over its size, a container does not start, and its size can then no longer be raised. You can restore the backup as a new guest instead.", "scope": "violations"}
 }

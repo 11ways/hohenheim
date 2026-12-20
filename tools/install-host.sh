@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=72
+HELPER_VERSION=73
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -5845,6 +5845,7 @@ SWAP_WRITTEN=written
 SWAP_SUBVOLUME=subvolume
 SWAP_DROPPED=dropped
 SWAP_TPM_DEVICE='[A-Za-z0-9][A-Za-z0-9_-]{0,62}'
+SWAP_ROOM=room
 
 verb="${1:-}"
 [ -n "$verb" ] || usage
@@ -9232,6 +9233,37 @@ case "$verb" in
         [[ "$swap_guest" =~ $SWAP_GUEST ]] || refuse "'$swap_guest' is no machine of a controller"
         [[ "$swap_pool" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "'$swap_pool' is no pool name"
         swap_stand_in="$swap_guest$SWAP_STAND_IN"
+        # The referenced bytes and referenced limit of the subvolume $1's own qgroup (since 73); fails where $1 is no
+        # subvolume's root (a folder's figures would be its parent's), where btrfs gives no one row of them, or where it
+        # says its quotas are inconsistent.
+        swap_qgroup() {
+            local q
+            { [ ! -L "$1" ] && [ "$(stat -c %i -- "$1" 2>/dev/null || true)" = 256 ]; } || return 1
+            q="$(btrfs qgroup show -re --raw -f -- "$1" 2>&1)" || return 1
+            case "$q" in *inconsistent*) return 1 ;; esac
+            q="$(printf '%s\n' "$q" | awk '$1 ~ /^0\/[0-9]+$/ {print $2, $4}')"
+            [[ "$q" =~ ^[0-9]+\ ([0-9]+|none)$ ]] || return 1
+            printf '%s\n' "$q"
+        }
+        # What a system container's root would hold against its root size limit (since 73), said as SWAP_SAID,
+        # SWAP_ROOM and three figures GuestSwap judges: the referenced bytes of the stand-in's subvolume ("-" while none
+        # stands), of the container's own, and the container's referenced limit ("none" where its pool keeps no
+        # quotas); "unread" for a figure btrfs did not give, also the limit where it did not say whether quotas are on.
+        swap_room() {
+            swap_held=-; swap_own=unread; swap_limit=none
+            if [ -e "$swap_source" ] || [ -L "$swap_source" ]; then swap_held=unread; fi
+            if swap_quotas="$(btrfs qgroup show -- "$MACHINE_POOLS/$swap_pool" 2>&1)" \
+                    || [[ "$swap_quotas" != *'quotas not enabled'* ]]; then
+                swap_limit=unread
+                if timeout 60 btrfs filesystem sync "$MACHINE_POOLS/$swap_pool" >/dev/null 2>&1; then
+                    if swap_row="$(swap_qgroup "$swap_folder")"; then read -r swap_own swap_limit <<< "$swap_row"; fi
+                    if [ "$swap_held" = unread ] && swap_row="$(swap_qgroup "$swap_source")"; then
+                        read -r swap_held _ <<< "$swap_row"
+                    fi
+                fi
+            fi
+            printf '%s%s %s %s %s\n' "$SWAP_SAID" "$SWAP_ROOM" "$swap_held" "$swap_own" "$swap_limit"
+        }
         if [ "$swap_mode" = measure ]; then
             # What Incus's refresh of a system container from its filled stand-in writes (since 71): rsync's dry run
             # with the flags Incus 7.3 gives that refresh (seen on Daystrom 2026-12-19), said as SWAP_SAID, SWAP_WRITTEN
@@ -9244,6 +9276,7 @@ case "$verb" in
             { [ ! -L "$MACHINE_POOLS/$swap_pool" ] \
                 && [ "$(stat -f -c %T -- "$MACHINE_POOLS/$swap_pool" 2>/dev/null || true)" = btrfs ]; } \
                 || refuse "pool '$swap_pool' is no btrfs pool"
+            swap_room
             for swap_root in "$swap_folder" "$swap_source"; do
                 { [ ! -L "$swap_root" ] && [ ! -L "$swap_root/rootfs" ] && [ -d "$swap_root/rootfs" ] \
                     && [ -n "$(ls -A -- "$swap_root/rootfs")" ]; } || refuse "$swap_root holds no root"
@@ -9315,6 +9348,7 @@ case "$verb" in
             elif { [ -e "$swap_source" ] || [ -L "$swap_source" ]; } && ! swap_subvolume "$swap_source"; then
                 swap_way="$SWAP_REFRESH $swap_why"
             fi
+            swap_room
             printf '%s%s\n' "$SWAP_SAID" "$swap_way"
             exit 0
         fi

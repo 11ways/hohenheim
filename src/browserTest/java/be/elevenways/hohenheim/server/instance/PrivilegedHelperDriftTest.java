@@ -117,7 +117,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("72 e7ba02f3e1c5b7edd6703e30a6ebe50d18eb89c1b27242303e8ba19b14966078");
+            .isEqualTo("73 1daa33b5b0ee43eedaff59f1f468966994207b88e31ac9041e9e6a8ea425d85e");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -980,5 +980,26 @@ class PrivilegedHelperDriftTest {
             .as("step 50: stopped and whole judged, limits read, part made, carried, limited, then one exchange")
             .containsExactly(true, true, true, true, true, true, true, true, true, true, true,
                 GuestSwap.Way.SUBVOLUME, GuestSwap.Way.REFRESH, true);
+
+        // 51. (2026-12-20) Helper 73: guest-swap's probe and measure say a container's room in GuestSwap's words (its
+        //     stand-in's referenced bytes, its own, its referenced limit), read from the subvolumes' own qgroups after
+        //     a sync: the probe before its answer, the measure before any refusal of its roots, so GuestSwap judges
+        //     the root size limit before anything stops.
+        int qgroupRead = body.indexOf("        swap_qgroup() {\n", swapArm);
+        int roomSaid = body.indexOf("        swap_room() {\n", swapArm);
+        int measureRoom = body.indexOf("            swap_room\n", measureArm);
+        int containerProbe = body.indexOf("        if [ \"$swap_mode\" = probe ] && [ -d \"$swap_folder\" ]", swapArm);
+        int probeRoom = body.indexOf("            swap_room\n", containerProbe);
+        assertThat(List.of(body.contains("\nSWAP_ROOM=" + GuestSwap.ROOM + "\n"),
+                qgroupRead > swapArm && qgroupRead < measureArm, roomSaid > qgroupRead && roomSaid < measureArm,
+                body.indexOf("[ \"$(stat -c %i -- \"$1\" 2>/dev/null || true)\" = 256 ]", qgroupRead) < roomSaid,
+                body.indexOf("printf '%s%s %s %s %s\\n' \"$SWAP_SAID\" \"$SWAP_ROOM\" \"$swap_held\" \"$swap_own\""
+                    + " \"$swap_limit\"", roomSaid) < measureArm,
+                measureRoom > measureArm && measureRoom < body.indexOf("|| refuse \"$swap_root holds no root\"",
+                    measureArm),
+                containerProbe > measureArm && probeRoom > containerProbe && probeRoom < body.indexOf(
+                    "printf '%s%s\\n' \"$SWAP_SAID\" \"$swap_way\"", containerProbe), PrivilegedHelper.VERSION >= 73))
+            .as("step 51: the room read from each subvolume's own qgroup, said by probe and measure before they end")
+            .containsExactly(true, true, true, true, true, true, true, true);
     }
 }

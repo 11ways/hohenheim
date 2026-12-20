@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.backup;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -33,6 +34,7 @@ import be.elevenways.hohenheim.test.instance.FakeIncusTransport;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.dry.Dry;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Retry;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -563,6 +565,97 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             FakeNativeDaemons.QUICK_CHECK_ALIKE.clear();
             FakeNativeDaemons.ASIDE.clear();
             FakeNativeDaemons.AFTER_EMPTY.set(null);
+            try {
+                BorgRepositoryJourneyTest.removeGuest(guest);
+                ContainerFolderRemoval.remove(FakeNativeDaemons.GUEST_FOLDERS.resolve(incusName));
+                pools.close();
+            } finally {
+                BorgRepositoryJourneyTest.detach(world);
+            }
+        }
+    }
+
+    /**
+     * A system container restored in place by its subvolume is judged against its root size limit once its stand-in
+     * is filled, before it stops (helper 73): content within the limit and the room to start swaps; one byte more is
+     * refused naming both figures, and figures that could not be read are refused too, the container untouched and
+     * running each time and its stand-in taken back.
+     */
+    @Test
+    void aContainerOverItsRootSizeIsRefusedBeforeItStops() throws Exception {
+        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "guestroot");
+        String guestName = "bg8-root-" + world.tag();
+        int guest = BorgRepositoryJourneyTest.guestApp(guestName, world.storageId());
+        int incus = Objects.requireNonNull(Models.get(InstanceModel.class).findById(guest)).get(InstanceModel.HOST_ID);
+        String incusName = HostModel.nameOf(incus);
+        Map<String, FakeNativeDaemons.FakeWorkload> daemon = FakeNativeDaemons.daemonOf(incus);
+        InstanceBackups backups = new InstanceBackups();
+        long began = System.nanoTime();
+        FakeIncusSocket pools = FakeIncusSocket.start();
+        Row incusRow = Objects.requireNonNull(Models.get(HostModel.class).findById(incus));
+        incusRow.set(HostModel.MODE, HostModel.MODE_LOCAL);
+        incusRow.set(HostModel.INCUS_URL, pools.url());
+        Models.get(HostModel.class).save(incusRow);
+        String guestHandle = FakeNativeDaemons.handleOf(guest);
+        String standIn = guestHandle + NativeSnapshotSupport.STAND_IN_SUFFIX;
+        long limit = 100_000_000L;
+        try {
+            int backup = backups.backupNow(guest);
+            FakeNativeDaemons.FakeWorkload live = daemon.get(guestHandle);
+            live.running = true;
+            live.storagePool = "default-pool";
+            live.rootLimit = limit;
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(guest))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+            FakeNativeDaemons.SUBVOLUME_SWAP.set(true);
+
+            // 1. The filled stand-in references its limit less the room to start exactly: swapped by its subvolume,
+            //    the backup's hostname back, running, no stand-in, nothing recorded.
+            long fits = limit - GuestSwap.START_ROOM;
+            live.data.put("hostname", "changed");
+            FakeNativeDaemons.AFTER_EMPTY.set(() -> daemon.get(standIn).referenced = fits);
+            FakeNativeDaemons.SWAPS.clear();
+            backups.restoreInPlace(backup, () -> { });
+            assertThat(List.of(live.data, live.running, guestStatus(guest), daemon.containsKey(standIn),
+                    String.valueOf(restoreRecorded(guest)), List.copyOf(FakeNativeDaemons.SWAPS)))
+                .as("step 1: THE ASSERTION, within its limit and the room to start: swapped")
+                .containsExactly(Map.of("hostname", guestName), true, InstanceModel.STATUS_RUNNING, false, "null",
+                    List.of("subvolume " + guestHandle, "drop " + guestHandle));
+
+            // 2. One byte more: refused before it stops in words naming what it would hold, what it needs and its
+            //    limit; untouched and running, its stand-in taken back, nothing recorded, no swap.
+            // 3. Its stand-in's size not read: refused before it stops in words saying it was not established.
+            Map<String, Long> rows = new LinkedHashMap<>();
+            rows.put("guest_swap_over_root_size", fits + 1);
+            rows.put("guest_swap_root_size_unknown", null);
+            int step = 2;
+            for (Map.Entry<String, Long> row : rows.entrySet()) {
+                live.data.put("hostname", "own " + step);
+                FakeNativeDaemons.AFTER_EMPTY.set(() -> daemon.get(standIn).referenced = row.getValue());
+                FakeNativeDaemons.SWAPS.clear();
+                Throwable refused = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
+                Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(row.getKey());
+                if (row.getValue() != null) {
+                    words = words.withArg("held", row.getValue()).withArg("needed", limit + 1)
+                        .withArg("limit", limit);
+                }
+                assertThat(List.of(refused instanceof Violations told ? told.all().getFirst().message().key()
+                        : String.valueOf(refused), refused instanceof Violations told ? String.valueOf(told.all()
+                        .getFirst().message().args().asMap().get("reason")) : "-", live.data, live.running,
+                        guestStatus(guest), daemon.containsKey(standIn), String.valueOf(restoreRecorded(guest)),
+                        restoreJournal(guest), List.copyOf(FakeNativeDaemons.SWAPS)))
+                    .as("step %s: THE ASSERTION, %s refused before the stop, untouched and running", step, row.getKey())
+                    .containsExactly("instance_restore_undone", HohenheimViolations.reasonOf(Violations.ofForm(words)),
+                        Map.of("hostname", "own " + step), true, InstanceModel.STATUS_RUNNING, false, "null", "null",
+                        List.of());
+                step++;
+            }
+            System.out.println("BG8 COST aContainerOverItsRootSizeIsRefusedBeforeItStops: "
+                + (System.nanoTime() - began) / 1_000_000 + " ms");
+        } finally {
+            FakeNativeDaemons.SUBVOLUME_SWAP.set(false);
+            FakeNativeDaemons.AFTER_EMPTY.set(null);
+            FakeNativeDaemons.ASIDE.clear();
             try {
                 BorgRepositoryJourneyTest.removeGuest(guest);
                 ContainerFolderRemoval.remove(FakeNativeDaemons.GUEST_FOLDERS.resolve(incusName));

@@ -73,6 +73,7 @@ import java.util.regex.Pattern;
 
 import static be.elevenways.hohenheim.test.backup.BorgLiveMachine.millisSince;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * A system container held whole and sent to a Borg repository on real kernel code (design BG8 wave 1, its container
@@ -562,6 +563,30 @@ class BorgGuestLiveTest extends HohenheimHttpTestBase {
                 String.valueOf(fillingHelper(docker))))
             .as("step 6: THE ASSERTION, refused, as it was and running, no stand-in, no helper")
             .containsExactly(true, "four", InstanceModel.STATUS_RUNNING, "", "null");
+
+        // 7. Its blob removed and its root disk given a size below what the backup holds (helper 73): the restore in
+        //    place is refused once its stand-in is filled, before the guest stops, in words naming the figures; the
+        //    guest as it was and running, no stand-in. Its size is taken off again.
+        remote.exec(handle, "rm -f /root/blob.bin && sync");
+        String folder = root.substring(0, root.length() - "/rootfs".length());
+        long own = Long.parseLong(remote.hostCommand("sh", "-c", HostShell.quote("btrfs filesystem sync "
+            + HostShell.quote(folder) + " >/dev/null && btrfs qgroup show -re --raw -f -- " + HostShell.quote(folder)
+            + " | awk '$1 ~ /^0\\/[0-9]+$/ {print $2}'")).strip());
+        long limit = own + BLOB_BYTES / 3;
+        remote.hostCommand("sh", "-c", HostShell.quote("incus config device override " + handle + " root size="
+            + limit + "B 2>/dev/null || incus config device set " + handle + " root size=" + limit + "B"));
+        Throwable over = catchThrowable(() -> backups.restoreInPlace(second.get(InstanceBackupModel.ID), () -> { }));
+        remote.hostCommand("incus", "config", "device", "unset", handle, "root", "size");
+        String overReason = over instanceof Violations told ? String.valueOf(told.all().getFirst().message().args()
+            .asMap().get("reason")) : String.valueOf(over);
+        System.out.println("BG8 LIVE STEP 7 (" + millisSince(began) + " ms): own " + own + ", limit " + limit + ": "
+            + overReason);
+        assertThat(List.of(over instanceof Violations told ? told.all().getFirst().message().key() : "-",
+                overReason.contains("more than its root disk size of"), remote.exec(handle,
+                    "test -e /root/blob.bin && echo held || echo gone").strip(), guestStatus(id),
+                remote.hostCommand("incus", "list", handle + "-", "-c", "n", "-f", "csv")))
+            .as("step 7: THE ASSERTION, over its root size: refused before it stops, as it was and running")
+            .containsExactly("instance_restore_undone", true, "gone", InstanceModel.STATUS_RUNNING, "");
         System.out.println("BG8 COST aContainerIsSentWholeThenOnlyItsChangeAndAKilledRunLeavesNoSnapshot: "
             + millisSince(began) + " ms");
     }
