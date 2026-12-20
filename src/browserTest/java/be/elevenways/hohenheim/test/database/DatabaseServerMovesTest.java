@@ -287,7 +287,7 @@ class DatabaseServerMovesTest {
             assertThat(List.of(String.valueOf(stampOf(databaseId)), daemon.exists(oldHandle)))
                 .as("step 1: the stamp stands and the old engine stays").containsExactly(String.valueOf(server), true);
             InOrder.assertThat(leftLine(databaseId)).as("step 1: the read names it")
-                .contains("db-dsm-left", "dsm-left-src", "What went wrong last time:", call);
+                .contains("db-dsm-left", "dsm-left-src", call, "What went wrong last time:");
 
             // 2. Where the stamped engine serves the record (its placement changed back), the call refuses and the
             //    engine and its stamp stay.
