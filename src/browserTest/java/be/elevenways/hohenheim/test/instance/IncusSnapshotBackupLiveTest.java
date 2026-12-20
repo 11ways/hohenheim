@@ -497,10 +497,11 @@ class IncusSnapshotBackupLiveTest {
                 //     guest running on as it was; with the size raised first it is put back. Read on the pool itself.
                 remote.enrollSshLaneThroughProduct(HOST);
                 String pool = host("incus", "profile", "device", "get", "default", "root", "pool").trim();
-                // 14a. (2026-12-20) The in-place restores of steps 11 to 13 (a subvolume swap, one put back from its
-                //      way back) leave the pool's qgroups consistent once btrfs dropped what they removed: before
-                //      helper 74 the old subvolume and the way back were dropped in one transaction and btrfs marked
-                //      them inconsistent, which refused every root size after.
+                // 14a. (2026-12-20) The in-place restores of steps 11 to 13 (a subvolume swap, one put back by
+                //      exchanging its old subvolume back) leave the pool's qgroups consistent once btrfs dropped what
+                //      they removed: before helper 74 the failed one was put back by Incus's restore of its way back,
+                //      and the old subvolume (born a snapshot, a snapshot of it standing) dropped marked them
+                //      inconsistent, which refused every root size after.
                 try {
                     assertThat(remote.qgroupsInconsistentOnPool(pool))
                         .as("step 14a: THE ASSERTION, the pool's qgroups consistent after the in-place restores")

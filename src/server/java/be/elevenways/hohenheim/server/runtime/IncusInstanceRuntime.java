@@ -1941,6 +1941,11 @@ public final class IncusInstanceRuntime
     }
 
     @Override
+    public void returnSwapped(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        this.archive.returnSwapped(spec, name);
+    }
+
+    @Override
     public void forgetWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
         this.archive.forgetWayBack(spec, name);
     }

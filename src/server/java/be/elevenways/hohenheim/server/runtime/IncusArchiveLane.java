@@ -496,10 +496,40 @@ final class IncusArchiveLane {
             // out. The machine first: its snapshot holds the definition as it was, so the disks are read off that
             // one, never off a definition a cut-off replace left naming the stand-in's volumes.
             this.incus.whenIdle(Duration.ofMinutes(1), () -> this.incus.restoreSnapshot(spec.handle(), name));
-            for (DataDisk disk : dataDisks(this.incus.instance(spec.handle()))) {
-                if (this.incus.volumeSnapshotExists(disk.pool(), disk.volume(), name)) {
-                    this.incus.restoreVolumeSnapshot(disk.pool(), disk.volume(), name);
-                }
+            returnDisks(spec, name);
+        }
+    }
+
+    /**
+     * {@link #returnTo} for a system container a swap by subvolume may have exchanged: its old subvolume, the one the
+     * way back was taken of, exchanged back by the helper (GuestSwap#back) instead of Incus restoring the way back,
+     * then each data disk as {@link #returnTo} puts it back. A helper too old for that restores the way back.
+     */
+    void returnSwapped(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        boolean kept = IncusClient.found(() -> this.incus.snapshot(spec.handle(), name));
+        if (!kept) {
+            // The aside is noted only once the way back stands: without it, which subvolume is the container's own
+            // is not established, and what lies aside may be the only copy of it.
+            throw new IOException("The way back " + name + " of " + spec.handle() + " is gone: whether "
+                + spec.handle() + " holds its own subvolume is not established");
+        }
+        // AIDEV-NOTE: measured on Daystrom 2026-12-20 (Incus 7.3): a container whose start failed (its init gone) is
+        // said Running by its record a moment later and its state cannot be read ("Invalid PID -1") until it is
+        // stopped by force, so the helper, which exchanges only a stopped container, would refuse it (run 348).
+        this.incus.whenIdle(Duration.ofMinutes(1), () -> this.runtime.stop(spec.handle(), 10));
+        if (GuestSwap.back(this.runtime.serverName(), spec.handle(), rootPoolOf(this.incus.instance(spec.handle())),
+                name)) {
+            returnDisks(spec, name);
+        } else {
+            returnTo(spec, name);
+        }
+    }
+
+    /** Restores each data disk the workload's definition attaches from its snapshot {@code name}, where one stands. */
+    private void returnDisks(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        for (DataDisk disk : dataDisks(this.incus.instance(spec.handle()))) {
+            if (this.incus.volumeSnapshotExists(disk.pool(), disk.volume(), name)) {
+                this.incus.restoreVolumeSnapshot(disk.pool(), disk.volume(), name);
             }
         }
     }

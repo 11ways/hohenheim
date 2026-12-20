@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=73
+HELPER_VERSION=74
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3139,6 +3139,7 @@ usage() {
     printf '       hohenheim-helper guest-swap probe|reflink <machine> <pool> [<device>@<pool>...] [<state file>...]\n' >&2
     printf '       hohenheim-helper guest-swap measure <container> <pool>\n' >&2
     printf '       hohenheim-helper guest-swap subvolume|drop <container> <pool>\n' >&2
+    printf '       hohenheim-helper guest-swap back <container> <pool> <way back>\n' >&2
     exit 64
 }
 
@@ -5846,6 +5847,8 @@ SWAP_SUBVOLUME=subvolume
 SWAP_DROPPED=dropped
 SWAP_TPM_DEVICE='[A-Za-z0-9][A-Za-z0-9_-]{0,62}'
 SWAP_ROOM=room
+SWAP_RETURNED=returned
+SWAP_HELD=held
 
 verb="${1:-}"
 [ -n "$verb" ] || usage
@@ -9229,7 +9232,7 @@ case "$verb" in
         # name, which must be a controller's instance; its stand-in is that name and SWAP_STAND_IN.
         [ $# -ge 3 ] || usage
         swap_mode="$1"; swap_guest="$2"; swap_pool="$3"; shift 3
-        case "$swap_mode" in probe|reflink|measure|subvolume|drop) ;; *) usage ;; esac
+        case "$swap_mode" in probe|reflink|measure|subvolume|drop|back) ;; *) usage ;; esac
         [[ "$swap_guest" =~ $SWAP_GUEST ]] || refuse "'$swap_guest' is no machine of a controller"
         [[ "$swap_pool" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "'$swap_pool' is no pool name"
         swap_stand_in="$swap_guest$SWAP_STAND_IN"
@@ -9326,9 +9329,49 @@ case "$verb" in
             if [ -e "$swap_aside" ] || [ -L "$swap_aside" ]; then
                 { [ ! -L "$swap_aside" ] && [ "$(stat -c %i -- "$swap_aside" 2>/dev/null || true)" = 256 ]; } \
                     || refuse "$swap_aside is no subvolume"
+                # AIDEV-NOTE: (since 74, measured on Daystrom 2026-12-20, kernel 7.1.5, Incus 7.3) btrfs marks the
+                # pool's qgroups inconsistent when it drops a subvolume born as a snapshot and written since while a
+                # snapshot taken of it after those writes still holds its tree: the dropped one's qgroup keeps the
+                # bytes it inherited at birth. The way back is such a snapshot of the old subvolume, and Incus's delete
+                # of it returns while the cleaner may still be dropping it (or drop this one first), so every drop
+                # asked before is awaited first.
+                timeout 100 btrfs subvolume sync -- "$MACHINE_POOLS/$swap_pool" >/dev/null \
+                    || refuse "the subvolumes removed before $swap_aside were not all dropped yet"
                 btrfs subvolume delete -- "$swap_aside" >/dev/null || refuse "$swap_aside could not be removed"
             fi
             printf '%s%s\n' "$SWAP_SAID" "$SWAP_DROPPED"
+            exit 0
+        fi
+        # back (since 74) puts a stopped container back on the subvolume its way back (a snapshot of it Incus took
+        # before the swap, named) was taken of, instead of restoring that snapshot: by exchanging it back from aside,
+        # saying SWAP_RETURNED, or saying SWAP_HELD where the container's folder already is that one (no exchange was
+        # made). Whatever lies aside afterwards is no snapshot's origin, so its drop leaves the qgroups whole; a
+        # container that holds neither is refused, nothing exchanged.
+        if [ "$swap_mode" = back ]; then
+            [ $# -eq 1 ] || usage
+            [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "'$1' is no snapshot name"
+            swap_btrfs || refuse "pool '$swap_pool' is no btrfs pool"
+            swap_state="$(incus query "/1.0/instances/$swap_guest/state" 2>/dev/null)" \
+                || refuse "Incus did not say whether $swap_guest runs"
+            [[ "$swap_state" == *'"status": "Stopped"'* ]] || refuse "$swap_guest is not stopped"
+            # The UUID ($2 = UUID) or the parent's ($2 = Parent) of the subvolume whose own root $1 is; none else.
+            swap_uuid() {
+                [ ! -L "$1" ] && [ "$(stat -c %i -- "$1" 2>/dev/null || true)" = 256 ] || return 0
+                btrfs subvolume show -- "$1" 2>/dev/null \
+                    | awk -v of="$2" '(of == "UUID" && $1 == "UUID:") || (of == "Parent" && $1 == "Parent" \
+                        && $2 == "UUID:") { print $NF; exit }' || true
+            }
+            swap_origin="$(swap_uuid "$MACHINE_POOLS/$swap_pool/containers-snapshots/$swap_guest/$1" Parent)"
+            [[ "$swap_origin" =~ ^[0-9a-f]{8}-[0-9a-f-]{27}$ ]] \
+                || refuse "the way back $1 of $swap_guest names no subvolume it was taken of"
+            if [ "$(swap_uuid "$swap_folder" UUID)" = "$swap_origin" ]; then
+                printf '%s%s\n' "$SWAP_SAID" "$SWAP_HELD"
+                exit 0
+            fi
+            [ "$(swap_uuid "$swap_aside" UUID)" = "$swap_origin" ] \
+                || refuse "neither $swap_folder nor $swap_aside is the subvolume the way back $1 was taken of"
+            mv --exchange -T -- "$swap_aside" "$swap_folder" || refuse "the subvolumes were not exchanged back"
+            printf '%s%s\n' "$SWAP_SAID" "$SWAP_RETURNED"
             exit 0
         fi
         if [ "$swap_mode" = probe ] && [ -d "$swap_folder" ] && [ ! -L "$swap_folder" ]; then

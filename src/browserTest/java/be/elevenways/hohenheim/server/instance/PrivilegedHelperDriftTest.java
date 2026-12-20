@@ -117,7 +117,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("73 1daa33b5b0ee43eedaff59f1f468966994207b88e31ac9041e9e6a8ea425d85e");
+            .isEqualTo("74 41b2051e54ef2e73efb80d309c89100f9d0333ba3afe29b3a78fa212f2f518f6");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -1001,5 +1001,29 @@ class PrivilegedHelperDriftTest {
                     "printf '%s%s\\n' \"$SWAP_SAID\" \"$swap_way\"", containerProbe), PrivilegedHelper.VERSION >= 73))
             .as("step 51: the room read from each subvolume's own qgroup, said by probe and measure before they end")
             .containsExactly(true, true, true, true, true, true, true, true);
+
+        // 52. (2026-12-20) Helper 74: guest-swap back puts a stopped container back on the subvolume its way back was
+        //     taken of (that snapshot's parent), exchanging it back from aside or saying it is held already, and
+        //     refuses anything else; drop awaits every subvolume removed before it (the way back) before its own, as
+        //     btrfs marks the qgroups inconsistent when a subvolume born a snapshot goes while a snapshot of it holds
+        //     its tree (Daystrom, kernel 7.1.5). The words are GuestSwap's.
+        int backArm = body.indexOf("        if [ \"$swap_mode\" = back ]; then\n", swapArm);
+        int backStopped = body.indexOf("|| refuse \"$swap_guest is not stopped\"", backArm);
+        int origin = body.indexOf("swap_origin=\"$(swap_uuid \"$MACHINE_POOLS/$swap_pool/containers-snapshots/"
+            + "$swap_guest/$1\" Parent)\"", backStopped);
+        int held = body.indexOf("printf '%s%s\\n' \"$SWAP_SAID\" \"$SWAP_HELD\"", origin);
+        int exchangedBack = body.indexOf("mv --exchange -T -- \"$swap_aside\" \"$swap_folder\" || refuse", held);
+        int dropSync = body.indexOf("timeout 100 btrfs subvolume sync -- \"$MACHINE_POOLS/$swap_pool\"", dropArm);
+        assertThat(List.of(body.contains("\nSWAP_RETURNED=" + GuestSwap.RETURNED + "\n"),
+                body.contains("\nSWAP_HELD=" + GuestSwap.HELD + "\n"),
+                body.contains("        case \"$swap_mode\" in probe|reflink|measure|subvolume|drop|back) ;;"),
+                backArm > dropArm, backStopped > backArm, origin > backStopped, held > origin,
+                exchangedBack > held, body.indexOf("printf '%s%s\\n' \"$SWAP_SAID\" \"$SWAP_RETURNED\"", exchangedBack)
+                    > exchangedBack,
+                dropSync > dropArm && dropSync < body.indexOf("btrfs subvolume delete -- \"$swap_aside\" >/dev/null"
+                    + " || refuse", dropArm),
+                PrivilegedHelper.VERSION >= GuestSwap.BACK_SINCE))
+            .as("step 52: back exchanges only the way back's own subvolume; drop awaits the drops before it")
+            .containsExactly(true, true, true, true, true, true, true, true, true, true, true);
     }
 }

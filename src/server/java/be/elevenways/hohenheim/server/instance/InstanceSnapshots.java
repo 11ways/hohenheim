@@ -1171,7 +1171,8 @@ public final class InstanceSnapshots {
 
         @Override
         public void putBack(@NonNull InstanceSpec spec) throws IOException {
-            this.support.returnTo(spec, this.wayBack);
+            returnBefore(this.support, spec, this.wayBack, Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.ID.eq(this.instanceId)).first());
             Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(this.instanceId))
                 .first();
             if (row != null) {
@@ -1225,6 +1226,21 @@ public final class InstanceSnapshots {
                     + " not be taken back, kept as what the restore left -", stuck.getMessage());
                 return made.stream().map(line -> LEFT_STUCK + " " + line).toList();
             }
+        }
+    }
+
+    /**
+     * Puts a stopped guest back as its way back kept it: a container whose restore noted a swap by its subvolume on
+     * the subvolume itself ({@link NativeSnapshotSupport#returnSwapped}), anything else by its way back.
+     *
+     * @param row the guest's record, its restore's journal naming what the swap left aside; null for none
+     */
+    private static void returnBefore(@NonNull NativeSnapshotSupport support, @NonNull InstanceSpec spec,
+                                     @NonNull String wayBack, @Nullable Row row) throws IOException {
+        if (row != null && Journal.of(row).swapAside() != null) {
+            support.returnSwapped(spec, wayBack);
+        } else {
+            support.returnTo(spec, wayBack);
         }
     }
 
@@ -1805,7 +1821,7 @@ public final class InstanceSnapshots {
             InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, folders).putBack();
             if (resolved.runtime() instanceof NativeSnapshotSupport support) {
                 if (wayBack != null) {
-                    support.returnTo(resolved.spec(), wayBack);
+                    returnBefore(support, resolved.spec(), wayBack, row);
                 }
                 endFillers(resolved, journal);
                 journal.takeBackStandIn(support);
@@ -1925,6 +1941,8 @@ public final class InstanceSnapshots {
         Map<String, String> unconfirmed = Map.of();
         Journal journal = null;
         List<String> left = new ArrayList<>();
+        // What a swap by subvolume left aside goes only after the way back, a snapshot of it (GuestSwap#drop says why).
+        String aside = null;
         // The copies of its Docker volumes go only by a journal read whole: an unreadable one may hide a swap half
         // done, whose copies then hold the only old contents; they are kept, its outcome unknown.
         boolean keepCopies = true;
@@ -1940,7 +1958,7 @@ public final class InstanceSnapshots {
             if (resolved.runtime() instanceof NativeSnapshotSupport support) {
                 endFillers(resolved, journal);
                 journal.takeBackStandIn(support);
-                left.addAll(dropAside(support, journal.swapAside()));
+                aside = journal.swapAside();
             }
         } catch (IOException unread) {
             if (journal != null && journal.standIn() != null) {
@@ -1955,12 +1973,15 @@ public final class InstanceSnapshots {
                     + " stands unknown -" : "-",
                 unread.getMessage());
             // A journal read whole and handed back: what its swap left aside goes, as the end it was cut off from does.
-            if (journal != null && resolved.runtime() instanceof NativeSnapshotSupport support) {
-                left.addAll(dropAside(support, journal.swapAside()));
+            if (journal != null) {
+                aside = journal.swapAside();
             }
         }
         left.addAll(forgetRecorded(resolved, row.get(InstanceModel.RESTORE_WAY_BACK), folders, unconfirmed,
             keepCopies));
+        if (resolved.runtime() instanceof NativeSnapshotSupport support) {
+            left.addAll(dropAside(support, aside));
+        }
         endRestore(row.get(InstanceModel.ID), left);
         return !restart || !InstanceModel.STATUS_STOPPED.equals(row.get(InstanceModel.STATUS))
             || startAfterRestore(instances, resolved);

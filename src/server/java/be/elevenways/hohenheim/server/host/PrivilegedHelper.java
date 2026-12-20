@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 73;
+    public static final int VERSION = 74;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -808,6 +808,9 @@ public final class PrivilegedHelper {
          * stand-in's carrying its backup.yaml, credentials and qgroup limits, and the old one dropped once the restore
          * stands (since 72; probe answers a container a subvolume swap, an older one a refresh). probe and measure
          * say a container's room against its root size limit (since 73; GuestSwap#probed refuses an older answer).
+         * {@code back <container> <pool> <way back>}: the stopped container put back on the subvolume its way back was
+         * taken of, exchanged back from aside, and drop awaits every subvolume removed before it (since 74; an older
+         * helper's put back is Incus's restore of the way back, GuestSwap#back).
          */
         GUEST_SWAP("guest-swap", 66, false, true);
 

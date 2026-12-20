@@ -194,6 +194,13 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      */
     void returnTo(@NonNull InstanceSpec spec, @NonNull String name) throws IOException;
 
+    /**
+     * {@link #returnTo} for a STOPPED system container whose restore swapped, or was about to swap, by its subvolume
+     * (a swap's aside noted): put back on the very subvolume the way back was taken of, never on a snapshot of it, so
+     * dropping what lies aside and the way back leaves the pool's qgroups whole (GuestSwap#back).
+     */
+    void returnSwapped(@NonNull InstanceSpec spec, @NonNull String name) throws IOException;
+
     /** Remove the way back {@link #keepWayBack} kept; observed-absent is success. */
     void forgetWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException;
 

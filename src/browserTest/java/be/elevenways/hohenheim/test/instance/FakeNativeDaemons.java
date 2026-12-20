@@ -1228,6 +1228,13 @@ public final class FakeNativeDaemons {
             }
         }
 
+        /** As the Incus lane's: recorded as {@code back <handle>}, then put back as {@link #returnTo} puts it. */
+        @Override
+        public void returnSwapped(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+            SWAPS.add("back " + spec.handle());
+            returnTo(spec, name);
+        }
+
         /** As the Incus lane: the machine with its definition, each disk its way back holds; no stand-in by name. */
         @Override
         public void returnTo(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {

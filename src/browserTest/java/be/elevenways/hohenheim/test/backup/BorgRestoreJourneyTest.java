@@ -428,7 +428,8 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             pools.daemon.poolUsedBytes = 0;
             FakeNativeDaemons.AFTER_EMPTY.set(null);
 
-            // 2. The exchange fails (helper exit 5): undone in words, the guest as it was and running, nothing aside.
+            // 2. The exchange fails (helper exit 5): undone in words, the guest as it was and running, nothing aside;
+            //    put back by its helper's back, which finds it holding its own subvolume, never by Incus's restore.
             live.data.put("hostname", "changed again");
             FakeNativeDaemons.SWAPS.clear();
             FakeNativeDaemons.FAIL_SUBVOLUME.set("before");
@@ -439,10 +440,11 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                     List.copyOf(FakeNativeDaemons.ASIDE)))
                 .as("step 2: THE ASSERTION, refused before the exchange, untouched and running, nothing aside")
                 .containsExactly("instance_restore_undone", Map.of("hostname", "changed again"), true,
-                    InstanceModel.STATUS_RUNNING, false, "null", List.of(), List.of());
+                    InstanceModel.STATUS_RUNNING, false, "null", List.of("back " + guestHandle), List.of());
 
-            // 3. A failure once the exchange was made: put back from the way back, running again, the old subvolume
-            //    dropped, the guest's snapshots its own.
+            // 3. A failure once the exchange was made: put back by exchanging the old subvolume back (never Incus's
+            //    restore of the way back), running again, what lay aside dropped, the guest's snapshots its own.
+            FakeNativeDaemons.SWAPS.clear();
             FakeNativeDaemons.FAIL_SUBVOLUME.set("after");
             Throwable after = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
             assertThat(List.of(after instanceof Violations told ? told.all().getFirst().message().key()
@@ -452,12 +454,12 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 .as("step 3: THE ASSERTION, failed after the exchange: put back whole, the old subvolume dropped")
                 .containsExactly("instance_restore_undone", Map.of("hostname", "changed again"), true,
                     InstanceModel.STATUS_RUNNING, snapshots, false, "null",
-                    List.of("subvolume " + guestHandle, "drop " + guestHandle), List.of());
+                    List.of("subvolume " + guestHandle, "back " + guestHandle, "drop " + guestHandle), List.of());
 
             // 4. Hohenheim dies in the middle, planted as a dead process leaves it (no finally runs): its journal noted
             //    what the swap leaves aside before the exchange. (a) Before the exchange, the part beside it holding
-            //    the stand-in's snapshot; (b) after it, the start never confirmed. At boot each is put back from its
-            //    way back and running again, what lay aside dropped, the guest's snapshots its own, nothing recorded.
+            //    the stand-in's snapshot; (b) after it, the start never confirmed. At boot each is put back on its old
+            //    subvolume and running again, what lay aside dropped, the guest's snapshots its own, nothing recorded.
             InstanceService service = new InstanceService();
             InstanceService.Resolved resolved = service.resolve(guest);
             NativeSnapshotSupport support = (NativeSnapshotSupport) resolved.runtime();
@@ -478,7 +480,7 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                         List.copyOf(FakeNativeDaemons.ASIDE)))
                     .as("step 4 (%s the exchange): THE ASSERTION, put back running, what lay aside dropped", cut)
                     .containsExactly(Map.of("hostname", "own " + cut), true, InstanceModel.STATUS_RUNNING, snapshots,
-                        "null", List.of("drop " + guestHandle), List.of());
+                        "null", List.of("back " + guestHandle, "drop " + guestHandle), List.of());
             }
 
             // 4c. Cut off once the guest was handed back, its journal unreadable (a line no reader knows): whether its

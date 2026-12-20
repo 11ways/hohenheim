@@ -88,6 +88,10 @@ public final class GuestSwap {
     public static final String DROPPED = "dropped";
     /** What the helper's probe and measure say, after {@link #SAID}, before a container's room figures (since 73). */
     public static final String ROOM = "room";
+    /** What the helper's back says, after {@link #SAID}, once it exchanged the container's old subvolume back. */
+    public static final String RETURNED = "returned";
+    /** What the helper's back says, after {@link #SAID}, where the container already holds its old subvolume. */
+    public static final String HELD = "held";
 
     /**
      * What a system container needs free above its root's referenced bytes, within its root size limit, to start.
@@ -101,6 +105,9 @@ public final class GuestSwap {
 
     /** The helper version whose probe and measure say a container's {@link #ROOM}. */
     public static final int ROOM_SINCE = 73;
+
+    /** The helper version whose guest-swap puts a container back on its old subvolume ({@link #back}). */
+    public static final int BACK_SINCE = 74;
 
 
     /** The helper's exit when a reflink or subvolume swap failed before its first rename: the guest as it was. */
@@ -311,6 +318,36 @@ public final class GuestSwap {
     }
 
     /**
+     * Puts the stopped system container back on the subvolume its way back was taken of, by the server's helper: the
+     * old one a {@link #subvolume} swap left aside exchanged back, or kept where no exchange was made; never Incus's
+     * restore of the way back.
+     *
+     * AIDEV-NOTE: measured on Daystrom 2026-12-20 (kernel 7.1.5, Incus 7.3): Incus's restore makes the container a
+     * snapshot of its way back, and the way back and the old subvolume (itself born a snapshot, a snapshot of it
+     * standing) then dropped marked the pool's qgroups inconsistent, so no root size was read after (run 340).
+     *
+     * @return false where the helper is older than {@link #BACK_SINCE} (refused in its words, nothing run): the caller
+     *         restores the way back as before
+     * @throws IOException naming what the helper said: nothing was exchanged
+     */
+    static boolean back(@Nullable String serverName, @NonNull String guest, @NonNull String pool,
+                        @NonNull String wayBack) throws IOException {
+        HostShell.Result result = helper(serverName, BACK_SINCE, List.of("back", guest, pool, wayBack));
+        String said = PrivilegedHelper.saidBy(result.text());
+        if (!result.ok() && result.text().contains(PrivilegedHelper.TOO_OLD)) {
+            Blast.log("GUEST SWAP: guest", guest, "falls back to Incus's restore of its way back, its helper is"
+                + " older than", BACK_SINCE);
+            return false;
+        }
+        if (!result.ok() || !(said.equals(SAID + RETURNED) || said.equals(SAID + HELD))) {
+            throw new IOException("The container " + guest + " was not put back on its old subvolume (exit "
+                + result.exitCode() + "): " + said);
+        }
+        Blast.log("GUEST SWAP: guest", guest, "-", said);
+        return true;
+    }
+
+    /**
      * Measures, by the server's helper, what Incus's refresh of a system container from its filled stand-in on
      * {@code pool} writes: the bytes of every file rsync's dry run, with the flags the refresh gives it, would write.
      *
@@ -483,12 +520,18 @@ public final class GuestSwap {
 
     private static HostShell.@NonNull Result helper(@Nullable String serverName, @NonNull List<String> arguments)
             throws IOException {
+        return helper(serverName, PrivilegedHelper.Verb.GUEST_SWAP.since(), arguments);
+    }
+
+    /** @param since the helper version the asked form of the verb needs; an older helper refuses in its words */
+    private static HostShell.@NonNull Result helper(@Nullable String serverName, int since,
+                                                    @NonNull List<String> arguments) throws IOException {
         Row server = serverName == null ? null : Models.get(HostModel.class).findByName(serverName);
         if (server == null) {
             throw new IOException("No server named '" + serverName + "' holds the daemon");
         }
         HostShell shell = HostShell.forHost(server);
-        return shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.GUEST_SWAP,
+        return shell.run(PrivilegedHelper.throughHelper(shell, since, PrivilegedHelper.Verb.GUEST_SWAP,
             arguments.toArray(String[]::new)), HELPER_SECONDS);
     }
 }
