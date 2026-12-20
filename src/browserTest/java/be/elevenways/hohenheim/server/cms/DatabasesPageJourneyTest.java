@@ -1346,12 +1346,16 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
             DatabaseModel.EPHEMERAL.getName(), ephemeral, DatabaseModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE));
     }
 
-    /** An app of the operator's with no backup storage of its own. */
+    /** An app of the operator's keeping a folder (so it owes a backup), with no backup storage of its own. */
     private static Row app(List<Runnable> cleanup, String name) {
-        return row(cleanup, Models.get(InstanceModel.class), Map.of(InstanceModel.NAME.getName(), PREFIX + name,
+        Row app = row(cleanup, Models.get(InstanceModel.class), Map.of(InstanceModel.NAME.getName(), PREFIX + name,
             InstanceModel.KIND.getName(), "hohenheim:docker_container",
             InstanceModel.SETTINGS.getName(), Map.of("image", "alpine", "tag", "latest"),
             InstanceModel.STATUS.getName(), InstanceModel.STATUS_CREATED));
+        row(cleanup, Models.get(InstanceVolumeModel.class), Map.of(
+            InstanceVolumeModel.INSTANCE_ID.getName(), app.get(InstanceModel.ID),
+            InstanceVolumeModel.NAME.getName(), "data", InstanceVolumeModel.CONTAINER_PATH.getName(), "/data"));
+        return app;
     }
 
     private static Row row(List<Runnable> cleanup, Model model, Map<String, Object> values) {

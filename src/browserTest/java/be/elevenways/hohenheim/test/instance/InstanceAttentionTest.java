@@ -190,14 +190,17 @@ class InstanceAttentionTest {
     /**
      * The backup FRESHNESS projection: the latest-FAILED collector answers "is it
      * failing right now", this one answers "when did it last succeed" -- an instance
-     * with a declared backup target and no (recent) COMPLETE backup must not read as
-     * green. What this cannot prove: the real nightly cadence; ages are forged.
+     * that owes a backup (it keeps data, nobody said it needs none) with a storage and no
+     * (recent) COMPLETE backup must not read as green, and one that owes none is never
+     * named. What this cannot prove: the real nightly cadence; ages are forged.
      */
     @Test
     void anInstanceWithABackupTargetButNoRecentSuccessStopsReadingAsGreen() {
         Db.run(datasource, () -> {
             int covered = instance("attn-fresh-covered", InstanceModel.STATUS_RUNNING);
             int uncovered = instance("attn-fresh-uncovered", InstanceModel.STATUS_RUNNING);
+            int unscheduled = instance("attn-fresh-unscheduled", InstanceModel.STATUS_RUNNING);
+            int bare = instance("attn-fresh-bare", InstanceModel.STATUS_RUNNING);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STALE_AFTER_DAYS, 7);
             // A real target row: backup_target_id is an enforced foreign key, and the
             // collector reads only that a target is declared, never the target itself.
@@ -207,15 +210,22 @@ class InstanceAttentionTest {
             target.set(BackupTargetModel.SETTINGS, Map.of("path", "/nonexistent/attn-fresh"));
             Models.get(BackupTargetModel.class).save(target);
             Models.get(InstanceModel.class).find()
-                .where(InstanceModel.ID.eq(covered))
+                .where(InstanceModel.ID.in(List.of(covered, unscheduled, bare)))
                 .assign(InstanceModel.BACKUP_TARGET_ID, target.get(BackupTargetModel.ID))
                 .updateAll();
+            for (int keeping : List.of(covered, uncovered, unscheduled)) {
+                folder(keeping);
+            }
+            for (int nightly : List.of(covered, uncovered, bare)) {
+                BackupLaneFixture.schedule(nightly, "attn-fresh nightly " + nightly, StepFailurePolicy.ABORT, false);
+            }
 
-            // 1. A declared target and ZERO completed backups: the never-backed-up item
-            //    fires. The instance WITHOUT a target stays silent -- no target means no
-            //    declared intent, and alarming it would drown the signal.
+            // 1. A declared target, a kept folder, a schedule and ZERO completed backups: the never-backed-up item
+            //    fires. Silent: the instance WITHOUT a target (no declared intent); the one keeping data that no
+            //    schedule backs up (the one line of such apps tells it, with what to do); the one keeping nothing of
+            //    its own (it owes no backup).
             assertThat(raisedKeys(InstanceAttention::staleInstanceBackups))
-                .as("step 1: exactly the target-declared instance raises the"
+                .as("step 1: exactly the instance owing a backup to its target raises the"
                     + " never-backed-up item")
                 .containsExactly("instance_backup_never warning /admin/instances/"
                     + covered + "/page/backups");
@@ -253,20 +263,28 @@ class InstanceAttentionTest {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STALE_AFTER_DAYS, 7);
 
             // 6. An app with no storage of its own follows the installation's default (brief F26): with the default
-            //    named, the uncovered app is judged like the covered one, a generated row of the product's is not;
-            //    and the collector reads as many statements with three more apps.
+            //    named, the uncovered app is judged like the covered one; a generated row of the product's is not, nor
+            //    one keeping data with a schedule that a person said needs no backup (Gobelijn 2026-12-20: seven
+            //    such apps each read "has never been backed up"); and the collector reads as many statements with
+            //    three more apps that owe a backup.
             String defaultBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_TARGET);
             int generated = instance("attn-fresh-generated", InstanceModel.STATUS_RUNNING);
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(generated))
                 .assign(InstanceModel.GENERATED_BY, "attention-test").updateAll();
+            int needless = instance("attn-fresh-needless", InstanceModel.STATUS_RUNNING);
+            folder(needless);
+            BackupLaneFixture.schedule(needless, "attn-fresh needless nightly", StepFailurePolicy.ABORT, false);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(needless))
+                .assign(InstanceModel.BACKUP_NOT_NEEDED, true).updateAll();
             DatasourceProbe probe = DatasourceProbe.on(datasource);
             try {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_TARGET, "attn-fresh-target");
-                List<Integer> mine = List.of(covered, uncovered, generated);
+                List<Integer> mine = List.of(covered, uncovered, generated, needless, unscheduled, bare);
                 assertThat(raisedKeys(InstanceAttention::staleInstanceBackups).stream()
                         .filter(item -> mine.stream().anyMatch(id -> item.contains("/instances/" + id + "/")))
                         .toList())
-                    .as("step 6: THE ASSERTION, the app following the default is judged too, the generated row not")
+                    .as("step 6: THE ASSERTION, the app following the default is judged too, the generated row and"
+                        + " the app needing no backup not")
                     .containsExactlyInAnyOrder(
                         "instance_backup_stale warning /admin/instances/" + covered + "/page/backups",
                         "instance_backup_never warning /admin/instances/" + uncovered + "/page/backups");
@@ -274,7 +292,10 @@ class InstanceAttentionTest {
                 List<Integer> more = new ArrayList<>();
                 for (int round = 0; round < 2; round++) {
                     while (round == 1 && more.size() < 3) {
-                        more.add(instance("attn-fresh-more-" + more.size(), InstanceModel.STATUS_RUNNING));
+                        int owing = instance("attn-fresh-more-" + more.size(), InstanceModel.STATUS_RUNNING);
+                        folder(owing);
+                        BackupLaneFixture.schedule(owing, "attn-fresh more " + owing, StepFailurePolicy.ABORT, false);
+                        more.add(owing);
                     }
                     // Counted warm, the nudges the writes asked for settled first (see the destroys' measure below).
                     assertThat(ClusterNudge.awaitIdle(Duration.ofSeconds(20))).as("step 6: nudges settled").isTrue();
@@ -287,8 +308,7 @@ class InstanceAttentionTest {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_TARGET,
                     defaultBefore == null ? "" : defaultBefore);
             }
-            trash(covered);
-            trash(uncovered);
+            List.of(covered, uncovered, needless, unscheduled, bare).forEach(InstanceAttentionTest::trash);
         });
     }
 

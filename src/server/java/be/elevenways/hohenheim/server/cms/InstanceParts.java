@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
+import be.elevenways.hohenheim.server.backup.BackupSchedules;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.game.GameAddresses;
 import be.elevenways.hohenheim.server.game.GamePackage;
@@ -120,6 +121,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1190,12 +1192,22 @@ public final class InstanceParts {
     }
 
     /**
-     * Whether an operator expects backups of this row: one of his own (no generated row) with a storage to back up to,
-     * its own or the installation's default ({@link InstanceBackups#hasTarget}), judged without a read; what the
-     * dashboard's Backups tile counts and the stale-backup attention judges.
+     * The rows an operator expects backups of: those that owe one ({@link BackupSchedules#owing}) with a storage to
+     * back up to, their own or the installation's default ({@link InstanceBackups#hasTarget}); what the dashboard's
+     * Backups tile counts and the never- and stale-backup attention judges.
+     *
+     * @return their ids, in the rows' order; two reads whatever the number of rows
      */
-    static boolean expectsBackups(@NonNull Row row) {
-        return !isGenerated(row) && InstanceBackups.hasTarget(row);
+    static @NonNull Set<Integer> expectsBackups(@NonNull List<Row> rows) {
+        Set<Integer> owing = BackupSchedules.owing(rows);
+        Set<Integer> expected = new LinkedHashSet<>();
+        for (Row row : rows) {
+            Integer id = row.get(InstanceModel.ID);
+            if (owing.contains(id) && InstanceBackups.hasTarget(row)) {
+                expected.add(id);
+            }
+        }
+        return expected;
     }
 
     /**

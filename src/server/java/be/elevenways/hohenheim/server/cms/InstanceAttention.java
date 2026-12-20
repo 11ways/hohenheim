@@ -331,16 +331,19 @@ public final class InstanceAttention {
     }
 
     /**
-     * Instances whose backup signal has degraded to SILENCE: a backup target covers the
-     * instance (its own, or the installation's default an instance without one follows:
-     * {@link InstanceParts#expectsBackups}, the operator's statement that it is supposed to be
-     * backed up) but no COMPLETE backup exists, or the newest one is older than
+     * Instances whose backup signal has degraded to SILENCE: the instance owes a backup and has a storage to back up
+     * to ({@link InstanceParts#expectsBackups}: an app a person said needs none, or that keeps nothing of its own, is
+     * never judged here) but no COMPLETE backup exists, or the newest one is older than
      * {@code backup.stale_after_days}. The latest-FAILED collector above answers "is it
      * failing right now"; this one answers the question that collector structurally
      * cannot -- "when did it last SUCCEED" -- so an instance never backed up, or failing
      * so long its failures predate its rows, stops reading as green. Both may fire for
      * one instance (failing nightly AND stale); that is escalation, not duplication. Each
      * instance's newest completed backup is read in one grouped read, flat as apps grow.
+     *
+     * AIDEV-NOTE: an app never backed up that no schedule backs up is not named here: the one line of apps no schedule
+     * backs up (unscheduledApps) tells it already, with what to do. Gobelijn 2026-12-20 read seven "has never been
+     * backed up" rows for apps a person had said need none, beside that line.
      */
     public static void staleInstanceBackups(List<AttentionItem> items) {
         Integer days = Zenit.SETTINGS_VALUES.getValue(
@@ -349,12 +352,18 @@ public final class InstanceAttention {
             return;
         }
         Instant threshold = Now.instant().minus(Duration.ofDays(days));
-        List<Row> covered = Models.get(InstanceModel.class).find().all().stream()
-            .filter(InstanceParts::expectsBackups).toList();
+        List<Row> instances = Models.get(InstanceModel.class).find().all();
+        Set<Integer> expected = InstanceParts.expectsBackups(instances);
+        List<Row> covered = instances.stream()
+            .filter(instance -> expected.contains((Integer) instance.get(InstanceModel.ID))).toList();
         Map<Integer, Row> newest = Models.get(InstanceBackupModel.class).newestCompleteOfEach(idsOf(covered));
+        Map<Integer, List<Row>> scheduled = BackupSchedules.of(idsOf(covered));
         for (Row instance : covered) {
             Row newestComplete = newest.get(instance.get(InstanceModel.ID));
             if (newestComplete == null) {
+                if (!scheduled.containsKey((Integer) instance.get(InstanceModel.ID))) {
+                    continue;
+                }
                 items.add(item(AttentionSeverity.WARNING, "box-archive",
                     HohenheimMicrocopy.ATTENTION_TITLE.of("instance_backup_never")
                         .withArg("name", instance.get(InstanceModel.NAME)),

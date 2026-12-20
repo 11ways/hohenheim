@@ -91,8 +91,8 @@ public final class BackupSchedules {
     }
 
     /**
-     * The apps that hold data worth a backup ({@link #holdingData}) and that no schedule backs up: a person's own (no
-     * generated row), not trashed, of which nobody said it needs no backup ({@link InstanceModel#BACKUP_NOT_NEEDED}).
+     * The apps that hold data worth a backup ({@link #holdingData}) and that no schedule backs up: among those that may
+     * owe one ({@link #mayOwe}), not trashed.
      *
      * @return those apps, in id order; five reads whatever the number of apps
      */
@@ -103,12 +103,43 @@ public final class BackupSchedules {
         }
         List<Row> apps = Models.get(InstanceModel.class).find()
             .where(InstanceModel.ID.in(List.copyOf(holding)))
-            .where(InstanceModel.GENERATED_BY.isNull())
-            .where(InstanceModel.BACKUP_NOT_NEEDED.eq(false))
             .orderBy(InstanceModel.ID, SortOrder.ASC)
-            .all();
+            .all().stream().filter(BackupSchedules::mayOwe).toList();
         Map<Integer, List<Row>> backed = of(apps.stream().map(app -> (Integer) app.get(InstanceModel.ID)).toList());
         return apps.stream().filter(app -> !backed.containsKey((Integer) app.get(InstanceModel.ID))).toList();
+    }
+
+    /**
+     * THE judgement of which apps owe a backup: those that may owe one ({@link #mayOwe}) and hold data worth one
+     * ({@link #holdingData}), whether a schedule backs them up or not. An app a person said needs none, or that keeps
+     * nothing of its own, owes none, so nothing tells of it as never or long not backed up.
+     *
+     * @return the ids among these apps that owe one, in their order; two reads whatever the number of apps
+     */
+    public static @NonNull Set<Integer> owing(@NonNull Collection<Row> apps) {
+        List<Integer> candidates = new ArrayList<>();
+        for (Row app : apps) {
+            if (mayOwe(app)) {
+                candidates.add(app.get(InstanceModel.ID));
+            }
+        }
+        Set<Integer> owing = new LinkedHashSet<>();
+        if (candidates.isEmpty()) {
+            return owing;
+        }
+        Set<Integer> holding = holdingData(candidates);
+        for (Integer id : candidates) {
+            if (holding.contains(id)) {
+                owing.add(id);
+            }
+        }
+        return owing;
+    }
+
+    /** @return whether the app may owe a backup: a person's own (no generated row) nobody said needs none */
+    private static boolean mayOwe(@NonNull Row app) {
+        return app.get(InstanceModel.GENERATED_BY) == null
+            && !Boolean.TRUE.equals(app.get(InstanceModel.BACKUP_NOT_NEEDED));
     }
 
     /**
@@ -161,7 +192,7 @@ public final class BackupSchedules {
             } else if (Boolean.TRUE.equals(app.get(InstanceModel.BACKUP_NOT_NEEDED))) {
                 lines.put(String.valueOf(id), new RecordReadLines.Line(DUE_LINE, access.text(
                     HohenheimMicrocopy.INSTANCE.of("backup_not_needed_line"))));
-            } else if (app.get(InstanceModel.GENERATED_BY) == null) {
+            } else if (mayOwe(app)) {
                 open.add(id);
             }
         }

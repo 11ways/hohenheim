@@ -9,7 +9,6 @@ import be.elevenways.hohenheim.host.HostStanding;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
-import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
@@ -176,9 +175,9 @@ final class DashboardStats {
     }
 
     /**
-     * What is backed up: of the workloads an operator expects backups of (a storage of their own, or the installation's
-     * default they follow: {@link InstanceParts#expectsBackups}) and the persistent managed databases, how many have a
-     * good newest copy, and when the newest copy of either was made and how big it is.
+     * What is backed up: of the workloads an operator expects backups of (those that owe one, with a storage of their
+     * own or the installation's default they follow: {@link InstanceParts#expectsBackups}) and the persistent managed
+     * databases, how many have a good newest copy, and when the newest copy of either was made and how big it is.
      *
      * AIDEV-NOTE: a database counts by the Databases list's own Last backup verdict ({@link DatabaseParts#backupOf}:
      * a dump newer than the nightly allows), a workload by its newest instance backup having completed, read for every
@@ -191,12 +190,8 @@ final class DashboardStats {
         int complete = 0;
         Instant newestAt = null;
         Long newestSize = null;
-        List<Integer> backedUp = new ArrayList<>();
-        for (Row instance : AppDirectory.listed(panel, HohenheimSlugs.INSTANCES, access)) {
-            if (InstanceParts.expectsBackups(instance)) {
-                backedUp.add(instance.get(InstanceModel.ID));
-            }
-        }
+        List<Integer> backedUp = List.copyOf(InstanceParts.expectsBackups(
+            AppDirectory.listed(panel, HohenheimSlugs.INSTANCES, access)));
         Map<Integer, Row> newestBackups = Models.get(InstanceBackupModel.class).newestOfEach(backedUp);
         for (Integer instanceId : backedUp) {
             total++;
