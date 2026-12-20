@@ -519,7 +519,8 @@ public final class HostFixtures {
     }
 
     /**
-     * One minute's output of the kernel reading of a 4-core machine with 16384000 kB of memory and 1024000 kB of swap.
+     * One minute's output of the kernel reading of a 4-core machine with 16384000 kB of memory and 1024000 kB of swap,
+     * no work waiting for memory.
      *
      * @param arcBytes the ZFS cache's size; its least is 1000000000, so above that it counts as cache
      * @param sensors  the temp section's lines: chip, then milli-degrees now, at its limit and critical, or -
@@ -529,14 +530,28 @@ public final class HostFixtures {
     public static String minuteOutput(long user, long system, long idle, long iowait, long availableKb,
                                       long swapFreeKb, long arcBytes, long received, long sent, String uptime,
                                       String sensors, String disks) {
+        return minuteOutput(user, system, idle, iowait, availableKb, swapFreeKb, arcBytes, received, sent, uptime,
+            sensors, disks, "0.00");
+    }
+
+    /**
+     * {@link #minuteOutput(long, long, long, long, long, long, long, long, long, String, String, String)} with the
+     * share of the last minute work waited for memory as {@code /proc/pressure/memory} says it.
+     *
+     * @param memoryWaiting its some avg60, as the file writes it ("20.00"); null for a kernel without the file
+     */
+    public static String minuteOutput(long user, long system, long idle, long iowait, long availableKb,
+                                      long swapFreeKb, long arcBytes, long received, long sent, String uptime,
+                                      String sensors, String disks, @Nullable String memoryWaiting) {
         String cpu = "cpu  " + user + " 0 " + system + " " + idle + " " + iowait + " 0 0 0 0 0\n";
         return "@@hh stat\n" + cpu + "cpu0 1 0 1 1 0 0 0 0 0 0\ncpu1 1 0 1 1 0 0 0 0 0 0\n"
             + "cpu2 1 0 1 1 0 0 0 0 0 0\ncpu3 1 0 1 1 0 0 0 0 0 0\n"
             + "@@hh loadavg\n0.50 1.25 0.75 1/300 12345\n"
             + "@@hh pressure_io\nsome avg10=0.00 avg60=7.00 avg300=1.00 total=123\n"
             + "full avg10=0.00 avg60=1.00 avg300=0.50 total=100\n"
-            + "@@hh pressure_memory\nsome avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
-            + "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+            + "@@hh pressure_memory\n" + (memoryWaiting == null ? ""
+                : "some avg10=0.00 avg60=" + memoryWaiting + " avg300=0.00 total=0\n"
+                    + "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
             + "@@hh meminfo\nMemTotal:       16384000 kB\nMemFree:         2048000 kB\n"
             + "MemAvailable:    " + availableKb + " kB\nSwapTotal:       1024000 kB\nSwapFree:         " + swapFreeKb
             + " kB\n"

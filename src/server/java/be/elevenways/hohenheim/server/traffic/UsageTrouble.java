@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerCooling;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageDevice;
@@ -110,8 +111,18 @@ public final class UsageTrouble {
     /** How long memory must stay short before it is said. */
     public static final Duration MEMORY_WINDOW = Duration.ofMinutes(15);
 
-    /** Points of free memory (and of swap's fill) over its line memory must reach again to leave: 15% free. */
+    /** Points of free memory over its line memory must reach again to leave: 15% free. */
     static final int MEMORY_MARGIN = 5;
+
+    /**
+     * The share of the last minute in which some work stood waiting for memory ({@code /proc/pressure/memory}, some
+     * avg60) at or above which a server short of available memory is short of it: a tenth of every minute lost to
+     * reclaim and swap-in is work slowed, while a passing reclaim averages far below it.
+     */
+    static final int MEMORY_PRESSURE_PERCENT = 10;
+
+    /** The share of waiting for memory under which a server said short of it has memory to spare again. */
+    static final int MEMORY_PRESSURE_CALM_PERCENT = 5;
 
     /** How long the processor must stay busy before it is said. */
     public static final Duration PROCESSOR_WINDOW = Duration.ofMinutes(30);
@@ -392,55 +403,19 @@ public final class UsageTrouble {
             found.add(new Finding(Rule.DISK, filesystem.mount(), fill.token(), since(before, subject, at), figures));
         }
 
-        long total = usage.totalBytes();
-        if (total <= 0) {
-            keep(Rule.MEMORY, stored, found, kept);
-        } else {
-            int low = HohenheimSettings.positiveOrDefault(HohenheimSettings.Capacity.HOST_MEMORY_LOW_PERCENT);
-            int swapShare = HohenheimSettings.positiveOrDefault(HohenheimSettings.Capacity.HOST_SWAP_FULL_PERCENT);
-            long swapTotal = usage.swapTotalBytes();
-            Predicate<Double> availableShort = used -> (total - used) * 100 < (double) total * low;
-            Predicate<Double> swapFull = used -> swapTotal > 0 && used * 100 >= (double) swapTotal * swapShare;
-            boolean availableNow = availableShort.test((double) usage.usedBytes());
-            boolean swapNow = swapFull.test((double) usage.swapUsedBytes());
-            boolean availableNear = (total - usage.usedBytes()) * 100 < (double) total * (low + MEMORY_MARGIN);
-            boolean swapNear = swapTotal > 0
-                && usage.swapUsedBytes() * 100 >= (double) swapTotal * (swapShare - MEMORY_MARGIN);
-            Finding was = before.get(Rule.MEMORY.subject(""));
-            boolean availableSaid = false;
-            boolean swapSaid = false;
-            Instant since = null;
-            if (was != null && (availableNear || swapNear)) {
-                since = was.since();
-                availableSaid = availableNear;
-                swapSaid = swapNear;
-            } else if (availableNow || swapNow) {
-                availableSaid = availableNow
-                    && sustained(minutes.get(), at, MEMORY_WINDOW, UsageLevel.MEMORY_USED, availableShort);
-                swapSaid = swapNow && sustained(minutes.get(), at, MEMORY_WINDOW, UsageLevel.SWAP_USED, swapFull);
-                since = availableSaid || swapSaid ? minute.minus(MEMORY_WINDOW) : null;
-            }
-            if (since != null) {
-                Map<String, Object> figures = new HashMap<>();
-                figures.put("available_short", availableSaid);
-                figures.put("low", availableNow ? low : low + MEMORY_MARGIN);
-                figures.put("available", usage.availableBytes());
-                figures.put("total", total);
-                figures.put("swap_used", usage.swapUsedBytes());
-                figures.put("swap_total", swapTotal);
-                figures.put("swap_full", swapSaid);
-                figures.put("swap_share", swapNow ? swapShare : swapShare - MEMORY_MARGIN);
-                busiest(figures, serverId, at, false);
-                found.add(new Finding(Rule.MEMORY, "", Strain.WARNING.token(), since, figures));
-            } else if (availableNear || swapNear) {
-                kept.add(Rule.MEMORY);
-            }
+        // AIDEV-NOTE: memory, the processor and its heat are the MACHINE's, read alike through each of its records
+        // (its Docker and its Incus record): judged only on the record it is driven through
+        // (ServerMachines#shellRecord), so one machine never tells one shortage twice. Another record of it holds none
+        // of these findings.
+        boolean machine = drivesMachine(server);
+        if (machine) {
+            judgeMemory(server, usage, before, stored, found, kept, minutes);
         }
 
         Double cores = usage.processorCores();
-        if (cores == null || usage.cores() <= 0) {
+        if (machine && (cores == null || usage.cores() <= 0)) {
             keep(Rule.PROCESSOR, stored, found, kept);
-        } else {
+        } else if (machine) {
             Predicate<Double> busy = busyCores -> busyCores * 100 > (double) usage.cores() * PROCESSOR_PERCENT;
             Instant since = course(Rule.PROCESSOR, before.get(Rule.PROCESSOR.subject("")), busy.test(cores),
                 cores * 100 < (double) usage.cores() * PROCESSOR_CALM_PERCENT,
@@ -458,9 +433,9 @@ public final class UsageTrouble {
         Double celsius = usage.temperature();
         Double highest = usage.temperatureHighest();
         Double critical = usage.temperatureCritical();
-        if (celsius == null || highest == null && critical == null) {
+        if (machine && (celsius == null || highest == null && critical == null)) {
             keep(Rule.TEMPERATURE, stored, found, kept);
-        } else {
+        } else if (machine) {
             Finding was = before.get(Rule.TEMPERATURE.subject(""));
             boolean criticalNow = critical != null && celsius >= critical;
             boolean errorStays = was != null && Strain.ofToken(was.state()) == Strain.ERROR && critical != null
@@ -480,6 +455,72 @@ public final class UsageTrouble {
         judgeCooling(server, at, found);
         judgeSsh(server, found);
         return new Judgement(found, kept);
+    }
+
+    /** @return whether the server's machine is read and driven through this record, or through none of its records */
+    private static boolean drivesMachine(@NonNull Row server) {
+        Row through = ServerMachines.shellRecord(ServerMachines.recordsOf(server));
+        return through == null || Objects.equals(through.get(HostModel.ID), server.get(HostModel.ID));
+    }
+
+    /**
+     * Judges the machine's memory: short when less than the low share is available AND, where the kernel says it
+     * ({@code /proc/pressure/memory}), work waits for memory ({@link #MEMORY_PRESSURE_PERCENT}), both over the whole
+     * window; where it does not say it, available memory alone, as that is all that is established.
+     *
+     * AIDEV-NOTE: swap's fill is never a shortage by itself: pages put out in a peak stay in swap while nothing needs
+     * them back (Gobelijn 2026-12-20: swap 9 of 15 GB full after a night's reindex, 41 GB available, no waiting). The
+     * pressure the kernel counts is the whole machine's, an app stalling at its own memory limit included: with plenty
+     * available that app is short, not the machine.
+     */
+    private static void judgeMemory(@NonNull Row server, HostReadings.@NonNull Usage usage,
+                                    @NonNull Map<String, Finding> before, @NonNull Map<String, Finding> stored,
+                                    @NonNull List<Finding> found, @NonNull Set<Rule> kept,
+                                    @NonNull Supplier<NavigableMap<Instant, TrafficTotals>> minutes) {
+        long total = usage.totalBytes();
+        if (total <= 0) {
+            keep(Rule.MEMORY, stored, found, kept);
+            return;
+        }
+        Instant at = usage.measuredAt();
+        int low = HohenheimSettings.positiveOrDefault(HohenheimSettings.Capacity.HOST_MEMORY_LOW_PERCENT);
+        Double waiting = usage.waitingMemory();
+        Predicate<Double> availableShort = used -> (total - used) * 100 < (double) total * low;
+        Predicate<Double> pressed = share -> share * 100 >= MEMORY_PRESSURE_PERCENT;
+        boolean availableNow = availableShort.test((double) usage.usedBytes());
+        boolean availableNear = (total - usage.usedBytes()) * 100 < (double) total * (low + MEMORY_MARGIN);
+        boolean pressedNow = waiting == null || pressed.test(waiting);
+        boolean pressedNear = waiting == null || waiting * 100 >= MEMORY_PRESSURE_CALM_PERCENT;
+        Finding was = before.get(Rule.MEMORY.subject(""));
+        Instant since = null;
+        if (was != null && availableNear && pressedNear) {
+            since = was.since();
+        } else if (availableNow && pressedNow
+                && sustained(minutes.get(), at, MEMORY_WINDOW, UsageLevel.MEMORY_USED, availableShort)
+                && (waiting == null
+                    || sustained(minutes.get(), at, MEMORY_WINDOW, UsageLevel.WAITING_MEMORY, pressed))) {
+            since = at.truncatedTo(ChronoUnit.MINUTES).minus(MEMORY_WINDOW);
+        }
+        if (since == null) {
+            if (was == null && availableNear && pressedNear) {
+                kept.add(Rule.MEMORY);
+            }
+            return;
+        }
+        int swapShare = HohenheimSettings.positiveOrDefault(HohenheimSettings.Capacity.HOST_SWAP_FULL_PERCENT);
+        long swapTotal = usage.swapTotalBytes();
+        Map<String, Object> figures = new HashMap<>();
+        figures.put("low", availableNow ? low : low + MEMORY_MARGIN);
+        figures.put("available", usage.availableBytes());
+        figures.put("total", total);
+        figures.put("swap_used", usage.swapUsedBytes());
+        figures.put("swap_total", swapTotal);
+        figures.put("swap_full", swapTotal > 0 && usage.swapUsedBytes() * 100 >= (double) swapTotal * swapShare);
+        if (waiting != null) {
+            figures.put("waiting", waiting);
+        }
+        busiest(figures, server.get(HostModel.ID), at, false);
+        found.add(new Finding(Rule.MEMORY, "", Strain.WARNING.token(), since, figures));
     }
 
     /**
@@ -922,22 +963,20 @@ public final class UsageTrouble {
                     .withArg("free", Math.max(0, size - used)).withArg("total", size).withArg("growth", growth);
             }
             case MEMORY -> {
-                Microcopy app = memoryApp(finding);
                 long swapUsed = finding.whole("swap_used");
                 long swapTotal = finding.whole("swap_total");
-                if (Boolean.TRUE.equals(finding.figures().get("available_short"))) {
-                    Microcopy swap = Boolean.TRUE.equals(finding.figures().get("swap_full"))
-                        ? HohenheimMicrocopy.ATTENTION_DETAIL.of("server_memory_swap_also")
-                            .withArg("percent", Percent.share(swapUsed, swapTotal, 0))
-                        : Microcopy.literal("");
-                    yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_memory_short")
-                        .withArg("percent", Percent.of(finding.whole("low"))).withArg("for", lasting(finding, now))
-                        .withArg("available", finding.whole("available")).withArg("total", finding.whole("total"))
-                        .withArg("swap", swap).withArg("app", app);
-                }
-                yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_memory_swap_full")
-                    .withArg("percent", Percent.of(finding.whole("swap_share"))).withArg("for", lasting(finding, now))
-                    .withArg("used", swapUsed).withArg("total", swapTotal).withArg("app", app);
+                Microcopy swap = Boolean.TRUE.equals(finding.figures().get("swap_full"))
+                    ? HohenheimMicrocopy.ATTENTION_DETAIL.of("server_memory_swap_also")
+                        .withArg("percent", Percent.share(swapUsed, swapTotal, 0))
+                    : Microcopy.literal("");
+                Double waiting = finding.figures().get("waiting") instanceof Number share ? share.doubleValue() : null;
+                Microcopy waited = waiting == null ? Microcopy.literal("")
+                    : HohenheimMicrocopy.ATTENTION_DETAIL.of("server_memory_waited")
+                        .withArg("share", Percent.of(Math.round(waiting * 100)));
+                yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_memory_short")
+                    .withArg("percent", Percent.of(finding.whole("low"))).withArg("for", lasting(finding, now))
+                    .withArg("available", finding.whole("available")).withArg("total", finding.whole("total"))
+                    .withArg("swap", swap).withArg("waited", waited).withArg("app", memoryApp(finding));
             }
             case PROCESSOR -> {
                 String app = finding.text("app");

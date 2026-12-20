@@ -57,7 +57,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A server read once a minute through the four rules of trouble (board FO158, section D) and its drives' heat: its
- * processor busy for half an hour, its memory short for a quarter, its processor too hot at its sensor's own limits,
+ * processor busy for half an hour, its memory short (little available while work waits for it) for a quarter,
+ * its processor too hot at its sensor's own limits,
  * its system disk nearly full and its drives close to and at their own limits, each entering with one mail naming
  * what it holds (a drive's heat one more when it rises to its limit), staying without a second while it is over its
  * leaving line, and leaving with one more; a gap in the readings, or a reading without its disks, moves no latch. The
@@ -113,9 +114,11 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
             int server = HostFixtures.admittedDockerHost(name, 16_384);
             cleanUp.push(() -> HostFixtures.remove(server));
             cleanUp.push(() -> UsageCounting.retain(Set.of(), Set.of()));
-            // An ssh server without its target: the minute sampler of this test server never reads it itself.
+            // An ssh server, a machine of its own (its own target, so memory, processor and heat are judged on it,
+            // ServerMachines#shellRecord), read here minute by minute as the sampler would.
             Row row = Models.get(HostModel.class).findById(server);
             row.set(HostModel.MODE, HostModel.MODE_SSH);
+            row.set(HostModel.SSH_TARGET, "root@" + name + ".test");
             Models.get(HostModel.class).save(row);
             int build = onServer(application(cleanUp, "trouble-build-" + tag), server);
             int photos = onServer(application(cleanUp, "trouble-photos-" + tag), server);
@@ -136,9 +139,11 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
                 .startsWith(ADDRESS + " | /srv/big of " + name + " is 90% full | ").doesNotContain("grew");
             assertThat(tile()[1] - tileBefore[1]).as("step 0: the tile counts it nearly full").isEqualTo(1);
 
-            // 1. The processor above 90% from minute 1, and from minute 17 only 5% of memory available: neither says
-            //    anything before its window is whole (30 and 15 minutes), the first reading has no processor at all.
+            // 1. The processor above 90% from minute 1, and from minute 17 only 5% of memory available while work
+            //    waits for memory a fifth of each minute: neither says anything before its window is whole (30 and 15
+            //    minutes), the first reading has no processor at all.
             for (int k = 1; k <= 29; k++) {
+                minutes.memoryWaiting = k >= 17 ? "20.00" : "0.00";
                 minutes.read(k, 950, k >= 17 ? SHORT_KB : ROOMY_KB, CALM_SENSOR, 40);
             }
             assertThat(mails()).as("step 1: busy and short, neither yet for its whole window").isEmpty();
@@ -156,17 +161,18 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
                     .endsWith(" | trouble-build-" + tag + " uses most of it: 71% of its 4 cores." + open));
             assertThat(tile()[0] - tileBefore[0]).as("step 2: the tile counts it busy").isEqualTo(1);
 
-            // 3. Memory's window is whole at minute 31: one mail naming the app holding the most and how much more
-            //    than a day ago; the processor staying busy adds none. The server's page tints its memory now.
+            // 3. Memory's window is whole at minute 31: one mail naming the waiting, the app holding the most and how
+            //    much more than a day ago; the processor staying busy adds none. The server's page tints its memory.
             minutes.read(31, 950, SHORT_KB, CALM_SENSOR, 40);
             assertThat(mails()).as("step 3: one mail, memory entering, none for the busy processor")
                 .containsExactly(ADDRESS + " | " + name + " is short of memory | Less than 10% has been free for"
-                    + " 15m: 800 MB of 15.6 GB now. trouble-photos-" + tag + " holds the most, 5 GB: 4 GB more"
-                    + " than yesterday at this hour.");
+                    + " 15m: 800 MB of 15.6 GB now. Work waited for memory 20% of the last minute. trouble-photos-"
+                    + tag + " holds the most, 5 GB: 4 GB more than yesterday at this hour.");
             assertThat(lines(UsageTrouble.Rule.MEMORY, server)).as("step 3: its attention line").singleElement()
                 .satisfies(line -> assertThat(line).startsWith("warning " + name + " is short of memory | Less than"
-                    + " 10% has been free for ").endsWith(": 800 MB of 15.6 GB now. trouble-photos-" + tag
-                    + " holds the most, 5 GB: 4 GB more than yesterday at this hour." + open));
+                    + " 10% has been free for ").endsWith(": 800 MB of 15.6 GB now. Work waited for memory 20% of the"
+                    + " last minute. trouble-photos-" + tag + " holds the most, 5 GB: 4 GB more than yesterday at this"
+                    + " hour." + open));
             String shortPage = adminGet(page).body();
             assertThat(memoryNowTag(shortPage)).as("step 3: the page draws memory now in the warning tone")
                 .contains("hh-usage-watch");
@@ -184,16 +190,19 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
                 .containsExactly("The processor of " + name + " is below 80% again");
             assertThat(lines(UsageTrouble.Rule.PROCESSOR, server)).as("step 4: its line is gone").isEmpty();
             assertThat(tile()[0] - tileBefore[0]).as("step 4: and the tile's count").isZero();
+            minutes.memoryWaiting = "0.00";
             minutes.read(34, 100, ROOMY_KB, CALM_SENSOR, 40);
             assertThat(subjects()).as("step 4: one mail, memory leaving")
                 .containsExactly(name + " has memory to spare again");
+            minutes.swapFreeKb = 409_600;
             for (int k = 35; k <= 39; k++) {
                 minutes.read(k, 100, ROOMY_KB, CALM_SENSOR, 40);
             }
 
             // 5. At its sensor's own limit from minute 40: a warning after 10 minutes, an error at once at its
             //    critical limit, one mail each. Then two minutes unread: still hot after the gap is undecided, no
-            //    mail and no line, until it is 5 degrees under its limit: one mail, cooled.
+            //    mail and no line, until it is 5 degrees under its limit: one mail, cooled. Swap is 60% full from
+            //    minute 35, with plenty available and no work waiting for memory: not short of memory, no mail.
             for (int k = 40; k <= 48; k++) {
                 minutes.read(k, 100, ROOMY_KB, "k10temp 86000 85000 95000\n", 40);
             }
@@ -210,6 +219,8 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
                 + " switch itself off.");
             assertThat(lines(UsageTrouble.Rule.TEMPERATURE, server)).as("step 5: an error line").singleElement()
                 .satisfies(line -> assertThat(line).startsWith("error " + name + " is too hot | "));
+            assertThat(lines(UsageTrouble.Rule.MEMORY, server)).as("step 5: THE ASSERTION, swap 60% full for 17"
+                + " minutes beside plenty available and no waiting is no shortage").isEmpty();
             for (int k = 54; k <= 57; k++) {
                 minutes.read(k, 100, ROOMY_KB, "k10temp 92000 85000 95000\n", 40);
             }
@@ -218,6 +229,7 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
             minutes.read(58, 100, ROOMY_KB, "k10temp 79000 85000 95000\n", 40);
             assertThat(subjects()).as("step 5: one mail, leaving").containsExactly(name + " has cooled down again");
             minutes.read(59, 100, ROOMY_KB, CALM_SENSOR, 40);
+            minutes.swapFreeKb = 1_024_000;
 
             // 6. The system disk at 88% from minute 60, an hour after it was kept at 40%: one mail saying what the week
             //    added and when it is full at that pace; its own page says it without its name. The big store grew
@@ -341,6 +353,22 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
             assertThat(subjects()).as("step 10h: one mail, cooled")
                 .containsExactly("The drives of " + name + " have cooled down again");
             assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10h: no line").isEmpty();
+
+            // 11. 5% of memory available for 16 minutes while the kernel says no work waits for it: it copes, nothing
+            //     is said. Then a reading whose kernel has no pressure file: what is established is the available
+            //     memory alone, short for the whole window, and that is said, without a word of waiting.
+            for (int k = 80; k <= 95; k++) {
+                minutes.read(k, 100, SHORT_KB, CALM_SENSOR, 40);
+            }
+            assertThat(mails()).as("step 11: little available and no waiting is quiet").isEmpty();
+            assertThat(lines(UsageTrouble.Rule.MEMORY, server)).as("step 11: no line").isEmpty();
+            minutes.memoryWaiting = null;
+            minutes.read(96, 100, SHORT_KB, CALM_SENSOR, 40);
+            assertThat(lines(UsageTrouble.Rule.MEMORY, server)).as("step 11: THE ASSERTION, the pressure unread,"
+                + " available memory short for its window is said").singleElement()
+                .satisfies(line -> assertThat(line).startsWith("warning " + name + " is short of memory | Less than"
+                    + " 10% has been free for ").contains(": 800 MB of 15.6 GB now. trouble-photos-" + tag)
+                    .doesNotContain("waited"));
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
@@ -381,6 +409,11 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
         private long busy = 1_000;
         private long idle = 8_000;
 
+        /** The share of the last minute work waited for memory, as the pressure file says it; null without it. */
+        String memoryWaiting = "0.00";
+
+        /** The swap left free, of 1024000 kB. */
+        long swapFreeKb = 1_024_000;
         Readings(int server, int build, int photos, Instant base) {
             this.server = server;
             this.build = build;
@@ -414,8 +447,8 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
             this.idle += 1_000 - busyPerMil;
             Instant at = this.at(k);
             HostReadings.Reading reading = Objects.requireNonNull(HostReadings.parse(HostFixtures.minuteOutput(
-                this.busy, 0, this.idle, 0, availableKb, 1_024_000, 1_000_000_000L, 0, 0, "86400.55", sensors,
-                disks)));
+                this.busy, 0, this.idle, 0, availableKb, this.swapFreeKb, 1_000_000_000L, 0, 0, "86400.55", sensors,
+                disks, this.memoryWaiting)));
             UsageTrouble.settle(this.server, reading, at);
             UsageCounting.AppSweep sweep = new UsageCounting.AppSweep();
             sweep.workload(this.build, busyPerMil >= 900 ? 2.84 : 0.2, GIB);

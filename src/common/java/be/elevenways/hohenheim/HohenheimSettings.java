@@ -1415,7 +1415,7 @@ public class HohenheimSettings {
             .label("Host memory low")
             .suffix("%")
             .description("The share of a host's memory still available below which the dashboard warns that the "
-                + "host is short of memory")
+                + "host is short of memory, when work waits for memory where the kernel says so")
             .build();
 
         public static final SettingDefinition<Integer> HOST_SWAP_FULL_PERCENT = GROUP
@@ -1423,8 +1423,8 @@ public class HohenheimSettings {
             .defaultValue(50)
             .label("Host swap filling")
             .suffix("%")
-            .description("The share of a host's swap in use at which the dashboard warns that the host is short "
-                + "of memory")
+            .description("The share of a host's swap in use from which a warning that the host is short of memory "
+                + "also says how full its swap is; a full swap alone is no warning")
             .build();
     }
 
