@@ -55,7 +55,8 @@ import java.util.function.Function;
  * cleared, with its own alert, only by a complete backup made after it: a clock put back or a schedule moved never
  * reads as a backup made. A mark whose app or database has nothing due any more (its schedules gone or switched
  * off, the database no longer dumped) is cleared without an alert: nothing came in time, but nothing is late either.
- * An app moving between servers is left as it stands until its move ended.
+ * An app moving between servers is left as it stands until its move ended. The dashboard's "never backed up" row reads
+ * this same mark (InstanceAttention.staleInstanceBackups): the one judgement of a backup due and missing.
  *
  * @author Jelle De Loecker
  * @since 0.10.0

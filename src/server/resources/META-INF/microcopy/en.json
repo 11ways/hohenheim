@@ -27969,5 +27969,6 @@
   "site_files_left_storage_unknown": {"text": "this Hohenheim knows no storage by that name any more", "scope": "violations"},
   "site_files_left_storage_failed": {"text": "the storage could not be reached or did not remove it; the server log has why", "scope": "violations"},
   "site_files_left_still_there": {"text": "the storage still lists files there after the removal", "scope": "violations"},
-  "site_files_left_none": {"text": "Server {$server} keeps no files of deleted sites: there is nothing to remove", "scope": "violations"}
+  "site_files_left_none": {"text": "Server {$server} keeps no files of deleted sites: there is nothing to remove", "scope": "violations"},
+  "app_unscheduled": [{"text": "App {$name} keeps data that no schedule backs up", "scope": "attention_title"}, {"text": "It keeps data in folders or a disk of its own, and no switched-on schedule backs it up. Give it a schedule with a back up step, or say on the app that it needs no backup.", "scope": "attention_detail"}]
 }

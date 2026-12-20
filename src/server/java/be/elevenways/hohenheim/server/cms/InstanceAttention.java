@@ -19,15 +19,20 @@ import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.RestoreWaits;
+import be.elevenways.protoblast.common.typed.CoreTypes;
+import be.elevenways.protoblast.common.typed.rule.Condition;
+import be.elevenways.protoblast.common.typed.rule.Operand;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.routing.BoundEndpoint;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.query.rules.RuleText;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -341,9 +346,10 @@ public final class InstanceAttention {
      * one instance (failing nightly AND stale); that is escalation, not duplication. Each
      * instance's newest completed backup is read in one grouped read, flat as apps grow.
      *
-     * AIDEV-NOTE: an app never backed up that no schedule backs up is not named here: the one line of apps no schedule
-     * backs up (unscheduledApps) tells it already, with what to do. Gobelijn 2026-12-20 read seven "has never been
-     * backed up" rows for apps a person had said need none, beside that line.
+     * AIDEV-NOTE: an app never backed up is named only once a backup of it is overdue, as CheckBackupsDue marked it
+     * ({@code backup_overdue_at}, its one judgement of "due and missing"): a schedule made an hour ago tells nothing
+     * yet, and an app no schedule backs up is the one line of such apps (unscheduledApps), with what to do. Gobelijn
+     * 2026-12-20 read seven "has never been backed up" rows for apps a person had said need none, beside that line.
      */
     public static void staleInstanceBackups(List<AttentionItem> items) {
         Integer days = Zenit.SETTINGS_VALUES.getValue(
@@ -357,11 +363,10 @@ public final class InstanceAttention {
         List<Row> covered = instances.stream()
             .filter(instance -> expected.contains((Integer) instance.get(InstanceModel.ID))).toList();
         Map<Integer, Row> newest = Models.get(InstanceBackupModel.class).newestCompleteOfEach(idsOf(covered));
-        Map<Integer, List<Row>> scheduled = BackupSchedules.of(idsOf(covered));
         for (Row instance : covered) {
             Row newestComplete = newest.get(instance.get(InstanceModel.ID));
             if (newestComplete == null) {
-                if (!scheduled.containsKey((Integer) instance.get(InstanceModel.ID))) {
+                if (instance.get(InstanceModel.BACKUP_OVERDUE_AT) == null) {
                     continue;
                 }
                 items.add(item(AttentionSeverity.WARNING, "box-archive",
@@ -387,20 +392,33 @@ public final class InstanceAttention {
     }
 
     /**
-     * One quiet line naming how many apps hold data (kept folders, or a guest's own disk) while no schedule backs them
-     * up (BackupSchedules.unscheduled), leading to the apps; never an alert and never a line per app, and an app a person
-     * said needs no backup is not counted. Gobelijn was found on 2026-12-17 with 1 of 24 apps backed up nightly and
-     * nothing saying so.
+     * One quiet line naming the apps that hold data (kept folders, or a guest's own disk) while no schedule backs them
+     * up (BackupSchedules.unscheduled), leading to exactly those apps: the one app's Backups page, else the apps list
+     * narrowed to them; never an alert and never a line per app, and an app a person said needs no backup is not
+     * counted. Gobelijn was found on 2026-12-17 with 1 of 24 apps backed up nightly and nothing saying so.
+     *
+     * AIDEV-NOTE: the list is narrowed by the ids this judgement found, in the list's own typed query (as
+     * AttentionCollector#findingsOf narrows the findings), so the list never judges "unscheduled" a second time.
      */
     public static void unscheduledApps(@NonNull List<AttentionItem> items) {
-        int count = BackupSchedules.unscheduled().size();
-        if (count == 0) {
+        List<Row> apps = BackupSchedules.unscheduled();
+        if (apps.isEmpty()) {
             return;
         }
+        if (apps.size() == 1) {
+            Row app = apps.getFirst();
+            items.add(item(AttentionSeverity.INFO, "calendar",
+                HohenheimMicrocopy.ATTENTION_TITLE.of("app_unscheduled").withArg("name", app.get(InstanceModel.NAME)),
+                HohenheimMicrocopy.ATTENTION_DETAIL.of("app_unscheduled"),
+                InstanceParts.recordRoute(ADMIN, app, HohenheimSlugs.Tab.BACKUPS),
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_backups")));
+            return;
+        }
+        Condition only = Condition.test(InstanceModel.ID.getName(), CoreTypes.IN, Operand.of(idsOf(apps)));
         items.add(item(AttentionSeverity.INFO, "calendar",
-            HohenheimMicrocopy.ATTENTION_TITLE.of("apps_unscheduled").withArg("count", count),
+            HohenheimMicrocopy.ATTENTION_TITLE.of("apps_unscheduled").withArg("count", apps.size()),
             HohenheimMicrocopy.ATTENTION_DETAIL.of("apps_unscheduled"),
-            CmsRoutes.list(ADMIN, HohenheimSlugs.INSTANCES),
+            CmsRoutes.list(ADMIN, HohenheimSlugs.INSTANCES).with(CmsEndpoints.LIST_QUERY_PARAM, RuleText.print(only)),
             HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_apps")));
     }
 

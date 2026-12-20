@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.zenit.server.storage.StorageAdapter;
@@ -146,5 +147,14 @@ public final class BackupLaneFixture {
         step.set(RecordScheduleStepModel.RETRY_LIMIT, 3);
         steps.save(step);
         return scheduleId;
+    }
+
+    /** Gives the app a kept folder of its own: data worth a backup (BackupSchedules#holdingData). */
+    public static void folder(int app) {
+        Row volume = Models.get(InstanceVolumeModel.class).createEmptyRow();
+        volume.set(InstanceVolumeModel.INSTANCE_ID, app);
+        volume.set(InstanceVolumeModel.NAME, "data");
+        volume.set(InstanceVolumeModel.CONTAINER_PATH, "/data");
+        Models.get(InstanceVolumeModel.class).save(volume);
     }
 }

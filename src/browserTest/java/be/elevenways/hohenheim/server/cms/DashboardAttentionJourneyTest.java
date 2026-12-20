@@ -35,6 +35,7 @@ import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.BackupLaneFixture;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -55,6 +56,7 @@ import be.elevenways.zenit.common.task.TaskCatalog;
 import be.elevenways.zenit.common.task.TaskDescriptor;
 import be.elevenways.zenit.common.task.TaskStatus;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
+import be.elevenways.zenit.common.task.record.StepFailurePolicy;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import be.elevenways.zenit.server.task.TaskRunErrors;
 import be.elevenways.zenit.test.support.DatasourceProbe;
@@ -1136,12 +1138,37 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
                 }
             }
             assertThat(untitled).as("step 7: every problem headline has its naming title in en and nl").isEmpty();
+
+            // 8. The line of apps keeping data that no schedule backs up leads to exactly those apps: the list it
+            //    opens holds the two that keep a folder unscheduled, never the one a schedule backs up.
+            int kept = keepingApp(cleanup, PREFIX + "kept");
+            int other = keepingApp(cleanup, PREFIX + "other");
+            int scheduled = keepingApp(cleanup, PREFIX + "scheduled");
+            BackupLaneFixture.schedule(scheduled, PREFIX + "nightly", StepFailurePolicy.ABORT, false);
+            List<AttentionItem> unscheduled = new ArrayList<>();
+            InstanceAttention.unscheduledApps(unscheduled);
+            String link = Objects.requireNonNull(unscheduled.getFirst().target()).toUrl();
+            assertThat(link).as("step 8: the line leads to the apps list, narrowed")
+                .startsWith("/admin/" + HohenheimSlugs.INSTANCES + "?");
+            assertThat(adminGet(link).body())
+                .as("step 8: THE ASSERTION, the list holds the apps it counts, never one a schedule backs up")
+                .contains("data-row-key=\"" + kept + "\"").contains("data-row-key=\"" + other + "\"")
+                .doesNotContain("data-row-key=\"" + scheduled + "\"");
         } finally {
             for (int i = cleanup.size() - 1; i >= 0; i--) {
                 cleanup.get(i).run();
             }
             captured.restore();
         }
+    }
+
+    /** @return an app keeping a folder of its own, trashed by {@code cleanup} */
+    private static int keepingApp(List<Runnable> cleanup, String name) {
+        int id = ApiSupport.instance(name);
+        BackupLaneFixture.folder(id);
+        cleanup.add(() -> Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+            .assign(InstanceModel.DELETED_AT, Now.instant()).updateAll());
+        return id;
     }
 
     @Test

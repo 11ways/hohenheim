@@ -14,13 +14,13 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.backup.BackupSchedules;
 import be.elevenways.hohenheim.server.cluster.ClusterNudge;
 import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.cms.InstanceAttention;
 import be.elevenways.hohenheim.server.task.BackupControlPlane;
+import be.elevenways.hohenheim.server.task.CheckBackupsDue;
 import be.elevenways.hohenheim.server.task.CleanOldInstanceLogs;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
@@ -40,6 +40,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.File;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -47,6 +49,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static be.elevenways.hohenheim.test.instance.BackupLaneFixture.folder;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -192,7 +195,8 @@ class InstanceAttentionTest {
      * failing right now", this one answers "when did it last succeed" -- an instance
      * that owes a backup (it keeps data, nobody said it needs none) with a storage and no
      * (recent) COMPLETE backup must not read as green, and one that owes none is never
-     * named. What this cannot prove: the real nightly cadence; ages are forged.
+     * named; one never backed up is named once its first backup is overdue, never while its
+     * schedule has not yet come due. What this cannot prove: the real nightly cadence; ages are forged.
      */
     @Test
     void anInstanceWithABackupTargetButNoRecentSuccessStopsReadingAsGreen() {
@@ -220,12 +224,19 @@ class InstanceAttentionTest {
                 BackupLaneFixture.schedule(nightly, "attn-fresh nightly " + nightly, StepFailurePolicy.ABORT, false);
             }
 
-            // 1. A declared target, a kept folder, a schedule and ZERO completed backups: the never-backed-up item
-            //    fires. Silent: the instance WITHOUT a target (no declared intent); the one keeping data that no
-            //    schedule backs up (the one line of such apps tells it, with what to do); the one keeping nothing of
-            //    its own (it owes no backup).
+            // 1. A declared target, a kept folder, a schedule made now and ZERO completed backups: no backup was due
+            //    yet, so nothing is said of it.
             assertThat(raisedKeys(InstanceAttention::staleInstanceBackups))
-                .as("step 1: exactly the instance owing a backup to its target raises the"
+                .as("step 1: a schedule made now tells nothing before its first backup is due").isEmpty();
+
+            // 1b. The backup check two days on: its first backup is overdue (CheckBackupsDue marks it), and the
+            //     never-backed-up item fires. Silent: the instance WITHOUT a target (no declared intent); the one
+            //     keeping data that no schedule backs up (the one line of such apps tells it, with what to do); the
+            //     one keeping nothing of its own (it owes no backup).
+            assertThat(CheckBackupsDue.sweep(Now.instant().plus(Duration.ofDays(2))).toldApps())
+                .as("step 1b: told overdue").contains(covered);
+            assertThat(raisedKeys(InstanceAttention::staleInstanceBackups))
+                .as("step 1b: THE ASSERTION, exactly the instance whose backup is overdue raises the"
                     + " never-backed-up item")
                 .containsExactly("instance_backup_never warning /admin/instances/"
                     + covered + "/page/backups");
@@ -385,26 +396,32 @@ class InstanceAttentionTest {
 
     /**
      * Apps that hold data (kept folders of their own, or a guest's own disk) while no switched-on schedule backs them
-     * up stand as ONE quiet line leading to the apps, however many there are; an app whose schedule backs it up, an
+     * up stand as ONE quiet line leading to exactly those apps (one app's own Backups page), however many there are;
+     * an app whose schedule backs it up, an
      * app without a folder or disk and an app a person said needs no backup are not counted, and the line costs the
      * same reads as apps and guests grow.
      */
     @Test
     void appsNoScheduleBacksUpAreOneQuietLineUntilScheduledOrSaidToNeedNone() {
         Db.run(datasource, () -> {
-            // 1. An app keeping a folder and no schedule: counted, in one quiet line leading to the apps.
+            // 1. An app keeping a folder and no schedule: counted, in one quiet line naming it and opening its Backups
+            //    page.
             int kept = instance("unscheduled-kept", InstanceModel.STATUS_RUNNING);
             folder(kept);
             assertThat(BackupSchedules.unscheduled()).as("step 1: counted")
                 .extracting(app -> (Integer) app.get(InstanceModel.ID)).contains(kept);
-            assertThat(raised(InstanceAttention::unscheduledApps)).as("step 1: THE ASSERTION, one quiet line")
-                .containsExactly("info /admin/instances");
+            assertThat(raisedKeys(InstanceAttention::unscheduledApps)).as("step 1: THE ASSERTION, one quiet line")
+                .containsExactly("app_unscheduled info /admin/instances/" + kept + "/page/backups");
 
-            // 2. A second such app, and one without a folder: still one line; the folderless one is not counted.
+            // 2. A second such app, and one without a folder: still one line, leading to the apps list narrowed to
+            //    exactly the two; the folderless one is not counted.
             int second = instance("unscheduled-second", InstanceModel.STATUS_STOPPED);
             folder(second);
             int bare = instance("unscheduled-bare", InstanceModel.STATUS_RUNNING);
-            assertThat(raised(InstanceAttention::unscheduledApps)).as("step 2: one line").hasSize(1);
+            assertThat(raisedKeys(InstanceAttention::unscheduledApps).stream()
+                    .map(line -> URLDecoder.decode(line, StandardCharsets.UTF_8)).toList())
+                .as("step 2: THE ASSERTION, one line leading to those two apps")
+                .containsExactly("apps_unscheduled info /admin/instances?q=id in [" + kept + ", " + second + "]");
             assertThat(unscheduledIds()).as("step 2").contains(kept, second).doesNotContain(bare);
 
             // 3. A schedule backing it up takes it out; switched off, it is back.
@@ -445,15 +462,6 @@ class InstanceAttentionTest {
                 few.requireFlat(probe.statementsOf(BackupSchedules::unscheduled), "step 6: flat as apps grow");
             }
         });
-    }
-
-    /** Gives the app a kept folder of its own. */
-    private static void folder(int app) {
-        Row volume = Models.get(InstanceVolumeModel.class).createEmptyRow();
-        volume.set(InstanceVolumeModel.INSTANCE_ID, app);
-        volume.set(InstanceVolumeModel.NAME, "data");
-        volume.set(InstanceVolumeModel.CONTAINER_PATH, "/data");
-        Models.get(InstanceVolumeModel.class).save(volume);
     }
 
     private static List<Integer> unscheduledIds() {
