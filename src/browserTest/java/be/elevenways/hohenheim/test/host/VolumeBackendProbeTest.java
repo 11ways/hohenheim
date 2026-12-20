@@ -97,8 +97,9 @@ class VolumeBackendProbeTest {
             .isNull();
         assertThat(VolumeBackends.accountingCheck(classify("/data\nzfs\nrw"))).as("step 5: nor does zfs").isNull();
         // 5b. (daystrom 2026-12-08) A btrfs root that counts but whose count the kernel calls inconsistent keeps no
-        //     size limit: its finding says so and the check warns with the command that counts it again; one whose
-        //     kernel flag could not be read is no kept count either, its own answer ("not known"), warned the same way.
+        //     size limit: its finding says so and that Hohenheim counts it again by itself, no command to type; one
+        //     whose kernel flag could not be read is no kept count either, its own answer ("not known"), warned the
+        //     same way and claiming nothing it does.
         record Counted(String line, VolumeBackends.Counted counted, String said, String finding) {}
         for (Counted row : List.of(
                 new Counted("uncounted", VolumeBackends.Counted.NOT_KEPT, "size limits not kept",
@@ -110,9 +111,11 @@ class VolumeBackendProbeTest {
             assertThat(List.of(read.backend(), read.counted(), read.detail().contains(row.said()), recount.status()))
                 .as("step 5b: %s: still btrfs, said so, and warned", row.line())
                 .containsExactly(HostFixtures.btrfs(), row.counted(), true, HostPreflight.STATUS_WARN);
-            assertThat(recount.detail()).as("step 5b: THE ASSERTION, %s in words with the command that counts it again",
-                    row.line())
-                .contains(row.finding()).contains("sudo btrfs quota rescan -w '/data'");
+            assertThat(recount.detail()).as("step 5b: THE ASSERTION, %s in words, no command", row.line())
+                .contains(row.finding()).doesNotContain("btrfs quota").doesNotContain("sudo");
+            assertThat(recount.detail().contains("Hohenheim counts it again by itself"))
+                .as("step 5b: %s says Hohenheim counts it again where it does", row.line())
+                .isEqualTo(row.counted() == VolumeBackends.Counted.NOT_KEPT);
         }
         assertThat(HostPreflight.declaredCheck(VolumeBackends.ACCOUNTING_CHECK))
             .as("step 5: a check the batteries keep, worded and with its fix").isTrue();

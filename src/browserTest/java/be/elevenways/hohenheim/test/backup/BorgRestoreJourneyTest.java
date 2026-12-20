@@ -629,37 +629,50 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
 
             // 2. One byte more: refused before it stops in words naming what it would hold, what it needs and its
             //    limit; untouched and running, its stand-in taken back, nothing recorded, no swap.
-            // 3. Its stand-in's size not read: refused before it stops in words saying it was not established.
-            Map<String, Long> rows = new LinkedHashMap<>();
-            rows.put("guest_swap_over_root_size", fits + 1);
-            rows.put("guest_swap_root_size_unknown", null);
+            // 3. Its stand-in's size not read: refused before it stops in words saying it was not established; its
+            //    pool, asked, says it counts, so no count is asked.
+            // 4. Its pool's count not kept (inconsistent), so its helper read none of its root figures: refused in
+            //    words saying Hohenheim counts the pool again, never a command; that count asked ONCE.
+            record Refusal(String key, @Nullable Long referenced, @Nullable String cause, boolean uncounted) {}
             int step = 2;
-            for (Map.Entry<String, Long> row : rows.entrySet()) {
+            for (Refusal row : List.of(new Refusal("guest_swap_over_root_size", fits + 1, null, false),
+                    new Refusal("guest_swap_root_size_unknown", null, "unread", false),
+                    new Refusal("guest_swap_root_size_unknown", fits, "counting", true))) {
                 live.data.put("hostname", "own " + step);
-                FakeNativeDaemons.AFTER_EMPTY.set(() -> daemon.get(standIn).referenced = row.getValue());
+                FakeNativeDaemons.AFTER_EMPTY.set(() -> daemon.get(standIn).referenced = row.referenced());
                 FakeNativeDaemons.SWAPS.clear();
+                FakeNativeDaemons.POOL_UNCOUNTED.set(row.uncounted());
+                FakeNativeDaemons.POOL_RECOUNTS.set(0);
                 Throwable refused = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
-                Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(row.getKey());
-                if (row.getValue() != null) {
-                    words = words.withArg("held", row.getValue()).withArg("needed", limit + 1)
+                FakeNativeDaemons.POOL_UNCOUNTED.set(false);
+                Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(row.key());
+                if (row.cause() == null) {
+                    words = words.withArg("held", row.referenced()).withArg("needed", limit + 1)
                         .withArg("limit", limit);
                 } else {
-                    words = words.withArg("cause", "unread").withArg("needed", GuestSwap.ROOM_SINCE);
+                    words = words.withArg("cause", row.cause()).withArg("needed", GuestSwap.ROOM_SINCE);
                 }
                 assertThat(List.of(refused instanceof Violations told ? told.all().getFirst().message().key()
                         : String.valueOf(refused), refused instanceof Violations told ? String.valueOf(told.all()
                         .getFirst().message().args().asMap().get("reason")) : "-", live.data, live.running,
                         guestStatus(guest), daemon.containsKey(standIn), String.valueOf(restoreRecorded(guest)),
-                        restoreJournal(guest), List.copyOf(FakeNativeDaemons.SWAPS)))
-                    .as("step %s: THE ASSERTION, %s refused before the stop, untouched and running", step, row.getKey())
+                        restoreJournal(guest), List.copyOf(FakeNativeDaemons.SWAPS),
+                        FakeNativeDaemons.POOL_RECOUNTS.get()))
+                    .as("step %s: THE ASSERTION, %s (%s) refused before the stop, untouched and running", step,
+                        row.key(), row.cause())
                     .containsExactly("instance_restore_undone", HohenheimViolations.reasonOf(Violations.ofForm(words)),
                         Map.of("hostname", "own " + step), true, InstanceModel.STATUS_RUNNING, false, "null", "null",
-                        List.of());
+                        List.of(), row.uncounted() ? 1 : 0);
                 step++;
             }
+            String counting = HohenheimViolations.reasonOf(Violations.ofForm(HohenheimMicrocopy.VIOLATIONS
+                .of("guest_swap_root_size_unknown").withArg("cause", "counting")));
+            assertThat(counting).as("step 4: THE ASSERTION, the recount said, no command")
+                .contains("Hohenheim is counting the pool again: try again shortly").doesNotContain("btrfs");
             System.out.println("BG8 COST aContainerOverItsRootSizeIsRefusedBeforeItStops: "
                 + (System.nanoTime() - began) / 1_000_000 + " ms");
         } finally {
+            FakeNativeDaemons.POOL_UNCOUNTED.set(false);
             FakeNativeDaemons.SUBVOLUME_SWAP.set(false);
             FakeNativeDaemons.AFTER_EMPTY.set(null);
             FakeNativeDaemons.ASIDE.clear();

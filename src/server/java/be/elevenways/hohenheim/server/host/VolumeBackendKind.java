@@ -87,11 +87,11 @@ public interface VolumeBackendKind extends VolumeBackend {
     }
 
     /**
-     * @return the command an operator runs to make the kind's count of a root kept again, null when the kind has no
-     *         count of its own to lose
+     * @return whether a root of this kind keeps a count of its own that it can lose, which Hohenheim then counts again
+     *         by itself ({@link VolumeOperations#countAgain})
      */
-    default @Nullable String recountCommand(@NonNull String root) {
-        return null;
+    default boolean recounts() {
+        return false;
     }
 
     /** @return the programs its operations run on the server ({@link ServerPrograms}), beside Debian's own */

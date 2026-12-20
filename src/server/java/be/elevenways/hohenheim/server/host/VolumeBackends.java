@@ -270,9 +270,9 @@ public final class VolumeBackends {
 
     /**
      * The check saying whether a volume root counts what its folders hold: off, a size limit cannot be judged against
-     * a folder's use until Hohenheim's first limit switches it on; on and not kept (uncounted), or not known to be
-     * kept, no size limit there is known to hold until it is counted again; so the server's page and the attention
-     * list say so with the command that mends it.
+     * a folder's use until Hohenheim's first limit switches it on, said with the command that switches it on; on and
+     * not kept (uncounted), or not known to be kept, no size limit there is known to hold until it is counted again,
+     * which Hohenheim does by itself (StorageAreas#countAgain), so no command is said.
      *
      * @return the check, null where it says nothing (a kind with no accounting to switch, or accounting the probe could
      *         not read)
@@ -283,14 +283,13 @@ public final class VolumeBackends {
         if (kind == null || command == null || detection.accounting() == null) {
             return null;
         }
-        String recount = kind.recountCommand(detection.root());
-        if (recount != null && detection.counted() != Counted.KEPT) {
+        if (kind.recounts() && detection.counted() != Counted.KEPT) {
             PreflightFinding finding = switch (detection.counted()) {
                 case NOT_KEPT -> PreflightFinding.VOLUME_ACCOUNTING_UNCOUNTED;
                 case NOT_KNOWN, KEPT -> PreflightFinding.VOLUME_ACCOUNTING_UNKNOWN;
             };
             return HostPreflight.Check.of(ACCOUNTING_CHECK, HostPreflight.STATUS_WARN, false,
-                finding.with("root", detection.root(), "command", recount));
+                finding.with("root", detection.root()));
         }
         if (detection.accounting()) {
             return HostPreflight.Check.of(ACCOUNTING_CHECK, HostPreflight.STATUS_PASS, false,

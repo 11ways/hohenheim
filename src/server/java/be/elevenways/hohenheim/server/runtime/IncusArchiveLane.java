@@ -101,6 +101,19 @@ final class IncusArchiveLane {
         }
     }
 
+    /** @return the guest's pool as a swap asks it where root figures were not read ({@link GuestSwap.PoolCount}) */
+    private GuestSwap.@NonNull PoolCount poolCount(@NonNull String pool) {
+        return () -> {
+            try {
+                return new IncusRootDiskCount(this.incus, this.runtime.serverName(), ProgressSink.SILENT,
+                    IncusRootDiskCount.BUDGET).countsAgain(pool);
+            } catch (RuntimeException unasked) {
+                Blast.log("INCUS ROOT DISK: the pool", pool, "was not asked whether it counts -", unasked.getMessage());
+                return false;
+            }
+        };
+    }
+
     /**
      * @return the root size the daemon's snapshot holds, which its restore brings back; null where it holds none
      * @throws IOException when the daemon cannot be asked or holds no such snapshot
@@ -784,7 +797,7 @@ final class IncusArchiveLane {
                 return GuestSwap.Way.REFRESH;
             }
             return GuestSwap.probe(this.runtime.serverName(), spec.handle(), pool, Map.of(), List.of(),
-                GuestSwap.Way.SUBVOLUME, declaresRootSize(instance));
+                GuestSwap.Way.SUBVOLUME, declaresRootSize(instance), poolCount(pool));
         }
         if (this.type != IncusWorkloadType.VIRTUAL_MACHINE) {
             return GuestSwap.Way.REFRESH;
@@ -817,7 +830,7 @@ final class IncusArchiveLane {
         Map<String, String> diskPools = new LinkedHashMap<>();
         disksGb.keySet().forEach(device -> diskPools.put(device, attached.get(device).pool()));
         return GuestSwap.probe(this.runtime.serverName(), spec.handle(), pool, diskPools, stateFiles,
-            GuestSwap.Way.REFLINK, false);
+            GuestSwap.Way.REFLINK, false, poolCount(pool));
     }
 
     /** Removes the old subvolume a swap by subvolume left aside of the container {@code handle} (GuestSwap#drop). */
@@ -837,8 +850,8 @@ final class IncusArchiveLane {
         }
         Map<String, Object> instance = this.incus.instance(spec.handle());
         String pool = rootPoolOf(instance);
-        return GuestSwap.refreshBytes(this.runtime.serverName(), spec.handle(), pool,
-            IncusPools.BTRFS.equals(IncusPools.driverOf(this.incus, pool)), declaresRootSize(instance));
+        return GuestSwap.refreshBytes(this.runtime.serverName(), spec.handle(), pool, IncusPools.BTRFS.equals(
+            IncusPools.driverOf(this.incus, pool)), declaresRootSize(instance), poolCount(pool));
     }
 
     /**

@@ -172,6 +172,13 @@ public interface VolumeOperations {
     void destroy(@NonNull String hostPath);
 
     /**
+     * Counts the filesystem of an area's {@code root} again, in the background, where it says its count is not kept,
+     * so no size limit there holds until it is counted; nothing for a kind that keeps no count of its own to lose.
+     */
+    default void countAgain(@NonNull String root) {
+    }
+
+    /**
      * Whether the volume is there, asked without privilege.
      *
      * @return true when it is there, false only when the nearest folder above it that is there could be looked into and

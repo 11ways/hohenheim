@@ -773,6 +773,40 @@ public final class StorageAreas {
         }
     }
 
+    /**
+     * Asks every area of every server that is not quarantined whose kind keeps a count it can lose to be counted again
+     * where it is not ({@link VolumeOperations#countAgain}), as the five-minute sweep runs it: an area that reads
+     * counted is asked and nothing is started there.
+     *
+     * @return how many areas were asked
+     */
+    public static int countAgain() {
+        Map<Integer, List<Area>> areas = ofAll();
+        if (areas.isEmpty()) {
+            return 0;
+        }
+        int asked = 0;
+        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(List.copyOf(areas.keySet())))
+                .all()) {
+            if (server.get(HostModel.QUARANTINED_AT) != null) {
+                continue;
+            }
+            for (Area area : areas.getOrDefault(server.get(HostModel.ID), List.of())) {
+                if (!(area.kind() instanceof VolumeBackendKind kind) || !kind.recounts()) {
+                    continue;
+                }
+                try {
+                    operations(server, area).countAgain(area.root());
+                    asked++;
+                } catch (RuntimeException unasked) {
+                    Blast.log("VOLUMES: the storage area", area.root(), "could not be asked to be counted again -",
+                        unasked.getMessage());
+                }
+            }
+        }
+        return asked;
+    }
+
     private static void stamp(@NonNull Row row, VolumeBackends.@NonNull Detection detection,
                               @Nullable DiskSpace space) {
         row.set(StorageAreaModel.KIND, detection.backend().token());

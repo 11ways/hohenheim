@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
@@ -123,12 +124,18 @@ public class VerifyIncusIsolation extends ScheduledTask {
         // VerifyWorkloadIsolation#sweep's note.
         if (ctx.stopAtCheckpoint()) return;
         report(sweep(new IsolationFindings.StopCut(() -> IsolationFindings.draining(ctx)))).publish(ctx);
-        // A btrfs pool whose quota groups read inconsistent (an Incus snapshot restore marks them) is counted again on
-        // the same cadence, in the background (IncusRootDiskCount#sweep).
+        // A btrfs pool whose quota groups read inconsistent (an Incus snapshot restore marks them), and a btrfs storage
+        // area whose count does, are counted again on the same cadence, in the background (IncusRootDiskCount#sweep,
+        // StorageAreas#countAgain).
         try {
             IncusRootDiskCount.sweep();
         } catch (RuntimeException failed) {
             Blast.log(SWEEP, "could not ask the servers' pools to be counted again -", failed.getMessage());
+        }
+        try {
+            StorageAreas.countAgain();
+        } catch (RuntimeException failed) {
+            Blast.log(SWEEP, "could not ask the servers' storage areas to be counted again -", failed.getMessage());
         }
     }
 

@@ -286,6 +286,28 @@ public final class IncusRootDiskCount {
         return COUNTING_AGAIN.contains(key(server, pool));
     }
 
+    /**
+     * Asks the pool, where a container's root figures were not read, whether its count is not kept: inconsistent, or
+     * a count runs; then it is asked to be counted again ({@link #countAgain}). A pool that reads counted, off or
+     * unknown, or that could not be asked (no shell of its own, no helper), is asked nothing more and nothing starts.
+     *
+     * @return whether the pool was not counted and Hohenheim counts it again
+     */
+    public boolean countsAgain(@NonNull String pool) {
+        if (shell() == null) {
+            return false;
+        }
+        QuotaCount.State state = count(pool).ask().state();
+        QuotaCount.Standing standing = state == null ? QuotaCount.Standing.UNKNOWN : state.standing();
+        return switch (standing) {
+            case COUNTING, INCONSISTENT -> {
+                countAgain(pool);
+                yield true;
+            }
+            case COUNTED, OFF, UNKNOWN -> false;
+        };
+    }
+
     /** The Incus check saying whether the server's btrfs pools keep the size limits given their roots. */
     public static final String POOL_ACCOUNTING_CHECK = "pool_accounting";
 

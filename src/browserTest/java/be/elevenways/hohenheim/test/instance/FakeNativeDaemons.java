@@ -86,6 +86,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -560,6 +561,27 @@ public final class FakeNativeDaemons {
      * words for that (PrivilegedHelper#MISSING), so they say no room, whatever its pool.
      */
     public static final AtomicBoolean HELPER_MISSING = new AtomicBoolean();
+
+    /**
+     * While set, a system container's pool says its count is not kept, so its helper reads none of its root figures
+     * ("unread"), and each ask of its pool is counted in {@link #POOL_RECOUNTS}, as IncusRootDiskCount#countsAgain asks
+     * it to be counted again.
+     */
+    public static final AtomicBoolean POOL_UNCOUNTED = new AtomicBoolean();
+
+    /** The pool counts a swap asked for, where {@link #POOL_UNCOUNTED} said its pool's count is not kept. */
+    public static final AtomicInteger POOL_RECOUNTS = new AtomicInteger();
+
+    /** @return the pool a swap asks where root figures were not read, as {@link #POOL_UNCOUNTED} says it stands */
+    private static GuestSwap.@NonNull PoolCount poolCount() {
+        return () -> {
+            if (!POOL_UNCOUNTED.get()) {
+                return false;
+            }
+            POOL_RECOUNTS.incrementAndGet();
+            return true;
+        };
+    }
 
     /**
      * Consumed by the next swap by subvolume: {@code before} fails it before the exchange (the guest as it was, as the
@@ -1566,9 +1588,9 @@ public final class FakeNativeDaemons {
             FakeWorkload workload = require(spec.handle());
             if (!workload.machine) {
                 return HELPER_MISSING.get() ? GuestSwap.probed(spec.handle(), false, PrivilegedHelper.MISSING,
-                    GuestSwap.Way.SUBVOLUME, workload.rootLimit != null) : SUBVOLUME_SWAP.get()
+                    GuestSwap.Way.SUBVOLUME, workload.rootLimit != null, poolCount()) : SUBVOLUME_SWAP.get()
                     ? GuestSwap.probed(spec.handle(), true, roomSaid(spec) + "\n" + GuestSwap.SAID
-                    + GuestSwap.Way.SUBVOLUME.word(), GuestSwap.Way.SUBVOLUME, workload.rootLimit != null)
+                    + GuestSwap.Way.SUBVOLUME.word(), GuestSwap.Way.SUBVOLUME, workload.rootLimit != null, poolCount())
                     : GuestSwap.Way.REFRESH;
             }
             String pool = workload.storagePool == null ? FAKE_POOL : workload.storagePool;
@@ -1722,11 +1744,11 @@ public final class FakeNativeDaemons {
             }
             if (HELPER_MISSING.get()) {
                 return GuestSwap.measured(spec.handle(), false, PrivilegedHelper.MISSING, SUBVOLUME_SWAP.get(),
-                    workload.rootLimit != null);
+                    workload.rootLimit != null, poolCount());
             }
             if (REFRESH_UNMEASURED.get()) {
                 return GuestSwap.measured(spec.handle(), false, roomSaid(spec) + "\nrsync's dry run named no bytes",
-                    SUBVOLUME_SWAP.get(), workload.rootLimit != null);
+                    SUBVOLUME_SWAP.get(), workload.rootLimit != null, poolCount());
             }
             String standIn = NativeSnapshotSupport.standInOf(spec).handle();
             Path rootfs = Path.of(guestFolder(standIn)).resolve("rootfs");
@@ -1738,7 +1760,7 @@ public final class FakeNativeDaemons {
                     }
                 }
                 return GuestSwap.measured(spec.handle(), true, roomSaid(spec) + "\n" + GuestSwap.SAID
-                    + GuestSwap.WRITTEN + " " + bytes, SUBVOLUME_SWAP.get(), workload.rootLimit != null);
+                    + GuestSwap.WRITTEN + " " + bytes, SUBVOLUME_SWAP.get(), workload.rootLimit != null, poolCount());
             }
             try (var files = Files.walk(rootfs)) {
                 for (Path file : files.filter(Files::isRegularFile).toList()) {
@@ -1748,7 +1770,7 @@ public final class FakeNativeDaemons {
                 }
             }
             return GuestSwap.measured(spec.handle(), true, roomSaid(spec) + "\n" + GuestSwap.SAID + GuestSwap.WRITTEN
-                + " " + bytes, SUBVOLUME_SWAP.get(), workload.rootLimit != null);
+                + " " + bytes, SUBVOLUME_SWAP.get(), workload.rootLimit != null, poolCount());
         }
 
         /**
@@ -1763,7 +1785,7 @@ public final class FakeNativeDaemons {
         }
 
         private static @NonNull String figure(@Nullable Long bytes) {
-            return bytes == null ? "unread" : String.valueOf(bytes);
+            return bytes == null || POOL_UNCOUNTED.get() ? "unread" : String.valueOf(bytes);
         }
 
         @Override

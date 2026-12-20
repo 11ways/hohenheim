@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.host;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.host.VolumeBackend;
@@ -12,6 +13,8 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.QuotaCount;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.host.XfsVolumeOperations;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.MessageResolvers;
 import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
@@ -231,33 +234,41 @@ class VolumeOperationsTest {
 
         // 5c. (daystrom 2026-12-08) No size limit holds while the filesystem calls its count inconsistent, and the
         //     kernel says so seconds after a delete, once its cleaner dropped what went. A limit is written only once
-        //     the kernel's flag (read without root) says counted, the count started again where it does not, at most
-        //     twice, and refused in words quoting the filesystem, NOTHING written, when it still is not; accounting
-        //     that is off is switched on first; a filesystem whose state can be read neither way gets its limit as
-        //     before. A delete answers once the subvolume is gone; the wait for the cleaning and the count again run
-        //     after it, in the background.
-        record Row(String step, boolean flagReadable, boolean stateAnswers, boolean on, boolean counted,
-                   boolean counts, int rescans, boolean refused, List<String> written) {}
+        //     the kernel's flag (read without root) says counted. Where it does not, the limit is refused AT ONCE in
+        //     words saying Hohenheim counts the filesystem again, never a command, and that count runs in the
+        //     background (one job per filesystem, started at most twice); once it ended counted the next limit is
+        //     written; one that did not end is said as that, and asked again. Accounting that is off is switched on
+        //     first; a filesystem whose state can be read neither way gets its limit as before; one the kernel calls
+        //     inconsistent whose helper is missing is refused in the helper's words, nothing started. A delete answers
+        //     once the subvolume is gone; the wait for the cleaning and the count again run after it, in the
+        //     background.
+        record Row(String step, boolean flagReadable, String state, boolean counted, boolean counts, int rescans,
+                   List<String> causes, List<String> written) {}
         for (Row row : List.of(
-                new Row("counted: the flag read alone", true, true, true, true, true, 0, false, List.of("1024")),
-                new Row("inconsistent: counted again once, then written", true, true, true, false, true, 1, false,
+                new Row("counted: the flag read alone", true, "answers", true, true, 0, List.of(), List.of("1024")),
+                new Row("inconsistent: refused, counted again once, then written", true, "answers", false, true, 1,
+                    List.of("counting"), List.of("1024")),
+                new Row("inconsistent and staying so: refused, two counts, then said unfinished and asked again",
+                    true, "answers", false, false, 4, List.of("counting", "unfinished"), List.of()),
+                new Row("not known either way: written as before", false, "refused", false, true, 0, List.of(),
                     List.of("1024")),
-                new Row("inconsistent and staying so: refused after two counts, nothing written", true, true, true,
-                    false, false, 2, true, List.of()),
-                new Row("not known either way: written as before", false, false, true, false, true, 0, false,
-                    List.of("1024")),
-                new Row("accounting off: switched on, counted by it, then written", false, true, false, false, true, 0,
-                    false, List.of("none", "1024")))) {
+                new Row("accounting off: switched on, counted by it, then written", false, "off", false, true, 0,
+                    List.of(), List.of("none", "1024")),
+                new Row("inconsistent, no helper: refused in its words, nothing started", true, "missing", false,
+                    true, 0, List.of("helper_missing"), List.of()))) {
             boolean[] counted = {row.counted()};
-            boolean[] on = {row.on()};
+            boolean[] on = {!"off".equals(row.state())};
             FakeShell counting = new FakeShell(script -> {
                 if (script.contains("qgroups/inconsistent")) {
                     return new HostShell.Result(0, !row.flagReadable() ? "unread\n" : counted[0] ? "0\n" : "1\n");
                 }
                 if (script.contains("action=state")) {
-                    return row.stateAnswers() ? new HostShell.Result(0, "running no\nconsistent "
-                        + (!on[0] ? "off" : counted[0] ? "yes" : "no") + "\n")
-                        : new HostShell.Result(1, "hohenheim-helper: refused: no such pool");
+                    return switch (row.state()) {
+                        case "refused" -> new HostShell.Result(1, "hohenheim-helper: refused: no such pool");
+                        case "missing" -> new HostShell.Result(1, PrivilegedHelper.MISSING);
+                        default -> new HostShell.Result(0, "running no\nconsistent "
+                            + (!on[0] ? "off" : counted[0] ? "yes" : "no") + "\n");
+                    };
                 }
                 if (script.contains("qgroup limit") && !on[0]) {
                     // Switching accounting on counts what the filesystem holds.
@@ -268,19 +279,47 @@ class VolumeOperationsTest {
                     : "");
             });
             VolumeOperations limited = VolumeOperations.forBackend(HostFixtures.btrfs(), counting);
-            Throwable said = catchThrowable(() -> limited.setQuota(volume, 1024L));
+            List<String> causes = new ArrayList<>();
+            for (int ask = 0; ask < 2; ask++) {
+                Throwable said = catchThrowable(() -> limited.setQuota(volume, 1024L));
+                assertThat(QuotaCount.awaitCounts(Duration.ofSeconds(15))).as("step 5c: %s: its count ended",
+                    row.step()).isTrue();
+                if (said == null) {
+                    break;
+                }
+                assertThat(said).as("step 5c: %s: refused in words", row.step()).isInstanceOf(Violations.class);
+                Violations told = (Violations) said;
+                causes.add(String.valueOf(told.all().getFirst().message().args().asMap().get("cause")));
+                if (!List.of("counting", "unfinished").contains(causes.getLast())) {
+                    break;
+                }
+            }
             List<String> written = new ArrayList<>();
             Matcher limit = Pattern.compile("qgroup limit (\\S+) ").matcher(counting.all());
             while (limit.find()) {
                 written.add(limit.group(1));
             }
-            assertThat(List.of(counting.all().split("action=rescan", -1).length - 1, said != null, written))
-                .as("step 5c: %s", row.step()).containsExactly(row.rescans(), row.refused(), row.written());
-            if (row.refused()) {
-                assertThat(said).as("step 5c: THE ASSERTION, refused in words with what btrfs said and the command")
-                    .isInstanceOf(Violations.class).hasMessageContaining("volume_quota_uncounted");
-            }
+            assertThat(List.of(counting.all().split("action=rescan", -1).length - 1, causes, written))
+                .as("step 5c: THE ASSERTION, %s", row.step()).containsExactly(row.rescans(), row.causes(),
+                    row.written());
         }
+        for (String language : List.of("en", "nl")) {
+            List<String> sentences = new ArrayList<>();
+            for (String cause : List.of("counting", "unfinished", "helper_missing", "helper_older", "unread")) {
+                sentences.add(HohenheimMicrocopy.VIOLATIONS.of("volume_quota_uncounted").withArg("path", volume)
+                    .withArg("backend", "Btrfs").withArg("said", "s").withArg("cause", cause).withArg("minutes", 2)
+                    .resolve(LocaleChain.ofTags(language), MessageResolvers.getDefault()));
+            }
+            assertThat(sentences).as("step 5c: each cause its own words in %s, none a command", language)
+                .doesNotHaveDuplicates().noneMatch(sentence -> sentence.contains("btrfs "));
+        }
+        FakeShell idle = new FakeShell(script -> new HostShell.Result(0, script.contains("qgroups/inconsistent")
+            ? "0\n" : ""));
+        VolumeOperations.forBackend(HostFixtures.btrfs(), idle).countAgain("/srv/data/volumes");
+        assertThat(QuotaCount.awaitCounts(Duration.ofSeconds(15))).as("step 5c: the counted area's ask ended").isTrue();
+        assertThat(idle.scripts).as("step 5c: a counted area is asked as a sweep asks it, and nothing is started")
+            .anyMatch(script -> script.contains("qgroups/inconsistent"))
+            .noneMatch(script -> script.contains("action=state") || script.contains("action=rescan"));
         boolean[] afterDelete = {false};
         CountDownLatch recounted = new CountDownLatch(1);
         FakeShell deleting = new FakeShell(script -> {

@@ -11,6 +11,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.InterruptedIOException;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The btrfs member's operations: one subvolume per volume, a qgroup limit per subvolume,
@@ -76,17 +78,19 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
 
     /**
      * Makes sure a size limit about to be given will hold, BEFORE it is written: the kernel's own flag, read off sysfs
-     * without root in one round, and only where that does not say counted the state through the helper, the
-     * filesystem counted again ({@link QuotaCount}, started at most twice) where it is not; a root whose accounting is
-     * off is switched on first, which counts what it holds.
+     * without root in one round, and only where that does not say counted the state through the helper; a root whose
+     * accounting is off is switched on first, which counts what it holds. One that is not counted is refused at once
+     * and counted again by Hohenheim in the background ({@link #countAgain}): the next limit given once that ended is
+     * written.
      *
      * AIDEV-NOTE: a filesystem whose state can be read neither off sysfs nor through its helper (one older than
      * {@link PrivilegedHelper#QUOTA_AREAS_SINCE}) gets its limit as before that helper, logged: refusing there would
      * stop every existing server's limits, and its check says it is not known whether they hold
-     * (VolumeBackends.Counted.NOT_KNOWN). One whose flag says inconsistent and cannot be counted is refused.
+     * (VolumeBackends.Counted.NOT_KNOWN). One whose flag says inconsistent and whose helper cannot count it is refused
+     * in the helper's words, nothing started.
      *
-     * @throws Violations {@code volume_quota_uncounted}, naming what the filesystem said and the command that counts
-     *                    it, before the limit was written
+     * @throws Violations {@code volume_quota_uncounted}, naming why and what the filesystem said, before the limit was
+     *                    written
      */
     private void requireCounted(@NonNull String hostPath) {
         String root = mountpointOf(hostPath);
@@ -96,48 +100,116 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
         }
         QuotaCount count = count(root);
         QuotaCount.Asked asked = count.ask();
-        if (asked.state() == null && flagged == null) {
-            Blast.log("VOLUMES: whether", root, "keeps its size limits is not known -", asked.said(),
-                "- the limit of", hostPath, "is given as before");
-            return;
+        if (asked.state() != null && "off".equals(asked.state().consistent())) {
+            writeLimit(hostPath, null);
+            asked = count.ask();
         }
-        try {
-            if (asked.state() != null && "off".equals(asked.state().consistent())) {
-                writeLimit(hostPath, null);
-                asked = count.ask();
+        QuotaCount.State state = asked.state();
+        if (state == null) {
+            if (flagged == null) {
+                Blast.log("VOLUMES: whether", root, "keeps its size limits is not known -", asked.said(),
+                    "- the limit of", hostPath, "is given as before");
+                return;
             }
-            count.settle(asked, false);
-        } catch (QuotaCount.Uncounted failed) {
-            throw uncounted(hostPath, root, failed.said());
-        } catch (InterruptedIOException interrupted) {
-            Thread.currentThread().interrupt();
-            throw uncounted(hostPath, root, "interrupted while it counted");
+            String cause = switch (asked.cannot() == null ? QuotaCount.Cause.COUNT : asked.cannot()) {
+                case HELPER_MISSING -> "helper_missing";
+                case HELPER_OLDER -> "helper_older";
+                case COUNT, NO_LANE -> "unread";
+            };
+            throw uncounted(hostPath, cause, asked.said());
+        }
+        switch (standingOf(state, flagged)) {
+            case COUNTED -> {
+                // Counted: the limit is written.
+            }
+            case COUNTING, INCONSISTENT -> {
+                countAgain(root);
+                throw uncounted(hostPath, UNFINISHED.contains(key(root)) ? "unfinished" : "counting", state.said());
+            }
+            case OFF -> throw uncounted(hostPath, "off", state.said());
+            case UNKNOWN -> Blast.log("VOLUMES: whether", root, "keeps its size limits is not known -", state.said(),
+                "- the limit of", hostPath, "is given as before");
         }
     }
 
+    /** @return where the count stands, one the helper could not judge taken as inconsistent where the kernel says so */
+    private static QuotaCount.@NonNull Standing standingOf(QuotaCount.@NonNull State state, @Nullable Boolean flagged) {
+        QuotaCount.Standing standing = state.standing();
+        return standing == QuotaCount.Standing.UNKNOWN && Boolean.TRUE.equals(flagged)
+            ? QuotaCount.Standing.INCONSISTENT : standing;
+    }
+
     /**
-     * Counts the filesystem again once what a delete left is cleaned, where that left its count inconsistent: the
-     * background work {@link #destroy} hands {@link QuotaCount#afterDelete}, which the delete never waits for. A count
-     * that cannot run is logged; the server's next check shows the filesystem not counted, and the next limit given
-     * there counts it before it is written.
+     * The areas whose count Hohenheim started again and that did not end counted within {@link #VOLUME_BUDGET}, by
+     * machine and root ({@link #key}), until a later count ends counted: what a refusal there says.
      */
-    private void countAfterDelete(@NonNull String root) {
+    private static final Set<String> UNFINISHED = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Asked after a delete, by a refusal that says the area is not counted and by every sweep (StorageAreas#countAgain):
+     * one job per filesystem at a time with the pool's counts ({@link QuotaCount#afterDelete}); a count is started only
+     * where the area reads inconsistent and none runs, never where it reads counted, off or unknown.
+     *
+     * AIDEV-NOTE: every round waits first until what a delete left is cleaned, as the pool's does: a request folds
+     * into the round of the one before it, so a sweep's request may stand in for a delete's.
+     */
+    @Override
+    public void countAgain(@NonNull String root) {
+        String machine = this.shell.machine();
+        QuotaCount.afterDelete(machine, this.shell, root, () -> QuotaCount.machineRecorded(machine),
+            () -> countAgainNow(root));
+    }
+
+    /**
+     * One round of {@link #countAgain}: the cleaning awaited, the filesystem asked, counted again where it is not. A
+     * count that cannot run is logged; one that did not end counted is remembered for the refusal's words, and the next
+     * sweep asks again.
+     */
+    private void countAgainNow(@NonNull String root) {
         QuotaCount count = count(root);
         String unsynced = count.sync();
         if (unsynced != null) {
             Blast.log("VOLUMES: what was deleted on", root, "was not waited for -", unsynced);
         }
-        if (Boolean.FALSE.equals(inconsistent(root))) {
+        String key = key(root);
+        Boolean flagged = inconsistent(root);
+        if (Boolean.FALSE.equals(flagged)) {
+            UNFINISHED.remove(key);
             return;
         }
+        QuotaCount.Asked asked = count.ask();
+        QuotaCount.Standing standing = asked.state() == null ? QuotaCount.Standing.UNKNOWN
+            : standingOf(asked.state(), flagged);
+        switch (standing) {
+            case COUNTED -> {
+                UNFINISHED.remove(key);
+                return;
+            }
+            case OFF, UNKNOWN -> {
+                // Unknown stays unknown: nothing is started and nothing is claimed of it, counted or not.
+                return;
+            }
+            case COUNTING, INCONSISTENT -> Blast.log("VOLUMES:", root, "is not counted (", asked.said(),
+                "): Hohenheim counts it again");
+        }
         try {
-            Blast.log("VOLUMES:", root, "counts after a delete:", count.settle(count.ask(), false).said());
+            QuotaCount.State settled = count.settle(asked, false);
+            UNFINISHED.remove(key);
+            Blast.log("VOLUMES:", root, "is counted again:", settled.said());
         } catch (QuotaCount.Uncounted failed) {
-            Blast.log("VOLUMES:", root, "is not counted after a delete -", failed.getMessage());
+            if (failed.reason() == QuotaCount.Cause.COUNT) {
+                UNFINISHED.add(key);
+            }
+            Blast.log("VOLUMES:", root, "is not counted yet -", failed.getMessage());
         } catch (InterruptedIOException interrupted) {
             Thread.currentThread().interrupt();
-            Blast.log("VOLUMES: the count of", root, "after a delete was interrupted");
+            Blast.log("VOLUMES: the count of", root, "was interrupted");
         }
+    }
+
+    /** @return the key of the area's {@code root} on this machine in {@link #UNFINISHED} */
+    private @NonNull String key(@NonNull String root) {
+        return this.shell.machine() + "\t" + root;
     }
 
     /** @return whether the kernel says the filesystem's count is inconsistent, null where its flag cannot be read */
@@ -151,13 +223,14 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
             () -> Blast.log("VOLUMES: still counting", root));
     }
 
-    /** The longest a limit given waits for its filesystem's count: what waits is an operator's or an app's call. */
+    /** The longest one background count waits for its filesystem before the next request or sweep asks again. */
     static final Duration VOLUME_BUDGET = Duration.ofMinutes(2);
 
-    private @NonNull Violations uncounted(@NonNull String hostPath, @NonNull String root, @NonNull String said) {
+    /** @param cause why, as {@code volume_quota_uncounted} words it */
+    private @NonNull Violations uncounted(@NonNull String hostPath, @NonNull String cause, @NonNull String said) {
         return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_quota_uncounted")
             .withArg("path", hostPath).withArg("backend", backend().label()).withArg("said", said)
-            .withArg("command", QuotaCount.command(root)));
+            .withArg("cause", cause).withArg("minutes", VOLUME_BUDGET.toMinutes()));
     }
 
     /**
@@ -306,14 +379,11 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
         pruneMirrorOf(snapshotPath);
     }
 
-    /** Answers once the subvolume is deleted; the count after it runs in the background ({@link #countAfterDelete}). */
+    /** Answers once the subvolume is deleted; the count after it runs in the background ({@link #countAgain}). */
     @Override
     public void destroy(@NonNull String hostPath) {
         deleteSubvolume(hostPath);
-        String root = mountpointOf(hostPath);
-        String machine = this.shell.machine();
-        QuotaCount.afterDelete(machine, this.shell, root, () -> QuotaCount.machineRecorded(machine),
-            () -> countAfterDelete(root));
+        countAgain(mountpointOf(hostPath));
     }
 
     /**

@@ -634,6 +634,22 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
             assertThat(List.of(pool.scripts.stream().anyMatch(script -> script.contains("action=state")),
                     rescans(pool.scripts))).as("step 6b: a counted pool is asked, and nothing is started")
                 .containsExactly(true, 0L);
+
+            // 6c. An in-place restore whose root figures its helper could not read asks the pool the same way
+            //     (IncusRootDiskCount#countsAgain, which GuestSwap's refusal words): counted, it says no and starts
+            //     nothing; inconsistent, it says so and the ONE count is asked.
+            pool.scripts.clear();
+            IncusRootDiskCount asking = new IncusRootDiskCount(new IncusClient(daemon), null, ProgressSink.SILENT,
+                Duration.ofSeconds(10));
+            boolean whileCounted = asking.countsAgain(FakeIncusTransport.SECOND_POOL);
+            assertThat(QuotaCount.awaitCounts(Duration.ofSeconds(15))).as("step 6c: nothing left running").isTrue();
+            long startedWhileCounted = rescans(pool.scripts);
+            pool.state = "running no\nconsistent no\n";
+            boolean whileInconsistent = asking.countsAgain(FakeIncusTransport.SECOND_POOL);
+            assertThat(QuotaCount.awaitCounts(Duration.ofSeconds(15))).as("step 6c: the count ended").isTrue();
+            assertThat(List.of(whileCounted, startedWhileCounted, whileInconsistent, rescans(pool.scripts)))
+                .as("step 6c: THE ASSERTION, a counted pool says no and starts nothing; an inconsistent one is counted"
+                    + " again ONCE").containsExactly(false, 0L, true, 1L);
             pool.rescanStarted = null;
             pool.rescanHeld = null;
             pool.afterRescan = null;

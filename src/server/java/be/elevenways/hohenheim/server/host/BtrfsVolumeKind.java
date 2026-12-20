@@ -62,8 +62,8 @@ public final class BtrfsVolumeKind implements VolumeBackendKind {
     }
 
     @Override
-    public @Nullable String recountCommand(@NonNull String root) {
-        return "sudo " + QuotaCount.command(HostShell.quote(root));
+    public boolean recounts() {
+        return true;
     }
 
     @Override
