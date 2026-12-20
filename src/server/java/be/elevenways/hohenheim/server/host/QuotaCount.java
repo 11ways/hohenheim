@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -443,8 +444,12 @@ public final class QuotaCount {
     private static final JobRunnerGroup.Member AFTER_DELETE =
         RuntimeJobs.GROUP.member("hh-quota-count", JobRunnerGroup.StopMode.CANCEL, 4);
 
-    /** Per filesystem whose count after a delete runs: the work asked since its last round began, null for none. */
-    private static final Map<String, AtomicReference<Runnable>> ASKED_AGAIN = new HashMap<>();
+    /** One request of {@link #afterDelete}: its work, and what completes once a round ran it or the work after it. */
+    private record Request(@NonNull Runnable work, @NonNull CompletableFuture<Void> done) {
+    }
+
+    /** Per filesystem whose count after a delete runs: the request asked since its last round began, null for none. */
+    private static final Map<String, AtomicReference<Request>> ASKED_AGAIN = new HashMap<>();
 
     /** The most rounds one job after deletes runs; a request left when they are spent waits for the next delete. */
     static final int ROUNDS = 3;
@@ -466,26 +471,41 @@ public final class QuotaCount {
      * @param path    a path on the filesystem: an area's root, or a pool's mount point
      * @param present whether the filesystem's server is still recorded, asked before every round
      * @param work    bounded by its own budget, catching and logging its own failure
+     * @return completed once the round that ran this request's work (or the work of one folded over it) ended, or
+     *         once the job ended without running it; never completed where the job never started, so a caller that
+     *         waits on it bounds its wait
      */
-    public static void afterDelete(@NonNull String machine, @Nullable HostShell shell, @NonNull String path,
-                                   @NonNull BooleanSupplier present, @NonNull Runnable work) {
+    public static @NonNull CompletableFuture<Void> afterDelete(@NonNull String machine, @Nullable HostShell shell,
+                                                               @NonNull String path, @NonNull BooleanSupplier present,
+                                                               @NonNull Runnable work) {
+        Request request = new Request(work, new CompletableFuture<>());
         AFTER_DELETE.get().fireAndForget(() -> {
-            String uuid = shell == null ? null : filesystem(shell, path).uuid();
-            String key = machine + "\t" + (uuid == null ? "path " + path : "uuid " + uuid);
-            AtomicReference<Runnable> asked;
+            String key;
+            try {
+                String uuid = shell == null ? null : filesystem(shell, path).uuid();
+                key = machine + "\t" + (uuid == null ? "path " + path : "uuid " + uuid);
+            } catch (RuntimeException unread) {
+                request.done().complete(null);
+                Blast.log("QUOTA COUNT: the filesystem of", path, "was not read -", unread.getMessage());
+                return;
+            }
+            AtomicReference<Request> asked;
             synchronized (ASKED_AGAIN) {
-                AtomicReference<Runnable> running = ASKED_AGAIN.get(key);
+                AtomicReference<Request> running = ASKED_AGAIN.get(key);
                 if (running != null) {
-                    running.set(work);
+                    Request folded = running.getAndSet(request);
+                    if (folded != null) {
+                        request.done().whenComplete((unused, failure) -> folded.done().complete(null));
+                    }
                     return;
                 }
-                asked = new AtomicReference<>(work);
+                asked = new AtomicReference<>(request);
                 ASKED_AGAIN.put(key, asked);
             }
             try {
                 for (int round = 0; ; round++) {
                     boolean recorded = present.getAsBoolean();
-                    Runnable next;
+                    Request next;
                     synchronized (ASKED_AGAIN) {
                         next = asked.getAndSet(null);
                         if (next == null || round == ROUNDS || !recorded) {
@@ -496,20 +516,31 @@ public final class QuotaCount {
                         return;
                     }
                     if (round == ROUNDS || !recorded) {
+                        next.done().complete(null);
                         Blast.log("QUOTA COUNT: the counts of", key, "after deletes end here -", !recorded
                             ? "its server is no longer recorded"
                             : "they ran " + ROUNDS + " rounds; the next delete counts again");
                         return;
                     }
-                    next.run();
+                    try {
+                        next.work().run();
+                    } finally {
+                        next.done().complete(null);
+                    }
                 }
             } catch (RuntimeException failed) {
+                Request left;
                 synchronized (ASKED_AGAIN) {
                     ASKED_AGAIN.remove(key);
+                    left = asked.getAndSet(null);
+                }
+                if (left != null) {
+                    left.done().complete(null);
                 }
                 Blast.log("QUOTA COUNT: the count of", key, "after a delete failed -", failed.getMessage());
             }
         });
+        return request.done();
     }
 
     /**

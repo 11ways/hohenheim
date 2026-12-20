@@ -12,6 +12,10 @@ import java.io.InterruptedIOException;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -79,9 +83,9 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
     /**
      * Makes sure a size limit about to be given will hold, BEFORE it is written: the kernel's own flag, read off sysfs
      * without root in one round, and only where that does not say counted the state through the helper; a root whose
-     * accounting is off is switched on first, which counts what it holds. One that is not counted is refused at once
-     * and counted again by Hohenheim in the background ({@link #countAgain}): the next limit given once that ended is
-     * written.
+     * accounting is off is switched on first, which counts what it holds. One that is not counted is counted again by
+     * Hohenheim in the background ({@link #countAgain}), waited for {@link #RECOUNT_WAIT} at most and read again: the
+     * limit is written once it reads counted, else refused.
      *
      * AIDEV-NOTE: a filesystem whose state can be read neither off sysfs nor through its helper (one older than
      * {@link PrivilegedHelper#QUOTA_AREAS_SINCE}) gets its limit as before that helper, logged: refusing there would
@@ -89,10 +93,19 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
      * (VolumeBackends.Counted.NOT_KNOWN). One whose flag says inconsistent and whose helper cannot count it is refused
      * in the helper's words, nothing started.
      *
+     * AIDEV-NOTE: the wait is one rule for every caller (a deploy, a restore, a move, an operator): a recount on these
+     * machines ends within a second, so a deploy that met a filesystem counting again goes on as before the refusal
+     * existed (ruling of 2026-12-20); only one that does not end within the wait is refused.
+     *
      * @throws Violations {@code volume_quota_uncounted}, naming why and what the filesystem said, before the limit was
      *                    written
      */
     private void requireCounted(@NonNull String hostPath) {
+        requireCounted(hostPath, true);
+    }
+
+    /** @param waits whether a filesystem not counted is counted again and waited for once before it is refused */
+    private void requireCounted(@NonNull String hostPath, boolean waits) {
         String root = mountpointOf(hostPath);
         Boolean flagged = inconsistent(root);
         if (Boolean.FALSE.equals(flagged)) {
@@ -123,8 +136,14 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
                 // Counted: the limit is written.
             }
             case COUNTING, INCONSISTENT -> {
-                countAgain(root);
-                throw uncounted(hostPath, UNFINISHED.contains(key(root)) ? "unfinished" : "counting", state.said());
+                if (!waits) {
+                    throw uncounted(hostPath, UNFINISHED.contains(key(root)) ? "unfinished" : "counting",
+                        state.said());
+                }
+                if (!awaited(recount(root), root)) {
+                    throw uncounted(hostPath, "counting", state.said());
+                }
+                requireCounted(hostPath, false);
             }
             case OFF -> throw uncounted(hostPath, "off", state.said());
             case UNKNOWN -> Blast.log("VOLUMES: whether", root, "keeps its size limits is not known -", state.said(),
@@ -155,9 +174,32 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
      */
     @Override
     public void countAgain(@NonNull String root) {
+        recount(root);
+    }
+
+    /** @return completed once the round that ran this request ended ({@link QuotaCount#afterDelete}) */
+    private @NonNull CompletableFuture<Void> recount(@NonNull String root) {
         String machine = this.shell.machine();
-        QuotaCount.afterDelete(machine, this.shell, root, () -> QuotaCount.machineRecorded(machine),
+        return QuotaCount.afterDelete(machine, this.shell, root, () -> QuotaCount.machineRecorded(machine),
             () -> countAgainNow(root));
+    }
+
+    /** The longest a limit given waits for the recount it asked before it reads the filesystem again. */
+    static final Duration RECOUNT_WAIT = Duration.ofSeconds(30);
+
+    /** @return false only where the wait was interrupted; a recount still running at the bound is read as it stands */
+    private static boolean awaited(@NonNull CompletableFuture<Void> recount, @NonNull String root) {
+        try {
+            recount.get(RECOUNT_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException late) {
+            Blast.log("VOLUMES: the count of", root, "still runs after", RECOUNT_WAIT, "- it is read as it stands");
+        } catch (ExecutionException failed) {
+            Blast.log("VOLUMES: the count of", root, "failed -", failed.getMessage());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return true;
     }
 
     /**

@@ -234,10 +234,11 @@ class VolumeOperationsTest {
 
         // 5c. (daystrom 2026-12-08) No size limit holds while the filesystem calls its count inconsistent, and the
         //     kernel says so seconds after a delete, once its cleaner dropped what went. A limit is written only once
-        //     the kernel's flag (read without root) says counted. Where it does not, the limit is refused AT ONCE in
-        //     words saying Hohenheim counts the filesystem again, never a command, and that count runs in the
-        //     background (one job per filesystem, started at most twice); once it ended counted the next limit is
-        //     written; one that did not end is said as that, and asked again. Accounting that is off is switched on
+        //     the kernel's flag (read without root) says counted. Where it does not, Hohenheim counts the filesystem
+        //     again in the background (one job per filesystem, started at most twice) and the limit WAITS for that
+        //     count, bounded: one that ended counted is written in the same call, as a deploy needs; one that did not
+        //     is refused in words saying so, never a command (its job ends after its second start, well inside the
+        //     bound). Accounting that is off is switched on
         //     first; a filesystem whose state can be read neither way gets its limit as before; one the kernel calls
         //     inconsistent whose helper is missing is refused in the helper's words, nothing started. A delete answers
         //     once the subvolume is gone; the wait for the cleaning and the count again run after it, in the
@@ -246,10 +247,10 @@ class VolumeOperationsTest {
                    List<String> causes, List<String> written) {}
         for (Row row : List.of(
                 new Row("counted: the flag read alone", true, "answers", true, true, 0, List.of(), List.of("1024")),
-                new Row("inconsistent: refused, counted again once, then written", true, "answers", false, true, 1,
-                    List.of("counting"), List.of("1024")),
-                new Row("inconsistent and staying so: refused, two counts, then said unfinished and asked again",
-                    true, "answers", false, false, 4, List.of("counting", "unfinished"), List.of()),
+                new Row("inconsistent: counted again once and written in the same call", true, "answers", false, true,
+                    1, List.of(), List.of("1024")),
+                new Row("inconsistent and staying so: two counts, then refused as unfinished", true, "answers", false,
+                    false, 2, List.of("unfinished"), List.of()),
                 new Row("not known either way: written as before", false, "refused", false, true, 0, List.of(),
                     List.of("1024")),
                 new Row("accounting off: switched on, counted by it, then written", false, "off", false, true, 0,
@@ -280,19 +281,12 @@ class VolumeOperationsTest {
             });
             VolumeOperations limited = VolumeOperations.forBackend(HostFixtures.btrfs(), counting);
             List<String> causes = new ArrayList<>();
-            for (int ask = 0; ask < 2; ask++) {
-                Throwable said = catchThrowable(() -> limited.setQuota(volume, 1024L));
-                assertThat(QuotaCount.awaitCounts(Duration.ofSeconds(15))).as("step 5c: %s: its count ended",
-                    row.step()).isTrue();
-                if (said == null) {
-                    break;
-                }
+            Throwable said = catchThrowable(() -> limited.setQuota(volume, 1024L));
+            assertThat(QuotaCount.awaitCounts(Duration.ofSeconds(15))).as("step 5c: %s: its count ended", row.step())
+                .isTrue();
+            if (said != null) {
                 assertThat(said).as("step 5c: %s: refused in words", row.step()).isInstanceOf(Violations.class);
-                Violations told = (Violations) said;
-                causes.add(String.valueOf(told.all().getFirst().message().args().asMap().get("cause")));
-                if (!List.of("counting", "unfinished").contains(causes.getLast())) {
-                    break;
-                }
+                causes.add(String.valueOf(((Violations) said).all().getFirst().message().args().asMap().get("cause")));
             }
             List<String> written = new ArrayList<>();
             Matcher limit = Pattern.compile("qgroup limit (\\S+) ").matcher(counting.all());
