@@ -787,9 +787,10 @@ class InstanceBackupsTest {
                     daemon.daemon.poolUsedBytes = 0;
                     assertThat(List.of(violationKeys(roomless), Map.copyOf(machine.data),
                             List.copyOf(FakeNativeDaemons.SWAPS), FakeNativeDaemons.daemonOf(volumeHost)
-                                .containsKey(nativeStandIn)))
+                                .containsKey(nativeStandIn), String.valueOf(((Violations) roomless).all().getFirst()
+                                .message().args().asMap().get("reason")).contains("lacks capacity for this restore")))
                         .as("step 5c: THE ASSERTION, refused for the room its refresh writes, untouched")
-                        .containsExactly("instance_restore_undone ", Map.of("note", "third"), List.of(), false);
+                        .containsExactly("instance_restore_undone ", Map.of("note", "third"), List.of(), false, true);
 
                     // 5d. With that room: refreshed, and the run says what the refresh did not compare; the entry it
                     //     found alike keeps the container's own content, the gap the swap closes.
@@ -800,11 +801,76 @@ class InstanceBackupsTest {
                         .as("step 5d: THE ASSERTION, refreshed, its uncompared files said")
                         .containsExactly(Map.of("note", "third"), List.of("refresh " + nativeHandle),
                             List.of(InstanceBackups.REFRESH_UNCOMPARED));
+
+                    // 5e. The stand-in's ID mapping differs from the container's: a subvolume swapped in would keep
+                    //     owners shifted for another mapping, so it is refreshed (its room measured) though the helper
+                    //     offers the swap.
+                    FakeNativeDaemons.SUBVOLUME_SWAP.set(true);
+                    machine.idmap = "[{\"Isuid\":true,\"Hostid\":2000000,\"Nsid\":0,\"Maprange\":65536}]";
+                    FakeNativeDaemons.SWAPS.clear();
+                    InstanceBackups.InPlace remapped = backups.restoreInPlace(
+                        nativeBackup.get(InstanceBackupModel.ID), () -> { });
+                    machine.idmap = "[]";
+                    assertThat(List.of(Map.copyOf(machine.data), List.copyOf(FakeNativeDaemons.SWAPS),
+                            remapped.notRestored()))
+                        .as("step 5e: THE ASSERTION, another ID mapping is refreshed, never swapped")
+                        .containsExactly(Map.of("note", "third"), List.of("refresh " + nativeHandle),
+                            List.of(InstanceBackups.REFRESH_UNCOMPARED));
+
+                    // 5f. The swap's prelude fails once the stand-in landed (its way back refused): undone, the
+                    //     container untouched and running, its stand-in taken back, nothing recorded or left.
+                    FakeNativeDaemons.SWAPS.clear();
+                    FakeNativeDaemons.DURING_WAY_BACK.set(() -> {
+                        throw new IllegalStateException("the way back was refused");
+                    });
+                    Throwable prelude = catchThrowable(() -> backups.restoreInPlace(
+                        nativeBackup.get(InstanceBackupModel.ID), () -> { }));
+                    assertThat(List.of(violationKeys(prelude), Map.copyOf(machine.data), machine.running,
+                            FakeNativeDaemons.daemonOf(volumeHost).containsKey(nativeStandIn),
+                            String.valueOf((Object) freshRow(nativeId).get(InstanceModel.RESTORE_MADE)),
+                            List.copyOf(FakeNativeDaemons.SWAPS)))
+                        .as("step 5f: THE ASSERTION, refused before the swap, its stand-in taken back")
+                        .containsExactly("instance_restore_undone ", Map.of("note", "third"), true, false, "null",
+                            List.of());
+
+                    // 5g. Its take-back refused too: the stand-in stays as what the restore left, by its journal's
+                    //     line; the removal of old volumes takes it back, and a restore after it swaps, no stranger.
+                    FakeNativeDaemons.DURING_WAY_BACK.set(() -> {
+                        throw new IllegalStateException("the way back was refused");
+                    });
+                    FakeNativeDaemons.FAIL_TAKE_BACK.set(new IOException("the daemon refused to delete it"));
+                    Throwable stuck = catchThrowable(() -> backups.restoreInPlace(
+                        nativeBackup.get(InstanceBackupModel.ID), () -> { }));
+                    assertThat(List.of(violationKeys(stuck), Map.copyOf(machine.data), machine.running,
+                            FakeNativeDaemons.daemonOf(volumeHost).containsKey(nativeStandIn),
+                            String.valueOf((Object) freshRow(nativeId).get(InstanceModel.RESTORE_MADE))))
+                        .as("step 5g: THE ASSERTION, its stand-in kept as what the restore left")
+                        .containsExactly("instance_restore_undone ", Map.of("note", "third"), true, true,
+                            "left_stuck standin " + nativeStandIn);
+                    var dropped = OperationPipeline.invoke(OperationRequest.of(InstanceOperations.DROP_OLD_VOLUMES,
+                            CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                        .subjects(List.of(freshRow(nativeId))));
+                    if (dropped.run() != null) {
+                        RunWaits.ended(dropped.run(), TenantConduits.operator(), "step 5g");
+                    }
+                    FakeNativeDaemons.SWAPS.clear();
+                    InstanceBackups.InPlace afterStuck = backups.restoreInPlace(
+                        nativeBackup.get(InstanceBackupModel.ID), () -> { });
+                    assertThat(List.of(Map.copyOf(machine.data), List.copyOf(FakeNativeDaemons.SWAPS),
+                            FakeNativeDaemons.daemonOf(volumeHost).containsKey(nativeStandIn),
+                            String.valueOf((Object) freshRow(nativeId).get(InstanceModel.RESTORE_MADE)),
+                            afterStuck.notRestored()))
+                        .as("step 5g: THE ASSERTION, taken back by the removal, a restore after it swaps")
+                        .containsExactly(Map.of("note", "first"), List.of("subvolume " + nativeHandle, "drop "
+                            + nativeHandle), false, "null", List.of());
                 } finally {
                     FakeNativeDaemons.SUBVOLUME_SWAP.set(false);
                     FakeNativeDaemons.QUICK_CHECK_ALIKE.clear();
                     FakeNativeDaemons.ASIDE.clear();
                     FakeNativeDaemons.DURING_IMPORT.set(null);
+                    FakeNativeDaemons.DURING_WAY_BACK.set(null);
+                    FakeNativeDaemons.FAIL_TAKE_BACK.set(null);
+                    machine.idmap = "[]";
                     daemon.daemon.poolUsedBytes = 0;
                     machine.data.put("note", "first");
                 }

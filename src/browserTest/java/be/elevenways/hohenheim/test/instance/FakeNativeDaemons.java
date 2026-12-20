@@ -615,8 +615,17 @@ public final class FakeNativeDaemons {
     /** Consumed by the next {@code keepWayBack}: run before the way back is kept, on the caller's thread. */
     static final AtomicReference<Runnable> DURING_WAY_BACK = new AtomicReference<>();
 
+    /**
+     * Consumed by the next {@code keepWayBack} of an in-place restore (its name {@code hib-restore-...}), never by a
+     * backup's hold: the daemon refuses that way back.
+     */
+    public static final AtomicReference<RuntimeException> REFUSE_RESTORE_WAY_BACK = new AtomicReference<>();
+
     /** Consumed by the next {@code importBackup}: run before the import lands, on the caller's thread. */
     static final AtomicReference<Runnable> DURING_IMPORT = new AtomicReference<>();
+
+    /** Consumed by the next {@code takeBack} of a stand-in ({@link #STAND_IN}): it is refused, nothing taken back. */
+    public static final AtomicReference<IOException> FAIL_TAKE_BACK = new AtomicReference<>();
 
     /** Where every export, disk export and import of a guest was written or read, in order, for a test to clear. */
     static final List<Path> WORK_PATHS = new CopyOnWriteArrayList<>();
@@ -1191,6 +1200,11 @@ public final class FakeNativeDaemons {
             Runnable during = DURING_WAY_BACK.getAndSet(null);
             if (during != null) {
                 during.run();
+            }
+            RuntimeException refused = name.startsWith("hib-restore-") ? REFUSE_RESTORE_WAY_BACK.getAndSet(null)
+                : null;
+            if (refused != null) {
+                throw refused;
             }
             FakeWorkload workload = require(spec.handle());
             workload.snapshots.add(name);
@@ -1843,6 +1857,11 @@ public final class FakeNativeDaemons {
          */
         @Override
         public void takeBack(@Nullable String workload, @NonNull List<MadeVolume> volumes) throws IOException {
+            IOException refused = workload != null && workload.endsWith(STAND_IN) ? FAIL_TAKE_BACK.getAndSet(null)
+                : null;
+            if (refused != null) {
+                throw refused;
+            }
             if (workload != null) {
                 this.daemon.remove(workload);
                 Path folder = Path.of(guestFolder(workload));

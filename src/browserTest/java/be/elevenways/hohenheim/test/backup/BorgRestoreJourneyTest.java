@@ -512,10 +512,53 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 .as("step 4c: THE ASSERTION, removed by the tool: " + dropped.text())
                 .containsExactly(false, List.of("drop " + guestHandle), List.of(), "null", false);
 
+            // 5. The swap's prelude fails once the stand-in stands filled (the way back refused): undone in words, the
+            //    guest untouched and running, the stand-in taken back, nothing recorded or left, no swap.
+            live.data.put("hostname", "own prelude");
+            FakeNativeDaemons.SWAPS.clear();
+            FakeNativeDaemons.REFUSE_RESTORE_WAY_BACK.set(new IllegalStateException("the way back was refused"));
+            Throwable prelude = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
+            assertThat(List.of(prelude instanceof Violations told ? told.all().getFirst().message().key()
+                    : String.valueOf(prelude), live.data, live.running, guestStatus(guest), daemon.containsKey(standIn),
+                    String.valueOf(restoreRecorded(guest)), restoreJournal(guest),
+                    List.copyOf(FakeNativeDaemons.SWAPS)))
+                .as("step 5: THE ASSERTION, refused before the swap: untouched, running, its stand-in taken back")
+                .containsExactly("instance_restore_undone", Map.of("hostname", "own prelude"), true,
+                    InstanceModel.STATUS_RUNNING, false, "null", "null", List.of());
+
+            // 5a. Its take-back refused too: the stand-in stays as what the restore left, by its journal's line, named
+            //     in the guest's read; the tool's removal of old volumes takes it back, and a restore after it is not
+            //     refused for a stranger: it swaps as step 1 did.
+            FakeNativeDaemons.REFUSE_RESTORE_WAY_BACK.set(new IllegalStateException("the way back was refused"));
+            FakeNativeDaemons.FAIL_TAKE_BACK.set(new IOException("the daemon refused to delete it"));
+            Throwable stuck = catchThrowable(() -> backups.restoreInPlace(backup, () -> { }));
+            String stuckRead = admin.call("read", Map.of("codes", List.of(code))).text();
+            assertThat(List.of(stuck instanceof Violations told ? told.all().getFirst().message().key()
+                    : String.valueOf(stuck), live.data, live.running, daemon.containsKey(standIn),
+                    String.valueOf(restoreRecorded(guest)), restoreJournal(guest),
+                    stuckRead.contains("not removed when it ended: " + standIn)))
+                .as("step 5a: THE ASSERTION, its stand-in kept as what the restore left, named: " + stuckRead)
+                .containsExactly("instance_restore_undone", Map.of("hostname", "own prelude"), true, true, "null",
+                    "left_stuck standin " + standIn, true);
+            McpHttpSession.Answer removed = admin.call("delete", Map.of("code", code, "old_volumes", true));
+            assertThat(List.of(removed.error(), daemon.containsKey(standIn), restoreJournal(guest), admin.call("read",
+                    Map.of("codes", List.of(code))).text().contains(standIn)))
+                .as("step 5a: THE ASSERTION, taken back by the tool: " + removed.text())
+                .containsExactly(false, false, "null", false);
+            FakeNativeDaemons.SWAPS.clear();
+            InstanceBackups.InPlace after5a = backups.restoreInPlace(backup, () -> { });
+            assertThat(List.of(live.data, live.running, daemon.containsKey(standIn), restoreJournal(guest),
+                    List.copyOf(FakeNativeDaemons.SWAPS), after5a.notRestored()))
+                .as("step 5a: THE ASSERTION, a restore after it swaps, no stranger in its way")
+                .containsExactly(Map.of("hostname", guestName), true, false, "null",
+                    List.of("subvolume " + guestHandle, "drop " + guestHandle), List.of(kept));
+
             System.out.println("BG8 COST aContainerInPlaceSwapsItsSubvolume: "
                 + (System.nanoTime() - began) / 1_000_000 + " ms");
         } finally {
             FakeNativeDaemons.SUBVOLUME_SWAP.set(false);
+            FakeNativeDaemons.REFUSE_RESTORE_WAY_BACK.set(null);
+            FakeNativeDaemons.FAIL_TAKE_BACK.set(null);
             FakeNativeDaemons.FAIL_SUBVOLUME.set(null);
             FakeNativeDaemons.QUICK_CHECK_ALIKE.clear();
             FakeNativeDaemons.ASIDE.clear();

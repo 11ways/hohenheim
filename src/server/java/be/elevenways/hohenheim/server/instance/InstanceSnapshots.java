@@ -892,6 +892,15 @@ public final class InstanceSnapshots {
         default @NonNull List<String> left() {
             return List.of();
         }
+
+        /**
+         * Takes back what was made beside the app for a replace that never began; a failed take-back is not thrown.
+         *
+         * @return the lines of what stays, each as it outlives the restore ({@link #LEFT_STUCK}); none by default
+         */
+        default @NonNull List<String> withdraw() {
+            return List.of();
+        }
     }
 
     /**
@@ -1168,6 +1177,73 @@ public final class InstanceSnapshots {
         @Override
         public @NonNull List<String> left() {
             return List.copyOf(this.stuck);
+        }
+
+        /**
+         * Takes back the stand-in the restore's journal notes, by the journal's own take-back: the replace never began,
+         * so the guest never held what came in. One it cannot take back stays noted for a person, by its lines.
+         * AIDEV-NOTE: only a record that cannot be read throws, and then the restore's record stays whole, its
+         * stand-in line with it, for the next start to take back (endHandedBack).
+         */
+        @Override
+        public @NonNull List<String> withdraw() {
+            Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(this.instanceId))
+                .first();
+            List<String> made = standInLines(row == null ? null : row.get(InstanceModel.RESTORE_MADE));
+            if (made.isEmpty()) {
+                return List.of();
+            }
+            try {
+                Journal.of(Objects.requireNonNull(row)).takeBackStandIn(this.support);
+                return List.of();
+            } catch (IOException | RuntimeException stuck) {
+                Blast.log("SNAPSHOT: the stand-in of", this.instanceId, "a restore made before it was refused could"
+                    + " not be taken back, kept as what the restore left -", stuck.getMessage());
+                return made.stream().map(line -> LEFT_STUCK + " " + line).toList();
+            }
+        }
+    }
+
+    /** @return the lines of {@code journal} that note a stand-in or one of its volumes, each whole */
+    private static @NonNull List<String> standInLines(@Nullable String journal) {
+        List<String> lines = new ArrayList<>();
+        for (RecordJournal.Line line : RecordJournal.lines(journal)) {
+            if (STAND_IN.equals(line.kind()) || STAND_IN_VOLUME.equals(line.kind())) {
+                lines.add(line.toString());
+            }
+        }
+        return lines;
+    }
+
+    /**
+     * Takes back a stand-in and its volumes a restore left, by the lines that keep them ({@link #standInLines}).
+     *
+     * @return those lines as they stay ({@link #LEFT_STUCK}) when they could not be taken back; none otherwise
+     */
+    private static @NonNull List<String> takeBackLeftStandIn(@NonNull Supplier<InstanceRuntime> runtime,
+                                                             @NonNull List<String> lines) {
+        String handle = null;
+        List<LandingSupport.MadeVolume> volumes = new ArrayList<>();
+        for (String each : lines) {
+            RecordJournal.Line line = RecordJournal.lines(each).getFirst();
+            LandingSupport.MadeVolume volume = STAND_IN_VOLUME.equals(line.kind())
+                ? LandingJournal.volumeOf(line.values(2)) : null;
+            if (STAND_IN.equals(line.kind()) && line.values(1).size() == 1) {
+                handle = line.values(1).getFirst();
+            } else if (volume != null) {
+                volumes.add(volume);
+            }
+        }
+        try {
+            if (!(runtime.get() instanceof LandingSupport landing)) {
+                throw new IOException("its runtime takes back no stand-in it made");
+            }
+            landing.takeBack(handle, volumes);
+            return List.of();
+        } catch (IOException | RuntimeException stuck) {
+            Blast.log("SNAPSHOT: could not take back the stand-in", handle, volumes, "a restore left -",
+                stuck.getMessage());
+            return lines.stream().map(line -> LEFT_STUCK + " " + line).toList();
         }
     }
 
@@ -1519,15 +1595,21 @@ public final class InstanceSnapshots {
         String serverName = HostModel.canonicalNameOf(row.get(InstanceModel.HOST_ID));
         // A subvolume a container's swap left aside goes by its server's helper; the rest by the lanes that made it.
         List<String> stays = new ArrayList<>();
+        List<String> standIn = new ArrayList<>();
         List<String> others = new ArrayList<>();
         for (String each : made.keySet()) {
             RecordJournal.Line line = RecordJournal.lines(each).getFirst();
             if (SWAP_ASIDE.equals(line.kind()) && line.values(1).size() == 1) {
                 stays.addAll(runtime.get() instanceof NativeSnapshotSupport support
                     ? dropAside(support, line.values(1).getFirst()) : List.of(LEFT_STUCK + " " + each));
+            } else if (STAND_IN.equals(line.kind()) || STAND_IN_VOLUME.equals(line.kind())) {
+                standIn.add(each);
             } else {
                 others.add(each);
             }
+        }
+        if (!standIn.isEmpty()) {
+            stays.addAll(takeBackLeftStandIn(runtime, standIn));
         }
         String journal = String.join("\n", others);
         stays.addAll(InstanceVolumes.removeUnpacked(instanceId, serverName, journal));
@@ -1547,14 +1629,14 @@ public final class InstanceSnapshots {
         List<String> names = new ArrayList<>();
         for (String each : left) {
             RecordJournal.Line made = RecordJournal.lines(RecordJournal.lines(each).getFirst().rest()).getFirst();
-            if (SWAP_ASIDE.equals(made.kind())) {
-                names.add(made.values(1).getFirst() + GuestSwap.PART);
+            if (SWAP_ASIDE.equals(made.kind()) || STAND_IN.equals(made.kind())) {
+                names.add(made.values(1).getFirst() + (SWAP_ASIDE.equals(made.kind()) ? GuestSwap.PART : ""));
                 continue;
             }
             boolean on = InstanceVolumes.UNPACKING_ON.equals(made.kind())
                 || InstanceVolumes.UNPACKED_ON.equals(made.kind());
             LandingSupport.MadeVolume volume = BESIDE_VOLUME.equals(made.kind()) || COPY_VOLUME.equals(made.kind())
-                ? LandingJournal.volumeOf(made.values(2)) : null;
+                || STAND_IN_VOLUME.equals(made.kind()) ? LandingJournal.volumeOf(made.values(2)) : null;
             names.add(volume != null ? volume.name() : made.values(on ? 3 : 2).getLast());
         }
         return names;
@@ -1969,6 +2051,12 @@ public final class InstanceSnapshots {
                     content.forget(spec);
                 }
                 List<String> left = new ArrayList<>(content == null ? List.of() : content.left());
+                // A replace that never began (its port claim, the record's start, the stop, the rollback point or the
+                // way back failed) takes back the stand-in made for it BEFORE the record naming it ends: an end that
+                // erased its line would leave it named nowhere, a stranger to the next restore.
+                if (content != null && !replacing[0]) {
+                    left.addAll(content.withdraw());
+                }
                 if (unpacked) {
                     left.addAll(InstanceVolumes.removeUnpackedCopies(serverName, hostSnapshots));
                 }
