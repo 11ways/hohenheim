@@ -1305,6 +1305,16 @@ public final class LiveIncusHost {
         return columns.length >= 4 ? columns[3] : line;
     }
 
+    /**
+     * @return btrfs's flag for the pool {@code pool}'s qgroups, "1" where they are inconsistent and "0" where not, read
+     *         once every subvolume deleted there was dropped whole (its cleaner is what marks them inconsistent)
+     */
+    public String qgroupsInconsistentOnPool(String pool) throws IOException {
+        String path = PrivilegedHelper.INCUS_POOLS + "/" + pool;
+        return hostCommand("sh", "-c", HostShell.quote("btrfs subvolume sync " + path + " >/dev/null && cat"
+            + " /sys/fs/btrfs/$(findmnt -no UUID --target " + path + ")/qgroups/inconsistent")).trim();
+    }
+
     /** The workload's global IPv4 on eth0, or null while DHCP has not answered yet. */
     public static @Nullable String ipv4Of(IncusClient incus, String handle) {
         try {
