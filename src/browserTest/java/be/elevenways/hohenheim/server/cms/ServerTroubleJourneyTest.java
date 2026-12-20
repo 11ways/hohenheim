@@ -369,6 +369,73 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
                 .satisfies(line -> assertThat(line).startsWith("warning " + name + " is short of memory | Less than"
                     + " 10% has been free for ").contains(": 800 MB of 15.6 GB now. trouble-photos-" + tag)
                     .doesNotContain("waited"));
+
+            // 12. A second record of the same machine (its Incus daemon, over the same ssh lane) reads the same
+            //     filesystems and drives; memory has room again first. a. Read in the minute the machine's own record
+            //     read: the system disk at 96% and the big store (latched there since step 0, so no new mail) are the
+            //     own record's; a mount only the second record holds is its own. b. The own record unread for four
+            //     minutes: the second record says them itself, the unknown never dropped. c. The own record read
+            //     again: the second record leaves them to it without a word.
+            String secondName = name + "-incus";
+            int second = HostFixtures.admittedDockerHost(secondName, 16_384);
+            cleanUp.push(() -> HostFixtures.remove(second));
+            Row secondRow = Models.get(HostModel.class).findById(second);
+            secondRow.set(HostModel.MODE, HostModel.MODE_SSH);
+            secondRow.set(HostModel.SSH_TARGET, "root@" + name + ".test");
+            Models.get(HostModel.class).save(secondRow);
+            minutes.read(97, 100, ROOMY_KB, CALM_SENSOR, 40);
+            mails();
+            String shared = 100 * GIB + " " + 96 * GIB + " /\n" + BIG + " " + (BIG / 10 * 9 + GIB) + " /srv/big\n";
+            String ownMount = 100 * GIB + " " + 95 * GIB + " /var/lib/incus\n";
+            minutes.read(98, 100, ROOMY_KB, CALM_SENSOR, 96);
+            settle(second, minutes.at(98), shared + ownMount);
+            assertThat(UsageTrouble.of(server(second), UsageTrouble.Rule.DISK)).as("step 12a: THE ASSERTION, a mount"
+                + " the own record read now is not the second record's").extracting(UsageTrouble.Finding::mount)
+                .containsExactly("/var/lib/incus");
+            assertThat(subjects()).as("step 12a: the system disk said once, on the own record, the second's own mount")
+                .hasSize(2).contains("The system disk of " + name + " is 96% full")
+                .anySatisfy(subject -> assertThat(subject).startsWith("/var/lib/incus of "));
+            settle(second, minutes.at(102), shared + ownMount);
+            assertThat(UsageTrouble.of(server(second), UsageTrouble.Rule.DISK)).as("step 12b: THE ASSERTION, the own"
+                    + " record's reading old, the second record says them").extracting(UsageTrouble.Finding::mount)
+                .containsExactlyInAnyOrder("/", "/srv/big", "/var/lib/incus");
+            mails();
+            minutes.read(103, 100, ROOMY_KB, CALM_SENSOR, 96);
+            settle(second, minutes.at(103), shared + ownMount);
+            assertThat(UsageTrouble.of(server(second), UsageTrouble.Rule.DISK)).as("step 12c: left to the own record")
+                .extracting(UsageTrouble.Finding::mount).containsExactly("/var/lib/incus");
+            assertThat(subjects()).as("step 12c: without a word").isEmpty();
+
+            // 13. A drive both records read too hot is said once, on the own record; the second record says only the
+            //     drive it alone reads. The own record's storage reading grown old, the second record says both. Read
+            //     fresh again, with the second record's own drive gone from its reading: the second record hands the
+            //     shared drive back without a "cooled down" word.
+            drives(server, hot("ZA19CECT", 70, true));
+            drives(second, hot("ZA19CECT", 70, true), hot("ZA19INCS", 70, true));
+            minutes.read(104, 100, ROOMY_KB, CALM_SENSOR, 96);
+            settle(second, minutes.at(104), shared + ownMount);
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 13: the own record says its drive")
+                .singleElement().asString().contains("ZA19CECT").doesNotContain("ZA19INCS");
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, second)).as("step 13: THE ASSERTION, the second record"
+                + " says only its own drive").singleElement().asString().contains("ZA19INCS")
+                .doesNotContain("ZA19CECT");
+            Row own = Models.get(HostModel.class).find().noCache().where(HostModel.ID.eq(server)).first();
+            HostStorage.record(Objects.requireNonNull(own), List.of(hot("ZA19CECT", 70, true)),
+                Now.instant().minus(Duration.ofDays(30)));
+            Models.get(HostModel.class).save(own);
+            settle(second, minutes.at(105), shared + ownMount);
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, second)).as("step 13: the own reading old, the second"
+                + " record says both").singleElement().asString().contains("ZA19INCS").contains("ZA19CECT");
+            mails();
+            drives(server, hot("ZA19CECT", 70, true));
+            drives(second, hot("ZA19CECT", 70, true));
+            minutes.read(106, 100, ROOMY_KB, CALM_SENSOR, 96);
+            settle(second, minutes.at(106), shared + ownMount);
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, second)).as("step 13: handed back").isEmpty();
+            assertThat(subjects()).as("step 13: THE ASSERTION, handed back without a word, the own record still hot")
+                .isEmpty();
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 13: the own record says it")
+                .singleElement().asString().contains("ZA19CECT");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
@@ -397,6 +464,12 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
     /** @return a drive asleep, not woken to be read: its temperature not known */
     private static StorageDevice asleep(String serial) {
         return StorageDevice.notKnown(StorageHealthSources.SMART.id(), serial, StorageDevice.NotKnown.ASLEEP, null);
+    }
+
+    /** Reads minute {@code at} of another record of the journey's machine, calm, holding these filesystems. */
+    private static void settle(int record, Instant at, String disks) {
+        UsageTrouble.settle(record, Objects.requireNonNull(HostReadings.parse(HostFixtures.minuteOutput(1_000, 0,
+            8_000, 0, ROOMY_KB, 1_024_000, 1_000_000_000L, 0, 0, "86400.55", CALM_SENSOR, disks))), at);
     }
 
     /** The journey's server read once a minute, its processor counters running on, its apps swept after it. */

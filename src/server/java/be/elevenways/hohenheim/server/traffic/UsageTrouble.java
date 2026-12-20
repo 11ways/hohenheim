@@ -182,14 +182,18 @@ public final class UsageTrouble {
     /**
      * What one reading was judged in.
      *
-     * @param found what the server is in trouble by now
-     * @param kept  the rules whose latches stay as they are: undecided, or their part of the reading missing
+     * @param found     what the server is in trouble by now
+     * @param kept      the rules whose latches stay as they are: undecided, or their part of the reading missing
+     * @param elsewhere the latch subjects this reading leaves to the machine's own record ({@link #judge}): a mount or
+     *                  the drives that record reads now, neither in trouble nor clear here, their latch here forgotten
+     *                  without a word
      */
-    public record Judgement(@NonNull List<Finding> found, @NonNull Set<Rule> kept) {
+    public record Judgement(@NonNull List<Finding> found, @NonNull Set<Rule> kept, @NonNull Set<String> elsewhere) {
 
         public Judgement {
             found = List.copyOf(found);
             kept = Set.copyOf(kept);
+            elsewhere = Set.copyOf(elsewhere);
         }
     }
     /** The rules, each with its latch subject, its glyph and the events it alerts by. */
@@ -385,10 +389,26 @@ public final class UsageTrouble {
         Supplier<NavigableMap<Instant, TrafficTotals>> minutes =
             () -> read.computeIfAbsent(true, ignored -> minutes(serverId, at));
 
+        // AIDEV-NOTE: memory, the processor and its heat are the MACHINE's, read alike through each of its records
+        // (its Docker and its Incus record): judged only on the record it is driven through
+        // (ServerMachines#shellRecord), so one machine never tells one shortage twice. Another record of it holds none
+        // of these findings. Its filesystems and drives are read through every record too: another record leaves a
+        // mount or a drive to the machine's own record where that record's reading of now holds it, and judges it
+        // itself where that reading is old or missing, so what nobody reads now is never dropped.
+        Row through = ServerMachines.shellRecord(ServerMachines.recordsOf(server));
+        boolean machine = through == null || Objects.equals(through.get(HostModel.ID), server.get(HostModel.ID));
+        Row own = machine ? null : through;
+        Set<String> elsewhere = new HashSet<>();
+        Set<String> ownMounts = own == null ? Set.of() : mountsReadNow(own, at);
+
         if (usage.filesystems().isEmpty()) {
             keep(Rule.DISK, stored, found, kept);
         }
         for (HostReadings.Filesystem filesystem : usage.filesystems()) {
+            if (ownMounts.contains(filesystem.mount())) {
+                elsewhere.add(Rule.DISK.subject(filesystem.mount()));
+                continue;
+            }
             String subject = Rule.DISK.subject(filesystem.mount());
             Finding was = stored.get(subject);
             DiskFill fill = DiskFill.of(filesystem.usedBytes(), filesystem.sizeBytes(),
@@ -403,11 +423,6 @@ public final class UsageTrouble {
             found.add(new Finding(Rule.DISK, filesystem.mount(), fill.token(), since(before, subject, at), figures));
         }
 
-        // AIDEV-NOTE: memory, the processor and its heat are the MACHINE's, read alike through each of its records
-        // (its Docker and its Incus record): judged only on the record it is driven through
-        // (ServerMachines#shellRecord), so one machine never tells one shortage twice. Another record of it holds none
-        // of these findings.
-        boolean machine = drivesMachine(server);
         if (machine) {
             judgeMemory(server, usage, before, stored, found, kept, minutes);
         }
@@ -451,16 +466,24 @@ public final class UsageTrouble {
                     Map.of("celsius", celsius, "limit", error ? critical : line)));
             }
         }
-        judgeDrives(server, at, stored, found, kept);
+        judgeDrives(server, own, at, stored, found, kept, elsewhere);
         judgeCooling(server, at, found);
         judgeSsh(server, found);
-        return new Judgement(found, kept);
+        return new Judgement(found, kept, elsewhere);
     }
 
-    /** @return whether the server's machine is read and driven through this record, or through none of its records */
-    private static boolean drivesMachine(@NonNull Row server) {
-        Row through = ServerMachines.shellRecord(ServerMachines.recordsOf(server));
-        return through == null || Objects.equals(through.get(HostModel.ID), server.get(HostModel.ID));
+    /**
+     * @param at the moment of the reading being judged
+     * @return the mounts the record's reading of {@code at} holds (one younger than {@link HostReadings#LAST_READ});
+     *         none for an older reading or none
+     */
+    private static @NonNull Set<String> mountsReadNow(@NonNull Row record, @NonNull Instant at) {
+        HostReadings.Usage usage = HostReadings.usageOf(record);
+        Set<String> mounts = new HashSet<>();
+        if (usage != null && usage.measuredAt().isAfter(at.minus(HostReadings.LAST_READ))) {
+            usage.filesystems().forEach(filesystem -> mounts.add(filesystem.mount()));
+        }
+        return mounts;
     }
 
     /**
@@ -526,10 +549,18 @@ public final class UsageTrouble {
     /**
      * Judges the server's drives against their own limits, from its storage reading, and its graphics cards by their
      * held figures, from the cooling state this minute settled on it, into one finding. What this minute did not read
-     * (the drives of a stale storage reading, the cards of a record no minute settled) is kept as it was said.
+     * (the drives of a stale storage reading, the cards of a record no minute settled) is kept as it was said; a drive
+     * the machine's own record judges from its fresh storage reading is that record's to say.
+     *
+     * AIDEV-NOTE: a storage reading's freshness is HostStorage's own bound on the wall clock (the hourly reading), the
+     * same that decides whether this record's drives are read at all, never the minute reading's time.
+     *
+     * @param own       the record the server's machine is driven through, null where that is the server or none
+     * @param elsewhere gains the drives' subject when every drive this record said hot is now the own record's
      */
-    private static void judgeDrives(@NonNull Row server, @NonNull Instant at, @NonNull Map<String, Finding> stored,
-                                    @NonNull List<Finding> found, @NonNull Set<Rule> kept) {
+    private static void judgeDrives(@NonNull Row server, @Nullable Row own, @NonNull Instant at,
+                                    @NonNull Map<String, Finding> stored, @NonNull List<Finding> found,
+                                    @NonNull Set<Rule> kept, @NonNull Set<String> elsewhere) {
         HostStorage.Reading storage = HostStorage.storedOf(server);
         boolean drivesRead = storage != null && storage.fresh();
         ServerCooling.State cooling = ServerCooling.stateOf(server);
@@ -544,14 +575,29 @@ public final class UsageTrouble {
             said.put(heatKey(entry.get("thing"), entry.get("name")), entry);
         }
         List<Map<String, Object>> hot = new ArrayList<>();
+        boolean handedOver = false;
         if (drivesRead) {
+            HostStorage.Reading ownStorage = own == null ? null : HostStorage.storedOf(own);
+            Set<String> ownDrives = new HashSet<>();
+            if (ownStorage != null && ownStorage.fresh()) {
+                for (StorageDevice device : ownStorage.devices()) {
+                    if (judgesHeat(device)) {
+                        ownDrives.add(device.name());
+                    }
+                }
+            }
             for (StorageDevice device : storage.devices()) {
-                if (!device.source().equals(StorageHealthSources.SMART.id()) || device.name() == null
-                        || device.reason() == StorageDevice.NotKnown.OUT_OF_USE) {
+                if (!judgesHeat(device)) {
                     // A drive out of use is left alone: its heat as last read is no trouble of the server's.
                     continue;
                 }
-                judgeHeat(hot, null, device.name(), device.temperature(), said.remove(heatKey(null, device.name())));
+                Map<?, ?> wasSaid = said.remove(heatKey(null, device.name()));
+                if (ownDrives.contains(device.name())) {
+                    // The machine's own record reads it now and says it there.
+                    handedOver |= wasSaid != null;
+                    continue;
+                }
+                judgeHeat(hot, null, device.name(), device.temperature(), wasSaid);
             }
         }
         if (cardsRead) {
@@ -578,6 +624,9 @@ public final class UsageTrouble {
                 hot.add(as);
             }
         }
+        if (hot.isEmpty() && handedOver) {
+            elsewhere.add(Rule.DRIVE_HEAT.subject(""));
+        }
         if (!hot.isEmpty()) {
             Strain loudest = hot.stream().anyMatch(entry -> levelOf(entry) == Strain.ERROR) ? Strain.ERROR
                 : Strain.WARNING;
@@ -591,6 +640,12 @@ public final class UsageTrouble {
             found.add(new Finding(Rule.DRIVE_HEAT, "", loudest.token(), was != null ? was.since()
                 : drive && drivesRead ? Objects.requireNonNullElse(storage.measuredAt(), at) : at, figures));
         }
+    }
+
+    /** @return whether a drive's heat is judged: one SMART reads by its name, not out of use */
+    private static boolean judgesHeat(@NonNull StorageDevice device) {
+        return device.source().equals(StorageHealthSources.SMART.id()) && device.name() != null
+            && device.reason() != StorageDevice.NotKnown.OUT_OF_USE;
     }
 
     /**
@@ -799,6 +854,10 @@ public final class UsageTrouble {
             Supplier<Map<String, Microcopy>> names = () -> read.computeIfAbsent(true, ignored -> diskNames(server));
             Set<String> judged = new HashSet<>();
             for (HostReadings.Filesystem filesystem : usage.filesystems()) {
+                if (judgement.elsewhere().contains(Rule.DISK.subject(filesystem.mount()))) {
+                    // The machine's own record says it: a latch this record held of it goes without a word.
+                    continue;
+                }
                 String subject = Rule.DISK.subject(filesystem.mount());
                 judged.add(subject);
                 Finding finding = bySubject.get(subject);
@@ -819,6 +878,11 @@ public final class UsageTrouble {
         for (Rule rule : List.of(Rule.MEMORY, Rule.PROCESSOR, Rule.TEMPERATURE, Rule.DRIVE_HEAT, Rule.FAN_STILL,
                 Rule.FANS_UNSET, Rule.SSH_PENALTIES)) {
             if (judgement.kept().contains(rule)) {
+                continue;
+            }
+            if (judgement.elsewhere().contains(rule.subject(""))) {
+                // The machine's own record says it now: the latch this record held goes without a word.
+                latches.forget(rule.subject(""), about, null);
                 continue;
             }
             Finding finding = bySubject.get(rule.subject(""));
