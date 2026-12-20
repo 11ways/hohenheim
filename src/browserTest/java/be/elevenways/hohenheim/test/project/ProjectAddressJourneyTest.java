@@ -230,6 +230,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
     /** A page or form at a desk and on a phone, the two layouts it takes; a laptop's 1280 lays it out as 1440 does. */
     private static final int[] DESK_AND_PHONE = {1440, 390};
 
+    /** A step whose outcome no layout decides, walked once at a desk's width. */
+    private static final int[] DESK = {1440};
+
     /** A list at a desk, at a laptop's 1280, where its table may need to give way, and on a phone, as cards. */
     private static final int[] LIST_WIDTHS = {1440, 1280, 390};
 
@@ -1731,15 +1734,19 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 String watcherPlay = atDoor(port, QUARRY, play, watcher);
                 assertThat(watcherPlay).as("step b: a Helper without the console right sees Play")
                     .startsWith("HTTP/1.1 200").contains("data-play-package").contains("data-game-player=\"skerit\"");
+                // A player's menu is drawn only where the game action is offered (InstancePlayPage.packageCards
+                // and GameListParts.rowsOf leave it out; hh-game-card.hwk and cell/game-player-menu.hwk draw none
+                // for a null menu): its opener is sent with the page, so its absence is read there.
+                String opener = "aria-label=\"What to do with skerit\"";
                 assertThat(watcherPlay).as("step b: with no action menu, no quick command, no console line")
-                    .doesNotContain("data-game-action=").doesNotContain("data-game-command=")
+                    .doesNotContain(opener).doesNotContain("data-game-action=").doesNotContain("data-game-command=")
                     .doesNotContain("data-console-command");
                 String watcherPlayers = atDoor(port, QUARRY, players, watcher);
                 assertThat(watcherPlayers).as("step b: and who is online, by the view right alone")
                     .startsWith("HTTP/1.1 200").contains("data-game-row=\"skerit\"")
                     .contains("data-game-row=\"LotteBuilds\"");
-                assertThat(watcherPlayers).as("step b: no whitelist Add, no row menu")
-                    .doesNotContain("data-game-list-add").doesNotContain("data-game-action=");
+                assertThat(watcherPlayers).as("step b: no whitelist Add, no row menu, no row's lone cross")
+                    .doesNotContain("data-game-list-add").doesNotContain(opener).doesNotContain("data-game-action=");
                 AccessContext watcherDoor = doorOf(watcherId, quarry, through);
                 assertThat(OperationPipeline.offer(InstanceOperations.GAME_ACTION, watcherDoor, app))
                     .as("step b: the game action is not offered to him")
@@ -1752,10 +1759,20 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 String console = sessionFor(consoleId).token();
                 String consolePlay = atDoor(port, QUARRY, play, console);
                 assertThat(consolePlay).as("step b: with the console right: the menus, the quick command, the console")
-                    .contains("data-game-action=\"kick\"").contains("data-game-command=\"say\"")
-                    .contains("data-console-command");
-                assertThat(atDoor(port, QUARRY, players, console)).as("step b: and the whitelist's Add")
-                    .contains("data-game-list-add=\"whitelist\"").contains("data-game-action=\"whitelist_remove\"");
+                    .contains(opener).contains("data-game-command=\"say\"").contains("data-console-command");
+                assertThat(atDoor(port, QUARRY, players, console))
+                    .as("step b: and the whitelist's Add, a whitelist row's cross, an online row's menu")
+                    .contains("data-game-list-add=\"whitelist\"").contains("data-game-action=\"whitelist_remove\"")
+                    .contains(opener);
+                inBrowser(port, QUARRY, console, DESK, (shown, width) -> {
+                    shown.navigate(url(port, QUARRY, play));
+                    settled(shown);
+                    shown.locator("button[" + opener + "]").first().click();
+                    shown.waitForSelector("form.hh-game-action[data-game-action=\"kick\"]");
+                    assertThat(List.<Object>copyOf((List<?>) shown.locator("form.hh-game-action:has([name=player])")
+                            .evaluateAll("forms => forms.map(f => f.dataset.gameAction + '=' + f.player.value)")))
+                        .as("step b: THE ASSERTION, skerit's menu opened offers him Kick").contains("kick=skerit");
+                });
                 AccessContext consoleDoor = doorOf(consoleId, quarry, through);
                 assertThat(OperationPipeline.offer(InstanceOperations.GAME_ACTION, consoleDoor, app))
                     .as("step b: the game action is offered to him").isInstanceOf(OperationPipeline.Offer.Available.class);

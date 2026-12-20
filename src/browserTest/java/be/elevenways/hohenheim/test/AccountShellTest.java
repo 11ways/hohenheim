@@ -22,9 +22,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * chooses one. The block assertions are the second half of that story: these pages carry
  * plumage custom elements, so the render engine injects the client bundle and their links
  * soft-navigate -- into a block that has to exist, or the URL and the title change while
- * the previous page's body stays on screen.
+ * the previous page's body stays on screen. A closed dialog draws its content on its first
+ * open, so the sign-out-everywhere question is read in the browser, opened.
  */
-class AccountShellTest extends HohenheimHttpTestBase {
+class AccountShellTest extends HohenheimTestBase {
+
+    /** The open alert dialog, wherever plumage portals it. */
+    private static final String DIALOG = ".pl-alertdialog-modal[data-open]";
 
     /**
      * Hawkeye repopulates he-block contents on a soft navigation, and only those. The
@@ -77,11 +81,20 @@ class AccountShellTest extends HohenheimHttpTestBase {
             .contains("data-auth-session-confirm")
             .contains("data-auth-session-revoke-submit");
 
-        // 4. Signing out everywhere is asked in a dialog of the sessions page; a GET revokes nothing.
+        // 4. Signing out everywhere is asked in a dialog of the sessions page; a GET revokes nothing. The page sends
+        //    the dialog's opener at its foot; the dialog draws its question when it first opens, as a person opens it.
         assertThat(asking.body())
-            .as("step 4: the dialog explains and asks")
-            .contains("data-auth-logout-everywhere-dialog")
-            .contains("data-auth-logout-everywhere");
+            .as("step 4: the page offers Log out everywhere at its foot, opening its dialog")
+            .contains("data-auth-logout-everywhere-foot")
+            .contains("data-auth-logout-everywhere-dialog");
+        navigateToApp("/account/sessions" + link.group(1));
+        waitForHydration();
+        click("[data-auth-logout-everywhere-foot]");
+        page.waitForSelector(DIALOG + " [data-auth-logout-everywhere-form] [data-auth-logout-everywhere]");
+        assertContainsText(DIALOG + " pl-alert-dialog-description",
+            "This signs you out of every browser and device where you are signed in, including this one.",
+            "step 4: THE ASSERTION, the dialog opened explains before it asks");
+        page.keyboard().press("Escape");
         assertThat(adminGet("/account").statusCode())
             .as("step 4: the admin session survived the GETs")
             .isEqualTo(200);

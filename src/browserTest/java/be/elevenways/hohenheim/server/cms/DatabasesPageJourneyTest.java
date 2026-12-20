@@ -29,7 +29,7 @@ import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.server.cluster.ClusterNudge;
 import be.elevenways.hohenheim.test.HardDeletes;
-import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
@@ -105,7 +105,7 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
  * @author Jelle De Loecker
  * @since  0.9.0
  */
-class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
+class DatabasesPageJourneyTest extends HohenheimTestBase {
 
     private static final String PREFIX = "dbpage-";
     private static final String OVERDUE = "the nightly backup has not written a newer one";
@@ -612,9 +612,18 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             String cannotMove = "It cannot move now. It has no database server to run on.";
             assertThat(say(DatabaseParts.moveUnavailable(dedicated))).as("step 6: the move says why it is dead")
                 .isEqualTo(cannotMove);
-            assertThat(adminGet("/admin/" + HohenheimSlugs.DATABASES + "/" + dedicated.get(DatabaseModel.ID)
-                + "/page/overview").body()).as("step 6: its record menu carries the reason")
-                .contains("data-cms-action-reason").contains(cannotMove);
+            String overview = "/admin/" + HohenheimSlugs.DATABASES + "/" + dedicated.get(DatabaseModel.ID)
+                + "/page/overview";
+            assertThat(adminGet(overview).body()).as("step 6: its record heading offers More actions")
+                .contains("data-cms-record-overflow");
+            // The menu draws its items when it first opens, so the move is read where the operator meets it: opened.
+            String menu = openedRecordMenu(overview);
+            String moveId = "data-action-id=\"" + DatabaseParts.MOVE_TO_SHARED.id() + "\"";
+            assertThat(menu).as("step 6: its More actions opened lists Move to shared engine").contains(moveId);
+            int move = menu.indexOf(moveId);
+            assertThat(menu.substring(move, menu.indexOf("</button>", move)))
+                .as("step 6: THE ASSERTION, offered dead with the reason under its label")
+                .contains("disabled").contains("data-cms-action-reason").contains(cannotMove);
         } finally {
             for (int i = cleanup.size() - 1; i >= 0; i--) {
                 cleanup.get(i).run();

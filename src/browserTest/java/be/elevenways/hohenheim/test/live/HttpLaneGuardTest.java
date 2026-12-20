@@ -34,7 +34,8 @@ class HttpLaneGuardTest {
         "fetchServedHtml", "getServerPort", "startServer", "stopServer", "serveLaneBundle", "browserGivenTo");
 
     /** Browser verbs the Zenit and Hohenheim bases add on top of Hawkeye's. */
-    private static final Set<String> SUITE_BROWSER_VERBS = Set.of("openWithoutScript", "navigateToAppAs");
+    private static final Set<String> SUITE_BROWSER_VERBS = Set.of("openWithoutScript", "navigateToAppAs",
+        "openedRowMenu", "openedRecordMenu");
 
     @Test
     void everySharedServerClassThatDrivesNoBrowserRunsInTheHttpLane() throws IOException {

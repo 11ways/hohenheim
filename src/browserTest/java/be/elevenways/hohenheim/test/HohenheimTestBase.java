@@ -571,7 +571,22 @@ public abstract class HohenheimTestBase extends ZenitBrowserTestBase {
         navigateToApp(path);
         waitForHydration();
         String row = rowKey == null ? "pl-table-row[data-row-key]" : "pl-table-row[data-row-key='" + rowKey + "']";
-        page.locator(row + " .cms-row-action-more pl-dropdown-menu-trigger").first().evaluate("el => el.click()");
+        return openedMenuItems(row + " .cms-row-action-more pl-dropdown-menu-trigger");
+    }
+
+    /**
+     * Opens the record heading's More actions menu on the page at {@code path} and answers the markup of its items,
+     * as {@link #openedRowMenu} does a row's.
+     */
+    protected String openedRecordMenu(String path) {
+        navigateToApp(path);
+        waitForHydration();
+        return openedMenuItems(".cms-record-actions-overflow pl-dropdown-menu-trigger");
+    }
+
+    /** @return the markup of the items of the menu the first {@code trigger} opens, once it has drawn them */
+    private String openedMenuItems(String trigger) {
+        page.locator(trigger).first().evaluate("el => el.click()");
         String openItems = "() => [...document.querySelectorAll('.pl-dropdown-menu-content__popup')]"
             + ".filter(popup => popup.getClientRects().length > 0 && popup.querySelector('.cms-menu-action'))";
         page.waitForCondition(() -> Boolean.TRUE.equals(page.evaluate("() => (" + openItems + ")().length > 0")));
