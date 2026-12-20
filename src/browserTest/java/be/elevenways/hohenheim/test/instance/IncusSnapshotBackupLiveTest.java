@@ -98,6 +98,12 @@ class IncusSnapshotBackupLiveTest {
     /** The gate names DEBIAN; the daemon caches the image after the first pull. */
     private static final String IMAGE = "debian/13";
 
+    /**
+     * Random bytes a guest's backup holds beside its own (about 460 MB): together clearly over a 1 GiB root, and
+     * under a 2 GiB one with the room to start.
+     */
+    private static final long FILLER_BYTES = 768L * 1024 * 1024;
+
     private static SqlDatasource datasource;
     private static LiveIncusHost remote;
     private static String enrolledFingerprint;
@@ -491,77 +497,20 @@ class IncusSnapshotBackupLiveTest {
                     .containsExactly(InstanceModel.STATUS_RUNNING, "crash-v2", mac, 1);
                 assertNoRestoreLeftovers(handle, "step 13");
 
-                // 14. (G2c, second review) A backup taken at a larger root size and put back in place after the size
-                //     was lowered is judged before anything is replaced: what its stand-in holds on the pool against
-                //     the size the guest keeps, refused in words naming both and the smallest that would hold, the
-                //     guest running on as it was; with the size raised first it is put back. Read on the pool itself.
+                // 14. (2026-12-20) The in-place restores of steps 11 to 13 (a subvolume swap, one put back by
+                //     exchanging its old subvolume back) leave the pool's qgroups consistent once btrfs dropped what
+                //     they removed: before helper 74 the failed one was put back by Incus's restore of its way back,
+                //     and the old subvolume (born a snapshot, a snapshot of it standing) dropped marked them
+                //     inconsistent, which refused every root size after.
                 remote.enrollSshLaneThroughProduct(HOST);
                 String pool = host("incus", "profile", "device", "get", "default", "root", "pool").trim();
-                // 14a. (2026-12-20) The in-place restores of steps 11 to 13 (a subvolume swap, one put back by
-                //      exchanging its old subvolume back) leave the pool's qgroups consistent once btrfs dropped what
-                //      they removed: before helper 74 the failed one was put back by Incus's restore of its way back,
-                //      and the old subvolume (born a snapshot, a snapshot of it standing) dropped marked them
-                //      inconsistent, which refused every root size after.
                 try {
                     assertThat(remote.qgroupsInconsistentOnPool(pool))
-                        .as("step 14a: THE ASSERTION, the pool's qgroups consistent after the in-place restores")
+                        .as("step 14: THE ASSERTION, the pool's qgroups consistent after the in-place restores")
                         .isEqualTo("0");
                 } catch (IOException e) {
                     throw new RuntimeException(e);
                 }
-                saveRootGb(id, 2);
-                assertThat(limitOnPool(handle, pool, "step 14 at 2 GiB")).as("step 14: 2 GiB on the pool")
-                    .isEqualTo("2147483648");
-                exec(handle, "head -c 157286400 /dev/urandom > /root/filler; sync; echo written");
-                int sizedBackupId = backups.backupNow(id);
-                exec(handle, "rm -f /root/filler; sync; echo freed");
-                saveRootGb(id, 1);
-                Throwable lowered = catchThrowable(() -> backups.restoreInPlace(sizedBackupId, () -> { }));
-                System.out.println("=== step 14 refusal: " + lowered);
-                assertThat(lowered).as("step 14: THE ASSERTION, refused in words naming both figures and the smallest")
-                    .isInstanceOfSatisfying(Violations.class, violations -> assertThat(HohenheimViolations.reasonOf(
-                        violations)).contains("What is put back holds ").contains("this app's root disk of 1 GB")
-                        .contains("raise its size to 2 GB at the least first"));
-                assertThat(List.of(service.liveStatus(id).state().toString(),
-                        exec(handle, "test -e /root/filler && echo there || echo gone"),
-                        limitOnPool(handle, pool, "step 14 after the refusal")))
-                    .as("step 14: the guest runs on as it was, its limit kept")
-                    .containsExactly(ContainerState.RUNNING.toString(), "gone", "1073741824");
-                assertNoRestoreLeftovers(handle, "step 14");
-                saveRootGb(id, 2);
-                backups.restoreInPlace(sizedBackupId, () -> { });
-                assertThat(List.of(exec(handle, "test -e /root/filler && echo there || echo gone"),
-                        limitOnPool(handle, pool, "step 14 after the raised restore")))
-                    .as("step 14: raised first, the backup is put back under its size")
-                    .containsExactly("there", "2147483648");
-
-                // 15. A native snapshot taken at 2 GiB and put back after the size was lowered to 1 GiB brings its own
-                //     size back with its content (measured on daystrom 2026-12-08), so its content never lands under a
-                //     lower limit; (third review) the record follows what Incus then holds, through the ledger, the
-                //     restore saying so, and the deploy after it finds the two agreeing.
-                int sizedSnapshot = snapshots.create(id, null);
-                exec(handle, "rm -f /root/filler; sync; echo freed");
-                saveRootGb(id, 1);
-                List<Microcopy> said = OperationTold.around(() -> {
-                    snapshots.restore(sizedSnapshot);
-                    return null;
-                }).told();
-                System.out.println("=== step 15 said: " + said.stream().map(HohenheimViolations::textOf).toList());
-                assertThat(List.of(host("incus", "config", "device", "get", handle, "root", "size").trim(),
-                        limitOnPool(handle, pool, "step 15 after the snapshot's restore"),
-                        String.valueOf(RootDisk.declaredGb(InstanceModel.settingsOf(
-                            Models.get(InstanceModel.class).findById(id))))))
-                    .as("step 15: THE ASSERTION, the snapshot's own size is back with its content, the record too")
-                    .containsExactly("2GiB", "2147483648", "2");
-                assertThat(said.stream().map(HohenheimViolations::textOf).toList())
-                    .as("step 15: the restore says the size changed").anySatisfy(line -> assertThat(line)
-                        .contains("brought back the root disk size it was taken with, 2 GB"));
-                assertThat(service.deploy(id).state()).as("step 15: its deploy runs it")
-                    .isEqualTo(ContainerState.RUNNING);
-                assertThat(List.of(exec(handle, "test -e /root/filler && echo there || echo gone"),
-                        limitOnPool(handle, pool, "step 15 after the deploy")))
-                    .as("step 15: on the snapshot's content, the size kept").containsExactly("there", "2147483648");
-                snapshots.delete(sizedSnapshot);
             } finally {
                 destroyQuietly(service, id);
                 cleanupAtDaemon(handle);
@@ -569,6 +518,103 @@ class IncusSnapshotBackupLiveTest {
                     destroyQuietly(service, newId);
                     cleanupAtDaemon(newHandle);
                 }
+            }
+        });
+    }
+
+    /**
+     * A root size lowered below what a backup holds refuses its restore in place until it is raised, and a native
+     * snapshot brings its own size back, on a guest of its own.
+     *
+     * AIDEV-NOTE: split from the journey above (2026-12-20): with a backup that truly exceeds 1 GiB both no longer fit
+     * one run's 600 s wall, and these steps need nothing of it but a running Debian guest and a backup target.
+     */
+    @Test
+    void aRootSizeLoweredBelowABackupRefusesItsRestoreInPlaceUntilRaised() {
+        Db.run(datasource, () -> {
+            int id = instanceRecord("incus-size");
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            InstanceService service = new InstanceService();
+            InstanceSnapshots snapshots = new InstanceSnapshots();
+            InstanceBackups backups = new InstanceBackups();
+            try {
+                // 1. A Debian system container running, its backups going to a target on this controller, and the
+                //    pool its root size limit is read on.
+                service.deploy(id);
+                assertThat(service.liveStatus(id).state()).as("step 1: it runs").isEqualTo(ContainerState.RUNNING);
+                Row targetRow = Models.get(BackupTargetModel.class).createEmptyRow();
+                targetRow.set(BackupTargetModel.NAME, "incus-size-target");
+                targetRow.set(BackupTargetModel.KIND, "hohenheim:filesystem");
+                targetRow.set(BackupTargetModel.SETTINGS, Map.of("path", workRoot.resolve("size-target").toString()));
+                Models.get(BackupTargetModel.class).save(targetRow);
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                    .assign(InstanceModel.BACKUP_TARGET_ID, (Integer) targetRow.get(BackupTargetModel.ID))
+                    .updateAll();
+                remote.enrollSshLaneThroughProduct(HOST);
+                String pool = host("incus", "profile", "device", "get", "default", "root", "pool").trim();
+
+                // 2. (G2c, second review) A backup taken at a larger root size, holding more than the lowered one,
+                //    and put back in place after the size was lowered is judged before the guest stops: what its
+                //    stand-in holds on the pool against the size the guest keeps, refused in words naming what it
+                //    would hold, the size and the smallest that would do, the guest running on as it was; with the
+                //    size raised first it is put back. Read on the pool itself.
+                saveRootGb(id, 2);
+                assertThat(limitOnPool(handle, pool, "step 2 at 2 GiB")).as("step 2: 2 GiB on the pool")
+                    .isEqualTo("2147483648");
+                exec(handle, "head -c " + FILLER_BYTES + " /dev/urandom > /root/filler; sync; echo written");
+                int sizedBackupId = backups.backupNow(id);
+                exec(handle, "rm -f /root/filler; sync; echo freed");
+                saveRootGb(id, 1);
+                Throwable lowered = catchThrowable(() -> backups.restoreInPlace(sizedBackupId, () -> { }));
+                System.out.println("=== step 2 refusal: " + lowered);
+                assertThat(lowered).as("step 2: THE ASSERTION, refused in words naming both figures and the smallest")
+                    .isInstanceOfSatisfying(Violations.class, violations -> assertThat(HohenheimViolations.reasonOf(
+                        violations)).contains("Put back, this container would hold ")
+                        .contains("more than its root disk size of 1 GB allows")
+                        .contains("raise its root disk size to at least "));
+                assertThat(List.of(service.liveStatus(id).state().toString(),
+                        exec(handle, "test -e /root/filler && echo there || echo gone"),
+                        limitOnPool(handle, pool, "step 2 after the refusal")))
+                    .as("step 2: the guest runs on as it was, its limit kept")
+                    .containsExactly(ContainerState.RUNNING.toString(), "gone", "1073741824");
+                assertNoRestoreLeftovers(handle, "step 2");
+                saveRootGb(id, 2);
+                backups.restoreInPlace(sizedBackupId, () -> { });
+                assertThat(List.of(exec(handle, "test -e /root/filler && echo there || echo gone"),
+                        limitOnPool(handle, pool, "step 2 after the raised restore")))
+                    .as("step 2: raised first, the backup is put back under its size")
+                    .containsExactly("there", "2147483648");
+
+                // 3. A native snapshot taken at 2 GiB and put back after the size was lowered to 1 GiB brings its own
+                //    size back with its content (measured on daystrom 2026-12-08), so its content never lands under a
+                //    lower limit; (third review) the record follows what Incus then holds, through the ledger, the
+                //    restore saying so, and the deploy after it finds the two agreeing.
+                int sizedSnapshot = snapshots.create(id, null);
+                exec(handle, "rm -f /root/filler; sync; echo freed");
+                saveRootGb(id, 1);
+                List<Microcopy> said = OperationTold.around(() -> {
+                    snapshots.restore(sizedSnapshot);
+                    return null;
+                }).told();
+                System.out.println("=== step 3 said: " + said.stream().map(HohenheimViolations::textOf).toList());
+                assertThat(List.of(host("incus", "config", "device", "get", handle, "root", "size").trim(),
+                        limitOnPool(handle, pool, "step 3 after the snapshot's restore"),
+                        String.valueOf(RootDisk.declaredGb(InstanceModel.settingsOf(
+                            Models.get(InstanceModel.class).findById(id))))))
+                    .as("step 3: THE ASSERTION, the snapshot's own size is back with its content, the record too")
+                    .containsExactly("2GiB", "2147483648", "2");
+                assertThat(said.stream().map(HohenheimViolations::textOf).toList())
+                    .as("step 3: the restore says the size changed").anySatisfy(line -> assertThat(line)
+                        .contains("brought back the root disk size it was taken with, 2 GB"));
+                assertThat(service.deploy(id).state()).as("step 3: its deploy runs it")
+                    .isEqualTo(ContainerState.RUNNING);
+                assertThat(List.of(exec(handle, "test -e /root/filler && echo there || echo gone"),
+                        limitOnPool(handle, pool, "step 3 after the deploy")))
+                    .as("step 3: on the snapshot's content, the size kept").containsExactly("there", "2147483648");
+                snapshots.delete(sizedSnapshot);
+            } finally {
+                destroyQuietly(service, id);
+                cleanupAtDaemon(handle);
             }
         });
     }
