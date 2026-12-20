@@ -33,6 +33,7 @@ import be.elevenways.hohenheim.site.SiteHostnamesCell;
 import be.elevenways.hohenheim.site.SiteTls;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
+import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.common.resource.HealthTone;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
@@ -47,6 +48,7 @@ import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.testsupport.browser.BoundedAssertions;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.server.panel.PlacedCreateWrites;
+import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
@@ -266,20 +268,25 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                 shots(tab[2]);
             }
             //    Backups lists the backup Kuifje keeps of the app, under no Server column, and only that section: its
-            //    snapshots and schedules are no kinds this server keeps. Its row offers Restore in place, which runs on
-            //    Kuifje as Kuifje tells it offers it.
-            navigateToApp(heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.BACKUPS);
-            waitForHydration();
-            BoundedAssertions.assertThat(page.locator("pl-table-body pl-table-row").first()).isVisible();
+            //    snapshots and schedules are no kinds this server keeps. Its row's Restore, opened, offers Restore in
+            //    place, which runs on Kuifje as Kuifje tells it offers it, and never Restore as a new app, which would
+            //    run here on a backup this server does not hold; posted anyway, that one is refused as no backup here.
+            String restores = openedRowMenuButton(heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.BACKUPS, null);
             assertThat(page.locator("pl-table-body pl-table-row").count()).as("step 6: Kuifje's one backup")
                 .isEqualTo(1);
             assertThat(page.locator("pl-table-cell[data-column='server']").count())
                 .as("step 6: backups under no Server column").isZero();
-            String backupsPage = page.content();
-            assertThat(backupsPage).as("step 6: restore in place, carried to Kuifje")
-                .contains(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE.id().getPath())
-                .doesNotContain("data-action-id=\"" + InstanceBackupOperations.RESTORE_BACKUP.id() + "\"")
+            assertThat(restores).as("step 6: the opened Restore: restore in place, carried to Kuifje, alone")
+                .contains("data-action-id=\"" + InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE.id() + "\"")
+                .doesNotContain("data-action-id=\"" + InstanceBackupOperations.RESTORE_BACKUP.id() + "\"");
+            assertThat(page.content()).as("step 6: no snapshots section")
                 .doesNotContain("/" + HohenheimSlugs.INSTANCE_SNAPSHOTS);
+            PanelResourceCalls.Answer restoredHere = PanelResourceCalls.invoke(HohenheimSlugs.ADMIN,
+                HohenheimSlugs.INSTANCE_BACKUPS, InstanceBackupOperations.RESTORE_BACKUP.id(), peerOf(kuifje) + "-515",
+                Map.of(), CmsConfirmation.PLAIN_PROOF, TenantConduits.operator());
+            assertThat(restoredHere.result()).as("step 6: Restore as a new app, posted on Kuifje's backup, runs not")
+                .isNull();
+            assertThat(restoredHere.status()).as("step 6: it is refused as no backup here").isEqualTo(404);
             shots("held-app-backups");
             //    Provisioning shows the template, variables and config file Kuifje keeps of the app: a plain value as
             //    kept, a secret one's never (it never left Kuifje), the file's path; nothing to add or edit here.

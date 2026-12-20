@@ -570,8 +570,24 @@ public abstract class HohenheimTestBase extends ZenitBrowserTestBase {
     protected String openedRowMenu(String path, String rowKey) {
         navigateToApp(path);
         waitForHydration();
-        String row = rowKey == null ? "pl-table-row[data-row-key]" : "pl-table-row[data-row-key='" + rowKey + "']";
-        return openedMenuItems(row + " .cms-row-action-more pl-dropdown-menu-trigger");
+        return openedMenuItems(rowSelector(rowKey) + " .cms-row-action-more pl-dropdown-menu-trigger");
+    }
+
+    /**
+     * Opens the labelled menu button of one list row (a backup ledger's Restore) on the page at {@code path} and
+     * answers the markup of its items, as {@link #openedRowMenu} does the row's ordinary menu.
+     *
+     * @param rowKey the row's {@code data-row-key}, or null for the first row
+     */
+    protected String openedRowMenuButton(String path, String rowKey) {
+        navigateToApp(path);
+        waitForHydration();
+        return openedMenuItems(rowSelector(rowKey) + " [data-cms-row-menu-button] pl-dropdown-menu-trigger");
+    }
+
+    /** @return the selector of the list row keyed {@code rowKey}, or of every keyed row for null */
+    private static String rowSelector(String rowKey) {
+        return rowKey == null ? "pl-table-row[data-row-key]" : "pl-table-row[data-row-key='" + rowKey + "']";
     }
 
     /**
