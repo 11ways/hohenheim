@@ -15518,7 +15518,7 @@
     "scope": "alert"
   },
   "site_files_leftover_body": {
-    "text": "The files of site {$name} could not all be removed after its delete: they still occupy {$folder} in storage {$storage}. Remove that folder by hand. {$reason}",
+    "text": "The files of site {$name} could not all be removed after its delete: they still occupy {$folder} in storage {$storage}. They are kept on server {$server}: its read and its page name them, and delete code={$code} site_files=true removes them. {$reason}",
     "scope": "alert"
   },
   "site_files_leftover": {
@@ -27949,5 +27949,25 @@
   "database_move_left_engine": {"text": "Its old database server {$engine} on {$server} could not be removed and still holds its port, memory and a copy of the data. database_move_to_shared code={$code} cleanup_only=true removes it", "scope": "database_overview"},
   "database_move_left_engine_why": {"text": "Its old database server {$engine} on {$server} could not be removed and still holds its port, memory and a copy of the data. What went wrong last time: {$reason}. database_move_to_shared code={$code} cleanup_only=true removes it", "scope": "database_overview"},
   "database_move_left_copy": {"text": "Its old copy {$database} on shared database server {$engine} on {$server} could not be removed and still holds its space. database_move_to_shared code={$code} cleanup_only=true removes it", "scope": "database_overview"},
-  "migrate_database_copy_left": {"text": "The database {$database} still has an old copy on {$server} from an earlier move. Its read names it, and database_move_to_shared code={$code} cleanup_only=true removes it", "scope": "violations"}
+  "migrate_database_copy_left": {"text": "The database {$database} still has an old copy on {$server} from an earlier move. Its read names it, and database_move_to_shared code={$code} cleanup_only=true removes it", "scope": "violations"},
+  "site_files_leftover_unkept_body": {"text": "The files of site {$name} could not all be removed after its delete: they still occupy {$folder} in storage {$storage}, and Hohenheim could not keep them on its own server, so no call removes them yet; the server log has why. {$reason}", "scope": "alert"},
+  "drop_left_site_files": [
+    {"text": "Remove deleted sites' files", "scope": "hohenheim"},
+    {"text": "{$actor} removed the files of deleted sites kept on {$subject}", "scope": "hohenheim", "target": "happened"}
+  ],
+  "drop_left_site_files_description": {"text": "Removes the folders of sites deleted for good that their storage still holds, kept on this Hohenheim's own server. A folder is refused, named, while a site holds its number again or its storage cannot be reached, and it stays kept.", "scope": "hohenheim"},
+  "drop_left_site_files_confirm": {"text": "Remove the files of deleted sites kept on this server from their storages? What they hold is gone for good; no site uses them.", "scope": "server_overview"},
+  "left_site_files_dropped_toast": {"text": ".match {$count :integer}\none {{1 folder of a deleted site removed}}\n* {{{$count :number} folders of deleted sites removed}}", "scope": "server_overview"},
+  "left_site_files_title": {"text": "Files of deleted sites are still stored", "scope": "server_overview"},
+  "left_site_files_body": {"text": ".match {$count :integer}\none {{The files of a site deleted for good could not all be removed from its storage: {$folders}. Remove them on this page, or with delete code={$code} site_files=true, once nothing in them is wanted.}}\n* {{The files of {$count :number} sites deleted for good could not all be removed from their storage: {$folders}. Remove them on this page, or with delete code={$code} site_files=true, once nothing in them is wanted.}}", "scope": "server_overview"},
+  "left_site_files_folder": {"text": "{$folder} in storage {$storage}, of {$site}, left {$at :datetime style=numeric}", "scope": "server_overview"},
+  "mcp_site_files": {"text": "Removes only the folders of sites deleted for good that their storage still holds, kept on this Hohenheim's own server (its page and read name each), which cannot be undone; the server itself stays.", "scope": "hohenheim"},
+  "site_files_left_refused": {"text": ".match {$count :integer}\none {{A folder of a deleted site stays, still kept: {$left}}}\n* {{{$count :number} folders of deleted sites stay, still kept: {$left}}}", "scope": "violations"},
+  "site_files_left_refusal": {"text": "{$folder} in storage {$storage} ({$reason})", "scope": "violations"},
+  "site_files_left_not_its_folder": {"text": "the folder kept is not that site's own", "scope": "violations"},
+  "site_files_left_site_again": {"text": "a site holds its number again, in use or in the trash, so the folder may hold that site's files", "scope": "violations"},
+  "site_files_left_storage_unknown": {"text": "this Hohenheim knows no storage by that name any more", "scope": "violations"},
+  "site_files_left_storage_failed": {"text": "the storage could not be reached or did not remove it; the server log has why", "scope": "violations"},
+  "site_files_left_still_there": {"text": "the storage still lists files there after the removal", "scope": "violations"},
+  "site_files_left_none": {"text": "Server {$server} keeps no files of deleted sites: there is nothing to remove", "scope": "violations"}
 }

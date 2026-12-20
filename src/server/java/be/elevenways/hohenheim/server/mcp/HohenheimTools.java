@@ -92,6 +92,7 @@ public final class HohenheimTools extends McpToolCollection {
     private static final String FORCE = "force";
     private static final String PERMANENT = "permanent";
     private static final String OLD_VOLUMES = "old_volumes";
+    private static final String SITE_FILES = "site_files";
     private static final String DROP = "drop";
     private static final String ACTION = "action";
     private static final String CONSOLE = "console";
@@ -142,6 +143,7 @@ public final class HohenheimTools extends McpToolCollection {
             .flag(FORCE, words("mcp_force"))
             .flag(PERMANENT, words("mcp_permanent"))
             .flag(OLD_VOLUMES, words("mcp_old_volumes"))
+            .flag(SITE_FILES, words("mcp_site_files"))
             // An app goes to the trash, with its data or without; one already there is deleted for good, its folders
             // with it and its backups kept (R17 P11).
             .route(InstanceOperations.DELETE, null, WITH_DATA, "false", PERMANENT, "false", OLD_VOLUMES, "false")
@@ -173,9 +175,11 @@ public final class HohenheimTools extends McpToolCollection {
             .route(BackupTargetParts.DELETE, null)
             .route(StackOperations.DELETE_STACK, null)
             .route(StackOperations.DELETE_SERVICE, null)
-            .route(HostParts.DELETE, null, OLD_VOLUMES, "false")
+            .route(HostParts.DELETE, null, OLD_VOLUMES, "false", SITE_FILES, "false")
             // The old volumes a server's own list keeps (its page names them) go alone, the server staying.
-            .route(HostParts.DROP_OLD_VOLUMES, null, OLD_VOLUMES, "true")
+            .route(HostParts.DROP_OLD_VOLUMES, null, OLD_VOLUMES, "true", SITE_FILES, "false")
+            // The folders of deleted sites this installation's own server keeps (its page names them) go alone too.
+            .route(HostParts.DROP_LEFT_SITE_FILES, null, OLD_VOLUMES, "false", SITE_FILES, "true")
             .route(RuntimeImageParts.DELETE, null)
             .route(ProjectParts.DELETE, null)
             .route(EnvironmentParts.DELETE, null)

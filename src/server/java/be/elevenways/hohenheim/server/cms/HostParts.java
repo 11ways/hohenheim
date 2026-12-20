@@ -239,6 +239,9 @@ public final class HostParts {
     /** Removes the old volumes a server's own list keeps; {@code delete} with the server's code and old_volumes. */
     public static final Operation<Row, Void, Integer> DROP_OLD_VOLUMES = ServerLeftovers.DROP_OLD_VOLUMES;
 
+    /** Removes the folders of deleted sites the server keeps; {@code delete} with the server's code and site_files. */
+    public static final Operation<Row, Void, Integer> DROP_LEFT_SITE_FILES = ServerLeftovers.DROP_LEFT_SITE_FILES;
+
     static {
         OperationHandlers.attach(DELETE)
             .availability(Availability.batch((servers, access) -> DeleteImpact.hostsInUse(servers))).handle(call -> {
@@ -291,7 +294,8 @@ public final class HostParts {
             SshPenalties.readLines(keys, access).forEach((key, ssh) -> lines.merge(key, ssh, both));
             // What it is doing as the minute sampler last read it, its filesystems and its apps' last minute.
             UsageReads.readLines(keys, access).forEach((key, usage) -> lines.merge(key, usage, both));
-            // What removals left there that no app's page names: old volumes, removed shared folders' directories.
+            // What removals left there that no app's page names: old volumes, removed shared folders' directories,
+            // deleted sites' folders.
             ServerLeftovers.readLines(keys, access).forEach((key, left) -> lines.merge(key, left, both));
             // Its Kerberos for the NFS folders of other machines it mounts: realm, domain, KDCs, a keytab held or not.
             ServerKerberosActions.readLines(keys, access).forEach((key, kerberos) -> lines.merge(key, kerberos, both));
@@ -335,7 +339,7 @@ public final class HostParts {
         actions.addAll(HostLifecycleActions.placed());
         actions.add(ServerProgramActions.placed());
         actions.add(ServerRestartActions.placed());
-        actions.add(ServerLeftovers.placed());
+        actions.addAll(ServerLeftovers.placed());
         // The presses of its overview on its own change: its serving switches (FO183 screen 1), a fan's choice (FO187).
         actions.add(ServedFolderScreens.SERVE_SWITCH);
         List<ResourceFieldBinding> bindings = new ArrayList<>();

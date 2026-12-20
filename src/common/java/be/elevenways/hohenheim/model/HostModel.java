@@ -491,6 +491,14 @@ public class HostModel extends Model {
     public static final TextField OLD_VOLUMES = SCHEMA.addField(
         TextField.builder().name("old_volumes").nullable(true).build());
 
+    /**
+     * The folders of sites deleted for good that their storage still holds, the removal of their files having failed
+     * after the delete, one {@code <storage>\t<folder>\t<site id>\t<when>\t<site name>} line each; null for none
+     * (LeftSiteFiles). Kept on this installation's own server only, removed by its own removal of them.
+     */
+    public static final TextField LEFT_SITE_FILES = SCHEMA.addField(
+        TextField.builder().name("left_site_files").nullable(true).build());
+
     /** The controller version that last probed this host (compatibility-window bookkeeping). */
     public static final StringField CONTROLLER_VERSION = SCHEMA.addField(
         StringField.builder().name("controller_version").nullable(true).build());

@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.files;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
@@ -759,9 +760,10 @@ public final class SiteFiles {
      * AIDEV-NOTE: two steps, so a purge never loses files while the site survives: before the row goes, each storage is
      * listed, and one that cannot be read refuses the purge in words with nothing removed (R17 P6: never "deleted for
      * good" with files left on disk); the files are removed only once the purge commits, as storage deletes cannot roll
-     * back with it. A removal failing after the commit reaches every administrator's inbox naming the site, the storage
-     * and the folder its files still occupy, so nothing is left on disk unknown. A storage this host no longer knows by
-     * name is skipped: nothing kept there is reachable from here.
+     * back with it. A removal failing after the commit is kept on this installation's own server (LeftSiteFiles), named
+     * on its page and read, and reaches every administrator's inbox naming the site, the storage, the folder its files
+     * still occupy and the call that removes them, so nothing is left on disk unknown. A storage this host no longer
+     * knows by name is skipped: nothing kept there is reachable from here.
      *
      * @throws Violations {@code site_files_remove_failed}
      */
@@ -797,12 +799,22 @@ public final class SiteFiles {
                 } catch (RuntimeException failed) {
                     Blast.log("SITE FILES: the files of purged site", siteId, "could not all be removed from",
                         name, prefixOf(siteId) + ":", failed.getMessage());
+                    String reason = Objects.requireNonNullElse(failed.getMessage(), failed.getClass().getSimpleName());
+                    Microcopy body;
+                    try {
+                        Row server = LeftSiteFiles.keep(name, siteId, siteName);
+                        body = HohenheimMicrocopy.ALERT.of("site_files_leftover_body")
+                            .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
+                            .withArg("code", LeftSiteFiles.codeOf(server));
+                    } catch (RuntimeException unkept) {
+                        Blast.log("SITE FILES: the folder", prefixOf(siteId), "left in", name, "could not be kept:",
+                            unkept.getMessage());
+                        body = HohenheimMicrocopy.ALERT.of("site_files_leftover_unkept_body");
+                    }
                     Alerts.trySend(NotificationEvents.SITE_FILES_LEFTOVER, Alerts.about(SiteModel.MODEL_ID, siteId),
                         HohenheimMicrocopy.ALERT.of("site_files_leftover_subject").withArg("name", siteName),
-                        HohenheimMicrocopy.ALERT.of("site_files_leftover_body").withArg("name", siteName)
-                            .withArg("storage", name).withArg("folder", prefixOf(siteId))
-                            .withArg("reason", Objects.requireNonNullElse(failed.getMessage(),
-                                failed.getClass().getSimpleName())));
+                        body.withArg("name", siteName).withArg("storage", name).withArg("folder", prefixOf(siteId))
+                            .withArg("reason", reason));
                 }
             });
         });

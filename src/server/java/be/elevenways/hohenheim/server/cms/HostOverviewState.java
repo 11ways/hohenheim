@@ -208,8 +208,9 @@ public final class HostOverviewState {
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_no_snapshot_title").resolve(locales, resolver),
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_no_snapshot_body").resolve(locales, resolver))));
         }
-        // What removals left here that no app's page names: the old volumes of containers no app's row names (removed by
-        // the server's own action) and the directories of removed shared folders, until each is gone.
+        // What removals left here that no app's page names: the old volumes of containers no app's row names and the
+        // folders of deleted sites (each removed by the server's own action), and the directories of removed shared
+        // folders, until each is gone.
         Microcopy oldVolumes = ServerLeftovers.oldVolumes(server);
         if (oldVolumes != null) {
             trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
@@ -221,6 +222,12 @@ public final class HostOverviewState {
             trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("shared_folders_left_title").resolve(locales, resolver),
                 foldersLeft.resolve(locales, resolver))));
+        }
+        Microcopy siteFilesLeft = ServerLeftovers.siteFilesLeft(server);
+        if (siteFilesLeft != null) {
+            trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
+                HohenheimMicrocopy.SERVER_OVERVIEW.of("left_site_files_title").resolve(locales, resolver),
+                siteFilesLeft.resolve(locales, resolver))));
         }
         // The four rules of trouble its last minute reading was judged by (UsageTrouble), in the words its attention
         // line and alert use; drives near their limit that no fan follows end on the link that opens a fan's row.

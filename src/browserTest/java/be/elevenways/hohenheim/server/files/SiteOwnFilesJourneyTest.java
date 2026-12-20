@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.cms.SiteKindWrites;
 import be.elevenways.hohenheim.server.cms.CmsSupport;
@@ -86,6 +87,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -471,8 +473,9 @@ class SiteOwnFilesJourneyTest {
             .containsExactly(false, true);
 
         // 16. (R17 P6) A site deleted for good whose files cannot be removed after the delete committed leaves no
-        //     file unknown: every administrator's inbox gets an item naming the site, the storage and the folder its
-        //     files still occupy.
+        //     file unknown: the folder is kept on this installation's own server, its read names it with the call that
+        //     removes it, and every administrator's inbox gets an item naming the site, the storage, the folder, that
+        //     read and that call.
         String otherCode = Objects.requireNonNull(RecordCodes.codeUnjudged(SiteModel.MODEL_ID,
             String.valueOf(otherId)));
         Path stuck = storage.resolve("sites/" + otherId);
@@ -491,10 +494,94 @@ class SiteOwnFilesJourneyTest {
         List<Row> told = Models.get(NotificationInboxModel.class).find().noCache()
             .where(NotificationInboxModel.REPEAT_KEY.eq(repeatKey)).all();
         assertThat(told).as("step 16: THE ASSERTION, an inbox item about it").isNotEmpty();
-        assertThat((String) told.getFirst().get(NotificationInboxModel.BODY))
-            .as("step 16: naming the site, the storage and the folder")
-            .contains("The files of site Other downloads could not all be removed after its delete: they still occupy"
-                + " sites/" + otherId + " in storage " + SiteFiles.STORAGE);
+        String body = (String) told.getFirst().get(NotificationInboxModel.BODY);
+        int localId = HostModel.localHostId();
+        String serverCode = Objects.requireNonNull(RecordCodes.codeUnjudged(HostModel.MODEL_ID,
+            String.valueOf(localId)));
+        Supplier<List<String>> kept = () -> LeftSiteFiles.on(Objects.requireNonNull(
+                Models.get(HostModel.class).find().noCache().where(HostModel.ID.eq(localId)).first())).stream()
+            .map(left -> left.storage() + " " + left.folder() + " " + left.siteId() + " " + left.siteName()).toList();
+        String keptLine = SiteFiles.STORAGE + " sites/" + otherId + " " + otherId + " Other downloads";
+        String serverRead = admin.call("read", Map.of("codes", List.of(serverCode))).text();
+        assertThat(List.of(body.startsWith("The files of site Other downloads could not all be removed after its"
+                + " delete: they still occupy sites/" + otherId + " in storage " + SiteFiles.STORAGE + "."),
+                body.contains("delete code=" + serverCode + " site_files=true removes them"), body.contains("by hand"),
+                kept.get(), serverRead.contains("sites/" + otherId + " in storage " + SiteFiles.STORAGE
+                    + ", of Other downloads, left "), serverRead.contains("delete code=" + serverCode
+                    + " site_files=true")))
+            .as("step 16: THE ASSERTION, kept on the server and named with its call: " + body + "\n" + serverRead)
+            .containsExactly(true, true, false, List.of(keptLine), true, true);
+
+        // 17. A site row holding that number again (written with its own number, as an import writes one), trashed:
+        //     the call refuses the folder, naming why, removes nothing and keeps it. Deleted for good while the folder
+        //     still cannot be emptied, it leaves the same folder kept once.
+        Row reborn = Models.get(SiteModel.class).createEmptyRow();
+        reborn.set(SiteModel.ID, otherId);
+        reborn.set(SiteModel.NAME, "Imported downloads");
+        reborn.set(SiteModel.SLUG, "imported-downloads");
+        reborn.set(SiteModel.UPSTREAM_KIND, "hohenheim:static");
+        reborn.set(SiteModel.SETTINGS, new LinkedHashMap<>(Map.of("own_files", true)));
+        reborn.set(SiteModel.STATUS, "active");
+        reborn.set(SiteModel.ENABLED, true);
+        Models.get(SiteModel.class).save(reborn);
+        assertThat(admin.call("delete", Map.of("code", otherCode)).error()).as("step 17: the import trashed").isFalse();
+        McpHttpSession.Answer numbered = admin.call("delete", Map.of("code", serverCode, "site_files", true));
+        assertThat(List.of(numbered.error(), numbered.text().contains("sites/" + otherId + " in storage "
+                + SiteFiles.STORAGE + " (a site holds its number again"), Files.exists(stuck.resolve("kept.txt")),
+                kept.get()))
+            .as("step 17: THE ASSERTION, refused while a site holds the number: " + numbered.text())
+            .containsExactly(true, true, true, List.of(keptLine));
+        Files.setPosixFilePermissions(stuck, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assertThat(admin.call("delete", Map.of("code", otherCode, "permanent", true)).error())
+                .as("step 17: the import deleted for good").isFalse();
+        } finally {
+            Files.setPosixFilePermissions(stuck, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+        assertThat(List.of(Files.exists(stuck.resolve("kept.txt")), kept.get()))
+            .as("step 17: the folder still there, kept once").containsExactly(true, List.of(keptLine));
+
+        // 18. Its storage unreachable, the call refuses it in words and the folder stays kept, untouched.
+        StorageAdapter reachable = new LocalDiskStorageAdapter(storage);
+        Storages.replace(SiteFiles.STORAGE, (StorageAdapter) Proxy.newProxyInstance(
+            StorageAdapter.class.getClassLoader(), new Class<?>[]{StorageAdapter.class}, (proxy, method, args) -> {
+                if (method.getName().equals("list")) {
+                    throw new StorageException(StorageException.Kind.IO, (String) args[0], "no answer");
+                }
+                try {
+                    return method.invoke(reachable, args);
+                } catch (InvocationTargetException thrown) {
+                    throw thrown.getCause();
+                }
+            }));
+        McpHttpSession.Answer unreached;
+        try {
+            unreached = admin.call("delete", Map.of("code", serverCode, "site_files", true));
+        } finally {
+            Storages.replace(SiteFiles.STORAGE, reachable);
+        }
+        assertThat(List.of(unreached.error(), unreached.text().contains("(the storage could not be reached"),
+                Files.exists(stuck.resolve("kept.txt")), kept.get()))
+            .as("step 18: THE ASSERTION, refused and kept: " + unreached.text())
+            .containsExactly(true, true, true, List.of(keptLine));
+
+        // 19. The call removes exactly that folder: another site's files in the same storage stay, the server forgets
+        //     it and its read no longer names it. Called again, it finds nothing to do.
+        Row third = ProxyTestSupport.setupSite("hohenheim:static", "Third downloads", "third-downloads",
+            new LinkedHashMap<>(Map.of("own_files", true)));
+        int thirdId = third.get(SiteModel.ID);
+        verbs.uploadFrom(FileRoot.site(thirdId), "/kept.txt", zipOf(Map.of("x", "y")), false);
+        McpHttpSession.Answer cleared = admin.call("delete", Map.of("code", serverCode, "site_files", true));
+        assertThat(List.of(cleared.error(), Files.exists(stuck), Files.exists(storage.resolve("sites/" + thirdId
+                + "/kept.txt")), kept.get(), admin.call("read", Map.of("codes", List.of(serverCode))).text()
+                .contains("sites/" + otherId + " in storage")))
+            .as("step 19: THE ASSERTION, that folder gone, the other site's kept: " + cleared.text())
+            .containsExactly(false, false, true, List.of(), false);
+        McpHttpSession.Answer again = admin.call("delete", Map.of("code", serverCode, "site_files", true));
+        assertThat(List.of(again.error(), again.text().contains("keeps no files of deleted sites"),
+                Files.exists(storage.resolve("sites/" + thirdId + "/kept.txt"))))
+            .as("step 19: called again, nothing to do: " + again.text()).containsExactly(true, true, true);
+        HardDeletes.row(Models.get(SiteModel.class), third);
     }
 
 

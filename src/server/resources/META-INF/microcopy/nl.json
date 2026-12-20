@@ -15518,7 +15518,7 @@
     "scope": "alert"
   },
   "site_files_leftover_body": {
-    "text": "De bestanden van site {$name} konden na het verwijderen niet allemaal weggehaald worden: ze nemen nog {$folder} in in opslag {$storage}. Verwijder die map met de hand. {$reason}",
+    "text": "De bestanden van site {$name} konden na het verwijderen niet allemaal weggehaald worden: ze nemen nog {$folder} in in opslag {$storage}. Ze worden bijgehouden op server {$server}: u ziet ze bij het lezen en op de pagina van die server, en delete code={$code} site_files=true verwijdert ze. {$reason}",
     "scope": "alert"
   },
   "site_files_leftover": {
@@ -27949,5 +27949,25 @@
   "database_move_left_engine": {"text": "De oude databaseserver {$engine} op {$server} kon niet verwijderd worden en houdt nog zijn poort, geheugen en een kopie van de gegevens vast. database_move_to_shared code={$code} cleanup_only=true verwijdert hem", "scope": "database_overview"},
   "database_move_left_engine_why": {"text": "De oude databaseserver {$engine} op {$server} kon niet verwijderd worden en houdt nog zijn poort, geheugen en een kopie van de gegevens vast. Wat er de vorige keer misging: {$reason}. database_move_to_shared code={$code} cleanup_only=true verwijdert hem", "scope": "database_overview"},
   "database_move_left_copy": {"text": "De oude kopie {$database} op gedeelde databaseserver {$engine} op {$server} kon niet verwijderd worden en neemt nog plaats in. database_move_to_shared code={$code} cleanup_only=true verwijdert ze", "scope": "database_overview"},
-  "migrate_database_copy_left": {"text": "De database {$database} heeft nog een oude kopie op {$server} van een eerdere verhuizing. U ziet ze bij het lezen van de database, en database_move_to_shared code={$code} cleanup_only=true verwijdert ze", "scope": "violations"}
+  "migrate_database_copy_left": {"text": "De database {$database} heeft nog een oude kopie op {$server} van een eerdere verhuizing. U ziet ze bij het lezen van de database, en database_move_to_shared code={$code} cleanup_only=true verwijdert ze", "scope": "violations"},
+  "site_files_leftover_unkept_body": {"text": "De bestanden van site {$name} konden na het verwijderen niet allemaal weggehaald worden: ze nemen nog {$folder} in in opslag {$storage}, en Hohenheim kon ze niet bijhouden op zijn eigen server, dus nog geen opdracht verwijdert ze; het serverlogboek zegt waarom. {$reason}", "scope": "alert"},
+  "drop_left_site_files": [
+    {"text": "Bestanden van verwijderde sites verwijderen", "scope": "hohenheim"},
+    {"text": "{$actor} verwijderde de bestanden van verwijderde sites die op {$subject} bijgehouden werden", "scope": "hohenheim", "target": "happened"}
+  ],
+  "drop_left_site_files_description": {"text": "Verwijdert de mappen van definitief verwijderde sites die hun opslag nog bevat, bijgehouden op de eigen server van deze Hohenheim. Een map wordt geweigerd en genoemd zolang een site haar nummer weer heeft of haar opslag niet bereikbaar is, en ze blijft bijgehouden.", "scope": "hohenheim"},
+  "drop_left_site_files_confirm": {"text": "De bestanden van verwijderde sites die op deze server bijgehouden worden uit hun opslag verwijderen? Wat erin staat is voorgoed weg; geen site gebruikt ze.", "scope": "server_overview"},
+  "left_site_files_dropped_toast": {"text": ".match {$count :integer}\none {{1 map van een verwijderde site verwijderd}}\n* {{{$count :number} mappen van verwijderde sites verwijderd}}", "scope": "server_overview"},
+  "left_site_files_title": {"text": "Bestanden van verwijderde sites staan nog in hun opslag", "scope": "server_overview"},
+  "left_site_files_body": {"text": ".match {$count :integer}\none {{De bestanden van een definitief verwijderde site konden niet allemaal uit haar opslag verwijderd worden: {$folders}. Verwijder ze op deze pagina, of met delete code={$code} site_files=true, zodra u niets meer nodig hebt dat erin staat.}}\n* {{De bestanden van {$count :number} definitief verwijderde sites konden niet allemaal uit hun opslag verwijderd worden: {$folders}. Verwijder ze op deze pagina, of met delete code={$code} site_files=true, zodra u niets meer nodig hebt dat erin staat.}}", "scope": "server_overview"},
+  "left_site_files_folder": {"text": "{$folder} in opslag {$storage}, van {$site}, achtergebleven op {$at :datetime style=numeric}", "scope": "server_overview"},
+  "mcp_site_files": {"text": "Verwijdert alleen de mappen van definitief verwijderde sites die hun opslag nog bevat, bijgehouden op de eigen server van deze Hohenheim (haar pagina en uitlezing noemen elk), wat niet ongedaan kan worden; de server zelf blijft.", "scope": "hohenheim"},
+  "site_files_left_refused": {"text": ".match {$count :integer}\none {{Een map van een verwijderde site blijft en wordt verder bijgehouden: {$left}}}\n* {{{$count :number} mappen van verwijderde sites blijven en worden verder bijgehouden: {$left}}}", "scope": "violations"},
+  "site_files_left_refusal": {"text": "{$folder} in opslag {$storage} ({$reason})", "scope": "violations"},
+  "site_files_left_not_its_folder": {"text": "de bijgehouden map is niet de eigen map van die site", "scope": "violations"},
+  "site_files_left_site_again": {"text": "een site heeft haar nummer weer, in gebruik of in de prullenbak, dus de map kan bestanden van die site bevatten", "scope": "violations"},
+  "site_files_left_storage_unknown": {"text": "deze Hohenheim kent geen opslag meer met die naam", "scope": "violations"},
+  "site_files_left_storage_failed": {"text": "de opslag was niet bereikbaar of verwijderde ze niet; het serverlogboek zegt waarom", "scope": "violations"},
+  "site_files_left_still_there": {"text": "de opslag toont daar na het verwijderen nog bestanden", "scope": "violations"},
+  "site_files_left_none": {"text": "Server {$server} houdt geen bestanden van verwijderde sites bij: er is niets te verwijderen", "scope": "violations"}
 }

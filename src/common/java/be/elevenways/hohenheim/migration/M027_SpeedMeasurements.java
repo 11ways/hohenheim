@@ -91,6 +91,9 @@ import java.util.List;
  * switch of its automatic restart, true for every existing row through the column's default, and way_out_unanswered,
  * way_out_unanswered_since, way_out_restarted_at and way_out_told_at, what WayOutWatch established, null for every
  * existing row. Five added columns only, so down() drops them first.
+ * The folders of deleted sites their storage still holds (lane hh-screens, 2026-12-20): servers.left_site_files, the
+ * folders kept on this installation's own server, null for every existing row; an added nullable column only, so
+ * down() drops it first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -304,10 +307,15 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             table.addColumn("way_out_restarted_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("way_out_told_at", ColumnType.DATETIME, column -> column.nullable(true));
         });
+        // The folders of deleted sites their storage still holds (lane hh-screens, 2026-12-20).
+        builder.alterTable("servers", table -> table.addColumn("left_site_files", ColumnType.TEXT,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The folders of deleted sites their storage still holds (lane hh-screens, 2026-12-20).
+        builder.alterTable("servers", table -> table.dropColumn("left_site_files"));
         // A way out through an app that passes nothing (lane hh-pool, 2026-12-19, wave WO1).
         builder.alterTable("networks", table -> {
             table.dropColumn("way_out_told_at");
