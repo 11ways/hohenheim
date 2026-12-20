@@ -112,7 +112,7 @@ public final class ZfsVolumeOperations extends ShellVolumeOperations {
      * this controller it is then "not known", and a sweep leaves those copies as they are.
      */
     @Override
-    public @Nullable List<FoundCopy> copies(@NonNull String hostPath) {
+    public @NonNull List<FoundCopy> copies(@NonNull String hostPath) {
         return listCopies(hostPath + "/" + SNAPSHOT_FOLDER, "", "true");
     }
 

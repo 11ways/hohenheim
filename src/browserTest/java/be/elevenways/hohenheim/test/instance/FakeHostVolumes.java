@@ -356,12 +356,13 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         /**
          * As a kind's listing of where a folder's copies lie: every entry of its snapshot tree named after the folder,
-         * a directory being what a snapshot makes; null for a folder in {@link #COPIES_UNREAD}.
+         * a directory being what a snapshot makes; refused, as a shell that may not look there, for a folder in
+         * {@link #COPIES_UNREAD}.
          */
         @Override
-        public @Nullable List<FoundCopy> copies(@NonNull String hostPath) {
+        public @NonNull List<FoundCopy> copies(@NonNull String hostPath) {
             if (COPIES_UNREAD.contains(hostPath)) {
-                return null;
+                throw new IllegalStateException("ls: cannot open directory '" + hostPath + "': Permission denied");
             }
             Path tree = dir(hostPath + "@").getParent();
             String prefix = dir(hostPath + "@").getFileName().toString();

@@ -327,20 +327,23 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
     private static final String COPIES_READ = "@@copies-read";
     private static final String COPY_FOUND = "@@copy ";
 
-    /** The entries named {@code <folder>@...} in the folder's mirror of the snapshot tree ({@link #copyPathFor}). */
+    /**
+     * The entries named {@code <folder>@...} in the folder's mirror of the snapshot tree ({@link #copyPathFor}); none
+     * for a kind whose copies are never made ({@link #copyMadeTest} null).
+     */
     @Override
-    public @Nullable List<FoundCopy> copies(@NonNull String hostPath) {
+    public @NonNull List<FoundCopy> copies(@NonNull String hostPath) {
         String made = copyMadeTest("\"$f\"");
         if (made == null) {
-            return null;
+            return List.of();
         }
         return listCopies(PosixPaths.parentOf(copyPathFor(hostPath, "copy")), PosixPaths.nameOf(hostPath) + "@",
             made);
     }
 
     /**
-     * The shell test that the entry in {@code quoted} is what this kind's snapshot makes; null for a kind that keeps no
-     * copies, whose {@link #copies} are not known.
+     * The shell test that the entry in {@code quoted} is what this kind's snapshot makes; null for a kind whose
+     * {@link #snapshotAt} refuses every copy, so none can lie there.
      */
     protected @Nullable String copyMadeTest(@NonNull String quoted) {
         return null;
@@ -350,19 +353,30 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
      * Lists the entries of {@code folder} whose name starts with {@code prefix}, as this controller, with shell
      * built-ins and {@code made} alone: nothing is changed and no helper is asked.
      *
+     * AIDEV-NOTE: an area that never held a copy has no snapshot tree at all, so the folder AND the one above it are
+     * absent (2026-12-20, Gobelijn's XFS area: "not read" every night); both absent below one this controller may
+     * enter is established none. An absence is only believed below a folder that may be entered: a folder that may
+     * not be entered answers every path in it as absent.
+     *
      * @param made the shell test, over {@code "$f"}, that an entry is what this kind's snapshot makes
-     * @return each entry, its suffix after {@code prefix}; none for a folder that is absent below one that could be
-     *         looked into; null when the folder or the one above it could not be looked into, or the shell failed
+     * @return each entry, its suffix after {@code prefix}; none for a folder that is absent, or absent below an absent
+     *         one, below one that could be looked into
+     * @throws Violations {@code volume_copies_unread} when the folder could not be looked into, or the shell failed
      */
-    protected final @Nullable List<FoundCopy> listCopies(@NonNull String folder, @NonNull String prefix,
-                                                         @NonNull String made) {
+    protected final @NonNull List<FoundCopy> listCopies(@NonNull String folder, @NonNull String prefix,
+                                                        @NonNull String made) {
         HostShell.Result result = this.shell.run("d=" + HostShell.quote(folder) + "; if [ -d \"$d\" ] && [ -r \"$d\" ]"
             + " && [ -x \"$d\" ]; then echo " + COPIES_READ + "; for f in \"$d\"/" + HostShell.quote(prefix) + "*; do"
             + " { [ -e \"$f\" ] || [ -L \"$f\" ]; } || continue; if [ ! -L \"$f\" ] && " + made + "; then m=1;"
             + " else m=0; fi; printf '" + COPY_FOUND + "%s %s\\n' \"$m\" \"${f##*/}\"; done;"
-            + " elif [ ! -e \"$d\" ] && [ ! -L \"$d\" ] && [ -x \"${d%/*}\" ]; then echo " + COPIES_READ + "; fi");
-        if (!result.ok() || !result.text().contains(COPIES_READ)) {
-            return null;
+            + " elif [ ! -e \"$d\" ] && [ ! -L \"$d\" ] && { [ -x \"${d%/*}\" ] || { p=\"${d%/*}\"; [ ! -e \"$p\" ]"
+            + " && [ ! -L \"$p\" ] && [ -x \"${p%/*}\" ]; }; }; then echo " + COPIES_READ + "; fi");
+        if (!result.ok()) {
+            throw failure("volume_copies_unread", folder, result.text());
+        }
+        if (!result.text().contains(COPIES_READ)) {
+            throw failure("volume_copies_unread", folder,
+                HohenheimMicrocopy.VIOLATIONS.of("volume_copies_place_closed"));
         }
         List<FoundCopy> found = new ArrayList<>();
         for (String line : result.text().split("\n")) {
@@ -485,11 +499,20 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
 
     protected final @NonNull Violations failure(@NonNull String violation, @NonNull String hostPath,
                                                 @NonNull String reason) {
-        Microcopy refused = HohenheimMicrocopy.VIOLATIONS.of(violation)
-            .withArg("path", hostPath)
-            .withArg("backend", backend().label());
+        Microcopy refused = refusal(violation, hostPath);
         return Violations.ofForm(reason.isBlank()
             ? refused.withArg("reason", HohenheimMicrocopy.VIOLATIONS.of("volume_command_ended_silently"))
             : refused.withArg("reason", reason));
+    }
+
+    /** @return the refusal {@code violation} of {@code hostPath} on this kind, for the reason in words */
+    protected final @NonNull Violations failure(@NonNull String violation, @NonNull String hostPath,
+                                                @NonNull Microcopy reason) {
+        return Violations.ofForm(refusal(violation, hostPath).withArg("reason", reason));
+    }
+
+    private @NonNull Microcopy refusal(@NonNull String violation, @NonNull String hostPath) {
+        return HohenheimMicrocopy.VIOLATIONS.of(violation).withArg("path", hostPath)
+            .withArg("backend", backend().label());
     }
 }

@@ -1229,13 +1229,24 @@ public final class InstanceVolumes {
         return snapshots;
     }
 
-    /** The entries found where the copies of one kept folder lie ({@link VolumeOperations#copies}), null not known. */
-    public record FolderCopies(@NonNull Row volume, @Nullable List<VolumeOperations.FoundCopy> copies) {
+    /**
+     * The entries found where the release copies of one kept folder lie ({@link VolumeOperations#copies}).
+     *
+     * @param copies null when they could not be read
+     * @param unread why they could not be read, null when they were
+     */
+    public record FolderCopies(@NonNull Row volume, @Nullable List<VolumeOperations.FoundCopy> copies,
+                               @Nullable String unread) {
     }
 
     /**
-     * Reads, without changing anything, what lies where the copies of each kept folder of an owner are put on its
-     * server; a folder whose place could not be read, or a server that did not answer, is "not known".
+     * Reads, without changing anything, what lies where the release copies of each kept folder of an owner are put on
+     * its server, each folder on its own area; a folder whose place could not be read is "not known", with why.
+     *
+     * AIDEV-NOTE: a release copy is only ever taken by {@link #snapshotAll}, which refuses a folder on an area whose
+     * kind takes no instant snapshot ({@link VolumeBackend#supportsSnapshot}): such a folder has none, established by
+     * its kind without asking its server (2026-12-20, Gobelijn's kept folder on its XFS area, "not read" every night).
+     * What else lies beside it there (a backup's held copy) is not a release's, and never this reader's to judge.
      *
      * @throws Violations {@code volume_host_unknown} for a server that is not inventoried
      */
@@ -1251,16 +1262,13 @@ public final class InstanceVolumes {
             if (volume.get(InstanceVolumeModel.NAME) == null) {
                 continue;
             }
-            List<VolumeOperations.FoundCopy> copies;
             try {
                 Located located = locate(volume, server);
-                copies = operations.of(located).copies(located.hostPath());
+                found.add(new FolderCopies(volume, located.area().kind().supportsSnapshot()
+                    ? operations.of(located).copies(located.hostPath()) : List.of(), null));
             } catch (RuntimeException unread) {
-                Blast.log("VOLUMES: could not read the copies of folder", volume.get(InstanceVolumeModel.NAME), "of",
-                    ownerInstanceId, "-", unread.getMessage());
-                copies = null;
+                found.add(new FolderCopies(volume, null, HohenheimViolations.reasonOf(unread)));
             }
-            found.add(new FolderCopies(volume, copies));
         }
         return found;
     }
@@ -1287,9 +1295,8 @@ public final class InstanceVolumes {
             try {
                 found = operations.of(located).copies(located.hostPath());
             } catch (RuntimeException unread) {
-                found = null;
-            }
-            if (found == null) {
+                Blast.log("VOLUMES: could not read the copies of folder", copy.getKey(), "of", ownerInstanceId, "-",
+                    unread.getMessage());
                 throw Violations.ofForm(HohenheimViolations.instanceRefusalText("snapshot_copy_unread", owner, null)
                     .withArg("volume", copy.getKey()).withArg("copy", copy.getValue()));
             }

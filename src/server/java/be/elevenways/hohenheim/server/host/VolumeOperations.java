@@ -125,15 +125,15 @@ public interface VolumeOperations {
      * The entries lying where this kind puts the copies of a folder, read as this controller without the helper and
      * without changing anything.
      *
-     * AIDEV-NOTE: what a sweep of copies made before a record of them existed judges by name AND place; null is "not
-     * known" (a kind that keeps no copies, a place this controller may not look into, a server that did not answer),
-     * which such a sweep must treat as nothing to delete, never as no copies.
+     * AIDEV-NOTE: what a sweep of copies made before a record of them existed judges by name AND place; a place that
+     * could not be read (one this controller may not look into, a server that did not answer) throws, its reason said,
+     * and such a sweep must treat it as nothing to delete, never as no copies. A place established absent (the copy
+     * tree of an area that never held one) is none.
      *
-     * @return the entries, none when the place is there and empty or absent; null when they could not be read
+     * @return the entries, none when the place is there and empty, established absent, or of a kind that makes none
+     * @throws Violations {@code volume_copies_unread} naming the place and why it could not be read
      */
-    default @Nullable List<FoundCopy> copies(@NonNull String hostPath) {
-        return null;
-    }
+    @NonNull List<FoundCopy> copies(@NonNull String hostPath);
 
     /**
      * What one copy in the snapshot tree holds, as the filesystem counts it.
@@ -481,6 +481,8 @@ public interface VolumeOperations {
         }
 
         @Override public void deleteSnapshot(@NonNull String snapshotPath) { throw refuse(); }
+
+        @Override public @NonNull List<FoundCopy> copies(@NonNull String hostPath) { throw refuse(); }
 
         @Override public void revert(@NonNull String hostPath, @NonNull String snapshotPath) { throw refuse(); }
 

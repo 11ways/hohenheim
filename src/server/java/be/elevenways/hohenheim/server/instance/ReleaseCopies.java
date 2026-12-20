@@ -353,8 +353,8 @@ public final class ReleaseCopies {
             List<VolumeOperations.FoundCopy> copies = folder.copies();
             if (copies == null) {
                 tally[3]++;
-                Blast.log("RELEASE COPIES: the copies of folder", folder.volume().get(InstanceVolumeModel.NAME), "of",
-                    named(app), "on", serverName, "could not be read; none of them is deleted");
+                Blast.log("RELEASE COPIES: none of the copies of folder", folder.volume().get(InstanceVolumeModel.NAME),
+                    "of", named(app), "on", serverName, "is deleted, as they were not read -", folder.unread());
                 continue;
             }
             List<String> old = new ArrayList<>();

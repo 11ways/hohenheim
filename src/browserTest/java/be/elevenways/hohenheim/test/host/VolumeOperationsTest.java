@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -891,6 +892,55 @@ class VolumeOperationsTest {
         // 3. Uncapped into a sink that takes it all, the archive is the whole tar.
         assertThat(btrfs.archive(folder.toString(), OutputStream.nullOutputStream(), Long.MAX_VALUE))
             .as("step 3: the whole tar").isGreaterThan(3L * 1024 * 1024);
+    }
+
+    /**
+     * The copies of a folder are read where its kind puts them, by a real shell's built-ins: a tree an area never made
+     * is none, and a place that could not be read is said with why (2026-12-20: Gobelijn's XFS area, which never held
+     * a copy, read "not read" every night and said no more).
+     */
+    @Test
+    void theCopiesOfAFolderAreReadWhereItsKindPutsThem(@TempDir Path area) throws IOException {
+        VolumeOperations xfs = VolumeOperations.forBackend(HostFixtures.xfs(), HostShell.local());
+        AccessContext operator = TenantConduits.operator();
+        String folder = area + "/7/data";
+        Files.createDirectories(Path.of(folder));
+
+        // 1. An area that never held a copy has no copy tree at all: established none. Red before: "not read".
+        assertThat(xfs.copies(folder)).as("step 1: no tree, no copies").isEmpty();
+
+        // 2. The tree holds the copy tree of another app only: none of this folder.
+        Files.createDirectories(area.resolve(".snapshots/8/data@predeploy-2026-12-01T04-40-00Z"));
+        assertThat(xfs.copies(folder)).as("step 2: another app's tree, none of this folder").isEmpty();
+
+        // 3. Its own tree: each entry named after the folder, a folder being what its copy makes, a file not; another
+        //    folder's entry is not its.
+        Path tree = Files.createDirectories(area.resolve(".snapshots/7"));
+        Files.createDirectories(tree.resolve("data@predeploy-2026-12-02T04-40-00Z"));
+        Files.writeString(tree.resolve("data@predeploy-2026-12-03T04-40-00Z"), "not a copy");
+        Files.createDirectories(tree.resolve("logs@predeploy-2026-12-02T04-40-00Z"));
+        assertThat(xfs.copies(folder).stream().sorted(Comparator.comparing(VolumeOperations.FoundCopy::path))
+                .toList())
+            .as("step 3: its two entries, the folder made by a copy")
+            .containsExactly(
+                new VolumeOperations.FoundCopy(tree + "/data@predeploy-2026-12-02T04-40-00Z",
+                    "predeploy-2026-12-02T04-40-00Z", true),
+                new VolumeOperations.FoundCopy(tree + "/data@predeploy-2026-12-03T04-40-00Z",
+                    "predeploy-2026-12-03T04-40-00Z", false));
+
+        // 4. A place this controller may not look into, and a shell that failed: refused, each with why.
+        String label = operator.text(HostFixtures.xfs().label());
+        Throwable closed = catchThrowable(() -> VolumeOperations.forBackend(HostFixtures.xfs(),
+            new FakeShell(script -> new HostShell.Result(0, ""))).copies(folder));
+        Throwable failed = catchThrowable(() -> VolumeOperations.forBackend(HostFixtures.xfs(),
+            new FakeShell(script -> new HostShell.Result(1, "the host command timed out"))).copies(folder));
+        assertThat(List.of(operator.text(((Violations) closed).all().getFirst().message()),
+                operator.text(((Violations) failed).all().getFirst().message())))
+            .as("step 4: THE ASSERTION, not read, and why")
+            .containsExactly("The copies at " + area + "/.snapshots/7 on its " + label + " storage could not be read:"
+                    + " this controller may not look into that place, nor into the folder above it",
+                "The copies at " + area + "/.snapshots/7 on its " + label + " storage could not be read:"
+                    + " the host command timed out");
     }
 
     /** @return what a fake rescan prints, the filesystem counted after it where {@code counts} says it ends so */

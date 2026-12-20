@@ -114,6 +114,9 @@ class ExclusiveVolumeReleaseDrainTest {
     /** The mount point of the test world's area of the XFS project-quota kind, which takes no instant snapshot. */
     private static final String SCRATCH_AREA = "/srv/v1-scratch";
 
+    /** The mount point of the test world's second area of the btrfs kind, which takes instant snapshots. */
+    private static final String SECOND_AREA = "/srv/v1-second";
+
     private static SqlDatasource datasource;
     private static FakeDockerDaemon daemon;
     private static FakeHostVolumes volumes;
@@ -661,9 +664,10 @@ class ExclusiveVolumeReleaseDrainTest {
                 }
                 assertThat(swept).as("step 6: what the sweep counts")
                     .isEqualTo(new ReleaseCopies.Swept(4, 2, 2, 1, 1, 0));
-                assertThat(logged).as("step 6: the unread folder said by name")
-                    .contains("RELEASE COPIES: the copies of folder logs of " + app + " on " + server
-                        + " could not be read; none of them is deleted");
+                assertThat(logged).as("step 6: the unread folder said by name, with why (2026-12-20)")
+                    .contains("RELEASE COPIES: none of the copies of folder logs of " + app + " on " + server
+                        + " is deleted, as they were not read - ls: cannot open directory '" + logsPath
+                        + "': Permission denied");
                 assertThat(List.of(releaseCopies(applicationId).stream()
                         .map(copy -> (Integer) copy.get(InstanceSnapshotModel.ID)).toList(),
                         Models.get(InstanceSnapshotModel.class).findById(ownId) != null))
@@ -804,6 +808,47 @@ class ExclusiveVolumeReleaseDrainTest {
                             + " are swept, the sweep waits up to " + InstanceOperationLock.QUEUE_SECONDS
                             + " seconds for it to let go",
                         "RELEASE COPIES: " + app + " was let go; sweeping its copies now");
+
+                // 14. (2026-12-20, Gobelijn's AP25: "not read 1" every night for its kept folder on its XFS area) A
+                //     kept folder on an area whose kind takes no instant snapshot, kept before that rule, holds no
+                //     release copy, as no release can take one there: swept as none without asking its server, which
+                //     could not read it. A kept folder on a second btrfs area has its copies read on that area: the
+                //     one ten days old goes.
+                int local = HostModel.localHostId();
+                int scratchArea = HostFixtures.plantArea(local, "Scratch", SCRATCH_AREA, HostFixtures.xfs());
+                int secondArea = HostFixtures.plantArea(local, "Second", SECOND_AREA, HostFixtures.btrfs());
+                try {
+                    Row scratch = InstanceVolumes.declareOnHost(applicationId, "scratch", "/scratch", null, false,
+                        null, null, null, "Scratch", false);
+                    Models.get(InstanceVolumeModel.class).find()
+                        .where(InstanceVolumeModel.ID.eq(scratch.get(InstanceVolumeModel.ID)))
+                        .assign(InstanceVolumeModel.KEPT, true).bypassBehaviours().updateAll();
+                    String mediaPath = InstanceVolumes.declareOnHost(applicationId, "media", "/media", null, false,
+                        null, null, null, "Second", true).get(InstanceVolumeModel.HOST_PATH);
+                    String mediaCopy = plant(server, mediaPath + "@predeploy-" + stamp(Duration.ofDays(10)), true);
+                    FakeHostVolumes.COPIES_UNREAD.add(scratch.get(InstanceVolumeModel.HOST_PATH));
+                    logged.clear();
+                    LogLines.captureInto(logged);
+                    ReleaseCopies.Swept onAreas;
+                    try {
+                        onAreas = ReleaseCopies.sweep(List.of(applicationId));
+                    } finally {
+                        BlastLog.setLogSink(previousSink);
+                    }
+                    assertThat(List.of(onAreas, mediaPath.startsWith(SECOND_AREA + "/"),
+                            Files.exists(volumes.directoryOf(server, mediaCopy))))
+                        .as("step 14: THE ASSERTION, the copy on the second area deleted, nothing unread")
+                        .containsExactly(new ReleaseCopies.Swept(1, 0, 2, 0, 0, 0), true, false);
+                    assertThat(logged).as("step 14: the folder on the XFS area is no folder that was not read")
+                        .noneMatch(line -> line.contains("as they were not read"));
+                } finally {
+                    FakeHostVolumes.COPIES_UNREAD.clear();
+                    Models.get(InstanceVolumeModel.class).find()
+                        .where(InstanceVolumeModel.INSTANCE_ID.eq(applicationId))
+                        .where(InstanceVolumeModel.NAME.in(List.of("scratch", "media"))).delete();
+                    Models.get(StorageAreaModel.class).find()
+                        .where(StorageAreaModel.ID.in(List.of(scratchArea, secondArea))).delete();
+                }
             } finally {
                 Now.setOffset(offset);
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.SNAPSHOT_RETENTION, savedRetention);
