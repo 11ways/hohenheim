@@ -99,6 +99,9 @@ public final class GuestSwap {
      */
     public static final long START_ROOM = 1L << 20;
 
+    /** The helper version whose probe and measure say a container's {@link #ROOM}. */
+    public static final int ROOM_SINCE = 73;
+
 
     /** The helper's exit when a reflink or subvolume swap failed before its first rename: the guest as it was. */
     public static final int UNTOUCHED_EXIT = 5;
@@ -203,10 +206,11 @@ public final class GuestSwap {
      *                   subvolume; any other answer is a refresh
      * @param diskPools  each data disk's pool by device, beside the guest's root pool
      * @param stateFiles the state files the machine's archive names (NativeSnapshotSupport.GuestFacts#stateFiles)
+     * @param sized      whether Incus declares a root size for a container ({@code size} of its expanded root device)
      */
     static @NonNull Way probe(@Nullable String serverName, @NonNull String guest, @NonNull String pool,
                               @NonNull Map<String, String> diskPools, @NonNull Collection<String> stateFiles,
-                              @NonNull Way offered) {
+                              @NonNull Way offered, boolean sized) {
         List<String> arguments = arguments("probe", guest, pool, diskPools, stateFiles);
         HostShell.Result result;
         try {
@@ -215,25 +219,27 @@ public final class GuestSwap {
             Blast.log("GUEST SWAP: guest", guest, "swaps by refresh, its helper was not asked -", unasked.getMessage());
             return Way.REFRESH;
         }
-        return probed(guest, result.ok(), result.text(), offered);
+        return probed(guest, result.ok(), result.text(), offered, sized);
     }
 
     /**
      * The way a probe's answer leaves the swap ({@link #answered}), a container's subvolume swap judged against its root
-     * size limit by the room its helper says (since 73): the limit read before the stand-in stands, and once it stands
-     * its referenced bytes and {@link #START_ROOM} within the limit. A probe that answers a refresh leaves the
-     * judgement to the refresh's measure ({@link #measured}), which judges what the refresh writes.
+     * size limit by the room its helper says (since {@link #ROOM_SINCE}): the limit read before the stand-in stands,
+     * and once it stands its referenced bytes and {@link #START_ROOM} within the limit. A probe that answers a refresh
+     * leaves the judgement to the refresh's measure ({@link #measured}), which judges what the refresh writes.
      *
-     * @param text the helper's whole answer
+     * @param text  the helper's whole answer
+     * @param sized whether Incus declares a root size for the container ({@code size} of its expanded root device)
      * @throws Violations {@code guest_swap_over_root_size} or {@code guest_swap_root_size_unknown}, before anything
      *                    stops
      */
-    public static @NonNull Way probed(@NonNull String guest, boolean ok, @NonNull String text, @NonNull Way offered) {
+    public static @NonNull Way probed(@NonNull String guest, boolean ok, @NonNull String text, @NonNull Way offered,
+                                      boolean sized) {
         Way way = answered(guest, ok, PrivilegedHelper.saidBy(text), offered);
         if (way == Way.SUBVOLUME) {
             Room room = Room.of(text);
             requireRoom(guest, room, room != null && room.standing() ? room.standIn() : null,
-                room == null || room.standing());
+                room == null || room.standing(), text, sized);
         }
         return way;
     }
@@ -319,7 +325,7 @@ public final class GuestSwap {
      *         holding no root, its reason logged): an unknown is never taken as nothing written
      */
     static @Nullable Long refreshBytes(@Nullable String serverName, @NonNull String guest, @NonNull String pool,
-                                       boolean btrfs) {
+                                       boolean btrfs, boolean sized) {
         HostShell.Result result;
         try {
             result = helper(serverName, List.of("measure", guest, pool));
@@ -327,25 +333,27 @@ public final class GuestSwap {
             Blast.log("GUEST SWAP: the refresh of guest", guest, "was not measured -", unasked.getMessage());
             result = new HostShell.Result(-1, "");
         }
-        return measured(guest, result.ok(), result.text(), btrfs);
+        return measured(guest, result.ok(), result.text(), btrfs, sized);
     }
 
     /**
      * The bytes a measure names ({@link #written}), a container on a btrfs pool judged against its root size limit by
-     * the room its helper says (since 73): what it holds now and what the refresh writes, an upper bound since what
-     * the refresh replaces is freed only as it goes, with {@link #START_ROOM}, within the limit.
+     * the room its helper says (since {@link #ROOM_SINCE}): what it holds now and what the refresh writes, an upper
+     * bound since what the refresh replaces is freed only as it goes, with {@link #START_ROOM}, within the limit.
      *
      * @param text  the helper's whole answer
      * @param btrfs whether the container's pool is btrfs, the only one whose root size limit is judged
+     * @param sized whether Incus declares a root size for the container ({@code size} of its expanded root device)
      * @throws Violations {@code guest_swap_over_root_size} or {@code guest_swap_root_size_unknown}, before anything
      *                    stops
      */
-    public static @Nullable Long measured(@NonNull String guest, boolean ok, @NonNull String text, boolean btrfs) {
+    public static @Nullable Long measured(@NonNull String guest, boolean ok, @NonNull String text, boolean btrfs,
+                                          boolean sized) {
         Long bytes = written(guest, ok, PrivilegedHelper.saidBy(text));
         if (btrfs) {
             Room room = Room.of(text);
             requireRoom(guest, room, room == null || room.own() == null || bytes == null ? null
-                : Math.addExact(room.own(), bytes), true);
+                : Math.addExact(room.own(), bytes), true, text, sized);
         }
         return bytes;
     }
@@ -400,21 +408,37 @@ public final class GuestSwap {
      * Refuses a container's swap whose root would not fit its root size limit, or where that is not established.
      *
      * AIDEV-NOTE: an unknown is refused, not taken as fitting: past its limit a container neither starts nor can be
-     * given a higher one by Incus (measured, START_ROOM), and a refresh would hit the same limit half way.
+     * given a higher one by Incus (measured, START_ROOM), and a refresh would hit the same limit half way. Only a
+     * helper that says no room (none installed, one before {@link #ROOM_SINCE}) leaves Incus's word: a container whose
+     * expanded root device declares no size has no limit, so it goes ahead as before the room was read. Incus's own
+     * figures never judge a declared size: its root {@code usage} is the subvolume's EXCLUSIVE bytes (measured on
+     * Daystrom 2026-12-20: 315105280 against 325918720 referenced, the limit's measure), short by every extent the
+     * container shares with its base image and its snapshots, so no fixed margin bounds it; and Incus offers no sync,
+     * so a stand-in just filled may not be counted yet.
      *
      * @param room   the room the helper said, null for none
      * @param held   what the container's root would reference, null where not read
      * @param judged whether {@code held} is to be judged now: false while no stand-in stands, when only the limit is
+     * @param text   the helper's whole answer, which says why it said no room
+     * @param sized  whether Incus declares a root size for the container
      */
-    private static void requireRoom(@NonNull String guest, @Nullable Room room, @Nullable Long held, boolean judged) {
+    private static void requireRoom(@NonNull String guest, @Nullable Room room, @Nullable Long held, boolean judged,
+                                    @NonNull String text, boolean sized) {
         if (room != null && !room.limited()) {
+            return;
+        }
+        if (room == null && !sized) {
+            Blast.log("GUEST SWAP: guest", guest, "declares no root size, so no limit is judged; its helper said no"
+                + " room -", PrivilegedHelper.saidBy(text));
             return;
         }
         Long limit = room == null ? null : room.limit();
         if (limit == null || judged && held == null) {
+            String cause = room != null ? UNREAD : causeOf(text);
             Blast.log("GUEST SWAP: guest", guest, "is refused, its root size limit or what it would hold was not read"
-                + " -", room == null ? "its helper said no room" : room);
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("guest_swap_root_size_unknown"));
+                + " (" + cause + ") -", room == null ? "its helper said no room" : room);
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("guest_swap_root_size_unknown")
+                .withArg("cause", cause).withArg("needed", ROOM_SINCE));
         }
         if (!judged) {
             return;
@@ -425,6 +449,26 @@ public final class GuestSwap {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("guest_swap_over_root_size")
                 .withArg("held", held).withArg("needed", needed).withArg("limit", limit));
         }
+    }
+
+    /** The cause of {@code guest_swap_root_size_unknown} where the helper said figures it could not read. */
+    private static final String UNREAD = "unread";
+
+    /**
+     * @param text the helper's whole answer, without its room
+     * @return why it said no room, as {@code guest_swap_root_size_unknown} words it: no helper installed, one older
+     *         than {@link #ROOM_SINCE} (it refused the verb, or answered in its own words without a room), else unread
+     */
+    static @NonNull String causeOf(@NonNull String text) {
+        if (text.contains(PrivilegedHelper.MISSING)) {
+            return "helper_missing";
+        }
+        for (String line : text.split("\n")) {
+            if (line.contains(PrivilegedHelper.TOO_OLD) || line.trim().startsWith(SAID)) {
+                return "helper_older";
+            }
+        }
+        return UNREAD;
     }
 
     /** @return the helper's arguments, the same names for its probe as for its reflink */

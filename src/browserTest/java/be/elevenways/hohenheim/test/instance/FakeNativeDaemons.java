@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.host.IncusPools;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.HostPreparation;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
@@ -547,6 +548,12 @@ public final class FakeNativeDaemons {
 
     /** While set, a system container's pool is btrfs and its helper (since 72) offers the swap by its subvolume. */
     public static final AtomicBoolean SUBVOLUME_SWAP = new AtomicBoolean();
+
+    /**
+     * While set, a system container's server has no privileged helper: its probe and measure answer only the shell's
+     * words for that (PrivilegedHelper#MISSING), so they say no room, whatever its pool.
+     */
+    public static final AtomicBoolean HELPER_MISSING = new AtomicBoolean();
 
     /**
      * Consumed by the next swap by subvolume: {@code before} fails it before the exchange (the guest as it was, as the
@@ -1525,8 +1532,11 @@ public final class FakeNativeDaemons {
                                              @NonNull Collection<String> stateFiles) throws IOException {
             FakeWorkload workload = require(spec.handle());
             if (!workload.machine) {
-                return SUBVOLUME_SWAP.get() ? GuestSwap.probed(spec.handle(), true, roomSaid(spec) + "\n"
-                    + GuestSwap.SAID + GuestSwap.Way.SUBVOLUME.word(), GuestSwap.Way.SUBVOLUME) : GuestSwap.Way.REFRESH;
+                return HELPER_MISSING.get() ? GuestSwap.probed(spec.handle(), false, PrivilegedHelper.MISSING,
+                    GuestSwap.Way.SUBVOLUME, workload.rootLimit != null) : SUBVOLUME_SWAP.get()
+                    ? GuestSwap.probed(spec.handle(), true, roomSaid(spec) + "\n" + GuestSwap.SAID
+                    + GuestSwap.Way.SUBVOLUME.word(), GuestSwap.Way.SUBVOLUME, workload.rootLimit != null)
+                    : GuestSwap.Way.REFRESH;
             }
             String pool = workload.storagePool == null ? FAKE_POOL : workload.storagePool;
             Long root = GuestSwap.sizeOf(spec.handle(), "root disk", () -> {
@@ -1677,9 +1687,13 @@ public final class FakeNativeDaemons {
             if (workload.machine) {
                 throw new IOException("'" + spec.handle() + "' is no system container");
             }
+            if (HELPER_MISSING.get()) {
+                return GuestSwap.measured(spec.handle(), false, PrivilegedHelper.MISSING, SUBVOLUME_SWAP.get(),
+                    workload.rootLimit != null);
+            }
             if (REFRESH_UNMEASURED.get()) {
                 return GuestSwap.measured(spec.handle(), false, roomSaid(spec) + "\nrsync's dry run named no bytes",
-                    SUBVOLUME_SWAP.get());
+                    SUBVOLUME_SWAP.get(), workload.rootLimit != null);
             }
             String standIn = NativeSnapshotSupport.standInOf(spec).handle();
             Path rootfs = Path.of(guestFolder(standIn)).resolve("rootfs");
@@ -1691,7 +1705,7 @@ public final class FakeNativeDaemons {
                     }
                 }
                 return GuestSwap.measured(spec.handle(), true, roomSaid(spec) + "\n" + GuestSwap.SAID
-                    + GuestSwap.WRITTEN + " " + bytes, SUBVOLUME_SWAP.get());
+                    + GuestSwap.WRITTEN + " " + bytes, SUBVOLUME_SWAP.get(), workload.rootLimit != null);
             }
             try (var files = Files.walk(rootfs)) {
                 for (Path file : files.filter(Files::isRegularFile).toList()) {
@@ -1701,7 +1715,7 @@ public final class FakeNativeDaemons {
                 }
             }
             return GuestSwap.measured(spec.handle(), true, roomSaid(spec) + "\n" + GuestSwap.SAID + GuestSwap.WRITTEN
-                + " " + bytes, SUBVOLUME_SWAP.get());
+                + " " + bytes, SUBVOLUME_SWAP.get(), workload.rootLimit != null);
         }
 
         /**

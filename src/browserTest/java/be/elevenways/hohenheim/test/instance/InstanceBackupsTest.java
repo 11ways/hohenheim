@@ -863,8 +863,46 @@ class InstanceBackupsTest {
                         .as("step 5g: THE ASSERTION, taken back by the removal, a restore after it swaps")
                         .containsExactly(Map.of("note", "first"), List.of("subvolume " + nativeHandle, "drop "
                             + nativeHandle), false, "null", List.of());
+
+                    // 5h. Its server has no privileged helper and no Docker on its machine (a remote Incus server, as
+                    //     nightstrom), and Incus declares it a root size: whether it fits once put back is not read,
+                    //     so it is refused before it stops in words naming the missing helper; its stand-in is taken
+                    //     back at once, as no helper of a restore of an export is left to end, nothing recorded.
+                    FakeNativeDaemons.HELPER_MISSING.set(true);
+                    machine.rootLimit = 1L << 30;
+                    machine.data.put("note", "third");
+                    FakeNativeDaemons.SWAPS.clear();
+                    Models.get(HostModel.class).find().where(HostModel.ID.eq(volumeHost))
+                        .assign(HostModel.SSH_TARGET, "root@nightstrom.invalid").updateAll();
+                    Throwable helperless = catchThrowable(() -> backups.restoreInPlace(
+                        nativeBackup.get(InstanceBackupModel.ID), () -> { }));
+                    Models.get(HostModel.class).find().where(HostModel.ID.eq(volumeHost))
+                        .assign(HostModel.SSH_TARGET, (Object) null).updateAll();
+                    assertThat(List.of(violationKeys(helperless), Map.copyOf(machine.data), machine.running,
+                            FakeNativeDaemons.daemonOf(volumeHost).containsKey(nativeStandIn),
+                            String.valueOf((Object) freshRow(nativeId).get(InstanceModel.RESTORE_MADE)),
+                            String.valueOf((Object) freshRow(nativeId).get(InstanceModel.RESTORE_SETTLED)),
+                            List.copyOf(FakeNativeDaemons.SWAPS), String.valueOf(((Violations) helperless).all()
+                                .getFirst().message().args().asMap().get("reason"))
+                                .contains("its server has no privileged helper to read that size limit")))
+                        .as("step 5h: THE ASSERTION, refused for the missing helper, its stand-in taken back at once")
+                        .containsExactly("instance_restore_undone ", Map.of("note", "third"), true, false, "null",
+                            "null", List.of(), true);
+
+                    // 5i. Without a root size there is no limit to judge: the helper-less server refreshes it as it
+                    //     did before the room was read, its room counted as the whole restore written once more.
+                    machine.rootLimit = null;
+                    InstanceBackups.InPlace unlimited = backups.restoreInPlace(
+                        nativeBackup.get(InstanceBackupModel.ID), () -> { });
+                    assertThat(List.of(List.copyOf(FakeNativeDaemons.SWAPS), unlimited.notRestored()))
+                        .as("step 5i: THE ASSERTION, no root size, refreshed by the helper-less server, said so")
+                        .containsExactly(List.of("refresh " + nativeHandle), List.of("the room its swap writes could"
+                            + " not be measured, so it was counted as the whole restore written once more",
+                            InstanceBackups.REFRESH_UNCOMPARED));
                 } finally {
                     FakeNativeDaemons.SUBVOLUME_SWAP.set(false);
+                    FakeNativeDaemons.HELPER_MISSING.set(false);
+                    machine.rootLimit = null;
                     FakeNativeDaemons.QUICK_CHECK_ALIKE.clear();
                     FakeNativeDaemons.ASIDE.clear();
                     FakeNativeDaemons.DURING_IMPORT.set(null);

@@ -638,6 +638,8 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 if (row.getValue() != null) {
                     words = words.withArg("held", row.getValue()).withArg("needed", limit + 1)
                         .withArg("limit", limit);
+                } else {
+                    words = words.withArg("cause", "unread").withArg("needed", GuestSwap.ROOM_SINCE);
                 }
                 assertThat(List.of(refused instanceof Violations told ? told.all().getFirst().message().key()
                         : String.valueOf(refused), refused instanceof Violations told ? String.valueOf(told.all()

@@ -843,11 +843,35 @@ public final class InstanceSnapshots {
      */
     private static void endFillers(@NonNull Resolved resolved, @NonNull Journal journal) throws IOException {
         int instanceId = resolved.row().get(InstanceModel.ID);
-        if (journal.standIn() != null
+        if (journal.standIn() != null && !journal.helperless()
                 && !BorgHelper.endRestores(HostModel.nameOf(resolved.serverId()), instanceId)) {
             throw new IOException("a writer of the stand-in " + journal.standIn() + " of " + instanceId
                 + " could not be ended, so it is not taken back yet");
         }
+    }
+
+    /**
+     * Notes in the app's restore journal that this restore starts no helper of its own ({@link #NO_HELPER}): one that
+     * reads a backup's export, never a repository.
+     */
+    static void markHelperless(int instanceId) {
+        RecordJournal.append(instanceId, InstanceModel.RESTORE_MADE, NO_HELPER);
+    }
+
+    /**
+     * Ends every helper still writing for the restore recorded on the app, as {@link BorgHelper#endRestores} does; a
+     * restore its journal notes as starting none ({@link #NO_HELPER}) has none to end.
+     *
+     * @return whether none is left
+     */
+    static boolean endHelpers(int instanceId, @NonNull String serverName) {
+        Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId)).first();
+        for (RecordJournal.Line line : RecordJournal.lines(row == null ? null : row.get(InstanceModel.RESTORE_MADE))) {
+            if (NO_HELPER.equals(line.kind())) {
+                return true;
+            }
+        }
+        return BorgHelper.endRestores(serverName, instanceId);
     }
 
     /** What replaces a whole machine's content, the workload stopped; what it lands beside it is noted first. */
@@ -1304,6 +1328,16 @@ public final class InstanceSnapshots {
     private static final String SWAP_ASIDE = "swap_aside";
 
     /**
+     * A line of the restore's journal: the restore starts no helper that writes for it (a backup's export is read by
+     * the controller itself), "no_helper", written once it is recorded; a journal without it may have one to end.
+     *
+     * AIDEV-NOTE: on an Incus server whose machine runs no Docker no helper can be asked (BorgHelper.endRestores says
+     * false), so before this line a refused restore of an export kept its stand-in recorded for a start that could
+     * never end a helper, and nothing named it (found on Daystrom's nightstrom 2026-12-20).
+     */
+    private static final String NO_HELPER = "no_helper";
+
+    /**
      * A line of an app's restore journal that outlives its restore, "left_kept LINE": what a restore made and kept on
      * purpose, the only copy of what the app held because the restored data was not established; LINE is the
      * restore's own line. Every restore's journal carries it on ({@link #beginRestore}); only a person removes it
@@ -1330,7 +1364,7 @@ public final class InstanceSnapshots {
                            @Nullable String standIn, @NonNull List<LandingSupport.MadeVolume> standInVolumes,
                            @NonNull Map<String, String> copying, @NonNull Map<String, String> volumeCopies,
                            @NonNull List<String> swapping, @NonNull Set<String> swapped,
-                           @Nullable String swapAside) {
+                           @Nullable String swapAside, boolean helperless) {
 
         /**
          * @throws IOException for a line it cannot read, or a begun volume or a Docker volume whose swap began without
@@ -1348,6 +1382,7 @@ public final class InstanceSnapshots {
             List<String> swapping = new ArrayList<>();
             Set<String> swapped = new LinkedHashSet<>();
             String swapAside = null;
+            boolean helperless = false;
             for (RecordJournal.Line line : RecordJournal.lines(row.get(InstanceModel.RESTORE_MADE))) {
                 List<String> values = line.values(2);
                 LandingSupport.MadeVolume volume = STAND_IN_VOLUME.equals(line.kind())
@@ -1372,6 +1407,8 @@ public final class InstanceSnapshots {
                     swapped.add(values.getFirst());
                 } else if (SWAP_ASIDE.equals(line.kind()) && values.size() == 1) {
                     swapAside = values.getFirst();
+                } else if (NO_HELPER.equals(line.kind()) && values.isEmpty()) {
+                    helperless = true;
                 } else if (InstanceVolumes.UNPACKING.equals(line.kind()) || InstanceVolumes.UNPACKED.equals(line.kind())
                         || InstanceVolumes.UNPACKING_ON.equals(line.kind())
                         || InstanceVolumes.UNPACKED_ON.equals(line.kind())
@@ -1398,7 +1435,7 @@ public final class InstanceSnapshots {
                 }
             }
             return new Journal(folders, began, standIn, standInVolumes, copying, volumeCopies, List.copyOf(swapping),
-                Set.copyOf(swapped), swapAside);
+                Set.copyOf(swapped), swapAside, helperless);
         }
 
         /** @return whether a swap of Docker volumes began and the app was not seen running on every one of them */
@@ -1546,10 +1583,12 @@ public final class InstanceSnapshots {
 
     /**
      * Removes what a stored app's restores left as its delete with data does, trashed or not (its runtime as its
-     * stored kind makes it, never resolved).
+     * stored kind makes it, never resolved), and the stand-in a restore still recorded on it notes.
      *
      * AIDEV-NOTE: while a restore of it is recorded its settle owns the journal, so what earlier restores left is
-     * neither removed nor let go: the delete is refused naming it, never a record lost with nothing removed.
+     * neither removed nor let go: the delete is refused naming it, never a record lost with nothing removed. Its noted
+     * stand-in is taken back here instead, its helpers ended first: no start settles a record that is trashed or gone
+     * (the boot settle reads live rows), so one left noted would be named nowhere (found on nightstrom 2026-12-20).
      *
      * @return what it removed, each by its name
      * @throws Violations {@code restore_left_remove_failed} naming what stays
@@ -1557,24 +1596,50 @@ public final class InstanceSnapshots {
     static @NonNull List<String> removeLeftWithData(int instanceId) {
         return InstanceOperationLock.holdingStored(instanceId, () -> {
             Row row = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
-            List<String> left = row == null ? List.of() : leftOf(row.get(InstanceModel.RESTORE_MADE));
-            if (left.isEmpty()) {
+            if (row == null) {
                 return List.of();
             }
-            if (!keepsLeft(row)) {
-                Blast.log("SNAPSHOT: what the restores of", instanceId, "left stays: a restore of it is recorded and"
-                    + " settles first -", left);
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_left_remove_failed")
-                    .withArg("left", String.join(", ", leftNames(left))));
-            }
             String serverName = HostModel.canonicalNameOf(row.get(InstanceModel.HOST_ID));
-            return removeLeft(row, () -> {
+            Supplier<InstanceRuntime> runtime = () -> {
                 InstanceKindHandler handler = InstanceKinds.handlerOf(row);
                 if (handler == null) {
                     throw new IllegalStateException("its kind is unknown, so no driver takes its volumes back");
                 }
                 return InstanceService.runtimeFor(handler, serverName);
-            });
+            };
+            List<String> removed = new ArrayList<>();
+            String journal = row.get(InstanceModel.RESTORE_MADE);
+            List<String> left = leftOf(journal);
+            if (!left.isEmpty() && !keepsLeft(row)) {
+                Blast.log("SNAPSHOT: what the restores of", instanceId, "left stays: a restore of it is recorded and"
+                    + " settles first -", left);
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_left_remove_failed")
+                    .withArg("left", String.join(", ", leftNames(left))));
+            }
+            List<String> standIn = row.get(InstanceModel.RESTORE_SETTLED) == null ? List.of() : standInLines(journal);
+            if (!standIn.isEmpty()) {
+                List<String> stays = endHelpers(instanceId, serverName) ? takeBackLeftStandIn(runtime, standIn)
+                    : standIn.stream().map(line -> LEFT_STUCK + " " + line).toList();
+                if (!stays.isEmpty()) {
+                    Blast.log("SNAPSHOT: the stand-in the recorded restore of", instanceId, "notes stays: a writer of"
+                        + " it could not be ended or it could not be taken back -", standIn);
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_left_remove_failed")
+                        .withArg("left", String.join(", ", leftNames(stays))));
+                }
+                List<String> others = new ArrayList<>();
+                RecordJournal.lines(journal).forEach(line -> {
+                    if (!standIn.contains(line.toString())) others.add(line.toString());
+                });
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+                    .assign(InstanceModel.RESTORE_MADE, others.isEmpty() ? null : String.join("\n", others))
+                    .updateAll();
+                removed.addAll(leftNames(standIn.stream().map(line -> LEFT_STUCK + " " + line).toList()));
+            }
+            if (left.isEmpty()) {
+                return removed;
+            }
+            removed.addAll(removeLeft(row, runtime));
+            return removed;
         });
     }
 

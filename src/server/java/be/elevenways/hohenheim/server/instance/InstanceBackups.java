@@ -2890,6 +2890,8 @@ public final class InstanceBackups {
             // Recorded BEFORE anything is fetched, so each folder fetched beside the app's and its copy is a line of
             // its journal before it exists and a restart removes them (replaceFromRepository).
             InstanceSnapshots.beginRestore(instanceId, null, before, live.running());
+            // A backup's export is read by the controller itself: no helper of this restore is ever left to end.
+            InstanceSnapshots.markHelperless(instanceId);
             try (BackupArchive.Cursor cursor = read.cursor(BackupKeys.of(keyring()))) {
                 // The second read goes forward as the archive holds them: the folders first, then the files; the
                 // whole read judged BEFORE anything is put back, so a failure leaves the app as it was.
@@ -3289,7 +3291,7 @@ public final class InstanceBackups {
      * room for what the refresh writes: the files of the stand-in that differ from the container's own, measured by
      * its server's helper (GuestSwap#refreshBytes). Where that could not be measured the refresh is counted as the
      * whole restore written once more, the bound it never exceeds, and the run says so; on a btrfs pool such a refresh
-     * is refused instead, its root size limit not judged (GuestSwap#measured).
+     * is refused instead where Incus declares the container a root size, its limit not judged (GuestSwap#measured).
      *
      * @param wholeBytes  what the whole restore writes: a Borg archive's guest, or a backup's export
      * @param notRestored the run's lines, given the one that says the refresh was counted whole
@@ -3317,15 +3319,17 @@ public final class InstanceBackups {
 
     /**
      * Ends the record of an in-place restore of a guest cut off before its swap, once no helper is left writing into
-     * its stand-in: the stand-in taken back by its note and what was fetched beside the folders removed. A writer that
-     * cannot be ended, or a stand-in that cannot be taken back, keeps the record for the next start.
+     * its stand-in (none for a restore of an export, InstanceSnapshots.endHelpers): the stand-in taken back by its note
+     * and what was fetched beside the folders removed. A writer that cannot be ended, or a stand-in that cannot be
+     * taken back, keeps the record for the next start.
      */
     private static void endFailedFill(@NonNull NativeSnapshotSupport support, @NonNull InstanceSpec standIn,
                                       int instanceId, @NonNull String serverName,
                                       @NonNull Map<String, String> copies, @NonNull Throwable failure) {
-        if (!BorgHelper.endRestores(serverName, instanceId)) {
-            Blast.log("BACKUP: the restore of guest", instanceId, "stays recorded: a helper of its fill may still run"
-                + " on", serverName, "- the next start ends it and takes back", standIn.handle());
+        if (!InstanceSnapshots.endHelpers(instanceId, serverName)) {
+            Blast.log("BACKUP: the restore of guest", instanceId, "stays recorded: a Borg helper of its fill may still"
+                + " run for", serverName, "- the next start ends it once that server's Docker answers, and takes back",
+                standIn.handle());
             return;
         }
         try {
@@ -3352,7 +3356,7 @@ public final class InstanceBackups {
      * on Daystrom 2026-12-17: the record ended, the helper ran on, nothing ever ended it).
      */
     private static void endFailedFetch(int instanceId, @NonNull String serverName) {
-        if (BorgHelper.endRestores(serverName, instanceId)) {
+        if (InstanceSnapshots.endHelpers(instanceId, serverName)) {
             InstanceSnapshots.endRestore(instanceId);
         } else {
             Blast.log("BACKUP: the restore of app", instanceId, "stays recorded: a helper of its fetch may still run"

@@ -710,13 +710,14 @@ final class IncusArchiveLane {
     GuestSwap.@NonNull Way swapOf(@NonNull InstanceSpec spec, long rootBytes, @NonNull Map<String, Integer> disksGb,
                                   @NonNull Collection<String> stateFiles) throws IOException {
         if (this.type == IncusWorkloadType.CONTAINER) {
-            String pool = rootPoolOf(this.incus.instance(spec.handle()));
+            Map<String, Object> instance = this.incus.instance(spec.handle());
+            String pool = rootPoolOf(instance);
             if (!IncusPools.BTRFS.equals(IncusPools.driverOf(this.incus, pool))) {
                 Blast.log("GUEST SWAP: guest", spec.handle(), "swaps by refresh - pool", pool, "is not btrfs");
                 return GuestSwap.Way.REFRESH;
             }
             return GuestSwap.probe(this.runtime.serverName(), spec.handle(), pool, Map.of(), List.of(),
-                GuestSwap.Way.SUBVOLUME);
+                GuestSwap.Way.SUBVOLUME, declaresRootSize(instance));
         }
         if (this.type != IncusWorkloadType.VIRTUAL_MACHINE) {
             return GuestSwap.Way.REFRESH;
@@ -749,7 +750,7 @@ final class IncusArchiveLane {
         Map<String, String> diskPools = new LinkedHashMap<>();
         disksGb.keySet().forEach(device -> diskPools.put(device, attached.get(device).pool()));
         return GuestSwap.probe(this.runtime.serverName(), spec.handle(), pool, diskPools, stateFiles,
-            GuestSwap.Way.REFLINK);
+            GuestSwap.Way.REFLINK, false);
     }
 
     /** Removes the old subvolume a swap by subvolume left aside of the container {@code handle} (GuestSwap#drop). */
@@ -767,9 +768,22 @@ final class IncusArchiveLane {
             throw new IOException("'" + spec.handle() + "' is no system container: only a container's refresh is"
                 + " measured by its files");
         }
-        String pool = rootPoolOf(this.incus.instance(spec.handle()));
+        Map<String, Object> instance = this.incus.instance(spec.handle());
+        String pool = rootPoolOf(instance);
         return GuestSwap.refreshBytes(this.runtime.serverName(), spec.handle(), pool,
-            IncusPools.BTRFS.equals(IncusPools.driverOf(this.incus, pool)));
+            IncusPools.BTRFS.equals(IncusPools.driverOf(this.incus, pool)), declaresRootSize(instance));
+    }
+
+    /**
+     * @return whether the instance's expanded root device declares a {@code size}, its profiles' included: the root
+     *         size limit Incus sets on a btrfs subvolume; an answer naming no root device is taken as one that does
+     */
+    private static boolean declaresRootSize(@NonNull Map<String, Object> instance) {
+        if (!(instance.get("expanded_devices") instanceof Map<?, ?> devices)
+                || !(devices.get(IncusDefinitions.ROOT_DEVICE) instanceof Map<?, ?> root)) {
+            return true;
+        }
+        return root.get("size") != null && !String.valueOf(root.get("size")).isBlank();
     }
 
     /**
