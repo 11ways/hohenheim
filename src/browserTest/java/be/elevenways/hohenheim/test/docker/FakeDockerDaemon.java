@@ -24,7 +24,9 @@ import be.elevenways.hohenheim.server.runtime.FolderFirstUseSupport;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.ImageIdentitySupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
+import be.elevenways.hohenheim.server.runtime.MemoryPressureSupport;
 import be.elevenways.hohenheim.server.runtime.NetworkPosture;
 import be.elevenways.hohenheim.server.runtime.PreDeploySupport;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
@@ -1217,7 +1219,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     private class FakeReleaseRuntime implements InstanceRuntime, LinkNetworkSupport, PreDeploySupport,
             ImageIdentitySupport, FileStagingSupport, InstanceFileSupport, VolumeSnapshotSupport,
-            FolderFirstUseSupport, WorkloadAttribution, CreatedBindingSupport, SignalSupport, ProgramIdentitySupport {
+            FolderFirstUseSupport, WorkloadAttribution, CreatedBindingSupport, SignalSupport, ProgramIdentitySupport,
+            MemoryPressureSupport {
 
         /** A hang-up is a call the journey counts ({@code hangup:<handle>}); the workload keeps running. */
         @Override
@@ -1232,9 +1235,19 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
          */
         @Override
         public @Nullable List<HostProcesses.Program> programs(@NonNull InstanceSpec spec) throws IOException {
+            return this.production().programs(spec);
+        }
+
+        /** Read by the production driver too: the first process's number from the inspect, the rest from the shell. */
+        @Override
+        public @Nullable Double memoryStalled(@NonNull InstanceSpec spec, @NonNull HostShell server)
+                throws IOException {
+            return this.production().memoryStalled(spec, server);
+        }
+
+        private @NonNull DockerInstanceRuntime production() {
             return new DockerInstanceRuntime(new DockerClient(FakeDockerDaemon.this), WorkloadNetworkPolicy.forHost(
-                "local"), NetworkPosture.PRIVATE, Egress.OPEN, null, HostModel.nameOf(HostModel.localHostId()))
-                .programs(spec);
+                "local"), NetworkPosture.PRIVATE, Egress.OPEN, null, HostModel.nameOf(HostModel.localHostId()));
         }
 
         /** The one binding the container was created with: its container port on the host port it asked for. */
@@ -1456,6 +1469,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 }
             }
             workload.running = true;
+            // As the daemon's own flag, which a kill inside sets and the next start clears.
+            FakeDockerDaemon.this.workloadDead.remove(handle);
             FakeDockerDaemon.this.calls.add("start:" + handle);
             samplePeaks();
             Runnable during = FakeDockerDaemon.this.duringNextStart;

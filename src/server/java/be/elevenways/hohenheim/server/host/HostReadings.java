@@ -531,8 +531,8 @@ public final class HostReadings {
             }
         }
         return new Reading(memory, free, zfsCache, processor, cores, load,
-            pressure(parts.get("pressure_io")), pressure(parts.get("pressure_memory")), uptime, cards, sensors,
-            filesystems, btrfs(parts.getOrDefault("btrfs", List.of())), fans,
+            pressure(parts.get("pressure_io"), "some"), pressure(parts.get("pressure_memory"), "some"), uptime, cards,
+            sensors, filesystems, btrfs(parts.getOrDefault("btrfs", List.of())), fans,
             parts.containsKey("boost") ? ProcessorBoost.found(parts.get("boost")) : null, peaks,
             parts.containsKey(CardSpeed.PART) ? CardSpeed.found(parts.get(CardSpeed.PART)) : null);
     }
@@ -643,13 +643,18 @@ public final class HostReadings {
             HostPreflight.factMeasuredAt(server, HostFact.MEM_AVAILABLE.token()));
     }
 
-    /** @return the share of the last minute some work stood waiting ({@code some avg60}), null without the file */
-    private static @Nullable Double pressure(@Nullable List<String> lines) {
+    /**
+     * One of the two lines of a kernel's pressure file, a server's own or one cgroup's.
+     *
+     * @param who {@code some} for the time any work stood waiting, {@code full} for the time all of it did at once
+     * @return its share of the last minute ({@code avg60}), null without the file or the line
+     */
+    public static @Nullable Double pressure(@Nullable List<String> lines, @NonNull String who) {
         if (lines == null) {
             return null;
         }
         for (String line : lines) {
-            if (line.startsWith("some ")) {
+            if (line.startsWith(who + " ")) {
                 for (String field : line.split("\\s+")) {
                     if (field.startsWith("avg60=")) {
                         Double percent = decimal(field.substring("avg60=".length()));

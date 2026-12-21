@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.incus.ControllerPresence;
 import be.elevenways.hohenheim.server.incus.IncusClient;
@@ -86,7 +87,7 @@ public final class IncusInstanceRuntime
         InstallSupport, AppUpdateSupport, DeviceAttachSupport, RootDiskSizeSupport,
         RootDiskUsageSupport, ExecSupport, ImagePublishSupport, GuestAddressSupport, StatsStreamSupport,
         PtySupport, InstanceFileSupport, FileStagingSupport, GuestCommandSupport,
-        GuestNameServerSupport {
+        GuestNameServerSupport, MemoryPressureSupport {
 
     /** The public image server system-container aliases resolve against. */
     public static final String IMAGE_SERVER = "https://images.linuxcontainers.org";
@@ -1710,6 +1711,16 @@ public final class IncusInstanceRuntime
             cores = hostCpus == null ? 1 : hostCpus;
         }
         return new IncusStatsFeed(this.incus, handle, this.type, cores, IncusStatsFeed.INTERVAL_MS);
+    }
+
+    // -- MemoryPressureSupport ------------------------------------------------
+
+    /** A virtual machine's own kernel says how its work waits for memory, no cgroup of its server: not known here. */
+    @Override
+    public @Nullable Double memoryStalled(@NonNull InstanceSpec spec, @NonNull HostShell server) throws IOException {
+        return this.type == IncusWorkloadType.CONTAINER
+            && this.incus.instanceState(spec.handle()).get("pid") instanceof Number first && first.longValue() > 0
+            ? MemoryPressureSupport.read(server, first.longValue(), "/lxc\\.payload\\.[^/]*") : null;
     }
 
     // -- GuestAddressSupport --------------------------------------------------

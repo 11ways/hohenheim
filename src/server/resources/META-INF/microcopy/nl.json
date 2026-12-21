@@ -1733,7 +1733,7 @@
       "target": "task_label"
     },
     {
-      "text": "Of elke app die een site bedient nog antwoordt, en een app herstarten die verbindingen aanneemt zonder te antwoorden",
+      "text": "Of elke app die een site bedient nog antwoordt, en een app herstarten die verbindingen aanneemt zonder te antwoorden, of blijft falen terwijl ze vastzit omdat ze op geheugen wacht",
       "scope": "hohenheim",
       "target": "task_description"
     }
@@ -17961,6 +17961,8 @@
   "database_destroy_unverified": {"text": "De verwijdering kon niet bevestigd worden, dus het record blijft bewaard. Wat er misging: {$reason}", "scope": "violations"},
   "app_update_exit": {"text": "Het updatescript eindigde met afsluitcode {$exit}", "scope": "violations"},
   "workload_no_http_answer": {"text": "Ze aanvaardt verbindingen maar gaf binnen {$seconds} seconden geen HTTP-antwoord", "scope": "violations"},
+  "workload_starved_silent": {"text": "Ze zat vast omdat ze op geheugen wachtte: al haar werk stond {$stalled :percent} van de laatste minuut stil, en ze gaf binnen {$seconds} seconden geen HTTP-antwoord", "scope": "violations"},
+  "workload_starved_error": {"text": "Ze zat vast omdat ze op geheugen wachtte: al haar werk stond {$stalled :percent} van de laatste minuut stil, en ze antwoordde met fout {$status}", "scope": "violations"},
   "probe_answered": {"text": "Wat de verbinding antwoordde: {$reason}", "scope": "violations"},
   "finish_old_engine_done": {"text": "De oude databaseserver van {$name} is verwijderd", "scope": "database"},
   "act_finish_old_engine": {"text": "{$name} openen en de oude databaseserver verder verwijderen", "scope": "attention_action"},
@@ -19171,6 +19173,14 @@
   },
   "stack_unhealthy_body": {
     "text": "Niet al zijn services draaien zoals het hoort. Hun toestand: {$states}",
+    "scope": "alert"
+  },
+  "still_stuck_subject": {
+    "text": "{$name} zit vast en een herstart hielp niet",
+    "scope": "alert"
+  },
+  "still_stuck_body": {
+    "text": "{$name} zit vast en een herstart in het voorbije uur hielp niet, dus Hohenheim laat de app zoals ze is tot dat uur voorbij is. Wat er te zien was: {$reason}",
     "scope": "alert"
   },
   "crash_loop_subject": {

@@ -96,7 +96,8 @@ public final class DockerInstanceRuntime
                    FileStagingSupport, InstallSupport, PreDeploySupport,
                    ConsoleStreamSupport, LinkNetworkSupport, InstanceFileSupport,
                    StatsStreamSupport, ExecSupport, ExecFollowSupport, PtySupport, FolderFirstUseSupport,
-                   CreatedBindingSupport, LandingCreateSupport, SignalSupport, ProgramIdentitySupport {
+                   CreatedBindingSupport, LandingCreateSupport, SignalSupport, ProgramIdentitySupport,
+                   MemoryPressureSupport {
 
     private final @NonNull DockerClient docker;
     private final @NonNull WorkloadNetworkPolicy policy;
@@ -1723,6 +1724,34 @@ public final class DockerInstanceRuntime
      */
     @Override
     public @Nullable List<HostProcesses.Program> programs(@NonNull InstanceSpec spec) throws IOException {
+        Long first = this.firstProcess(spec, "read the programs of");
+        if (first == null) {
+            return null;
+        }
+        HostShell host = this.daemonHost();
+        if (host == null) {
+            throw new IOException("the server of this Docker daemon is not known, so its processes cannot be read");
+        }
+        List<HostProcesses.Program> programs = HostProcesses.programsOf(host, first);
+        if (programs == null) {
+            throw new IOException("the processes of container " + spec.handle() + " could not be read on its server");
+        }
+        return programs;
+    }
+
+    /** A container's cgroup is the one named by its 64-digit id, above any its own init made inside it. */
+    @Override
+    public @Nullable Double memoryStalled(@NonNull InstanceSpec spec, @NonNull HostShell server) throws IOException {
+        Long first = this.firstProcess(spec, "read the memory pressure of");
+        return first == null ? null
+            : MemoryPressureSupport.read(server, first, "/.*[0-9a-f]\\{64\\}[^/]*");
+    }
+
+    /**
+     * @param what what the caller does with the container, for the refusal of one that is not this workload's
+     * @return the container's first process by its host number, null when it is gone or does not run
+     */
+    private @Nullable Long firstProcess(@NonNull InstanceSpec spec, @NonNull String what) throws IOException {
         Map<String, Object> inspect;
         try {
             inspect = this.docker.inspectContainer(spec.handle());
@@ -1734,20 +1763,9 @@ public final class DockerInstanceRuntime
         }
         Object labels = inspect.get("Config") instanceof Map<?, ?> config ? config.get("Labels") : null;
         OwnerLabels.requireOwned(OwnerLabels.parse(labels instanceof Map<?, ?> map ? map : null), spec.ownerLabels(),
-            spec.handle(), "read the programs of");
-        if (!(inspect.get("State") instanceof Map<?, ?> state) || !Boolean.TRUE.equals(state.get("Running"))
-                || !(state.get("Pid") instanceof Number pid) || pid.longValue() <= 0) {
-            return null;
-        }
-        HostShell host = this.daemonHost();
-        if (host == null) {
-            throw new IOException("the server of this Docker daemon is not known, so its processes cannot be read");
-        }
-        List<HostProcesses.Program> programs = HostProcesses.programsOf(host, pid.longValue());
-        if (programs == null) {
-            throw new IOException("the processes of container " + spec.handle() + " could not be read on its server");
-        }
-        return programs;
+            spec.handle(), what);
+        return inspect.get("State") instanceof Map<?, ?> state && Boolean.TRUE.equals(state.get("Running"))
+            && state.get("Pid") instanceof Number pid && pid.longValue() > 0 ? pid.longValue() : null;
     }
 
     /**

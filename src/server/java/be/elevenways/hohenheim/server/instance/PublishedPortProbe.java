@@ -27,6 +27,11 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -184,17 +189,32 @@ public interface PublishedPortProbe {
             }
         }
 
+        /**
+         * AIDEV-NOTE: the wait bounds the whole answer, its body too, and headers are an answer whatever becomes of the
+         * body, both as on the shell lane. The request's own timeout ends at the headers (Java 25, measured 2026-12-22:
+         * a body that stalled held a probe of 5 seconds for 12.6 and then read as "could not be sent"), so one stuck
+         * app held the sweep that watches every app.
+         */
         @Override
         public int httpStatus(int port, @NonNull String path)
                 throws IOException, InterruptedException {
+            AtomicInteger status = new AtomicInteger();
+            CompletableFuture<HttpResponse<Void>> answer = this.client.sendAsync(
+                HttpRequest.newBuilder(targetOf(port, path)).timeout(HTTP_WAIT).GET().build(), headers -> {
+                    status.set(headers.statusCode());
+                    return HttpResponse.BodySubscribers.discarding();
+                });
             try {
-                HttpResponse<Void> response = this.client.send(
-                    HttpRequest.newBuilder(targetOf(port, path))
-                        .timeout(HTTP_WAIT).GET().build(),
-                    HttpResponse.BodyHandlers.discarding());
-                return response.statusCode();
-            } catch (HttpTimeoutException silent) {
-                return 0;
+                return answer.get(HTTP_WAIT.toMillis(), TimeUnit.MILLISECONDS).statusCode();
+            } catch (TimeoutException unfinished) {
+                return status.get();
+            } catch (ExecutionException failed) {
+                if (status.get() > 0 || failed.getCause() instanceof HttpTimeoutException) {
+                    return status.get();
+                }
+                throw failed.getCause() instanceof IOException unsent ? unsent : new IOException(failed.getCause());
+            } finally {
+                answer.cancel(true);
             }
         }
 

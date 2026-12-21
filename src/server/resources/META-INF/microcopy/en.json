@@ -1733,7 +1733,7 @@
       "target": "task_label"
     },
     {
-      "text": "Whether every app a site serves still answers, restarting one that keeps accepting connections without answering",
+      "text": "Whether every app a site serves still answers, restarting one that keeps accepting connections without answering, or keeps failing while it is stuck waiting for memory",
       "scope": "hohenheim",
       "target": "task_description"
     }
@@ -17961,6 +17961,8 @@
   "database_destroy_unverified": {"text": "Its removal could not be confirmed, so the record is kept. What went wrong: {$reason}", "scope": "violations"},
   "app_update_exit": {"text": "Its update script ended with exit code {$exit}", "scope": "violations"},
   "workload_no_http_answer": {"text": "It accepts connections but gave no HTTP answer within {$seconds} seconds", "scope": "violations"},
+  "workload_starved_silent": {"text": "It was stuck waiting for memory: all its work stood still for {$stalled :percent} of the last minute, and it gave no HTTP answer within {$seconds} seconds", "scope": "violations"},
+  "workload_starved_error": {"text": "It was stuck waiting for memory: all its work stood still for {$stalled :percent} of the last minute, and it answered with error {$status}", "scope": "violations"},
   "probe_answered": {"text": "What its connection answered: {$reason}", "scope": "violations"},
   "finish_old_engine_done": {"text": "Removed the old database server of {$name}", "scope": "database"},
   "act_finish_old_engine": {"text": "Open {$name} and finish removing its old database server", "scope": "attention_action"},
@@ -19171,6 +19173,14 @@
   },
   "stack_unhealthy_body": {
     "text": "Not all of its services run as they should. Their states: {$states}",
+    "scope": "alert"
+  },
+  "still_stuck_subject": {
+    "text": "{$name} is stuck and a restart did not help",
+    "scope": "alert"
+  },
+  "still_stuck_body": {
+    "text": "{$name} is stuck and a restart in the past hour did not help, so it is left as it is until that hour has passed. What was seen: {$reason}",
     "scope": "alert"
   },
   "crash_loop_subject": {

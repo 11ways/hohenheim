@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -13,7 +14,10 @@ import be.elevenways.hohenheim.server.instance.HungWorkloads;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.task.RestartHungWorkloads;
+import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -26,25 +30,41 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.task.DefaultTaskContext;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.server.GrantService;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.net.Turns;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A workload a site serves that keeps connecting without answering is restarted, and only that: a refused connect, an
- * error answer, a stopped record or a crash policy of none is never a hang.
+ * A workload a site serves that is down while its container runs is restarted, and only that: one that keeps connecting
+ * without answering, or keeps failing while it is stuck waiting for memory. A refused connect, an error answer of its
+ * own, a busy app that serves, a stopped record or a crash policy of none is neither.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -113,6 +133,8 @@ class HungWorkloadsTest {
             }
             for (int i = 0; i < 3; i++) assertThat(remote.sweep()).as("step 3: %s", curl).isEmpty();
         }
+        assertThat(answerWithoutEnd()).as("step 3: the controller's own lane too, and no body holds the sweep up")
+            .isEqualTo(503);
         PublishedPortProbe silent = PublishedPortProbe.over((script, timeout) -> script.contains("--write-out")
             ? new HostShell.Result(28, "000:1") : new HostShell.Result(0, ""));
         watch = new HungWorkloads(new InstanceService(), server -> answer[0] == Answer.SILENT
@@ -273,6 +295,141 @@ class HungWorkloadsTest {
         daemon.allowStopOf(failed);
         assertThat(RecordedChanges.withFact(Models.get(InstanceModel.class), failing,
             HohenheimActivityAction.RESTARTED_UNANSWERED)).isEmpty();
+    }
+
+    @Test
+    void aWorkloadStuckWaitingForMemoryIsRestartedOnceThoughItAnswersNowAndThen() throws Exception {
+        Db.run(APP.database(), () -> GrantService.createDirectGrant(GrantSubjectType.USER, ApiSupport.user(
+            "starved-admin-" + UUID.randomUUID() + "@hohenheim.local", "Starved Admin"),
+            HohenheimSources.ADMIN_ACCESS.value(), true));
+        try (FakeApps apps = FakeApps.install((SqlDatasource) APP.database())) {
+            apps.daemon().installContainerKind();
+            HostShell.Shells before = HostShell.SHELLS.installed();
+            HostShell.Shells real = HostShell.SHELLS.require();
+            // The share of the last minute the app's kernel says all its work stood still, null for no such file.
+            String[] stalled = {null};
+            HostShell.SHELLS.install(server -> (script, timeout) -> !script.contains("memory.pressure")
+                ? real.of(server).run(script, timeout) : stalled[0] == null
+                ? new HostShell.Result(1, "cat: memory.pressure: Operation not supported")
+                : new HostShell.Result(0, "some avg10=98.15 avg60=97.55 avg300=30.69 total=109519874\n"
+                    + "full avg10=60.00 avg60=" + stalled[0] + " avg300=18.30 total=65337576\n"));
+            try {
+                Db.run(APP.database(), () -> starve(apps.daemon(), stalled));
+            } finally {
+                HostShell.SHELLS.restoreInstalled(before);
+            }
+        }
+    }
+
+    private static void starve(FakeDockerDaemon daemon, String[] stalled) {
+        Answer[] answer = {Answer.OK};
+        List<Runnable> queued = new ArrayList<>();
+        HungWorkloads watch = new HungWorkloads(new InstanceService(), server -> probe(answer), queued::add);
+        int app = served("starved-app", InstanceModel.CRASH_RESTART);
+        String handle = FakeDockerDaemon.handleOf(app);
+        List<String> before = daemon.callsFor(handle);
+
+        // 1. An import, a long report, many visitors: at its memory limit and slow, but it serves.
+        stalled[0] = "58.72";
+        neverQueued(watch, app, "step 1: a busy app that answers in time");
+
+        // 2. An app that answers 500 by its own bug: its memory holds nothing up, or nothing says how its memory is.
+        answer[0] = Answer.SERVER_ERROR;
+        stalled[0] = "29.00";
+        neverQueued(watch, app, "step 2: a 500 while its memory lets it work");
+        stalled[0] = null;
+        neverQueued(watch, app, "step 2: a 500 with a pressure nobody could read");
+
+        // 3. The app of 2026-12-21: errors, silence and a lucky answer in turns, stuck waiting for memory throughout.
+        stalled[0] = "58.72";
+        fall(watch, answer, app);
+
+        // 4. The final check decides anew: an answer, and silence beside a pressure nobody could read, restart nothing.
+        answer[0] = Answer.OK;
+        queued.removeFirst().run();
+        fall(watch, answer, app);
+        answer[0] = Answer.SILENT;
+        stalled[0] = null;
+        queued.removeFirst().run();
+        assertThat(daemon.callsFor(handle)).as("step 4: neither touched it").isEqualTo(before);
+
+        // 5. Still stuck, it is restarted, though the kernel killed one of its processes for memory meanwhile.
+        stalled[0] = "58.72";
+        fall(watch, answer, app);
+        daemon.reportWorkloadDead(handle);
+        queued.removeFirst().run();
+        assertThat(daemon.callsFor(handle).stream().skip(before.size()).toList())
+            .as("step 5: THE ASSERTION, restarted once").containsExactly("stop:" + handle, "start:" + handle);
+        List<RecordedChanges.Recorded> restarts = RecordedChanges.withFact(Models.get(InstanceModel.class), app,
+            HohenheimActivityAction.RESTARTED_UNANSWERED);
+        assertThat(restarts).as("step 5: the history names why").hasSize(1);
+        String why = String.valueOf(restarts.getFirst().fact(HohenheimActivityAction.RESTARTED_UNANSWERED)
+            .get(HohenheimActivityAction.REASON_KEY));
+        assertThat(List.of(HohenheimViolations.storedText(why), HohenheimViolations.storedMessage(why)
+                .resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver())))
+            .as("step 5: what was seen, in each reader's language")
+            .containsExactly("It was stuck waiting for memory: all its work stood still for 59% of the last minute,"
+                    + " and it answered with error 500",
+                "Ze zat vast omdat ze op geheugen wachtte: al haar werk stond 59% van de laatste minuut stil,"
+                    + " en ze antwoordde met fout 500");
+
+        // 6. Stuck again within the hour: a second restart is no cure, whether it fails now and then or says nothing at
+        //    all, and an administrator is told so once.
+        List<String> restarted = daemon.callsFor(handle);
+        neverQueued(watch, app, "step 6: failing again");
+        answer[0] = Answer.SILENT;
+        neverQueued(watch, app, "step 6: silent sweep after sweep");
+        assertThat(queued).isEmpty();
+        assertThat(daemon.callsFor(handle)).as("step 6: left as it is").isEqualTo(restarted);
+        Row told = Poll.value("step 6: the inbox item of the app left alone", Duration.ofSeconds(10),
+            () -> Models.get(NotificationInboxModel.class).find().noCache()
+                .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.INSTANCE_CRASH_LOOP.token() + ":"
+                    + Alerts.about(InstanceModel.MODEL_ID, app))).first());
+        assertThat(List.of(told.get(NotificationInboxModel.TITLE), told.get(NotificationInboxModel.BODY),
+                told.get(NotificationInboxModel.REPEATS)))
+            .as("step 6: said once, naming what was seen")
+            .containsExactly("starved-app is stuck and a restart did not help", "starved-app is stuck and a restart in"
+                + " the past hour did not help, so it is left as it is until that hour has passed. What was seen: It"
+                + " was stuck waiting for memory: all its work stood still for 59% of the last minute, and it answered"
+                + " with error 500", 1);
+        setSiteEnabled(app, false);
+    }
+
+    /** Six sweeps, more than any count of them asks for, none of which queues a restart of {@code app}. */
+    private static void neverQueued(HungWorkloads watch, int app, String why) {
+        for (int sweep = 1; sweep <= 6; sweep++) {
+            assertThat(watch.sweep()).as("%s, sweep %s", why, sweep).doesNotContain(app);
+        }
+    }
+
+    /** Three of four sweeps find it failing, one an answer between them; the fourth queues it. */
+    private static void fall(HungWorkloads watch, Answer[] answer, int app) {
+        for (Answer now : List.of(Answer.SERVER_ERROR, Answer.SILENT, Answer.OK)) {
+            answer[0] = now;
+            assertThat(watch.sweep()).as("not enough yet at %s", now).doesNotContain(app);
+        }
+        answer[0] = Answer.SERVER_ERROR;
+        assertThat(watch.sweep()).as("the third failure of the last four sweeps").contains(app);
+    }
+
+    /** @return what the controller's own lane makes of an answer whose headers arrive and whose body never ends */
+    private static int answerWithoutEnd() {
+        try (ServerSocket server = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+            CompletableFuture<Integer> asked = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return PublishedPortProbe.local().httpStatus(server.getLocalPort(), "/");
+                } catch (IOException | InterruptedException failed) {
+                    throw new IllegalStateException(failed);
+                }
+            });
+            try (Socket visitor = server.accept()) {
+                visitor.getOutputStream().write("HTTP/1.1 503 Busy\r\nContent-Length: 100\r\n\r\nhalf"
+                    .getBytes(StandardCharsets.US_ASCII));
+                return asked.get(PublishedPortProbe.HTTP_WAIT.toSeconds() * 2, TimeUnit.SECONDS);
+            }
+        } catch (IOException | InterruptedException | ExecutionException | TimeoutException held) {
+            throw new AssertionError("step 3: the probe did not end with its own wait", held);
+        }
     }
 
     private static void setSiteEnabled(int instanceId, boolean enabled) {

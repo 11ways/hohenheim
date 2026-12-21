@@ -14,7 +14,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.List;
 
 /**
- * Queues a final restart check after about six minutes without an HTTP answer.
+ * Queues a final restart check after about six minutes without an HTTP answer, or of failed answers from an app stuck
+ * waiting for memory.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
