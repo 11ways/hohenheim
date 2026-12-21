@@ -181,6 +181,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     private final Map<String, Map<String, FakeContainerFiles.Node>> volumeFiles = new LinkedHashMap<>();
     /** Whether the next archive read any container is asked for is refused by the daemon. */
     private volatile boolean refuseNextArchiveRead;
+    /** Whether the daemon answers its socket at all; false is a stopped Docker, every call refused. */
+    private volatile boolean answering = true;
     private final Set<String> images = new LinkedHashSet<>();
 
     /** What each committed image held at /home/site/app.jar, by the reference it was committed under. */
@@ -838,6 +840,11 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         this.dockerRoom = bytes;
     }
 
+    /** The daemon stops answering its socket (false), as a stopped Docker does, or answers again (true). */
+    public void answering(boolean answers) {
+        this.answering = answers;
+    }
+
     /** The next archive read any container is asked for ends after this many bytes of its tar, as a cut stream does. */
     private volatile long shortenNextArchiveRead = -1;
 
@@ -1471,6 +1478,13 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         }
 
         @Override
+        public void requireAnswers() throws IOException {
+            if (!FakeDockerDaemon.this.answering) {
+                throw new IOException("Connection refused");
+            }
+        }
+
+        @Override
         public @NonNull InstanceStatus status(@NonNull String handle) {
             if (FakeDockerDaemon.this.unreachable.contains(handle)) {
                 return new InstanceStatus(ContainerState.UNREACHABLE, null);
@@ -1887,6 +1901,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     @Override
     public byte[] roundTrip(byte[] request, long timeoutMs, long maxResponseBytes)
             throws IOException {
+        if (!this.answering) {
+            throw new IOException("Connection refused");
+        }
         String text = new String(request, StandardCharsets.ISO_8859_1);
         int headEnd = text.indexOf("\r\n\r\n");
         String requestLine = text.substring(0, text.indexOf("\r\n"));
@@ -1909,6 +1926,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     @Override
     public @NonNull DockerStreamConnection openStream(byte @NonNull [] request, long connectTimeoutMs)
             throws IOException {
+        if (!this.answering) {
+            throw new IOException("Connection refused");
+        }
         String text = new String(request, StandardCharsets.ISO_8859_1);
         String[] parts = text.substring(0, text.indexOf("\r\n")).split(" ");
         String target = parts.length > 1 ? parts[1] : "/";

@@ -103,12 +103,20 @@ final class RouteEntry {
             globalForce, null);
     }
 
-    /** @param until when the route stops answering, null for never */
+    /**
+     * AIDEV-NOTE: a route with an end passes a moved app's visitors on (MovedAppForward), and the server it passes them
+     * to shapes the request and its answer by the same hostname entry it holds: so this route strips no path prefix,
+     * adds no request or response header and answers no sharing. Shaping here too sent a prefix entry's request on
+     * without its prefix, answered there by the plain entry, and stamped both entries' response headers on it.
+     *
+     * @param until when the route stops answering, null for never
+     */
     RouteEntry(SiteRequestHandler handler, String siteName, Row domain,
                @Nullable AccessRuleTree accessTree, List<PathGuard> pathGuards, List<SiteRedirect> redirects,
                Map<String, Object> siteSettings, @Nullable SiteAuthGate authGate,
                @Nullable String authProviderName, boolean globalForce, @Nullable Instant until) {
         this.until = until;
+        Row shaping = until == null ? domain : null;
         this.handler = handler;
         Integer domainSiteId = domain != null ? domain.get(SiteDomainModel.SITE_ID) : null;
         this.siteId = domainSiteId != null ? domainSiteId : handler.getSiteId();
@@ -120,7 +128,7 @@ final class RouteEntry {
 
         this.path = SiteDispatcher.normalizeRoutePath(
             domain != null ? domain.get(SiteDomainModel.PATH) : null);
-        this.stripPath = domain != null && Boolean.TRUE.equals(domain.get(SiteDomainModel.STRIP_PATH));
+        this.stripPath = shaping != null && Boolean.TRUE.equals(shaping.get(SiteDomainModel.STRIP_PATH));
         this.forceSsl = domain != null && Boolean.TRUE.equals(domain.get(SiteDomainModel.FORCE_SSL));
         this.requestDelayMs = parsePositiveInt(
             siteSettings != null ? siteSettings.get(UpstreamSettings.DELAY) : null);
@@ -139,11 +147,12 @@ final class RouteEntry {
         }
         this.hstsEnabled = domain != null && Boolean.TRUE.equals(domain.get(SiteDomainModel.HSTS_ENABLED));
         this.hstsSubdomains = domain != null && Boolean.TRUE.equals(domain.get(SiteDomainModel.HSTS_SUBDOMAINS));
-        this.customHeaders = parseHeaderRules(domain != null ? domain.get(SiteDomainModel.CUSTOM_HEADERS) : null);
-        this.responseHeaders = parseHeaderRules(domain != null ? domain.get(SiteDomainModel.RESPONSE_HEADERS) : null);
+        this.customHeaders = parseHeaderRules(shaping != null ? shaping.get(SiteDomainModel.CUSTOM_HEADERS) : null);
+        this.responseHeaders = parseHeaderRules(
+            shaping != null ? shaping.get(SiteDomainModel.RESPONSE_HEADERS) : null);
         this.listenOnAddresses = ListenerAddressMatcher.parse(
             domain != null ? domain.get(SiteDomainModel.LISTEN_ON) : null);
-        this.sharing = SharingAnswers.of(siteSettings);
+        this.sharing = SharingAnswers.of(until == null ? siteSettings : null);
 
         // AIDEV-NOTE: a NULL/blank satisfy column must never disable the list.
         // hasAccessList() used to be "satisfy != null", so one nullable column

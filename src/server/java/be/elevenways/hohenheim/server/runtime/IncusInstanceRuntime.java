@@ -1571,6 +1571,11 @@ public final class IncusInstanceRuntime
     }
 
     @Override
+    public void requireAnswers() throws IOException {
+        this.incus.server();
+    }
+
+    @Override
     public @NonNull InstanceStatus status(@NonNull String handle) {
         return inspectedStatus(handle, null, true);
     }

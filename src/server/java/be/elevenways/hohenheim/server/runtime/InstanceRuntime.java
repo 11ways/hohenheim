@@ -58,6 +58,17 @@ public interface InstanceRuntime {
     @NonNull InstanceStatus status(@NonNull String handle);
 
     /**
+     * Asks the daemon whether it answers now, touching no workload.
+     *
+     * AIDEV-NOTE: the default fails closed: a runtime that cannot be asked never counts as one that answers.
+     *
+     * @throws IOException naming why it does not answer
+     */
+    default void requireAnswers() throws IOException {
+        throw new IOException("this runtime cannot be asked whether its daemon answers");
+    }
+
+    /**
      * The daemon's evidence for reconciliation, with ownership: a name collision is no observation of our guest.
      * @param probe whether to also probe inside a running guest (never needed for a power reading)
      */

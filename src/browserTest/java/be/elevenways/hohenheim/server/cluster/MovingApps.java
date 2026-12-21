@@ -941,23 +941,37 @@ final class MovingApps {
 
     /**
      * The live site of that name serves {@code hostname} too, which no certificate covers, and redirects /plain to
-     * /plain-landed: an answer of the server serving it that no app gives.
+     * /plain-landed: an answer of the server serving it that no app gives. The name has a second entry at the path
+     * prefix /p, stripped; each entry answers with a response header of its own (X-Served-As: plain, X-Path-Entry:
+     * prefix).
      */
     static void plainName(@NonNull String siteName, @NonNull String hostname) {
         int siteId = Objects.requireNonNull(liveSite(siteName), "a live site of that name").get(SiteModel.ID);
-        domain(siteId, hostname, null);
+        Row plain = domainRow(siteId, hostname, null);
+        plain.set(SiteDomainModel.RESPONSE_HEADERS, Map.of("X-Served-As", "plain"));
+        Models.get(SiteDomainModel.class).save(plain);
+        Row prefixed = domainRow(siteId, hostname, null);
+        prefixed.set(SiteDomainModel.PATH, "/p");
+        prefixed.set(SiteDomainModel.STRIP_PATH, true);
+        prefixed.set(SiteDomainModel.RESPONSE_HEADERS, Map.of("X-Path-Entry", "prefix"));
+        Models.get(SiteDomainModel.class).save(prefixed);
         redirect(siteId, "/plain", "/plain-landed");
     }
 
     /** Stores an exact address of the site, plain http allowed, served with the certificate {@code certificateId}. */
     private static void domain(int siteId, @NonNull String hostname, @Nullable Integer certificateId) {
+        Models.get(SiteDomainModel.class).save(domainRow(siteId, hostname, certificateId));
+    }
+
+    /** @return an exact address of the site as {@link #domain} stores it, not stored yet */
+    private static @NonNull Row domainRow(int siteId, @NonNull String hostname, @Nullable Integer certificateId) {
         Row domain = Models.get(SiteDomainModel.class).createEmptyRow();
         domain.set(SiteDomainModel.SITE_ID, siteId);
         domain.set(SiteDomainModel.HOSTNAME, hostname);
         domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
         domain.set(SiteDomainModel.FORCE_SSL, false);
         domain.set(SiteDomainModel.CERTIFICATE_ID, certificateId);
-        Models.get(SiteDomainModel.class).save(domain);
+        return domain;
     }
 
     /** Stores an exact redirect of the site from {@code from} to {@code target}. */

@@ -1346,6 +1346,11 @@ public final class DockerInstanceRuntime
     }
 
     @Override
+    public void requireAnswers() throws IOException {
+        this.docker.version();
+    }
+
+    @Override
     public @NonNull InstanceStatus status(@NonNull String handle) {
         return inspectedStatus(handle, null);
     }

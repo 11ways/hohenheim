@@ -1964,6 +1964,25 @@ class AppMoveJourneyTest {
                     .of("application_never_built").withArg("name", unbuilt)));
             assertThat(kuifje.ask("holds " + unbuilt)).as("step 3: untouched").isEqualTo(untouched);
 
+            // 3b. While Docker on the host Robbedoes would run it does not answer, Robbedoes refuses it at the ticket,
+            //     naming its Docker and that host, before anything stopped or was sent: it serves at home as before.
+            String before = kuifje.ask("holds " + name);
+            String host = HostModel.labelOf(Integer.parseInt(after("release-host ", place(ROBBEDOES)
+                .ask("release-host"))));
+            robbedoes.answering(false);
+            String silent;
+            try {
+                silent = refusedIn(() -> moveAsked(made[0], "Robbedoes", TenantConduits.operator(), Uuids.v7()));
+            } finally {
+                robbedoes.answering(true);
+            }
+            assertThat(silent).as("step 3b: refused at the ticket, in its words").startsWith(MovingApps.english(
+                HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_runtime_silent").withArg("runtime",
+                    HostModel.runtimeLabel(HostModel.RUNTIME_DOCKER)).withArg("host", host)
+                    .withArg("server", "Robbedoes").withArg("reason", ""))).contains("Connection refused");
+            assertThat(kuifje.ask("holds " + name)).as("step 3b: untouched").isEqualTo(before);
+            assertThat(kuifje.ask("upstream " + name)).as("step 3b: served at home").isEqualTo(home);
+
             // 4. A landing whose start fails on Robbedoes leaves it served at home, never stopped, and nothing there.
             robbedoes.failNextCreate(new IOException("the daemon refused the create"));
             String failed = moved(assistant, code, ROBBEDOES, "step 4");
@@ -2713,6 +2732,15 @@ class AppMoveJourneyTest {
                     assertThat(statusOf(uncovered)).as(step + ": a name no certificate covers:\n%s", uncovered)
                         .startsWith("HTTP/1.1 30");
                     assertThat(uncovered).as(step + ": Haddock's redirect").contains("/plain-landed");
+                    // a2b1. Its prefix entry passed on answers as Haddock answers it itself: the path sent on whole,
+                    //       with that entry's response header alone, never the plain entry's too.
+                    String direct = ProxyTestSupport.rawRequest(haddockHttp, "plain-" + hostname, "/p/plain");
+                    assertThat(direct).as(step + ": Haddock answers the prefix entry itself:\n%s", direct)
+                        .containsIgnoringCase("X-Path-Entry: prefix").doesNotContainIgnoringCase("X-Served-As");
+                    String passedOn = ProxyTestSupport.rawRequest(kuifjeHttp, "plain-" + hostname, "/p/plain");
+                    assertThat(statusOf(passedOn)).as(step + ": passed on:\n%s", passedOn).isEqualTo(statusOf(direct));
+                    assertThat(passedOn).as(step + ": the prefix entry's header alone:\n%s", passedOn)
+                        .containsIgnoringCase("X-Path-Entry: prefix").doesNotContainIgnoringCase("X-Served-As");
                     String covered = ProxyTestSupport.rawRequest(kuifjeHttp, hostname, "/plain");
                     assertThat(covered).as(step + ": a name a certificate covers, the gate's answer")
                         .startsWith("HTTP/1.1 301").contains("Location: https://" + hostname)

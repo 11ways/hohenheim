@@ -991,6 +991,10 @@ public final class FakeNativeDaemons {
         }
 
         @Override
+        public void requireAnswers() {
+        }
+
+        @Override
         public @NonNull InstanceStatus status(@NonNull String handle) {
             if (UNREACHABLE_HANDLES.contains(handle)) {
                 return new InstanceStatus(ContainerState.UNREACHABLE, null);
@@ -2583,6 +2587,11 @@ public final class FakeNativeDaemons {
         }
 
         @Override
+        public void requireAnswers() throws IOException {
+            this.inner.requireAnswers();
+        }
+
+        @Override
         public @NonNull InstanceStatus status(@NonNull String handle) {
             return this.inner.status(handle);
         }
@@ -2744,6 +2753,11 @@ public final class FakeNativeDaemons {
                 @Override
                 public void destroy(@NonNull String handle) throws IOException {
                     inner.destroy(handle);
+                }
+
+                @Override
+                public void requireAnswers() throws IOException {
+                    inner.requireAnswers();
                 }
 
                 @Override

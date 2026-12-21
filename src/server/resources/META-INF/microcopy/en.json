@@ -27979,5 +27979,6 @@
   "move_server_followers_along": {"text": "The containers that run its image go along: {$containers}", "scope": "instance_migrate"},
   "move_server_follower_refused": {"text": "{$name} takes its image from {$app} and would move with it, but cannot: {$reason}", "scope": "instance_migrate"},
   "move_server_follower_databases": {"text": "{$name} uses databases, and a move does not take the databases of a container that runs an app's image along yet. Take them away first", "scope": "instance_migrate"},
-  "move_server_follower_git": {"text": "{$name} builds from a Git connection, and a move does not take the connection of a container that runs an app's image along. Take it away first", "scope": "instance_migrate"}
+  "move_server_follower_git": {"text": "{$name} builds from a Git connection, and a move does not take the connection of a container that runs an app's image along. Take it away first", "scope": "instance_migrate"},
+  "move_server_runtime_silent": {"text": "{$runtime} on {$host}, where {$server} would run the app, does not answer, so nothing was stopped or sent: {$reason}", "scope": "instance_migrate"}
 }

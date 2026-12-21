@@ -17,10 +17,14 @@ import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.cms.SiteOperationHandlers;
+import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.dns.DnsClaimReleases;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.MoveWork;
@@ -566,6 +570,7 @@ final class AppMoveReceiver {
             .where(InstanceModel.ID.eq(leftover)).first();
         int chosen = InstanceBackups.requireMovable(kind, name, settings,
             Boolean.TRUE.equals(plan.get("declares_volumes")), folderBytes, image);
+        requireRuntimeAnswers(kind, chosen);
         List<Map<String, Object>> databases = CarriedDatabases.listed(plan.get(CarriedDatabases.DATABASES));
         CarriedDatabases.requireReceivable(databases, chosen, text(plan.get(CarriedDatabases.DATABASE_SERVER)),
             leftoverApp, name);
@@ -579,6 +584,35 @@ final class AppMoveReceiver {
                 standing.refusal() != null ? standing.refusal() : standing.preparing());
         }
         return new Landable(null, chosen, standing.prepared(), 0, 0);
+    }
+
+    /**
+     * Refuses a landing on a host whose runtime does not answer now, asked as the app runs there (a release-managed
+     * app through the runtime of its releases): an unknown host is never one that takes it, and learning it at the
+     * start there came after the app was packed and sent.
+     *
+     * @throws Violations {@code move_server_runtime_silent}, naming the runtime, the host, this server and why
+     */
+    private static void requireRuntimeAnswers(@NonNull String kind, int serverId) {
+        InstanceKindHandler handler = InstanceKinds.getHandler(kind);
+        if (handler != null && handler.releaseManaged()) {
+            handler = InstanceKinds.getHandler(ReleaseKind.ID.toString());
+        }
+        String reason;
+        try {
+            if (handler == null) {
+                throw new IOException("no kind " + kind + " here");
+            }
+            handler.runtimeFor(HostModel.nameOf(serverId)).requireAnswers();
+            return;
+        } catch (IOException | RuntimeException unanswered) {
+            reason = HohenheimViolations.reasonOf(unanswered);
+        }
+        Row host = Models.get(HostModel.class).findById(serverId);
+        throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_runtime_silent")
+            .withArg("runtime", HostModel.runtimeLabel(host == null ? null : HostModel.runtimeOf(host)))
+            .withArg("host", HostModel.labelOf(serverId)).withArg("server", LinkedServers.ownName())
+            .withArg("reason", ConsoleRedaction.withoutUrlCredentials(reason)));
     }
 
     /**
