@@ -176,8 +176,8 @@ class NeverBanHostnamesTest {
         assertThat(resolved.await(5, TimeUnit.SECONDS)).isTrue();
 
         // AIDEV-NOTE: the latch releases INSIDE the resolver, but refresh() publishes
-        // the snapshot only after the resolve loop finishes (NeverBanHostnames.refresh,
-        // the protectedKeys swap) on a virtual thread (HohenheimSecurity's change
+        // the snapshot only after the resolve loop finishes (ResolvedHostnames.refresh,
+        // the resolvedKeys swap) on a virtual thread (HohenheimSecurity's change
         // listener). Asserting immediately raced that publish and lost under fork load
         // (2026-08-10, 43ms failure) -- so poll for the publish; the assertion itself
         // is unchanged.

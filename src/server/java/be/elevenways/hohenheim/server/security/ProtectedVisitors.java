@@ -1,0 +1,253 @@
+package be.elevenways.hohenheim.server.security;
+
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.net.AddressScope;
+import be.elevenways.zenit.common.net.IpRanges;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * THE answer to "is this address this installation's own": this host and every local network, the server's own
+ * addresses, the {@code security.never_ban} entries (literal and resolved) and every linked server. Such a visitor is
+ * never looked up, scored, judged or banned, and a server's sshd exempts it from its penalties.
+ *
+ * AIDEV-NOTE: the answer is compiled into one sorted table and compiled again by the first reader that finds a source
+ * changed. That reads memory only (names are resolved in the background, {@link ResolvedHostnames}), so an address put
+ * on the never-ban list is protected from its next request on; a rebuild behind a listener would leave a moment in
+ * which the operator's own address is still scored.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class ProtectedVisitors {
+
+    /** Where a protected address is known from, as a ban's refusal says it: of an IPv4 address, of an IPv6 range. */
+    private record Source(@NonNull String ofAddress, @NonNull String ofRange) {
+    }
+
+    private static final Source OWN = new Source("one of this installation's own addresses",
+        "contains one of this installation's own addresses");
+    private static final Source NEVER_BAN = new Source("on the security.never_ban allowlist",
+        "contains an address on the security.never_ban allowlist");
+    private static final Source NEVER_BAN_NAME = new Source("on the security.never_ban allowlist (resolved hostname)",
+        "contains an address on the security.never_ban allowlist (resolved hostname)");
+    private static final Source LINKED = new Source("the address of a linked server",
+        "contains the address of a linked server");
+
+    private static volatile @Nullable Table table;
+
+    private ProtectedVisitors() {
+    }
+
+    /**
+     * Whether a visitor is this installation's own, as its ban would be refused: an IPv6 address is judged as its
+     * whole /64.
+     *
+     * @return false for anything that is no literal address, which nothing can score or ban either
+     */
+    public static boolean protects(@Nullable String ip) {
+        byte[] address = IpLiterals.parse(ip);
+        return address != null && refusal(address) != null;
+    }
+
+    /** @return why this address, an IPv6 one as its whole /64, is never banned; null when it may be */
+    static @Nullable String refusal(byte @NonNull [] address) {
+        byte[] network = address.clone();
+        if (network.length == 16) {
+            Arrays.fill(network, IpLiterals.V6_SUBNET_PREFIX / 8, network.length, (byte) 0);
+        }
+        // Not in the table: the scope also judges an IPv6 address by the IPv4 one it carries (6to4, NAT64).
+        String local = reachProblem(AddressScope.of(network).reach());
+        if (local != null) {
+            return local;
+        }
+        Source source = current().holding(network);
+        if (source == null) {
+            return null;
+        }
+        return network.length == 4 ? source.ofAddress() : source.ofRange();
+    }
+
+    /**
+     * The refusal every address of one {@link AddressScope.Reach} earns, null for a reach that may be banned.
+     *
+     * AIDEV-NOTE: an exhaustive switch over the scope's REACH, no default, so a reach zenit
+     * adds fails the build here instead of silently becoming bannable. The special-purpose
+     * families (documentation, benchmarking, reserved, ...) stay bannable exactly as before:
+     * a client presenting one is not an address the operator depends on. {@link #ranges}
+     * lists the ranges of every reach this refuses, so the two cannot disagree.
+     */
+    private static @Nullable String reachProblem(AddressScope.@NonNull Reach reach) {
+        return switch (reach) {
+            case THIS_HOST -> "loopback address";
+            case LOCAL_NETWORK -> "private address";
+            case INTERNET, SPECIAL -> null;
+        };
+    }
+
+    /**
+     * The same answer as address ranges, each as wide as the ban it vetoes (an IPv4 address alone, an IPv6 range never
+     * narrower than /64: ::1 is ::/64). What a server's sshd exempts from its per-source penalties (SshPenalties).
+     *
+     * AIDEV-NOTE: built from the very sources {@link #refusal} reads, never a second list. The own addresses are
+     * discovered here where no run filled them yet, and the hostnames resolved once where this process never resolved
+     * them ({@link ResolvedHostnames#keys}): a node without the firewall role runs neither task, and a list missing
+     * them would leave the operator's own addresses penalised. The own and resolved addresses are sorted, so an
+     * interface listed in another order never rewrites sshd's file. Left out: an IPv6 address that embeds a protected
+     * IPv4 one (6to4, NAT64), which the guard judges by that IPv4 address: such a client stays penalised.
+     *
+     * @return CIDR texts, each its network address and prefix, in a stable order without repeats
+     */
+    public static @NonNull List<String> ranges() {
+        Set<String> ranges = new LinkedHashSet<>();
+        for (AddressScope scope : AddressScope.values()) {
+            if (reachProblem(scope.reach()) != null) {
+                for (IpRanges.Range range : scope.ranges()) {
+                    ranges.add(IpLiterals.cidr(vetoed(range)));
+                }
+            }
+        }
+        List<String> known = new ArrayList<>();
+        for (String own : UpdateSystemIpAddresses.ensureDiscovered().stream().sorted().toList()) {
+            byte[] address = IpLiterals.parse(own);
+            if (address != null && reachProblem(AddressScope.of(address).reach()) == null) {
+                known.add(own);
+            }
+        }
+        known.addAll(neverBan());
+        known.addAll(NeverBanHostnames.INSTANCE.keys().stream().sorted().toList());
+        known.addAll(LinkedServerHostnames.INSTANCE.keys().stream().sorted().toList());
+        for (String entry : known) {
+            IpRanges.Range range = IpLiterals.entryRange(entry.trim());
+            if (range != null) {
+                ranges.add(IpLiterals.cidr(vetoed(range)));
+            }
+        }
+        return List.copyOf(ranges);
+    }
+
+    /** @return the range a ban of an address in {@code range} would veto: an IPv6 range at most as narrow as /64 */
+    private static IpRanges.@NonNull Range vetoed(IpRanges.@NonNull Range range) {
+        byte[] network = range.network().clone();
+        int bits = network.length == 16 ? Math.min(range.prefixLength(), IpLiterals.V6_SUBNET_PREFIX)
+            : range.prefixLength();
+        for (int bit = bits; bit < network.length * 8; bit++) {
+            network[bit / 8] &= (byte) ~(0x80 >>> (bit % 8));
+        }
+        return new IpRanges.Range(network, bits);
+    }
+
+    private static @NonNull List<String> neverBan() {
+        return Objects.requireNonNullElse(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NEVER_BAN),
+            List.of());
+    }
+
+    /** @return the table of the sources as they are now */
+    private static @NonNull Table current() {
+        List<String> own = UpdateSystemIpAddresses.getLocalAddresses();
+        List<String> neverBan = neverBan();
+        Set<String> names = NeverBanHostnames.INSTANCE.resolved();
+        Set<String> linked = LinkedServerHostnames.INSTANCE.resolved();
+        Table compiled = table;
+        if (compiled == null || !compiled.isOf(own, neverBan, names, linked)) {
+            compiled = Table.of(own, neverBan, names, linked);
+            table = compiled;
+        }
+        return compiled;
+    }
+
+    /** The compiled ranges of every source but the local networks, beside the sources they were compiled from. */
+    private record Table(@NonNull List<String> own, @NonNull List<String> neverBan, @NonNull Set<String> names,
+                         @NonNull Set<String> linked, @NonNull Family v4, @NonNull Family v6) {
+
+        static @NonNull Table of(@NonNull List<String> own, @NonNull List<String> neverBan,
+                                 @NonNull Set<String> names, @NonNull Set<String> linked) {
+            List<Held> v4 = new ArrayList<>();
+            List<Held> v6 = new ArrayList<>();
+            hold(OWN, own, v4, v6);
+            hold(NEVER_BAN, neverBan, v4, v6);
+            hold(NEVER_BAN_NAME, names, v4, v6);
+            hold(LINKED, linked, v4, v6);
+            return new Table(own, List.copyOf(neverBan), names, linked, Family.of(v4), Family.of(v6));
+        }
+
+        private static void hold(@NonNull Source source, @NonNull Collection<String> entries,
+                                 @NonNull List<Held> v4, @NonNull List<Held> v6) {
+            for (String raw : entries) {
+                String entry = raw.trim();
+                IpRanges.Range range = IpLiterals.entryRange(entry);
+                if (range == null) {
+                    if (source == NEVER_BAN && entry.indexOf('/') >= 0) {
+                        Blast.log("SECURITY: ignoring malformed IP/CIDR entry", entry, "in security.never_ban");
+                    }
+                    continue;   // a hostname, whose addresses are the resolved ones
+                }
+                IpRanges.Range vetoed = vetoed(range);
+                boolean wide = vetoed.network().length == 16;
+                int free = (wide ? IpLiterals.V6_SUBNET_PREFIX : 32) - vetoed.prefixLength();
+                long start = position(vetoed.network());
+                (wide ? v6 : v4).add(new Held(start, start + (free == 64 ? -1L : (1L << free) - 1), source));
+            }
+        }
+
+        boolean isOf(@NonNull List<String> own, @NonNull List<String> neverBan, @NonNull Set<String> names,
+                     @NonNull Set<String> linked) {
+            return this.own.equals(own) && this.neverBan.equals(neverBan) && this.names.equals(names)
+                && this.linked.equals(linked);
+        }
+
+        @Nullable Source holding(byte @NonNull [] network) {
+            return (network.length == 4 ? this.v4 : this.v6).holding(position(network));
+        }
+
+        /** An IPv4 address, or an IPv6 address's /64, as a number that sorts as the addresses do. */
+        private static long position(byte @NonNull [] network) {
+            int bytes = network.length == 4 ? 4 : IpLiterals.V6_SUBNET_PREFIX / 8;
+            long value = 0;
+            for (int i = 0; i < bytes; i++) {
+                value = (value << 8) | (network[i] & 0xFF);
+            }
+            return value ^ Long.MIN_VALUE;
+        }
+    }
+
+    /** One protected range, first and last position included. */
+    private record Held(long first, long last, @NonNull Source source) {
+    }
+
+    /** The protected ranges of one address family, sorted and apart. */
+    private record Family(long @NonNull [] firsts, @NonNull List<Held> held) {
+
+        /** Ranges of one family are nested or apart, never half over each other, so the widest of each nest stays. */
+        static @NonNull Family of(@NonNull List<Held> ranges) {
+            List<Held> sorted = new ArrayList<>(ranges);
+            sorted.sort(Comparator.comparingLong(Held::first)
+                .thenComparing(Comparator.comparingLong(Held::last).reversed()));
+            List<Held> apart = new ArrayList<>();
+            for (Held range : sorted) {
+                if (apart.isEmpty() || range.first() > apart.getLast().last()) {
+                    apart.add(range);
+                }
+            }
+            return new Family(apart.stream().mapToLong(Held::first).toArray(), List.copyOf(apart));
+        }
+
+        @Nullable Source holding(long position) {
+            int found = Arrays.binarySearch(this.firsts, position);
+            int at = found >= 0 ? found : -found - 2;
+            return at >= 0 && position <= this.held.get(at).last() ? this.held.get(at).source() : null;
+        }
+    }
+}

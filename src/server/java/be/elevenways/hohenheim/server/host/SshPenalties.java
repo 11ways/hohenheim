@@ -2,7 +2,7 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
-import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -23,7 +23,7 @@ import java.util.Set;
 
 /**
  * A machine's sshd and the addresses Hohenheim never bans: its per-source penalties exempt exactly
- * {@link BanService#protectedRanges}, written through the privileged helper's ssh-penalties arm and read back as sshd
+ * {@link ProtectedVisitors#ranges}, written through the privileged helper's ssh-penalties arm and read back as sshd
  * itself answers.
  *
  * AIDEV-NOTE: ON for every machine whose helper answers the arm: this is safety of access, not a new outside write. The
@@ -177,7 +177,7 @@ public final class SshPenalties {
         if (through == null || !Objects.equals(through.get(HostModel.ID), server.get(HostModel.ID))) {
             return;
         }
-        List<String> wanted = BanService.protectedRanges();
+        List<String> wanted = ProtectedVisitors.ranges();
         State before = stateOf(server);
         if (!due(before, wanted, at)) {
             return;

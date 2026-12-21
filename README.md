@@ -771,7 +771,7 @@ fail2ban needed (the old fail2ban domain-miss log was removed).
 single canonical IP-reputation and security-event authority; Hohenheim keeps
 only the BAN side: the ban decision, ban rows, nftables enforcement, the ban
 admin UI, and a local threat scorer for the signals only the proxy sees
-(domain misses). Managed sites and Hohenheim itself push their security
+(domain misses, and what a served site answers a guesser or a scanner). Managed sites and Hohenheim itself push their security
 events to spamservice; Hohenheim additionally PULLS reputation from it to
 ban IPs that abuse hosted apps (see below). Hohenheim's own ingest endpoint,
 reporter tokens, event store and Security Events admin list were deleted --
@@ -779,13 +779,35 @@ spamservice replaced them.
 
 **Local scoring.** Unmatched-domain scans (bots hunting `admin.`,
 `wp-login.`, ...) plus this instance's own security events (failed logins,
-lockouts, rate-limit and CSRF violations) are weighted and counted per IP in
-a sliding window; every real route hit forgives `domain_miss_decay_per_hit`
-of the oldest points. Crossing `domain_miss_ban_threshold` inside
+lockouts, rate-limit and CSRF violations) and the served sites' answers (next
+paragraph) are weighted and counted per IP in a sliding window. A good answer
+(2xx or 304) that a site itself gives to an ordinary request forgives
+`domain_miss_decay_per_hit` of the oldest points; an answer Hohenheim gives, a
+redirect, an error and a request a signal watches forgive nothing. Crossing
+`domain_miss_ban_threshold` (25) inside
 `domain_miss_window_seconds` creates an automatic ban (TTL
 `auto_ban_ttl_hours`). Manual bans (with a duration or permanent) are created
 from the admin UI under Security -> IP Bans, which is also where bans are
 lifted; the dashboard charts bans created over the last 30 days.
+
+**Guessers and scanners at served sites.** A request is judged once it is
+answered, by the signals in `proxy/signal/` (one class each; a new kind of site
+is a new class):
+
+| the visitor | the site answered | event | points |
+|---|---|---|---|
+| asks for a file no visitor asks for (`/.env`, `/.git/`, `wp-config.php`, a dump or a key) | 403, 404 or 410 | `proxy.probe` | 9 |
+| asks for WordPress, phpMyAdmin, Outlook or Solr pages | 404 or 410, so the site does not run it | `proxy.probe` | 9 |
+| posts to `/wp-login.php` | 200, the form again | `auth.site_login_failed` | 3 |
+| posts to `/xmlrpc.php` | 200, which WordPress says to a right and a wrong password alike | `site.login_attempt` | 2 |
+| posts to either | 401 or 403 by the address's own access rule | `site.login_attempt` | 2 |
+
+So the third probe inside the window bans, the ninth failed sign-in, or the
+thirteenth sign-in whose outcome cannot be told. A site that serves such a file,
+fails (5xx) or redirects makes nobody a scanner. A GET of `/xmlrpc.php` counts
+for nothing: crawlers follow a page's link to it. Limits known today: a guesser
+sending twelve or fewer xmlrpc posts per window is not told from a phone app,
+and an access rule on `/xmlrpc.php` is the way to close it.
 
 **Ban granularity.** IPv4 actors are banned by exact address. IPv6 actors are
 banned by their **/64 network**: a single v6 actor typically controls the
@@ -812,8 +834,10 @@ SAME category, so an auth success cannot forgive spam; the default weight is
 trusted clients counts. The lookup fails open: a slow or down spamservice
 never blocks a request and never bans anyone.
 
-**Safety rails.** Loopback, private/link-local ranges, and the server's own
-addresses can never be banned. On top of that, `never_ban` is an operator
+**Safety rails.** Loopback, private/link-local ranges, the server's own
+addresses and every linked server (by its address in Servers, resolved in the
+background as below) can never be banned, are never scored and are never looked
+up (`ProtectedVisitors`, the one answer). On top of that, `never_ban` is an operator
 allowlist of IPs, CIDR ranges and hostnames (e.g. `["203.0.113.7",
 "198.51.100.0/24", "home.example.net"]`) that refuses both automatic and manual
 bans -- **add your own home/office IPs (or your dynamic-DNS hostname) there

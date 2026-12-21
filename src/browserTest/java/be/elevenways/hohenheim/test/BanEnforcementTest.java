@@ -144,13 +144,13 @@ class BanEnforcementTest {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.TRUSTED_PROXY_KEYS, List.of(KEY));
         proxy = startProxy();
 
-        // A PROTECTED (private) IP pushed over the threshold gets no ban row,
-        // so it is NOT refused at HTTP: the scorer never enforces directly.
+        // A PROTECTED (private) IP asking for thirty names nobody serves is not
+        // even scored, gets no ban row and is NOT refused at HTTP.
         for (int i = 0; i < 30; i++) {
             rawRequest(httpPort(proxy), "scan-" + i + ".example", "/",
                 "X-Hohenheim-Key: " + KEY, "X-Real-IP: 10.99.88.77");
         }
-        assertThat(HohenheimSecurity.scorer().isOverThreshold("10.99.88.77")).isTrue();
+        assertThat(HohenheimSecurity.scorer().scoreOf("10.99.88.77")).isZero();
         assertThat(Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("10.99.88.77")).count()).isZero();
         assertThat(proxy.getDispatcher().isBanned("10.99.88.77")).isFalse();

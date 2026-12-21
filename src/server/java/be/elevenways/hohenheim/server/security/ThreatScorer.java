@@ -16,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 
@@ -25,9 +26,10 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 /**
  * Per-source-IP threat scoring (the generalized successor of the proxy's
  * IpReputationTracker): WEIGHTED security events are counted in a sliding
- * window and decayed by real route hits, so a hostname-scanning bot gets
- * banned while a user with one stale bookmark recovers. Crossing the
- * threshold triggers the installed auto-ban callback (BanService).
+ * window and decayed by the good answers the served sites give, so a
+ * hostname-scanning bot gets banned while a user with one stale bookmark
+ * recovers. Crossing the threshold triggers the installed auto-ban callback
+ * (BanService).
  * Enforcement NEVER reads the scorer directly: ban rows are the only
  * enforcement truth, so every refused IP has an auditable, liftable row;
  * {@link #isOverThreshold} remains as a query for tests and metrics only.
@@ -41,8 +43,17 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  */
 public final class ThreatScorer {
 
-    private static final int MAX_ENTRIES = 50_000;
-    private static final long EVICT_AGE_MS = 3_600_000;
+    /**
+     * How many actors are remembered at once: about twenty times what a busy server scores in a day, at some 1.5 KB
+     * each.
+     */
+    static final int MAX_ENTRIES = 20_000;
+
+    /** What a full table is brought back to: the least recently scored tenth goes. */
+    private static final int KEPT_ENTRIES = MAX_ENTRIES / 10 * 9;
+
+    /** The shortest time between two evictions: each walks the whole table, on a request's thread. */
+    private static final long EVICT_EVERY_MS = 1_000;
     private static final long SETTINGS_TTL_MS = 10_000;
 
     /** Distinct missed names remembered per actor: past the ban threshold's default, so a ban's evidence fits. */
@@ -93,6 +104,11 @@ public final class ThreatScorer {
         Map.entry(SecurityEventTypes.CSRF_FAILURE, 2),
         Map.entry(SecurityEventTypes.PERMISSION_DENIED, 1),
         Map.entry(SecurityEventTypes.DOMAIN_MISS, 1),
+        // 9, so the third probe inside the window bans: nobody asks a site for its password file by accident.
+        Map.entry(SecurityEventTypes.PROBE, 9),
+        Map.entry(SecurityEventTypes.SITE_LOGIN_FAILED, 3),
+        // The outcome is unknown, so only bulk bans: the thirteenth inside the window, past what a phone app sends.
+        Map.entry(SecurityEventTypes.SITE_LOGIN_ATTEMPT, 2),
         Map.entry(SecurityEventTypes.SSH_INVALID_USER, 4),
         Map.entry(SecurityEventTypes.SSH_PASSWORD_FAILED, 3),
         Map.entry(SecurityEventTypes.SSH_PUBLICKEY_FAILED, 1),
@@ -158,6 +174,9 @@ public final class ThreatScorer {
 
     private final ConcurrentHashMap<String, Entry> entries = new ConcurrentHashMap<>();
 
+    /** When the table was last brought back under its cap; 0 before the first time. */
+    private final AtomicLong evictedAt = new AtomicLong();
+
     /**
      * A ring buffer of score-point timestamps (slot value 0 means empty/forgiven), and a ring of the events behind
      * them, one slot per event whatever its weight.
@@ -168,7 +187,7 @@ public final class ThreatScorer {
         final long[] eventTimestamps;
         final String[] eventTypes;
         int eventHead;
-        long lastTouchMs;
+        volatile long lastTouchMs;
         /** The names this actor asked for that nothing serves, with when it last did, least recent first. */
         final LinkedHashMap<String, Long> missedNames = new LinkedHashMap<>(16, 0.75f, true);
 
@@ -333,7 +352,7 @@ public final class ThreatScorer {
         return ip;
     }
 
-    /** Record a successful route hit: forgive some of this actor's oldest score points. */
+    /** Record a good answer to an ordinary request: forgive some of this actor's oldest score points. */
     public void recordHit(String ip) {
         Entry entry = entries.get(keyFor(ip));
         if (entry == null) {
@@ -395,8 +414,7 @@ public final class ThreatScorer {
         entry.addEvents(now, type, Math.min(events, entry.eventTimestamps.length));
 
         if (entries.size() > MAX_ENTRIES) {
-            long cutoff = now - EVICT_AGE_MS;
-            entries.entrySet().removeIf(e -> e.getValue().lastTouchMs < cutoff);
+            evict(now);
         }
 
         long windowStart = now - windowSeconds * 1000L;
@@ -406,6 +424,26 @@ public final class ThreatScorer {
             trigger.onThresholdCrossed(key, type, score, entry.recentEventCount(windowStart, type));
         }
         return score;
+    }
+
+    /**
+     * Drops the least recently scored actors of a full table, at most once a second: a flood of new addresses pushes
+     * out the ones that went quiet, never the actor scoring now, and costs one walk a second however fast it comes.
+     */
+    private void evict(long now) {
+        long last = evictedAt.get();
+        if ((last != 0 && now - last < EVICT_EVERY_MS) || !evictedAt.compareAndSet(last, now)) {
+            return;
+        }
+        // The touches are read once: an entry touched while the list is sorted would break its order.
+        record Touched(String actor, Entry entry, long at) {
+        }
+        List<Touched> actors = new ArrayList<>(entries.size());
+        entries.forEach((actor, entry) -> actors.add(new Touched(actor, entry, entry.lastTouchMs)));
+        actors.sort(Comparator.comparingLong(Touched::at));
+        for (Touched oldest : actors.subList(0, Math.max(0, actors.size() - KEPT_ENTRIES))) {
+            entries.remove(oldest.actor(), oldest.entry());
+        }
     }
 
     /**
@@ -428,8 +466,8 @@ public final class ThreatScorer {
     /**
      * The actors that asked for names this server does not serve since {@code sinceMs}, the most recent first.
      *
-     * AIDEV-NOTE: the scorer's own state, nothing stored: a restart forgets it, as it forgets the scores that ban.
-     * An actor is remembered until {@link #EVICT_AGE_MS} past its last touch once the table is full.
+     * AIDEV-NOTE: the scorer's own state, nothing stored: a restart forgets it, as it forgets the scores that ban,
+     * and a full table forgets the actors that scored longest ago ({@link #MAX_ENTRIES}).
      */
     public @NonNull List<Misses> recentMisses(long sinceMs, int limit) {
         List<Misses> misses = new ArrayList<>();

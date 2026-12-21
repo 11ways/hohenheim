@@ -5179,6 +5179,51 @@
       "target": "uncounted"
     }
   ],
+  "probe": [
+    {
+      "text": "File probe",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Asked for 1 file no visitor asks for}}\n* {{Asked for {$count :integer} files no visitor asks for}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Asked for files no visitor asks for",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
+  "site_login_failed": [
+    {
+      "text": "Failed sign-in at a site",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Failed to sign in to a site once}}\n* {{Failed to sign in to a site {$count :integer} times}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Failed to sign in to a site",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
+  "site_login_attempt": [
+    {
+      "text": "Sign-in attempt at a site",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Tried to sign in to a site once}}\n* {{Tried to sign in to a site {$count :integer} times in a short time}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Tried to sign in to a site many times in a short time",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
   "ban_scope": {
     "text": "Scope",
     "scope": "hohenheim_field"
@@ -15949,7 +15994,7 @@
   "settings.hohenheim.security.domain_miss_ban_threshold.label": "Ban score threshold",
   "settings.hohenheim.security.domain_miss_ban_threshold.help": "Weighted event score within the window at which an IP is banned automatically.",
   "settings.hohenheim.security.domain_miss_decay_per_hit.label": "Score decay per hit",
-  "settings.hohenheim.security.domain_miss_decay_per_hit.help": "Score forgiven for each successful route hit.",
+  "settings.hohenheim.security.domain_miss_decay_per_hit.help": "Score forgiven for each good answer a site gives to an ordinary request.",
   "settings.hohenheim.security.domain_miss_threshold.label": "Hostname miss threshold",
   "settings.hohenheim.security.domain_miss_threshold.help": "Hostname misses within the window before an IP's misses are recorded as security events.",
   "settings.hohenheim.security.domain_miss_window_seconds.label": "Event window",

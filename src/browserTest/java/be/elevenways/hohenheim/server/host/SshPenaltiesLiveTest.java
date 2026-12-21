@@ -2,7 +2,7 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
-import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
@@ -112,7 +112,7 @@ class SshPenaltiesLiveTest {
                 PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(PrivilegedHelper.VERSION), "true"));
             settle(id, start);
             SshPenalties.State state = Objects.requireNonNull(SshPenalties.stateOf(server(id)));
-            List<String> wanted = BanService.protectedRanges();
+            List<String> wanted = ProtectedVisitors.ranges();
             assertThat(state.refusal()).as("step 2: not refused").isNull();
             assertThat(state.inForce()).as("step 2: in force: " + state).isTrue();
             assertThat(state.exempt()).as("step 2: the set").containsExactlyElementsOf(wanted)

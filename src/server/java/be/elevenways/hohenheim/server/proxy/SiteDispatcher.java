@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.server.security.IpLiterals;
+import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.hohenheim.server.security.ReputationBanPolicy;
 import be.elevenways.hohenheim.server.security.ThreatScorer;
 import be.elevenways.hohenheim.server.sitetype.ProbeableUpstream;
@@ -340,10 +341,16 @@ public class SiteDispatcher implements HttpHandler {
             return;
         }
 
+        // --- Whether the visitor is this installation's own: asked once, and from here on it is never looked up,
+        //     scored or judged. ---
+        boolean ours = ProtectedVisitors.protects(clientIp);
+
         // Not banned: let the reputation policy consider a (throttled, async)
         // spamservice lookup -- an IP abusing hosted apps elsewhere gets a ban
         // row here before it does more damage. Never blocks this request.
-        ReputationBanPolicy.INSTANCE.noteRequest(clientIp);
+        if (!ours) {
+            ReputationBanPolicy.INSTANCE.noteRequest(clientIp);
+        }
 
         // --- Git webhook and build hook intercepts (before hostname routing) ---
         if (GitWebhookHandler.matches(exchange)) {
@@ -392,10 +399,9 @@ public class SiteDispatcher implements HttpHandler {
         }
 
         // --- Threat scoring: a known hostname with a wrong path is a plain 404,
-        //     not a domain-scanning signal. ---
-        if (entry != null || resolution.hostnameKnown()) {
-            threatScorer.recordHit(clientIp);
-        } else {
+        //     not a domain-scanning signal. What a request to a served name earns is
+        //     judged once it is answered (ServedAnswers). ---
+        if (entry == null && !resolution.hostnameKnown() && !ours) {
             int score = threatScorer.recordMiss(clientIp, hostname);
             int threshold = Zenit.SETTINGS_VALUES.getValue(
                 HohenheimSettings.Security.DOMAIN_MISS_THRESHOLD);
@@ -426,19 +432,19 @@ public class SiteDispatcher implements HttpHandler {
             if (knownBy != null) {
                 // The hostname IS configured, no path matched: a real 404 of the site serving the name,
                 // never the unknown-host answer.
-                answersFor(exchange, knownBy.siteId, hostname, clientIp);
+                answersFor(exchange, knownBy.siteId, hostname, clientIp, ours);
                 ErrorPages.send404(exchange, hostname);
                 return;
             }
             // Whichever answer the operator chose, even one of their sites, it is the answer to a name nobody serves.
-            answersFor(exchange, AccessLog.NO_SITE, hostname, clientIp);
+            answersFor(exchange, AccessLog.NO_SITE, hostname, clientIp, ours);
             entry = unknownHosts.answer(exchange, generation, hostname, path.canonical());
             if (entry == null) {
                 return;
             }
             unknownHost = true;
         } else {
-            answersFor(exchange, entry.siteId, hostname, clientIp);
+            answersFor(exchange, entry.siteId, hostname, clientIp, ours);
         }
 
         // --- Force SSL: redirect while HTTPS termination is up, REFUSE while it is not. ---
@@ -591,17 +597,21 @@ public class SiteDispatcher implements HttpHandler {
 
     /**
      * Gives the exchange's access log line and its traffic count the one owner the route's choice named, so the log
-     * and the totals cover the same answers under the same site; a check's own ask that proves itself is neither
-     * (AskProofs), and is answered exactly as any request.
+     * and the totals cover the same answers under the same site, and has the answer judged ({@link ServedAnswers});
+     * a check's own ask that proves itself is none of the three (AskProofs), and is answered exactly as any request.
      *
      * @param siteId the site the answer belongs to, {@link AccessLog#NO_SITE} for a name nobody serves
+     * @param ours   whether the visitor is this installation's own, whose requests are never judged
      */
-    private void answersFor(HttpServerExchange exchange, int siteId, String hostname, String clientIp) {
+    private void answersFor(HttpServerExchange exchange, int siteId, String hostname, String clientIp, boolean ours) {
         if (AskProofs.proven(exchange, hostname)) {
             return;
         }
         accessLog.logAccess(exchange, hostname, clientIp, siteId);
         ProxyTraffic.record(exchange, HohenheimTraffic.sourceOf(siteId), hostname, clientIp);
+        if (!ours) {
+            ServedAnswers.judgeWhenAnswered(exchange, hostname, clientIp, siteId != AccessLog.NO_SITE);
+        }
     }
 
     /** Apply a non-null gate decision: redirect the browser, or deny with a status + body. */
@@ -655,6 +665,7 @@ public class SiteDispatcher implements HttpHandler {
 
     /** @param publicPath the path the visitor asked, before strip_path, that the site's sharing is declared against */
     private void dispatchToRoute(RouteEntry entry, HttpServerExchange exchange, String publicPath) {
+        ServedAnswers.reachedSite(exchange);
         exchange.addResponseCommitListener(ex -> ResponseMutations.apply(entry, ex, publicPath));
 
         // Only an address's own request timeout limits the whole exchange; an event stream trades even that for its

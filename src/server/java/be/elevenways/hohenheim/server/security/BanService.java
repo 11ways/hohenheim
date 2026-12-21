@@ -6,14 +6,11 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
-import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.typed.eval.Truth;
 import be.elevenways.zenit.common.Zenit;
-import be.elevenways.zenit.common.net.AddressScope;
-import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.DatasourceDerived;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -28,7 +25,6 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -818,13 +814,13 @@ public final class BanService {
     }
 
     /**
-     * CRITICAL SAFETY: never ban loopback, private/link-local ranges, one of
-     * this server's own addresses, or anything on the {@code security.never_ban}
-     * operator allowlist (literal entries AND background-resolved hostname
-     * entries) -- a poisoned or misread client IP must not be able to firewall
-     * the operator (or the server itself) out. The literal pre-check guarantees
-     * no DNS lookup ever happens on this path. A v6 target is judged as its
-     * whole /64: one protected address inside the range vetoes the range.
+     * CRITICAL SAFETY: never ban an address that is this installation's own
+     * ({@link ProtectedVisitors}: loopback, local networks, its own addresses,
+     * the {@code security.never_ban} allowlist, every linked server) -- a
+     * poisoned or misread client IP must not be able to firewall the operator
+     * (or the server itself) out. The literal pre-check guarantees no DNS
+     * lookup ever happens on this path. A v6 target is judged as its whole
+     * /64: one protected address inside the range vetoes the range.
      *
      * @return a refusal reason, or null when the IP may be banned
      */
@@ -833,148 +829,9 @@ public final class BanService {
             return "empty ip";
         }
         String key = normalizeBanTarget(ip);
-        if (key == null) {
-            return "not a literal IP address";
-        }
-        if (key.indexOf(':') >= 0) {
-            return v6SubnetProblem(key);
-        }
-        return v4Problem(key);
-    }
-
-    private static @Nullable String v4Problem(@NonNull String key) {
-        byte[] literal = IpLiterals.parse(key);
-        if (literal == null) {
-            return "not a literal IP address";
-        }
-        String scopeProblem = scopeProblem(literal);
-        if (scopeProblem != null) {
-            return scopeProblem;
-        }
-        for (String own : UpdateSystemIpAddresses.getLocalAddresses()) {
-            if (key.equals(own)) {
-                return "one of this installation's own addresses";
-            }
-        }
-        List<String> neverBan = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NEVER_BAN);
-        if (IpLiterals.matchesList(literal, neverBan)) {
-            return "on the security.never_ban allowlist";
-        }
-        if (NeverBanHostnames.INSTANCE.protects(key)) {
-            return "on the security.never_ban allowlist (resolved hostname)";
-        }
-        return null;
-    }
-
-    /**
-     * Judge a whole v6 /64: the checks run against the RANGE, so any protected
-     * address inside it (loopback via the ::/64 network, an own address, a
-     * never_ban entry or resolved hostname address) vetoes the entire ban.
-     */
-    private static @Nullable String v6SubnetProblem(@NonNull String key) {
-        byte[] network = IpLiterals.parse(key.substring(0, key.indexOf('/')));
-        if (network == null) {
-            return "not a literal IP address";
-        }
-        // ::1 lives in ::/64, whose network address is the unspecified :: -- the
-        // network-address classification therefore covers the protected /64s.
-        String scopeProblem = scopeProblem(network);
-        if (scopeProblem != null) {
-            return scopeProblem;
-        }
-        for (String own : UpdateSystemIpAddresses.getLocalAddresses()) {
-            if (own.indexOf(':') >= 0 && key.equals(IpLiterals.subnetKey(own))) {
-                return "contains one of this installation's own addresses";
-            }
-        }
-        List<String> neverBan = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NEVER_BAN);
-        if (IpLiterals.listOverlapsV6Subnet(network, neverBan)) {
-            return "contains an address on the security.never_ban allowlist";
-        }
-        if (NeverBanHostnames.INSTANCE.protects(key)) {
-            return "contains an address on the security.never_ban allowlist (resolved hostname)";
-        }
-        return null;
-    }
-
-    /**
-     * The refusal an address's zenit {@link AddressScope} earns: this host (loopback, the
-     * unspecified address) and every local network (RFC 1918, the shared 100.64/10 space
-     * tailnets use, link-, unique- and site-local) are never banned.
-     */
-    private static @Nullable String scopeProblem(byte @NonNull [] address) {
-        return reachProblem(AddressScope.of(address).reach());
-    }
-
-    /**
-     * The refusal every address of one {@link AddressScope.Reach} earns, null for a reach that may be banned.
-     *
-     * AIDEV-NOTE: an exhaustive switch over the scope's REACH, no default, so a reach zenit
-     * adds fails the build here instead of silently becoming bannable. The special-purpose
-     * families (documentation, benchmarking, reserved, ...) stay bannable exactly as before:
-     * a client presenting one is not an address the operator depends on. {@link #protectedRanges}
-     * lists the ranges of every reach this refuses, so the two cannot disagree.
-     */
-    private static @Nullable String reachProblem(AddressScope.@NonNull Reach reach) {
-        return switch (reach) {
-            case THIS_HOST -> "loopback address";
-            case LOCAL_NETWORK -> "private address";
-            case INTERNET, SPECIAL -> null;
-        };
-    }
-
-    /**
-     * THE set {@link #protectionProblem} never bans, as address ranges: the ranges of every reach it refuses, this
-     * installation's own addresses, and the {@code security.never_ban} entries, literal and resolved, each as wide as
-     * the ban it vetoes (an IPv4 address alone, an IPv6 range never narrower than /64: ::1 is ::/64). What a server's
-     * sshd exempts from its per-source penalties (SshPenalties).
-     *
-     * AIDEV-NOTE: built from the very sources protectionProblem reads ({@link #reachProblem}, UpdateSystemIpAddresses,
-     * NEVER_BAN, {@link NeverBanHostnames}), never a second list. The own addresses are discovered here where no run
-     * filled them yet, and the hostname entries resolved once where this process never resolved them
-     * ({@link NeverBanHostnames#keys}): a node without the firewall role runs neither task, and a list missing them
-     * would leave the operator's own addresses penalised. The own and resolved addresses are sorted, so an interface
-     * listed in another order never rewrites sshd's file. Left out: an IPv6 address that embeds a protected IPv4 one
-     * (6to4, NAT64), which the guard judges by that IPv4 address: such a client stays penalised.
-     *
-     * @return CIDR texts, each its network address and prefix, in a stable order without repeats
-     */
-    public static @NonNull List<String> protectedRanges() {
-        Set<String> ranges = new LinkedHashSet<>();
-        for (AddressScope scope : AddressScope.values()) {
-            if (reachProblem(scope.reach()) != null) {
-                for (IpRanges.Range range : scope.ranges()) {
-                    ranges.add(vetoed(range));
-                }
-            }
-        }
-        for (String own : UpdateSystemIpAddresses.ensureDiscovered().stream().sorted().toList()) {
-            byte[] address = IpLiterals.parse(own);
-            if (address != null && scopeProblem(address) == null) {
-                ranges.add(vetoed(new IpRanges.Range(address, address.length * 8)));
-            }
-        }
-        List<String> neverBan = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NEVER_BAN);
-        List<String> entries = new ArrayList<>(neverBan == null ? List.of() : neverBan);
-        entries.addAll(NeverBanHostnames.INSTANCE.keys().stream().sorted().toList());
-        for (String entry : entries) {
-            IpRanges.Range range = IpLiterals.entryRange(entry.trim());
-            if (range != null) {
-                ranges.add(vetoed(range));
-            }
-        }
-        return List.copyOf(ranges);
-    }
-
-    /** @return the range a ban of an address in {@code range} would veto: an IPv6 range at most as narrow as /64 */
-    private static @NonNull String vetoed(IpRanges.@NonNull Range range) {
-        byte[] network = range.network().clone();
-        int bits = network.length == 16 ? Math.min(range.prefixLength(), IpLiterals.V6_SUBNET_PREFIX)
-            : range.prefixLength();
-        for (int bit = bits; bit < network.length * 8; bit++) {
-            network[bit / 8] &= (byte) ~(0x80 >>> (bit % 8));
-        }
-        return IpLiterals.cidr(new IpRanges.Range(network, bits));
+        int slash = key == null ? -1 : key.indexOf('/');
+        byte[] address = IpLiterals.parse(slash < 0 ? key : key.substring(0, slash));
+        return address == null ? "not a literal IP address" : ProtectedVisitors.refusal(address);
     }
 
     // Per-IP refusal-log throttle so a scanning loop cannot flood the log.

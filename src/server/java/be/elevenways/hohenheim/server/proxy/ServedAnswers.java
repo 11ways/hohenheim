@@ -1,0 +1,97 @@
+package be.elevenways.hohenheim.server.proxy;
+
+import be.elevenways.hohenheim.server.proxy.signal.RequestSignal.Answer;
+import be.elevenways.hohenheim.server.proxy.signal.RequestSignals;
+import be.elevenways.hohenheim.server.security.HohenheimSecurity;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.zenit.server.security.SecurityEvents;
+import be.elevenways.zenit.server.security.SignedPathTokens;
+import io.undertow.server.HttpServerExchange;
+import io.undertow.util.AttachmentKey;
+import io.undertow.util.HttpString;
+import org.checkerframework.checker.nullness.qual.NonNull;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * What a visitor's request earns once it is answered: a signal it set off is a security event, a good answer the site
+ * gave to a request no signal watched forgives, and everything else counts for nothing.
+ *
+ * AIDEV-NOTE: judged at the exchange's completion, never at the route's choice. Forgiving there gave a password guesser
+ * two points back for every guess, before the site had refused it. What each unusual answer is worth:
+ * a HEAD counts as the GET it stands for; a WebSocket (101) forgives nothing; a stream forgives once, when it ends; a
+ * request whose visitor left before any answer began counts for nothing (Undertow's status then reads 200 while nobody
+ * answered); one broken off during the answer forgives nothing, while a signal stands, since the site's status is known.
+ * Of Hohenheim's own answers, the not-found page and an access refusal feed the signals as the site's would, because
+ * the visitor asked the same thing; a redirect, a sign-in page and an error page say nothing about the visitor; none of
+ * them forgives.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+final class ServedAnswers {
+
+    /** Set once the request passed every gate and went to the site, so the answer is the site's. */
+    private static final AttachmentKey<Boolean> REACHED_SITE = AttachmentKey.create(Boolean.class);
+
+    private ServedAnswers() {
+    }
+
+    /** Marks that the request went to the site itself, so what it is answered from here on is the site's word. */
+    static void reachedSite(@NonNull HttpServerExchange exchange) {
+        exchange.putAttachment(REACHED_SITE, Boolean.TRUE);
+    }
+
+    /**
+     * Judges the exchange once it is answered; never asked for a visitor whose address is this installation's own.
+     *
+     * @param served whether a site serves the hostname: an answer to a name nobody serves never forgives
+     */
+    static void judgeWhenAnswered(@NonNull HttpServerExchange exchange, @NonNull String hostname,
+                                  @NonNull String clientIp, boolean served) {
+        // Read now: strip_path rewrites the exchange's path before it completes.
+        RequestPath asked = RequestPath.of(exchange);
+        if (asked == null) {
+            return;
+        }
+        HttpString method = exchange.getRequestMethod();
+        exchange.addExchangeCompleteListener((completed, next) -> {
+            try {
+                answered(completed, method, asked, hostname, clientIp, served);
+            } catch (RuntimeException failure) {
+                Blast.log("SiteDispatcher: judging an answer failed -", failure.getMessage());
+            } finally {
+                next.proceed();
+            }
+        });
+    }
+
+    private static void answered(@NonNull HttpServerExchange exchange, @NonNull HttpString method,
+                                 @NonNull RequestPath asked, @NonNull String hostname, @NonNull String clientIp,
+                                 boolean served) {
+        if (!exchange.isResponseStarted()) {
+            return;
+        }
+        int status = exchange.getStatusCode();
+        boolean bySite = exchange.getAttachment(REACHED_SITE) != null;
+        RequestSignals.Judged judged = RequestSignals.judge(method, asked.canonical(),
+            new Answer(status, exchange.getResponseHeaders(), !bySite && (status == 401 || status == 403)));
+        if (judged == null) {
+            boolean good = (status >= 200 && status < 300) || status == 304;
+            if (good && served && bySite && exchange.isResponseComplete() && exchange.getConnection().isOpen()) {
+                HohenheimSecurity.scorer().recordHit(clientIp);
+            }
+            return;
+        }
+        String type = judged.outcome().eventType();
+        if (type != null) {
+            Map<String, String> detail = new LinkedHashMap<>();
+            detail.put("domain", hostname);
+            detail.put("path", SignedPathTokens.redactPath(asked.raw()));
+            detail.put("status", String.valueOf(status));
+            detail.put("signal", judged.signal().id().toString());
+            SecurityEvents.report(type, clientIp, detail);
+        }
+    }
+}

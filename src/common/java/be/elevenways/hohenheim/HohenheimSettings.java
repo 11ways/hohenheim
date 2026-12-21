@@ -992,7 +992,7 @@ public class HohenheimSettings {
                 GROUP.buildSetting("domain_miss_decay_per_hit", Integer.class)
             .inputName("score_decay_per_hit")
             .defaultValue(2)
-            .description("Score forgiven for each successful route hit")
+            .description("Score forgiven for each good answer a site gives to an ordinary request")
             .build();
 
         public static final SettingDefinition<Boolean> BANS_ENABLED = GROUP.buildSetting("bans_enabled", Boolean.class)

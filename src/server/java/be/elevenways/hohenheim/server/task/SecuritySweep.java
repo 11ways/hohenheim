@@ -4,6 +4,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.hohenheim.server.security.LinkedServerHostnames;
 import be.elevenways.hohenheim.server.security.NeverBanHostnames;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.hohenheim.server.HohenheimRoles;
@@ -61,6 +62,7 @@ public class SecuritySweep extends ScheduledTask {
     public static void sweep() {
         // First: a failed expiry sweep must not delay hostname protection.
         NeverBanHostnames.INSTANCE.refresh();
+        LinkedServerHostnames.INSTANCE.refresh();
         int expired = BanService.INSTANCE.deactivateExpired();
         if (expired > 0) {
             Blast.log("TASK: SecuritySweep deactivated", expired, "expired bans");

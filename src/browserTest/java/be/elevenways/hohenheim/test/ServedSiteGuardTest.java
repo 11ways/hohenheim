@@ -1,0 +1,448 @@
+package be.elevenways.hohenheim.test;
+
+import be.elevenways.hohenheim.HohenheimEndpoints;
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.cluster.LinkRole;
+import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.AccessRuleModel;
+import be.elevenways.hohenheim.model.BanModel;
+import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.ProtectedPathModel;
+import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.hohenheim.server.security.HohenheimSecurity;
+import be.elevenways.hohenheim.server.security.ProtectedVisitors;
+import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.history.Change;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.SecurityEventTypes;
+import be.elevenways.zenit.server.security.SecureTokens;
+import be.elevenways.zenit.server.security.SecurityEvent;
+import be.elevenways.zenit.server.security.SecurityEventSink;
+import be.elevenways.zenit.server.security.SecurityEvents;
+import be.elevenways.zenit.test.support.ServedApp;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.io.BufferedInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static be.elevenways.hohenheim.test.ProxyTestSupport.*;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * What a visitor's requests at served sites earn it: a guesser and a scanner end on the ban list by the answers the
+ * sites gave them, a visitor who gets real answers is forgiven, and this installation's own addresses are never judged.
+ */
+class ServedSiteGuardTest {
+
+    @RegisterExtension
+    static final ServedApp APP = HohenheimServedApp.app();
+
+    private static final String KEY = "site-guard-front-key";
+
+    /** A WordPress: its pages answer, a wrong password gets the form again, xmlrpc answers every call 200. */
+    private static final String WORDPRESS = "wordpress.test";
+    /** A site of two pages, running none of the software a scanner hunts for. */
+    private static final String PLAIN = "plain.test";
+    /** A site that answers every path 200. */
+    private static final String GENEROUS = "generous.test";
+    /** A site whose app answers every path 500. */
+    private static final String BROKEN = "broken.test";
+    /** A site whose app does not answer at all. */
+    private static final String DEAD = "dead.test";
+    /** A WordPress whose /xmlrpc.php and /wp-login.php its address's own access rule closes. */
+    private static final String CLOSED = "closed.test";
+
+    private static HttpServer upstream;
+    private static ProxyServer proxy;
+
+    @BeforeAll
+    static void serve() throws Exception {
+        HohenheimEndpoints.init();
+        HohenheimSecurity.boot();
+        APP.renewDatabase();
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.TRUSTED_PROXY_KEYS, List.of(KEY));
+        upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/", ServedSiteGuardTest::answer);
+        upstream.start();
+        for (String host : List.of(WORDPRESS, PLAIN, GENEROUS, BROKEN)) {
+            setupSiteWithDomain("hohenheim:address", host, "exact", upstreamAt(upstream.getAddress().getPort()));
+        }
+        setupSiteWithDomain("hohenheim:address", DEAD, "exact", upstreamAt(1));
+        Row closed = setupSite("hohenheim:address", "Closed WordPress", "closed-wordpress",
+            upstreamAt(upstream.getAddress().getPort()));
+        addDomain(closed, CLOSED, "exact", null, false);
+        int office = officeOnly();
+        close(closed, "/xmlrpc.php", office);
+        close(closed, "/wp-login.php", office);
+        proxy = startProxy();
+    }
+
+    @AfterAll
+    static void stop() {
+        if (proxy != null) proxy.stop();
+        if (upstream != null) upstream.stop(0);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.TRUSTED_PROXY_KEYS, List.of());
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of());
+    }
+
+    private static Map<String, Object> upstreamAt(int port) {
+        return Map.of("forward_host", "127.0.0.1", "forward_port", port);
+    }
+
+    /** @return a list only a network nobody here comes from passes */
+    private static int officeOnly() {
+        Row list = Models.get(AccessListModel.class).createEmptyRow();
+        list.set(AccessListModel.NAME, "Office only");
+        list.set(AccessListModel.SATISFY, "all");
+        Models.get(AccessListModel.class).save(list);
+        Row rule = Models.get(AccessRuleModel.class).createEmptyRow();
+        rule.set(AccessRuleModel.ACCESS_LIST_ID, list.get(AccessListModel.ID));
+        rule.set(AccessRuleModel.TYPE, AccessRuleModel.TYPE_IP_ALLOW);
+        rule.set(AccessRuleModel.DATA, new LinkedHashMap<>(Map.of("network", "192.0.2.0/24")));
+        rule.set(AccessRuleModel.ENABLED, true);
+        Models.get(AccessRuleModel.class).save(rule);
+        return list.get(AccessListModel.ID);
+    }
+
+    private static void close(Row site, String path, int listId) {
+        Row closed = Models.get(ProtectedPathModel.class).createEmptyRow();
+        closed.set(ProtectedPathModel.SITE_ID, site.get(SiteModel.ID));
+        closed.set(ProtectedPathModel.PATH, path);
+        closed.set(ProtectedPathModel.ACCESS_LIST_ID, listId);
+        Models.get(ProtectedPathModel.class).save(closed);
+    }
+
+    /** What the served sites answer, by the name they are asked under. */
+    private static void answer(HttpExchange exchange) throws IOException {
+        String path = exchange.getRequestURI().getPath();
+        boolean post = "POST".equals(exchange.getRequestMethod());
+        int status = switch (exchange.getRequestHeaders().getFirst("X-Forwarded-Host")) {
+            case BROKEN -> 500;
+            case GENEROUS -> 200;
+            case WORDPRESS -> switch (path) {
+                case "/", "/wp-admin/index.php" -> 200;
+                case "/unchanged" -> 304;
+                case "/wp-login.php" -> post && exchange.getRequestURI().getQuery() != null ? 302 : 200;
+                case "/xmlrpc.php" -> post ? 200 : 405;
+                default -> 404;
+            };
+            default -> path.equals("/") || path.equals("/about") ? 200 : 404;
+        };
+        if (status == 302) {
+            exchange.getResponseHeaders().add("Set-Cookie", "wordpress_test_cookie=1; path=/");
+            exchange.getResponseHeaders().add("Set-Cookie", "wordpress_logged_in_5f4d=jelle; path=/; HttpOnly");
+            exchange.getResponseHeaders().add("Location", "/wp-admin/");
+        }
+        exchange.sendResponseHeaders(status, -1);
+        exchange.close();
+    }
+
+    /** A linked server as its join stores it. */
+    private static Row linkedAt(String address) {
+        Row server = Models.get(LinkedServerModel.class).createEmptyRow();
+        server.set(LinkedServerModel.ID, Uuids.v7());
+        server.set(LinkedServerModel.NAME, "Kuifje");
+        server.set(LinkedServerModel.ROLE, LinkRole.MANAGES.token());
+        server.set(LinkedServerModel.BASE_URL, address);
+        server.set(LinkedServerModel.LINK_KEY, SecureTokens.randomToken(32));
+        server.set(LinkedServerModel.REMOTE_TOKEN, "kuifje-token");
+        Models.get(LinkedServerModel.class).insert(server, Change.PLAIN);
+        return server;
+    }
+
+    /** Waits for the background refresh a change of the linked servers asks for. */
+    private static void awaitProtected(String ip, boolean wanted) {
+        Poll.until("the linked servers' addresses are read again", Duration.ofSeconds(5), Duration.ofMillis(10),
+            () -> ProtectedVisitors.protects(ip) == wanted);
+    }
+
+    /** One visitor behind the trusted front, on one kept connection. */
+    private static final class Visitor implements AutoCloseable {
+
+        private final String ip;
+        private final Socket socket;
+        private final InputStream answers;
+
+        Visitor(String ip) throws IOException {
+            this.ip = ip;
+            this.socket = new Socket("127.0.0.1", httpPort(proxy));
+            this.socket.setSoTimeout(10_000);
+            this.answers = new BufferedInputStream(this.socket.getInputStream());
+        }
+
+        /** Asks once and says the status it was answered, the body read away so the connection can be used again. */
+        int ask(String method, String host, String path) throws IOException {
+            this.socket.getOutputStream().write((method + " " + path + " HTTP/1.1\r\nHost: " + host
+                + "\r\nX-Hohenheim-Key: " + KEY + "\r\nX-Real-IP: " + this.ip + "\r\nContent-Length: 0\r\n\r\n")
+                .getBytes(StandardCharsets.ISO_8859_1));
+            int status = Integer.parseInt(this.line().split(" ")[1]);
+            boolean bodiless = "HEAD".equals(method) || status == 304;
+            long body = 0;
+            for (String header = this.line(); !header.isEmpty(); header = this.line()) {
+                String lower = header.toLowerCase(Locale.ROOT);
+                assertThat(!bodiless && lower.startsWith("transfer-encoding"))
+                    .as("every answer with a body states its length").isFalse();
+                if (!bodiless && lower.startsWith("content-length:")) {
+                    body = Long.parseLong(lower.substring(15).trim());
+                }
+            }
+            this.answers.skipNBytes(body);
+            return status;
+        }
+
+        private String line() throws IOException {
+            StringBuilder line = new StringBuilder();
+            for (int read = this.answers.read(); read != '\n'; read = this.answers.read()) {
+                if (read < 0) {
+                    throw new EOFException("the connection ended inside an answer");
+                }
+                if (read != '\r') {
+                    line.append((char) read);
+                }
+            }
+            return line.toString();
+        }
+
+        void askTimes(int times, String method, String host, String path, int status) throws IOException {
+            for (int i = 1; i <= times; i++) {
+                assertThat(this.ask(method, host, path)).as("%s %s%s, time %d", method, host, path, i)
+                    .isEqualTo(status);
+            }
+        }
+
+        /**
+         * What it stands at once everything it asked is judged: an exchange is judged before its connection reads the
+         * next request, so the answer to one more, worth nothing itself, proves it.
+         */
+        int score() throws IOException {
+            this.ask("GET", PLAIN, "/nothing-here");
+            return HohenheimSecurity.scorer().scoreOf(this.ip);
+        }
+
+        /** @return why it is banned, null while it is not */
+        String banned() throws Exception {
+            this.score();
+            BanService.INSTANCE.awaitPendingWrites();
+            Row ban = Models.get(BanModel.class).find().where(BanModel.IP.eq(this.ip))
+                .where(BanModel.ACTIVE.eq(true)).first();
+            return ban == null ? null : ban.get(BanModel.REASON);
+        }
+
+        @Override
+        public void close() throws IOException {
+            this.socket.close();
+        }
+    }
+
+    /** What each kind of answer is worth, on one visitor who already stands at 15 points. */
+    @Test
+    void onlyAGoodAnswerToAnOrdinaryRequestForgives() throws Exception {
+        List<SecurityEvent> reported = new CopyOnWriteArrayList<>();
+        SecurityEventSink sink = reported::add;
+        SecurityEvents.addSink(sink);
+        try (Visitor visitor = new Visitor("203.0.113.20")) {
+            HohenheimSecurity.scorer().recordEvent("203.0.113.20", SecurityEventTypes.AUTH_LOGIN_FAILED, 5);
+            assertThat(visitor.score()).as("the start: five failed sign-ins").isEqualTo(15);
+
+            // 1. A guess the site answers with its form again costs three points, where it used to forgive two.
+            visitor.askTimes(1, "POST", WORDPRESS, "/wp-login.php", 200);
+            assertThat(visitor.score()).as("step 1: a refused guess").isEqualTo(18);
+
+            // 2. Loading the form before the next guess earns nothing back.
+            visitor.askTimes(3, "GET", WORDPRESS, "/wp-login.php", 200);
+            assertThat(visitor.score()).as("step 2: loading the sign-in form").isEqualTo(18);
+
+            // 3. A sign-in that sets WordPress's signed-in cookie is no guess: it is reported as established.
+            visitor.askTimes(1, "POST", WORDPRESS, "/wp-login.php?right", 302);
+            assertThat(visitor.score()).as("step 3: a sign-in that worked").isEqualTo(18);
+            assertThat(reported).as("step 3: reported as a success, naming the site and no password")
+                .anySatisfy(event -> {
+                    assertThat(event.type()).isEqualTo(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED);
+                    assertThat(event.remoteIp()).isEqualTo("203.0.113.20");
+                    assertThat(event.detail()).containsEntry("domain", WORDPRESS)
+                        .containsEntry("path", "/wp-login.php").containsEntry("status", "302")
+                        .containsEntry("signal", "hohenheim:wordpress_sign_in");
+                });
+
+            // 4. A missing page, a failing app and one that does not answer forgive nothing.
+            visitor.askTimes(1, "GET", PLAIN, "/old-bookmark", 404);
+            visitor.askTimes(1, "GET", BROKEN, "/", 500);
+            visitor.askTimes(1, "GET", DEAD, "/", 503);
+            assertThat(visitor.score()).as("step 4: no good answer").isEqualTo(18);
+
+            // 5. A page, its HEAD, an unchanged page and an administrator's page each forgive two points.
+            visitor.askTimes(1, "GET", PLAIN, "/", 200);
+            assertThat(visitor.score()).as("step 5: a page").isEqualTo(16);
+            visitor.askTimes(1, "HEAD", PLAIN, "/about", 200);
+            assertThat(visitor.score()).as("step 5: a HEAD").isEqualTo(14);
+            visitor.askTimes(1, "GET", WORDPRESS, "/unchanged", 304);
+            assertThat(visitor.score()).as("step 5: an unchanged page").isEqualTo(12);
+            visitor.askTimes(1, "GET", WORDPRESS, "/wp-admin/index.php", 200);
+            assertThat(visitor.score()).as("step 5: WordPress's own administrator at work").isEqualTo(10);
+            assertThat(visitor.banned()).as("step 5: nobody was banned on the way").isNull();
+        } finally {
+            SecurityEvents.removeSink(sink);
+        }
+    }
+
+    @Test
+    void theThirdProbeBans() throws Exception {
+        // 1. Two files no visitor asks for stay under the threshold, the third bans, in words, and refuses the rest.
+        try (Visitor scanner = new Visitor("203.0.113.30")) {
+            scanner.askTimes(1, "GET", PLAIN, "/.env", 404);
+            scanner.askTimes(1, "GET", PLAIN, "/shop/.git/config", 404);
+            assertThat(scanner.banned()).as("step 1: two probes").isNull();
+            scanner.askTimes(1, "GET", PLAIN, "/backup.sql", 404);
+            assertThat(scanner.banned()).as("step 1: three probes")
+                .isEqualTo("Asked for 3 files no visitor asks for");
+            assertThat(scanner.ask("GET", PLAIN, "/")).as("step 1: refused from here on").isEqualTo(403);
+        }
+
+        // 2. Hunting for software the site does not run counts the same.
+        try (Visitor hunter = new Visitor("203.0.113.31")) {
+            hunter.askTimes(1, "GET", PLAIN, "/wp-login.php", 404);
+            hunter.askTimes(1, "GET", PLAIN, "/phpMyAdmin/index.php", 404);
+            hunter.askTimes(1, "POST", PLAIN, "/xmlrpc.php", 404);
+            assertThat(hunter.banned()).as("step 2: another site's software")
+                .isEqualTo("Asked for 3 files no visitor asks for");
+        }
+
+        // 3. A scanner that loads two good pages before every probe is still banned, by its fifth probe.
+        try (Visitor patient = new Visitor("203.0.113.32")) {
+            for (int probe = 1; probe <= 5; probe++) {
+                assertThat(patient.banned()).as("step 3: before probe %d", probe).isNull();
+                patient.askTimes(1, "GET", PLAIN, "/", 200);
+                patient.askTimes(1, "GET", PLAIN, "/about", 200);
+                patient.askTimes(1, "GET", PLAIN, "/.env", 404);
+            }
+            assertThat(patient.banned()).as("step 3: ten good answers against five probes")
+                .isEqualTo("Asked for 5 files no visitor asks for");
+        }
+
+        // 4. A crawler following a page's link to /xmlrpc.php counts for nothing, however often.
+        try (Visitor crawler = new Visitor("203.0.113.33")) {
+            crawler.askTimes(26, "GET", PLAIN, "/xmlrpc.php", 404);
+            assertThat(crawler.score()).as("step 4: a crawler").isZero();
+        }
+    }
+
+    @Test
+    void aSiteThatServesFailsOrIsDownMakesNobodyAScanner() throws Exception {
+        for (Map.Entry<String, Integer> site : Map.of(GENEROUS, 200, BROKEN, 500, DEAD, 503).entrySet()) {
+            // 1. Files no visitor asks for, from a site that really serves them, only fails, or does not answer.
+            try (Visitor visitor = new Visitor("203.0.113." + (site.getValue() / 100 + 40 + site.getValue() % 10))) {
+                visitor.askTimes(4, "GET", site.getKey(), "/appsettings.json", site.getValue());
+                visitor.askTimes(4, "GET", site.getKey(), "/wp-admin/setup.php", site.getValue());
+                assertThat(visitor.score()).as("step 1: %s", site.getKey()).isZero();
+
+                // 2. A sign-in that app never judged is no failed one.
+                if (site.getValue() != 200) {
+                    visitor.askTimes(14, "POST", site.getKey(), "/wp-login.php", site.getValue());
+                    visitor.askTimes(14, "POST", site.getKey(), "/xmlrpc.php", site.getValue());
+                    assertThat(visitor.score()).as("step 2: sign-ins at %s", site.getKey()).isZero();
+                }
+                assertThat(visitor.banned()).as("step 2: %s bans nobody", site.getKey()).isNull();
+            }
+        }
+    }
+
+    @Test
+    void aPasswordGuesserIsBanned() throws Exception {
+        // 1. Eight refused sign-ins stay under the threshold, the ninth bans.
+        try (Visitor guesser = new Visitor("203.0.113.50")) {
+            guesser.askTimes(8, "POST", WORDPRESS, "/wp-login.php", 200);
+            assertThat(guesser.banned()).as("step 1: eight refused sign-ins").isNull();
+            guesser.askTimes(1, "POST", WORDPRESS, "/wp-login.php", 200);
+            assertThat(guesser.banned()).as("step 1: the ninth").isEqualTo("Failed to sign in to a site 9 times");
+        }
+
+        // 2. Twelve calls whose outcome cannot be told stay under it, the thirteenth bans.
+        try (Visitor caller = new Visitor("203.0.113.51")) {
+            caller.askTimes(12, "POST", WORDPRESS, "/xmlrpc.php", 200);
+            assertThat(caller.banned()).as("step 2: twelve calls").isNull();
+            caller.askTimes(1, "POST", WORDPRESS, "/xmlrpc.php", 200);
+            assertThat(caller.banned()).as("step 2: the thirteenth")
+                .isEqualTo("Tried to sign in to a site 13 times in a short time");
+        }
+
+        // 3. The address's own access rule refuses both paths before WordPress sees them: the guesser is banned too.
+        try (Visitor refused = new Visitor("203.0.113.52")) {
+            refused.askTimes(6, "POST", CLOSED, "/xmlrpc.php", 403);
+            refused.askTimes(6, "POST", CLOSED, "/wp-login.php", 403);
+            assertThat(refused.banned()).as("step 3: twelve refused attempts").isNull();
+            refused.askTimes(1, "POST", CLOSED, "/xmlrpc.php", 403);
+            assertThat(refused.banned()).as("step 3: the thirteenth")
+                .isEqualTo("Tried to sign in to a site 13 times in a short time");
+        }
+    }
+
+    @Test
+    void ourOwnAddressesAreNeverJudged() throws Exception {
+        String operator = "203.0.113.60";
+        String linked = "203.0.113.61";
+        List<SecurityEvent> reported = new CopyOnWriteArrayList<>();
+        SecurityEventSink sink = reported::add;
+        SecurityEvents.addSink(sink);
+        Row server = linkedAt("https://" + linked + ":8443");
+        try {
+            // 1. The operator's address counts as ours from the moment the setting holds it, a linked server's once
+            //    its link is stored; the list a server's sshd exempts names both.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of(operator));
+            assertThat(ProtectedVisitors.protects(operator)).as("step 1: the operator, at once").isTrue();
+            awaitProtected(linked, true);
+            assertThat(ProtectedVisitors.ranges()).as("step 1: one answer for sshd too")
+                .contains(operator + "/32", linked + "/32");
+            assertThat(ProtectedVisitors.protects("203.0.113.62")).as("step 1: their neighbour is not").isFalse();
+
+            // 2. Both do everything a scanner, a guesser and a hunter of names do, and stand at nothing.
+            for (String ours : List.of(operator, linked)) {
+                try (Visitor visitor = new Visitor(ours)) {
+                    visitor.askTimes(5, "GET", PLAIN, "/.env", 404);
+                    visitor.askTimes(10, "POST", WORDPRESS, "/wp-login.php", 200);
+                    visitor.askTimes(14, "POST", WORDPRESS, "/xmlrpc.php", 200);
+                    visitor.askTimes(30, "GET", "nobody-serves-this.test", "/", 404);
+                    assertThat(visitor.score()).as("step 2: %s is not scored", ours).isZero();
+                    assertThat(visitor.banned()).as("step 2: %s is not banned", ours).isNull();
+                }
+
+                // 3. An event another part of this server reports about it scores nothing either.
+                SecurityEvents.report(SecurityEventTypes.AUTH_LOCKOUT, ours, null);
+                assertThat(HohenheimSecurity.scorer().scoreOf(ours)).as("step 3: %s", ours).isZero();
+            }
+            assertThat(reported).as("step 3: nothing they asked was reported to anyone")
+                .extracting(SecurityEvent::type).containsOnly(SecurityEventTypes.AUTH_LOCKOUT);
+
+            // 4. No other way bans the linked server either: the guard every ban passes refuses it by name.
+            assertThat(BanService.protectionProblem(linked)).as("step 4: the guard of every ban")
+                .isEqualTo("the address of a linked server");
+        } finally {
+            SecurityEvents.removeSink(sink);
+            Models.get(LinkedServerModel.class).delete(server);
+        }
+
+        // 5. Once the link is gone its address is a visitor's like any other.
+        awaitProtected(linked, false);
+        assertThat(BanService.protectionProblem(linked)).as("step 5: no longer linked").isNull();
+    }
+}

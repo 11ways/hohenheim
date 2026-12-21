@@ -3,12 +3,14 @@ package be.elevenways.hohenheim.server.security;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.protoblast.common.i18n.MicrocopyFilter;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.KnownSecurityEvents;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.server.security.SecurityEvent;
@@ -33,10 +35,11 @@ public final class HohenheimSecurity {
     private static final ThreatScorer SCORER = new ThreatScorer();
 
     /**
-     * Where a never_ban change re-resolves its hostnames, off the writer's thread: one lane, so refreshes run in
-     * order; a daemon one, since it only resolves names and a resolver that never answers must not hold a stop.
+     * Where a change of the never-ban list or of the linked servers re-resolves their hostnames, off the writer's
+     * thread: one lane, so refreshes run in order; a daemon one, since it only resolves names and a resolver that
+     * never answers must not hold a stop.
      */
-    private static final JobRunner NEVER_BAN_REFRESH = JobRunner.createDaemonSerial("never-ban-refresh");
+    private static final JobRunner PROTECTED_REFRESH = JobRunner.createDaemonSerial("protected-visitors-refresh");
     private static volatile boolean booted = false;
 
     static {
@@ -66,7 +69,9 @@ public final class HohenheimSecurity {
             booted = true;
             SecurityEvents.addSink(HohenheimSecurity::acceptLocalEvent);
             HohenheimSettings.Security.NEVER_BAN.addChangeListener((context, next, previous) ->
-                NEVER_BAN_REFRESH.offer(NeverBanHostnames.INSTANCE::refresh));
+                PROTECTED_REFRESH.offer(NeverBanHostnames.INSTANCE::refresh));
+            LinkedServerModel.SCHEMA.addAfterSaveHook(context -> linkedServersChanged());
+            LinkedServerModel.SCHEMA.addAfterRemoveHook(context -> linkedServersChanged());
             describeEventTypes();
         }
         // The own-public-IP ban guard reads these: populate them BEFORE enforcement starts, an empty list would leave
@@ -84,6 +89,12 @@ public final class HohenheimSecurity {
                 "role", HohenheimRoles.Role.FIREWALL.token(),
                 "skipped", "ban enforcement (cache warmup, nftables, auto-bans)"));
         }
+    }
+
+    /** Resolves the linked servers again once the change is there to read, where one joined, left or moved. */
+    private static void linkedServersChanged() {
+        Models.get(LinkedServerModel.class).getResolvedDatasource().afterCommit(() ->
+            PROTECTED_REFRESH.offer(LinkedServerHostnames.INSTANCE::refreshIfChanged));
     }
 
     /**
@@ -118,6 +129,9 @@ public final class HohenheimSecurity {
     static {
         Map<String, String> keys = new LinkedHashMap<>();
         keys.put(SecurityEventTypes.DOMAIN_MISS, "domain_miss");
+        keys.put(SecurityEventTypes.PROBE, "probe");
+        keys.put(SecurityEventTypes.SITE_LOGIN_FAILED, "site_login_failed");
+        keys.put(SecurityEventTypes.SITE_LOGIN_ATTEMPT, "site_login_attempt");
         keys.put(SecurityEventTypes.AUTH_LOGIN_FAILED, "login_failed");
         keys.put(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, "login_succeeded");
         keys.put(SecurityEventTypes.AUTH_LOCKOUT, "lockout");
@@ -215,7 +229,18 @@ public final class HohenheimSecurity {
         if (!SecurityEventTypes.DOMAIN_MISS.equals(event.type())
                 && !SecurityEventClassification.isPositive(event.type())
                 && IpLiterals.isLiteral(event.remoteIp())) {
-            scorer.recordEvent(event.remoteIp(), event.type(), event.detail());
+            scoreVisitor(scorer, event.remoteIp(), event.type(), event.detail());
+        }
+    }
+
+    /**
+     * Scores an event some part of this server saw a visitor set off; one of this installation's own addresses
+     * ({@link ProtectedVisitors}) scores nothing, whichever part saw it.
+     */
+    static void scoreVisitor(@NonNull ThreatScorer scorer, @NonNull String ip, @NonNull String type,
+                             @Nullable Map<String, String> detail) {
+        if (!ProtectedVisitors.protects(ip)) {
+            scorer.recordEvent(ip, type, detail);
         }
     }
 }

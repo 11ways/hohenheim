@@ -209,6 +209,35 @@ class ThreatScorerTest {
         assertThat(scorer.isOverThreshold("10.0.3.1")).isTrue();
     }
 
+    /** A flood of new addresses pushes out the actors that went quiet, never the one still scoring. */
+    @Test
+    void aFullTableForgetsTheActorsThatScoredLongestAgo() {
+        ThreatScorer scorer = newScorer();
+
+        // 1. Two scanners score, then as many other actors as the table still holds, a millisecond apart and all well
+        //    inside the window; the first scanner scores on halfway.
+        scorer.recordEvent("198.51.100.1", MISS, 5);
+        scorer.recordEvent("198.51.100.2", MISS, 5);
+        for (int i = 0; i < ThreatScorer.MAX_ENTRIES - 2; i++) {
+            now.incrementAndGet();
+            if (i == ThreatScorer.MAX_ENTRIES / 2) {
+                scorer.recordEvent("198.51.100.1", MISS, 5);
+            }
+            scorer.recordEvent("10." + (i >> 16) + "." + ((i >> 8) & 255) + "." + (i & 255), MISS, 1);
+        }
+        assertThat(scorer.scoreOf("198.51.100.2")).as("step 1: a full table forgets nobody").isEqualTo(5);
+
+        // 2. One actor more: the scanner that went quiet is gone though its points were fresh, with the tenth that
+        //    scored longest ago; the one that scored on stands, as does the newest.
+        now.incrementAndGet();
+        scorer.recordEvent("198.51.100.3", MISS, 1);
+        assertThat(scorer.scoreOf("198.51.100.2")).as("step 2: quiet since the start").isZero();
+        assertThat(scorer.scoreOf("10.0.7.0")).as("step 2: an actor of the oldest tenth").isZero();
+        assertThat(scorer.scoreOf("10.0.8.0")).as("step 2: one just past it").isEqualTo(1);
+        assertThat(scorer.scoreOf("198.51.100.1")).as("step 2: scored on halfway").isEqualTo(10);
+        assertThat(scorer.scoreOf("198.51.100.3")).as("step 2: the actor that filled the table").isEqualTo(1);
+    }
+
     @Test
     void localEventsKeepFullWeightSemantics() {
         ThreatScorer scorer = newScorer();
@@ -271,6 +300,13 @@ class ThreatScorerTest {
             .as("step 5: ws.origin_refused rides the ws. rule").isEqualTo(2);
         assertThat(scorer.weightOf(SecurityEventTypes.WS_AUTH_REFUSED))
             .as("step 5: ws.auth_refused rides the same rule").isEqualTo(2);
+
+        // 5b. What a served site's answers are worth: the third probe, the ninth refused sign-in and the thirteenth
+        //     untold one cross a threshold of 25, each one before it does not.
+        assertThat(List.of(scorer.weightOf(SecurityEventTypes.PROBE),
+            scorer.weightOf(SecurityEventTypes.SITE_LOGIN_FAILED),
+            scorer.weightOf(SecurityEventTypes.SITE_LOGIN_ATTEMPT)))
+            .as("step 5b: probe, refused sign-in, untold sign-in").containsExactly(9, 3, 2);
 
         // 6. A permission refusal is an authenticated, accountable actor: the lightest
         //    weight there is, never the operator-tunable default (raised to 5 here).

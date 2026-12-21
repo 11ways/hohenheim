@@ -5179,6 +5179,51 @@
       "target": "uncounted"
     }
   ],
+  "probe": [
+    {
+      "text": "Zoeken naar bestanden",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Vroeg 1 bestand op dat geen bezoeker opvraagt}}\n* {{Vroeg {$count :integer} bestanden op die geen bezoeker opvraagt}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Vroeg bestanden op die geen bezoeker opvraagt",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
+  "site_login_failed": [
+    {
+      "text": "Mislukte aanmelding op een site",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Kon 1 keer niet aanmelden op een site}}\n* {{Kon {$count :integer} keer niet aanmelden op een site}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Kon niet aanmelden op een site",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
+  "site_login_attempt": [
+    {
+      "text": "Aanmeldpoging op een site",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Probeerde 1 keer aan te melden op een site}}\n* {{Probeerde {$count :integer} keer kort na elkaar aan te melden op een site}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Probeerde vaak kort na elkaar aan te melden op een site",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
   "ban_scope": {
     "text": "Bereik",
     "scope": "hohenheim_field"
@@ -15949,7 +15994,7 @@
   "settings.hohenheim.security.domain_miss_ban_threshold.label": "Drempelscore voor verbanning",
   "settings.hohenheim.security.domain_miss_ban_threshold.help": "Gewogen gebeurtenisscore binnen het venster waarbij een IP automatisch verbannen wordt.",
   "settings.hohenheim.security.domain_miss_decay_per_hit.label": "Scoreafname per treffer",
-  "settings.hohenheim.security.domain_miss_decay_per_hit.help": "Score die voor elke geslaagde routetreffer kwijtgescholden wordt.",
+  "settings.hohenheim.security.domain_miss_decay_per_hit.help": "Score die kwijtgescholden wordt voor elk goed antwoord van een site op een gewone vraag.",
   "settings.hohenheim.security.domain_miss_threshold.label": "Drempel voor hostnaammissers",
   "settings.hohenheim.security.domain_miss_threshold.help": "Aantal hostnaammissers binnen het venster voordat de missers van een IP als beveiligingsgebeurtenissen geregistreerd worden.",
   "settings.hohenheim.security.domain_miss_window_seconds.label": "Gebeurtenisvenster",

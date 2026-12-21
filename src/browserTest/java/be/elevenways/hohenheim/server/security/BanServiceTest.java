@@ -758,7 +758,7 @@ class BanServiceTest {
             NeverBanHostnames.INSTANCE.resetForTests();
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("203.0.113.7",
                 "198.51.100.200/26", "2001:db8:1:2::5", "2001:db8:aa::/48", "home.example.net"));
-            List<String> ranges = BanService.protectedRanges();
+            List<String> ranges = ProtectedVisitors.ranges();
             assertThat(asked).as("step 1: resolved").contains("home.example.net");
             assertThat(ranges).as("step 1: the entries, each as wide as the ban it vetoes")
                 .contains("203.0.113.7/32", "198.51.100.192/26", "2001:db8:1:2::/64", "2001:db8:aa::/48",
@@ -771,13 +771,13 @@ class BanServiceTest {
             // 2. Every range listed, the own addresses' among them, is refused by the ban guard at its network
             //    address; just outside an entry is not.
             UpdateSystemIpAddresses.discover();
-            for (String range : BanService.protectedRanges()) {
+            for (String range : ProtectedVisitors.ranges()) {
                 assertThat(BanService.protectionProblem(range.substring(0, range.indexOf('/'))))
                     .as("step 2: %s is refused", range).isNotNull();
             }
             assertThat(BanService.protectionProblem("198.51.100.191")).as("step 2: outside the /26").isNull();
             assertThat(BanService.protectionProblem("203.0.113.8")).as("step 2: beside an address").isNull();
-            assertThat(BanService.protectedRanges()).as("step 2: no special-purpose range")
+            assertThat(ProtectedVisitors.ranges()).as("step 2: no special-purpose range")
                 .doesNotContain("198.51.100.0/24", "224.0.0.0/4");
         } finally {
             NeverBanHostnames.INSTANCE.setResolver(null);

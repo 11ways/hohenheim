@@ -29,8 +29,8 @@ import java.util.function.BiConsumer;
  * SSH brute-force detection: tails the local sshd journal and feeds every recognized
  * authentication failure to the SAME {@link ThreatScorer} that scores hostname scanning,
  * so crossing the threshold produces an ordinary auto-ban row through the ordinary funnel
- * (never_ban, the own-address guard and the auto-ban budget all apply because they live at
- * that funnel). This is what replaces fail2ban.
+ * (this installation's own addresses are never scored, and the auto-ban budget applies because
+ * it lives at that funnel). This is what replaces fail2ban.
  *
  * AIDEV-NOTE: the CHILD-PROCESS LIFECYCLE is the whole risk here, so it is stated once.
  * We spawn {@code journalctl -f -n 0 -o cat -t sshd -t sshd-session -t sshd-auth} and read its stdout line by line on
@@ -103,7 +103,7 @@ public final class SshAuthWatcher {
 
     private SshAuthWatcher() {
         this(SshAuthWatcher::spawn,
-            (type, ip) -> HohenheimSecurity.scorer().recordEvent(ip, type, 1));
+            (type, ip) -> HohenheimSecurity.scoreVisitor(HohenheimSecurity.scorer(), ip, type, null));
     }
 
     /** Test constructor: inject the child and the scoring sink. */

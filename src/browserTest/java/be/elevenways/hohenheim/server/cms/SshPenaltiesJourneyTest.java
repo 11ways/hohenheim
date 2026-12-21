@@ -6,7 +6,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.SshPenalties;
-import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -36,7 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A server's sshd following the addresses Hohenheim never bans, minute by minute: its helper asked with
- * BanService.protectedRanges when they change, what sshd answered read back, a refusal said and raised until it
+ * ProtectedVisitors.ranges when they change, what sshd answered read back, a refusal said and raised until it
  * passes, another file's list said by name, and the machines with nothing to exempt or no helper to ask.
  *
  * AIDEV-NOTE: the helper's ssh-penalties arm answers here as its printout says (SshPenalties' lines, bound to the arm
@@ -71,7 +71,7 @@ class SshPenaltiesJourneyTest extends HohenheimHttpTestBase {
             // 1. Its first minute asks the helper with exactly the ranges the bans refuse; sshd's answer is the read,
             //    and nothing is wrong.
             minutes.readWith(id, 0, "");
-            List<String> wanted = BanService.protectedRanges();
+            List<String> wanted = ProtectedVisitors.ranges();
             assertThat(box.take()).as("step 1: asked with the set").containsExactly(String.join(",", wanted));
             assertThat(sshLine(id, operator)).as("step 1: sshd's answer, its time in the house form").singleElement()
                 .asString().startsWith("SSH: sshd never penalises the " + wanted.size() + " address ranges Hohenheim"

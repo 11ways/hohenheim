@@ -118,45 +118,6 @@ public final class IpLiterals {
         return false;
     }
 
-    /**
-     * Whether any v6 entry of the list overlaps the given /64 network: an address inside it,
-     * a wider range containing it, or a narrower range within it (a protected address inside
-     * the /64 vetoes the whole range).
-     */
-    public static boolean listOverlapsV6Subnet(byte @NonNull [] network,
-                                                @Nullable List<String> list) {
-        if (list == null || list.isEmpty()) {
-            return false;
-        }
-        for (String raw : list) {
-            String entry = raw.trim();
-            if (entry.isEmpty()) {
-                continue;
-            }
-            String addressPart = entry;
-            int prefix = 128;
-            int slash = entry.indexOf('/');
-            if (slash >= 0) {
-                addressPart = entry.substring(0, slash);
-                try {
-                    prefix = Integer.parseInt(entry.substring(slash + 1));
-                } catch (NumberFormatException e) {
-                    continue;
-                }
-            }
-            byte[] ruleBytes = parse(addressPart);
-            if (ruleBytes == null || ruleBytes.length != 16 || prefix < 0 || prefix > 128) {
-                continue;
-            }
-            // Both directions of overlap reduce to one test: the entry, cut to at most /64,
-            // contains the /64's network address.
-            if (new IpRanges.Range(ruleBytes, Math.min(prefix, V6_SUBNET_PREFIX)).matches(network)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static boolean matchesEntry(byte @NonNull [] address, @NonNull String entry,
                                         @NonNull String rawList) {
         IpRanges.Range range = entryRange(entry);
