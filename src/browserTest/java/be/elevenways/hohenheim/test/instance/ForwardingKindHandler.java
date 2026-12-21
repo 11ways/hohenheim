@@ -109,6 +109,16 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     }
 
     @Override
+    public @Nullable Integer appPort(@NonNull Map<String, Object> settings) {
+        return this.real.appPort(settings);
+    }
+
+    @Override
+    public void prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings) {
+        this.real.prepareImage(instanceId, serverName, settings);
+    }
+
+    @Override
     public @Nullable Integer volumeOwnerUid(int instanceId, @NonNull String serverName) {
         return this.real.volumeOwnerUid(instanceId, serverName);
     }

@@ -1979,6 +1979,9 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                                                              Map<String, Object> settings) {
             return Map.of();
         }
+
+        @Override public void prepareImage(int instanceId, String serverName, Map<String, Object> settings) {
+        }
     }
 
     /** @return a server row on the named machine (its ssh target), never asked anything by this journey */

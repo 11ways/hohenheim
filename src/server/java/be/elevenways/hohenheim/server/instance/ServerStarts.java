@@ -386,11 +386,11 @@ public final class ServerStarts {
                 HELD.remove(instanceId);
             }
         }
+    }
 
-        /** @return whether this process stops: its lane was interrupted, or its pool's stop began */
-        private static boolean stopping() {
-            return Thread.currentThread().isInterrupted() || JobRunner.currentThreadStopping();
-        }
+    /** @return whether this process stops: its lane was interrupted, or its pool's stop began */
+    static boolean stopping() {
+        return Thread.currentThread().isInterrupted() || JobRunner.currentThreadStopping();
     }
 
     /** @return the start-order group of an app on its own, and of every workload made for it */

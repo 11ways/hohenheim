@@ -343,8 +343,8 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     int defaultFootprintMb(@NonNull Map<String, Object> settings);
 
     /**
-     * Work this kind must do on the HOST before its container is created: materialize the
-     * volume directories the spec binds, make the runtime image present, apply ownership.
+     * Work this kind must do on the HOST before its container is created, its image aside ({@link #prepareImage}):
+     * materialize the volume directories the spec binds, apply ownership.
      *
      * AIDEV-NOTE: this is the seam between {@code resolve} (pure: it derives a spec and
      * touches no host) and {@code create}. It exists because a bind mount whose source
@@ -361,6 +361,15 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     default @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
                                                           @NonNull Map<String, Object> settings) {
         return Map.of();
+    }
+
+    /**
+     * Makes the image this kind's container is created from present on the host where Hohenheim builds it there itself;
+     * nothing for a kind whose image its create pulls. A container made again from the image it has never asks this.
+     *
+     * @throws Violations when the image could not be built
+     */
+    default void prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings) {
     }
 
     /**

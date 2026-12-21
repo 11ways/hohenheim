@@ -879,32 +879,36 @@ public class DockerClient {
     /** The daemon's CPU count, read once: a host does not grow CPUs under a running controller. */
     private volatile int hostCpus;
 
+    /** Lowers a CPU cap above the host's CPU count to that count ({@link #cpusAtHost}). */
+    @SuppressWarnings("unchecked")
+    private void capCpusAtHost(@NonNull Map<String, Object> spec) {
+        if (spec.get("HostConfig") instanceof Map<?, ?> hostConfig
+                && hostConfig.get("NanoCpus") instanceof Number nanoCpus) {
+            ((Map<String, Object>) hostConfig).put("NanoCpus", this.cpusAtHost(nanoCpus.longValue()));
+        }
+    }
+
     /**
-     * Lowers a CPU cap above the host's CPU count to that count.
+     * The CPU cap a container asking for {@code nanoCpus} is made with: at most the host's CPU count.
      *
      * AIDEV-NOTE: Docker refuses NanoCpus above the host's CPUs ("Range of CPUs is from 0.01 to 1.00"), and such a
      * cap throttles nothing anyway: a build quota of 2 CPUs on a one-CPU host must run, not fail every build. A daemon
      * that does not answer /info keeps the cap as asked, and the create call says what it refuses.
      */
-    @SuppressWarnings("unchecked")
-    private void capCpusAtHost(@NonNull Map<String, Object> spec) {
-        if (!(spec.get("HostConfig") instanceof Map<?, ?> hostConfig)
-                || !(hostConfig.get("NanoCpus") instanceof Number nanoCpus)) {
-            return;
+    public long cpusAtHost(long nanoCpus) {
+        if (nanoCpus <= 0) {
+            return nanoCpus;
         }
         int cpus = this.hostCpus;
         if (cpus <= 0) {
             try {
                 cpus = RawValues.intOr(this.info().get("NCPU"), 0);
             } catch (IOException unanswered) {
-                return;
+                return nanoCpus;
             }
             this.hostCpus = cpus;
         }
-        long ceiling = cpus * 1_000_000_000L;
-        if (cpus > 0 && nanoCpus.longValue() > ceiling) {
-            ((Map<String, Object>) hostConfig).put("NanoCpus", ceiling);
-        }
+        return cpus > 0 ? Math.min(nanoCpus, cpus * 1_000_000_000L) : nanoCpus;
     }
 
     /** Start a created container (idempotent: an already-running container is a no-op). */

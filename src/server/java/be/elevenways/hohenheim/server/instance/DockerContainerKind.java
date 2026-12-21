@@ -325,8 +325,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
 
     /**
      * Materialize every declared volume on the host before the container binds it, after refusing an app whose named
-     * volumes are not moved yet ({@link ContainerVolumeMoves}) or whose declared capabilities no deploy could honour,
-     * and build its image there when it names a built-in runtime image this Hohenheim packages.
+     * volumes are not moved yet ({@link ContainerVolumeMoves}) or whose declared capabilities no deploy could honour.
      *
      * @return the folders never filled from the image, whoever made them (a template, volume_set, the Volumes tab):
      *     their first use is this deploy's, once (the volume's recorded fill)
@@ -336,17 +335,22 @@ public final class DockerContainerKind implements InstanceKindHandler {
                                                          @NonNull Map<String, Object> settings) {
         ContainerVolumeMoves.requireMoved(this, instanceId, settings);
         CapabilitiesField.requireDeclarable(HARDENING, settings);
-        Row builtin = RuntimeImages.builtinFor(ContainerSettings.imageReference(settings));
-        if (builtin != null) {
-            RuntimeImages.ensurePresent(builtin, serverName, HostModel.RUNTIME_DOCKER);
-        }
         InstanceVolumes.materializeAll(instanceId, serverName, null);
         return InstanceVolumes.unfilled(instanceId);
     }
 
+    /** Its image built there when it names a built-in runtime image this Hohenheim packages. */
+    @Override
+    public void prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings) {
+        Row builtin = RuntimeImages.builtinFor(ContainerSettings.imageReference(settings));
+        if (builtin != null) {
+            RuntimeImages.ensurePresent(builtin, serverName, HostModel.RUNTIME_DOCKER);
+        }
+    }
+
     /**
      * Its image pulled onto the host's daemon, as the container's create pulls it, when that daemon lacks it; a built-in
-     * runtime image's built there from its packaged context ({@link #prepareForDeploy}), which no registry serves.
+     * runtime image's built there from its packaged context ({@link #prepareImage}), which no registry serves.
      */
     @Override
     public @Nullable HostPreparation missingImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings,

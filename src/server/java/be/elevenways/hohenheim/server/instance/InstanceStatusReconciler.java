@@ -170,6 +170,7 @@ public final class InstanceStatusReconciler {
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
             RUNNING_AFTER_ERROR.remove(handle);
             InstanceConsoles.forgetCrashes(handle);
+            RefusedRestarts.forget(id);
         }));
     }
 
@@ -202,7 +203,8 @@ public final class InstanceStatusReconciler {
      * Observe every possible live guest and finish interrupted operations.
      *
      * AIDEV-NOTE: the isolation sweeps' list includes ERROR because the daemon may disagree. Observe it
-     * without correcting it: a guest can run while its last operation really did fail.
+     * without correcting it: a guest can run while its last operation really did fail. The one exception is a refused
+     * automatic restart, which is settled when the guest runs and tried again while it does not (restartAgain).
      */
     private static @NonNull Criteria swept() {
         return Criteria.or(InstanceModel.STATUS.in(InstanceModel.LIVE_GUEST_STATUSES),
@@ -398,13 +400,24 @@ public final class InstanceStatusReconciler {
         }
 
         if (failed) {
-            if (live.runningStill()) {
-                RUNNING_AFTER_ERROR.set(key, Observation.of(fresh));
+            boolean refusedRestart = InstanceOperationGuard.restartRefused(fresh);
+            if (refusedRestart && state.confirmedDown()) {
+                return restartAgain(fresh, serverId, state, pass);
             }
-            return new Outcome(instanceId, Verdict.OBSERVED, stored, state);
+            if (!refusedRestart || !live.runningStill()) {
+                if (live.runningStill()) {
+                    RUNNING_AFTER_ERROR.set(key, Observation.of(fresh));
+                }
+                return new Outcome(instanceId, Verdict.OBSERVED, stored, state);
+            }
+            // What failed was bringing it up, and its daemon says it is up: nothing is left to doubt, unlike a
+            // failed deploy, whose workload may run on what it had before.
+            RefusedRestarts.forget(instanceId);
+            settled = InstanceModel.STATUS_RUNNING;
         }
         InstanceConsoles.sampleRecovery(instanceId, live);
         boolean changed = !settled.equals(stored);
+        boolean down = changed && !InstanceModel.STATUS_RUNNING.equals(settled);
         // A correction here is CRASH-SHAPED by construction: only live claims are
         // corrected, and every operator-driven stop stamps `stopped` synchronously, so a
         // record still claiming a live workload the daemon says is gone died with nobody
@@ -416,18 +429,25 @@ public final class InstanceStatusReconciler {
         // started it too. A guest that died by itself never answers stoppedByItsServer
         // (measured: Incus rewrites its last state to STOPPED), so a real crash meets its
         // crash policy and the flap guard below.
-        boolean startsWithServer = changed && this.instances.stoppedByItsServer(instanceId);
-        String role = fresh.get(InstanceModel.RUNTIME_ROLE);
-        boolean restart = changed && (startsWithServer ? InstanceModel.roleStartsAgain(role)
-            : InstanceModel.CRASH_RESTART.equals(fresh.get(InstanceModel.CRASH_POLICY))
-                && InstanceModel.roleRestartsOnCrash(role));
+        boolean startsWithServer = down && this.instances.stoppedByItsServer(instanceId);
+        boolean restart = down && comesBackByItself(fresh, startsWithServer);
         if (restart && pass.orders != null) {
             // Even without an order, writing STOPPED before handing over would lose the restart on a
             // controller exit and make a subsequent operator stop indistinguishable from our own write.
             return new Outcome(instanceId, Verdict.DUE, stored, state);
         }
         boolean flapping = restart && !startsWithServer && InstanceConsoles.flapExceeded(instanceId);
-        boolean crashed = changed && (!restart || flapping);
+        if (restart && !flapping) {
+            // AIDEV-NOTE: `stopped` is not written before the bring-back, as a restart does not (InstanceService.
+            // restart): a controller stopped or killed in the middle of it leaves a record that still claims its
+            // workload, which the next start's sweep brings back, and never one that reads as an operator's Stop.
+            this.instances.leases().requireFence(serverId);
+            recordCorrection(fresh, stored, settled, state, false);
+            pass.decided = new CrashRestart(serverId, String.valueOf((Object) fresh.get(InstanceModel.NAME)),
+                Set.of(stored), startsWithServer, false);
+            return new Outcome(instanceId, Verdict.CORRECTED, stored, state);
+        }
+        boolean crashed = down;
         if (crashed) {
             // AIDEV-NOTE: `error`, not `stopped` -- an operator stop and an unobserved
             // death must never render as the same pill, and the crashedInstances
@@ -462,31 +482,75 @@ public final class InstanceStatusReconciler {
             // OBSERVED claims exactly like this, for the same reason: the daemon just said the
             // workload is not running, so its published port is free, and `error` is a
             // SERVABLE status -- a claim left behind here is an address the proxy keeps
-            // forwarding to after the daemon may have handed it to somebody else. The
-            // restart branch keeps them: its redeploy re-records the claim in place.
+            // forwarding to after the daemon may have handed it to somebody else. A restart
+            // keeps them: its bring-back re-records the claim in place.
             PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
         }
         // A CORRECTION is also a routing fact, and only a correction: this record just
         // stopped claiming a live workload, so every handler holding its address must ask
         // again ({@code InstanceModel.SERVABLE_STATUSES} is what the resolution reads). The
-        // stamp above is a hook-free updateAll, so nothing else would ever notice -- and on
-        // the restart branch the dead workload's OBSERVED port claim still survives in the
-        // ledger until the redeploy re-records it. A mere confirmation moves no address and
-        // must bump nothing.
+        // stamp above is a hook-free updateAll, so nothing else would ever notice. A mere
+        // confirmation moves no address and must bump nothing.
+        if (!down) {
+            // Its ports went with the refusal; the addresses asked again below read them held.
+            this.instances.holdPublished(instanceId, live);
+            Blast.log("INSTANCE RECONCILE:", fresh.get(InstanceModel.NAME), "runs, though its automatic restart was"
+                + " refused; it reads running again");
+            ApplicationUpstreams.invalidateForInstance(instanceId);
+            return new Outcome(instanceId, Verdict.CORRECTED, stored, state);
+        }
         ApplicationUpstreams.invalidateForInstance(instanceId);
-        // A correction is accountability, not decoration: the record just contradicted
-        // itself and the operator must be able to see when, and on whose evidence.
-        History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.RECONCILED,
-            correctionFact(stored, settled, state, flapping)));
-        Blast.log("INSTANCE RECONCILE:", fresh.get(InstanceModel.NAME), stored, "->",
-            settled, "- daemon says", state);
+        recordCorrection(fresh, stored, settled, state, flapping);
         if (flapping) {
             InstanceConsoles.alertCrashLoop(instanceId, fresh.get(InstanceModel.NAME));
-        } else if (restart) {
-            pass.decided = new CrashRestart(serverId, String.valueOf((Object) fresh.get(InstanceModel.NAME)),
-                Set.of(InstanceModel.STATUS_STOPPED), startsWithServer);
         }
         return new Outcome(instanceId, Verdict.CORRECTED, stored, state);
+    }
+
+    /**
+     * Whether a workload that is down with nobody asking is to come back: its server stopped it by going down, or its
+     * crash policy restarts it, and its role still starts.
+     */
+    private static boolean comesBackByItself(@NonNull Row app, boolean startsWithServer) {
+        String role = app.get(InstanceModel.RUNTIME_ROLE);
+        return startsWithServer ? InstanceModel.roleStartsAgain(role)
+            : InstanceModel.CRASH_RESTART.equals(app.get(InstanceModel.CRASH_POLICY))
+                && InstanceModel.roleRestartsOnCrash(role);
+    }
+
+    /**
+     * An app whose automatic restart was refused and whose daemon says it is down is brought back again when that is
+     * due ({@link RefusedRestarts}), on the decision its restart was made on; the record is written only by how it ends.
+     *
+     * AIDEV-NOTE: found 2026-12-21 on Robbedoes: a refused restart was the end of it, so two sites stayed down after
+     * what refused them was gone. An operator's stop ({@code stopped}) and a tripped crash guard
+     * (WORKLOAD_CRASH_LOOPED) are other records and never come here; the guard is not asked, as a refusal is no crash.
+     */
+    private @NonNull Outcome restartAgain(@NonNull Row app, int serverId, @NonNull ContainerState state,
+                                          @NonNull Pass pass) {
+        int instanceId = app.get(InstanceModel.ID);
+        String stored = InstanceModel.STATUS_ERROR;
+        boolean startsWithServer = this.instances.stoppedByItsServer(instanceId);
+        if (!comesBackByItself(app, startsWithServer) || !RefusedRestarts.due(app)) {
+            return new Outcome(instanceId, Verdict.OBSERVED, stored, state);
+        }
+        if (pass.orders != null) {
+            return new Outcome(instanceId, Verdict.DUE, stored, state);
+        }
+        pass.decided = new CrashRestart(serverId, String.valueOf((Object) app.get(InstanceModel.NAME)),
+            Set.of(stored), startsWithServer, true);
+        return new Outcome(instanceId, Verdict.OBSERVED, stored, state);
+    }
+
+    /**
+     * A correction is accountability, not decoration: the record just contradicted itself and the operator must be
+     * able to see when, and on whose evidence.
+     */
+    private static void recordCorrection(@NonNull Row app, @NonNull String stored, @NonNull String settled,
+                                         @NonNull ContainerState state, boolean flapping) {
+        History.event(Models.get(InstanceModel.class), app.get(InstanceModel.ID), Change.fact(
+            HohenheimActivityAction.RECONCILED, correctionFact(stored, settled, state, flapping)));
+        Blast.log("INSTANCE RECONCILE:", app.get(InstanceModel.NAME), stored, "->", settled, "- daemon says", state);
     }
 
     /**
@@ -514,7 +578,8 @@ public final class InstanceStatusReconciler {
      */
     static void redeployHere(@NonNull InstanceService instances, int instanceId, int serverId, @NonNull String name,
                              @NonNull Set<String> from) {
-        redeployInBackground(instances, instanceId, name, new CrashRestart(serverId, name, from, false), Runnable::run);
+        redeployInBackground(instances, instanceId, name, new CrashRestart(serverId, name, from, false, false),
+            Runnable::run);
     }
 
     /**
@@ -609,13 +674,15 @@ public final class InstanceStatusReconciler {
      * {@code running}, the daemon says gone, the correction lands here), in their server's order ({@link ServerStarts}).
      *
      * @param withServer whether its server stopped it by going down, rather than a crash
+     * @param again      whether an earlier restart of the same stoppage was refused, so a refusal is no news
      */
-    private record CrashRestart(int serverId, @NonNull String name, @NonNull Set<String> from, boolean withServer)
-            implements BackgroundRedeploy {
+    private record CrashRestart(int serverId, @NonNull String name, @NonNull Set<String> from, boolean withServer,
+                                boolean again) implements BackgroundRedeploy {
 
         @Override
         public @NonNull String what() {
-            return this.withServer ? "start after its server started" : "automatic restart";
+            return this.again ? "another try of the refused restart"
+                : this.withServer ? "start after its server started" : "automatic restart";
         }
 
         @Override
@@ -626,6 +693,7 @@ public final class InstanceStatusReconciler {
         @Override
         public boolean stillWanted(@NonNull Row current) {
             return this.from.contains(current.get(InstanceModel.STATUS))
+                && (!this.again || InstanceOperationGuard.restartRefused(current))
                 && HostModel.canonicalHostId(current.get(InstanceModel.HOST_ID)) == this.serverId;
         }
 
@@ -633,12 +701,19 @@ public final class InstanceStatusReconciler {
         public void run(@NonNull InstanceService instances, int instanceId) {
             // A bring-back, never a rebuild: an app whose named volumes are not moved starts the container it has.
             instances.bringUp(instanceId);
+            RefusedRestarts.forget(instanceId);
         }
 
         @Override
         public void refused(@NonNull InstanceService instances, int instanceId, @NonNull RuntimeException refused) {
             // Under the claim still: the refusal becomes the record's ERROR cause, where the record read "Not
             // running" with no reason.
+            if (this.again) {
+                InstanceOperationGuard.stampRestartRefusedAgain(instances.leases(), instanceId, this.serverId,
+                    this.name, refused);
+                RefusedRestarts.refusedAgain(Models.get(InstanceModel.class).findById(instanceId));
+                return;
+            }
             InstanceOperationGuard.stampRestartRefused(instances.leases(), instanceId, this.serverId, this.name,
                 this.from, refused);
         }

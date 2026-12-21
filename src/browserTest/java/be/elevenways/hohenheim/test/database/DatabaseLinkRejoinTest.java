@@ -218,7 +218,7 @@ class DatabaseLinkRejoinTest {
             service.deploy(appId, DeployTrigger.MANUAL);
             assertThat(daemon.isRunning(engineHandle)).isTrue();
 
-            // 6d. An explicit attempt fails. Neither another app deploy nor the startup sweep retries the engine.
+            // 6d. An explicit attempt fails. Neither another app deploy nor a sweep retries the engine.
             service.stop(engineInstance);
             daemon.failNextCreate(new IOException("engine creation refused"));
             service.deploy(appId, DeployTrigger.MANUAL);
@@ -232,17 +232,18 @@ class DatabaseLinkRejoinTest {
             InstanceModel.withStoppage(records.find().where(InstanceModel.ID.eq(engineInstance))
                     .assign(InstanceModel.STATUS, InstanceModel.STATUS_ERROR),
                 HohenheimActivityAction.WORKLOAD_RESTART_REFUSED, "restart refused").bypassBehaviours().updateAll();
+            service.deploy(appId, DeployTrigger.SYSTEM);
+            assertThat(daemon.callCount("start:" + engineHandle)).as("step 6d: no app's deploy retries it")
+                .isEqualTo(failedStarts);
+
+            // 6e. A refused automatic restart is the sweep's own to try again, and the engine is back.
             assertThat(new InstanceStatusReconciler().sweep())
                 .filteredOn(outcome -> outcome.instanceId() == engineInstance)
-                .extracting(InstanceStatusReconciler.Outcome::verdict).containsExactly(Verdict.OBSERVED);
+                .extracting(InstanceStatusReconciler.Outcome::verdict).containsExactly(Verdict.DUE);
             assertThat(HandlerSupport.awaitBackgroundIdle(WAIT)).isTrue();
-            service.deploy(appId, DeployTrigger.SYSTEM);
-            assertThat(daemon.callCount("start:" + engineHandle)).isEqualTo(failedStarts);
-            assertThat(InstanceModel.stoppageCauseOf(records.findById(engineInstance)))
-                .isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED);
-            service.deploy(appId, DeployTrigger.MANUAL);
             assertThat(daemon.callCount("start:" + engineHandle)).isEqualTo(failedStarts + 1);
             assertThat(daemon.isRunning(engineHandle)).isTrue();
+            assertThat(InstanceModel.stoppageCauseOf(records.findById(engineInstance))).isNull();
 
             // 7. The app moves away to another server: its record is the leftover in the trash, its database still
             //    attached to it. The sweep neither rejoins it nor retries it, and leaves its attachment for its own

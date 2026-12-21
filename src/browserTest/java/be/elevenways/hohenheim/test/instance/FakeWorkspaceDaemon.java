@@ -322,5 +322,10 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
             this.daemon.events.add("prepare:" + instanceId);
             return Map.of();
         }
+
+        /** No image is built: the build needs a real machine too. */
+        @Override public void prepareImage(int instanceId, @NonNull String serverName,
+                                           @NonNull Map<String, Object> settings) {
+        }
     }
 }

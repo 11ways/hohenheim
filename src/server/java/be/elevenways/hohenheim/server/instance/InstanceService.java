@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.hohenheim.ports.PortLedger;
@@ -222,16 +223,21 @@ public final class InstanceService {
      */
     public enum Bring {
 
-        /** Up as it is: an unmoved app's own container is started; refused, before anything stops, when it is gone. */
+        /**
+         * Up as it is declared: made anew, or, when its image cannot be made or fetched, in the container it has
+         * ({@link #standing}), which its caller is told. An unmoved app's own container is started; refused, before
+         * anything stops, when it is gone.
+         */
         START,
 
         /** Made anew from its spec: refused for an unmoved app before anything changes. */
         RENEW,
 
         /**
-         * Up in the container it was stopped in, when that container stands stopped and made as it is declared: what a
-         * backup's capture that stopped it for its snapshot hands back (InstanceBackups). Otherwise made anew as
-         * {@link #RENEW} makes it; an unmoved app is brought up as {@link #START} brings it.
+         * Up in the container it has, never on a new build, a pull or its source: an app that went down by itself, and
+         * one a backup's capture stopped for its snapshot (InstanceBackups). Made otherwise than declared, it is made
+         * again from the image it has ({@link #standing}); gone, or on a runtime that cannot tell how it was made, it
+         * is made anew as {@link #RENEW} makes it. An unmoved app is brought up as {@link #START} brings it.
          */
         RESUME
     }
@@ -330,13 +336,24 @@ public final class InstanceService {
     }
 
     /**
-     * THE automatic bring-back of a workload that stopped with nobody asking (a crash, a reboot): its deploy on the
-     * system's trigger, which starts an unmoved app's own container ({@link Bring#START}).
+     * THE automatic bring-back of a workload that stopped with nobody asking (a crash, a reboot): the container it has,
+     * on the system's trigger ({@link Bring#RESUME}).
+     *
+     * AIDEV-NOTE: found 2026-12-21 on Robbedoes: it was a deploy, so two sites whose runtime image had a new version
+     * that could not be built stayed down, their own containers standing beside it. What a site ran a minute ago needs
+     * no build, no pull and no source. An application itself is never brought up here: its release is.
      *
      * @throws Violations naming why it did not come back
      */
     public @NonNull InstanceStatus bringUp(int instanceId) {
-        return operation(instanceId, () -> deployNow(instanceId, DeployTrigger.SYSTEM, Bring.START).status());
+        return operation(instanceId, () -> releaseManaged(instanceId)
+            ? deployNow(instanceId, DeployTrigger.SYSTEM, Bring.START).status() : resumeNow(instanceId));
+    }
+
+    /** {@link Bring#RESUME} on the system's trigger, after every gate a start asks; the caller holds the lock. */
+    private @NonNull InstanceStatus resumeNow(int instanceId) {
+        admitDeploy(instanceId, DeployTrigger.SYSTEM, Bring.RESUME);
+        return deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, null, false, Bring.RESUME);
     }
 
     /**
@@ -350,10 +367,7 @@ public final class InstanceService {
      * @throws Violations naming why it did not start; the record is stamped {@code error}
      */
     public @NonNull InstanceStatus startCaptured(int instanceId) {
-        return operation(instanceId, () -> {
-            admitDeploy(instanceId, DeployTrigger.SYSTEM, Bring.RESUME);
-            return deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, null, false, Bring.RESUME);
-        });
+        return operation(instanceId, () -> resumeNow(instanceId));
     }
 
     /**
@@ -546,6 +560,18 @@ public final class InstanceService {
      * @throws IOException when the driver could not lay the image's files in
      */
     static void prepareHost(@NonNull Resolved resolved, int instanceId, boolean firstUse) throws IOException {
+        prepareImage(resolved, instanceId);
+        prepareFolders(resolved, instanceId, resolved.spec(), firstUse);
+    }
+
+    /** The image the kind builds on the host itself, made present there ({@link InstanceKindHandler#prepareImage}). */
+    private static void prepareImage(@NonNull Resolved resolved, int instanceId) {
+        resolved.handler().prepareImage(instanceId, HostModel.nameOf(resolved.serverId()), resolved.settings());
+    }
+
+    /** {@link #prepareHost} without the image: a new folder takes its first files from {@code spec}'s. */
+    private static void prepareFolders(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec,
+                                       boolean firstUse) throws IOException {
         String serverName = HostModel.nameOf(resolved.serverId());
         Map<String, String> unfilled = resolved.handler().prepareForDeploy(instanceId, serverName,
             resolved.settings());
@@ -567,7 +593,7 @@ public final class InstanceService {
         unfilled.forEach((name, path) -> {
             if (begun.contains(name)) unfinished.add(path);
         });
-        Set<String> filled = support.fillFirstUse(resolved.spec(), unfilled.values(), unfinished,
+        Set<String> filled = support.fillFirstUse(spec, unfilled.values(), unfinished,
             new FolderFirstUseSupport.FillRecord() {
                 @Override
                 public void began(@NonNull String containerPath) {
@@ -691,12 +717,14 @@ public final class InstanceService {
             boolean drifted;
             try {
                 drifted = !madeOtherwise(resolved, heldSpec).isEmpty();
+                // Made again from the image it has, so an image that cannot be made never leaves it halted.
+                if (drifted) existing = running;
             } catch (IOException unknown) {
                 drifted = true;
             }
             if (drifted) {
                 Blast.log("INSTANCE: restart of", heldSpec.handle(), "finds it made otherwise than declared;"
-                    + " it is made anew");
+                    + " it is made again");
             } else {
                 held = heldSpec;
             }
@@ -723,42 +751,18 @@ public final class InstanceService {
             // port in the ledger BEFORE the container exists (and before the image pull
             // that sits inside the create window); record-after specs pass unchanged.
             InstanceSpec spec = held != null ? held : PortPublications.ensureClaimed(resolved, instanceId);
-            // The kind's own host preparation: volume directories materialized with their
-            // quota and ownership, the runtime image built if the host does not have it.
-            // Before create, because a bind whose source does not exist is silently
-            // created root-owned by the daemon. A restore's folders take its files only.
-            // An unmoved app's own container is started as it is: nothing is prepared or made anew for it, unless it
-            // was made otherwise than it is declared now (madeOtherwise).
             String handle;
             if (held != null) {
                 handle = held.handle();
                 if (resolved.runtime().observedStatus(held, false).state() != ContainerState.STOPPED) {
                     throw new IOException("Cannot confirm ownership of the halted workload");
                 }
-            } else if (existing == null) {
-                prepareHost(resolved, instanceId, restoreVolumes == null);
-                handle = createPrepared(resolved, instanceId, spec);
-                made = true;
             } else {
-                List<Microcopy> otherwise = madeOtherwise(resolved, spec);
-                if (otherwise.isEmpty()) {
-                    handle = resolved.spec().handle();
-                    // A container started as it is was made before: who may reach it is written again, as a create
-                    // does, and a folder taken away that it does not mount is let go of, as a create lets it go.
-                    PortReach.apply(resolved, instanceId, spec);
-                    SharedFolders.settleTakenAway(instanceId);
-                } else if (ContainerVolumeMoves.unmoved(resolved.row())) {
-                    handle = remakeAsDeclared(resolved, instanceId, spec, otherwise);
-                    made = true;
-                } else {
-                    // A workload resumed after its capture, made otherwise than declared since: made anew as RENEW
-                    // makes it, its log saying what differed (SM2: a remake on Gobelijn left no word of why).
-                    Blast.log("INSTANCE: the container of instance", instanceId,
-                        "was made otherwise than it is declared now; made anew after its capture:", otherwise);
-                    prepareHost(resolved, instanceId, restoreVolumes == null);
-                    handle = createPrepared(resolved, instanceId, spec);
-                    made = true;
-                }
+                Prepared prepared = existing == null
+                    ? madeAnew(resolved, instanceId, spec, restoreVolumes == null, bring)
+                    : standing(resolved, instanceId, spec);
+                handle = prepared.handle();
+                made = prepared.made();
             }
             if (restoreVolumes != null) {
                 restoreVolumes.restore(resolved);
@@ -795,29 +799,7 @@ public final class InstanceService {
                 String.valueOf((Object) resolved.row().get(InstanceModel.NAME)));
             started = true;
             InstanceConsoles.started(instanceId);
-            // Every record-after publication's observed port is recorded in ONE call: the
-            // ledger supersedes whatever observed claims the owner held that are not in
-            // the set, so a call per publication kept only the last one.
-            Map<Integer, String> observedPorts = new LinkedHashMap<>();
-            for (var publication : spec.publications()) {
-                if (publication.requiresPreallocation()) {
-                    // A pre-allocated claim already exists (written before create);
-                    // re-recording it here would rewrite the row without its mode and
-                    // turn the stable reservation back into an ephemeral one.
-                    continue;
-                }
-                var observed = spec.publications().size() == 1
-                    ? (status.publishedPorts().isEmpty()
-                        ? null : status.publishedPorts().get(0))
-                    : status.publishedFor(publication.containerPort(), publication.protocol());
-                if (observed != null) {
-                    observedPorts.put(observed.hostPort(), publication.name());
-                }
-            }
-            if (!observedPorts.isEmpty()) {
-                PortLedger.recordObservedNamed(resolved.serverId(), BIND_ADDRESS, observedPorts,
-                    "tcp", InstanceModel.MODEL_ID, instanceId);
-            }
+            recordObservedPorts(resolved, instanceId, spec, status);
             if (watch != null) {
                 InstanceConsoles.arm(watch, instanceId);
             }
@@ -829,7 +811,7 @@ public final class InstanceService {
             recordPower(instanceId, HohenheimActivityAction.DEPLOYED, resolved);
             return status;
         } catch (IOException e) {
-            throw failedDeploy(resolved, instanceId, e, claimsBefore);
+            throw failedDeploy(resolved, instanceId, e, claimsBefore, bring);
         } catch (Violations | DomainRefusal refused) {
             // stampGuarded (fenced out) or the console's own named refusal: never
             // leave a console session attached to a deploy this controller lost.
@@ -842,20 +824,138 @@ public final class InstanceService {
             if (started || DeployFailure.of(failed) == DeployFailure.UNKNOWN) {
                 throw failed;
             }
-            throw failedDeploy(resolved, instanceId, failed, claimsBefore);
+            throw failedDeploy(resolved, instanceId, failed, claimsBefore, bring);
         }
     }
 
     /**
-     * The container a {@link Bring#RESUME} starts as it is: an unmoved app's as {@link Bring#START} finds it, any
-     * other's when its daemon says it stands stopped and its runtime can tell how it was made (CreatedBindingSupport),
-     * so that {@link #madeOtherwise} judges it; a runtime that cannot tell has it made anew.
+     * Records every record-after publication's observed port in the ledger.
+     *
+     * AIDEV-NOTE: in ONE call: the ledger supersedes whatever observed claims the owner held that are not in the set,
+     * so a call per publication kept only the last one.
+     */
+    private static void recordObservedPorts(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec,
+                                            @NonNull InstanceStatus status) {
+        Map<Integer, String> observedPorts = new LinkedHashMap<>();
+        for (var publication : spec.publications()) {
+            if (publication.requiresPreallocation()) {
+                // A pre-allocated claim already exists (written before create);
+                // re-recording it here would rewrite the row without its mode and
+                // turn the stable reservation back into an ephemeral one.
+                continue;
+            }
+            var observed = spec.publications().size() == 1
+                ? (status.publishedPorts().isEmpty()
+                    ? null : status.publishedPorts().get(0))
+                : status.publishedFor(publication.containerPort(), publication.protocol());
+            if (observed != null) {
+                observedPorts.put(observed.hostPort(), publication.name());
+            }
+        }
+        if (!observedPorts.isEmpty()) {
+            PortLedger.recordObservedNamed(resolved.serverId(), BIND_ADDRESS, observedPorts,
+                "tcp", InstanceModel.MODEL_ID, instanceId);
+        }
+    }
+
+    /**
+     * Holds again the host ports a workload publishes that was found running after its refused start let them go: a
+     * parked claim it serves is held, a port its daemon picked is recorded.
+     */
+    void holdPublished(int instanceId, @NonNull InstanceStatus running) {
+        Resolved resolved = resolve(instanceId);
+        Map<Integer, String> held = new LinkedHashMap<>();
+        PortPublications.claimsBefore(instanceId).keySet()
+            .forEach(claim -> held.put(claim, PortAllocationModel.STATUS_HELD));
+        PortPublications.undoAttempt(resolved, instanceId, held, running);
+        recordObservedPorts(resolved, instanceId, PortPublications.heldSpec(resolved, instanceId), running);
+    }
+
+    /**
+     * A container ready to start.
+     *
+     * @param made whether this start made it, so its environment is the one resolved now
+     */
+    private record Prepared(@NonNull String handle, boolean made) {
+    }
+
+    /**
+     * The workload's container made anew as it is declared: its host prepared first (volume directories with their
+     * quota and ownership, the runtime image built if the host lacks it), because a bind whose source does not exist
+     * is silently created root-owned by the daemon.
+     *
+     * AIDEV-NOTE: a start whose image cannot be made or fetched falls back to the container the app has, on the image
+     * it has, and tells its caller what was not taken up: the image is asked for before the old container is replaced,
+     * so that still stands. A {@link Bring#RENEW} asked for the new one and stays refused.
+     *
+     * @param firstUse whether a folder never filled takes the image's files; a restore's folders take its own only
+     */
+    private @NonNull Prepared madeAnew(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec,
+                                       boolean firstUse, @NonNull Bring bring) throws IOException {
+        Exception noImage = null;
+        try {
+            prepareImage(resolved, instanceId);
+        } catch (RuntimeException unmade) {
+            noImage = unmade;
+        }
+        if (noImage == null) {
+            try {
+                prepareFolders(resolved, instanceId, resolved.spec(), firstUse);
+                return new Prepared(createPrepared(resolved, instanceId, spec), true);
+            } catch (IOException refused) {
+                if (DeployFailure.of(refused) != DeployFailure.IMAGE_UNAVAILABLE) {
+                    throw refused;
+                }
+                noImage = refused;
+            }
+        }
+        InstanceStatus stands = bring == Bring.START ? resumable(resolved) : null;
+        if (stands == null) {
+            if (noImage instanceof IOException refused) {
+                throw refused;
+            }
+            throw (RuntimeException) noImage;
+        }
+        if (stands.running()) {
+            // As any start of a container that runs under a record that says otherwise: it runs anew.
+            haltForRestart(resolved, instanceId, false);
+        }
+        Prepared prepared = standing(resolved, instanceId, spec);
+        Blast.log("INSTANCE: the image of instance", instanceId, "could not be had; its own container is started -",
+            noImage.getMessage());
+        OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("container_started_without_new_image")
+            .withArg("reason", HohenheimViolations.reasonOf(noImage)));
+        return prepared;
+    }
+
+    /**
+     * The container the workload has, ready to start without its image being made or fetched: as it is, or, made
+     * otherwise than it is declared now ({@link #startsOtherwise}), made again from the image it has.
+     *
+     * @throws IOException when its daemon could not tell how it was made, or refused what it is given
+     */
+    private @NonNull Prepared standing(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec)
+            throws IOException {
+        List<Microcopy> otherwise = startsOtherwise(resolved, instanceId, spec);
+        if (!otherwise.isEmpty()) {
+            return new Prepared(remakeAsDeclared(resolved, instanceId, spec, otherwise), true);
+        }
+        // A folder taken away that it does not mount is let go of, as a create lets it go.
+        SharedFolders.settleTakenAway(instanceId);
+        furnish(resolved, instanceId, spec);
+        return new Prepared(resolved.spec().handle(), false);
+    }
+
+    /**
+     * The container a start without its image starts: an unmoved app's as {@link Bring#START} finds it, any other's
+     * when its daemon says it stands and its runtime can tell how it was made (CreatedBindingSupport), so that
+     * {@link #startsOtherwise} judges it; a runtime that cannot tell has it made anew.
      *
      * AIDEV-NOTE: absence of evidence is no evidence: a runtime that cannot read how its container was made would be
      * judged made as declared, and one made with a host port left to the daemon then came up on another port
      * (found 2026-12-17 in ApplicationBackupRecoveryTest's wrapping runtime).
      *
-     * @return its status, null when it is made anew (gone, running, unjudgeable, or its daemon did not answer)
+     * @return its status, null when it is made anew (gone, unjudgeable, or its daemon did not answer)
      */
     private static @Nullable InstanceStatus resumable(@NonNull Resolved resolved) {
         if (ContainerVolumeMoves.unmoved(resolved.row())) {
@@ -869,15 +969,17 @@ public final class InstanceService {
             live = resolved.liveStatus();
         } catch (RuntimeException unanswered) {
             Blast.log("INSTANCE: the container of instance", resolved.row().get(InstanceModel.ID),
-                "is made anew after its capture: its daemon did not say its state -", unanswered.getMessage());
+                "cannot be started as it is: its daemon did not say its state -", unanswered.getMessage());
             return null;
         }
-        if (live.state() != ContainerState.STOPPED) {
-            Blast.log("INSTANCE: the container of instance", resolved.row().get(InstanceModel.ID),
-                "is made anew after its capture: it reads", live.state(), "where stopped was expected");
-            return null;
-        }
-        return live;
+        return switch (live.state()) {
+            case STOPPED, RUNNING -> live;
+            case ABSENT, UNREACHABLE -> {
+                Blast.log("INSTANCE: the container of instance", resolved.row().get(InstanceModel.ID),
+                    "cannot be started as it is: it reads", live.state());
+                yield null;
+            }
+        };
     }
 
     /**
@@ -892,11 +994,16 @@ public final class InstanceService {
      * it served (W3, 2026-12-07): the Docker driver asks for the image before it removes the old container, and an
      * Incus converge leaves the guest running.
      *
+     * AIDEV-NOTE: a deploy that fails while this process stops says nothing about the workload, so its record and its
+     * claims stay as they were and the next start's sweep asks its daemon. On Robbedoes (2026-12-21) a restart cut off
+     * by an update of Hohenheim left a site {@code error} for a night. A refused restart that is tried again and fails
+     * is told by its caller (InstanceOperationGuard.stampRestartRefusedAgain).
+     *
      * @param claimsBefore the claims before the attempt (PortPublications.claimsBefore); null where the attempt claimed
      *                     nothing its caller has not settled already
      */
     private @NonNull Violations failedDeploy(@NonNull Resolved resolved, int instanceId, @NonNull Exception failure,
-                                             @Nullable Map<Integer, String> claimsBefore) {
+                                             @Nullable Map<Integer, String> claimsBefore, @NonNull Bring bring) {
         InstanceConsoles.closeSession(instanceId);
         Violations refused = DeployFailure.refusal(resolved.row(), failure);
         InstanceStatus still = runningStill(resolved);
@@ -909,6 +1016,13 @@ public final class InstanceService {
             if (!InstanceModel.STATUS_ERROR.equals(resolved.row().get(InstanceModel.STATUS))) {
                 stampGuarded(resolved, InstanceModel.STATUS_RUNNING);
             }
+            return refused;
+        }
+        if (ServerStarts.stopping()) {
+            return refused;
+        }
+        if (bring == Bring.RESUME && InstanceOperationGuard.restartRefused(resolved.row())) {
+            PortLedger.releaseOwner(InstanceModel.MODEL_ID, instanceId);
             return refused;
         }
         // Fence first, ledger second: a fenced-out loser must not park the
@@ -997,6 +1111,19 @@ public final class InstanceService {
         // Pin honesty, recorded from DAEMON truth right after create: the resolved image identity behind the mutable
         // alias is what the record answers with, and what an absent-workload recreate resolves from.
         pinResolvedImage(resolved, spec);
+        furnish(resolved, instanceId, spec);
+        return handle;
+    }
+
+    /**
+     * What a container gets between its create and every start of it, made now or before: its devices, its config and
+     * secret files as they are now, its link networks with their policy, and who may reach it.
+     *
+     * AIDEV-NOTE: a server's restart takes the kernel's rules with it, and an app's program may have removed the secret
+     * file it read at its last start, so a container started as it is needs all of this as a new one does. The rules of
+     * the workload's own network are the runtime's to write at each start (DockerInstanceRuntime.start).
+     */
+    private void furnish(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec) throws IOException {
         // Desired devices reconcile BEFORE start: a recreated workload comes back with its disks and NICs, never
         // silently without them.
         new InstanceDevices(this).reconcile(resolved, instanceId);
@@ -1009,7 +1136,6 @@ public final class InstanceService {
         // Who may reach it is in the kernel before anything forwards a port to it (PortReach): a move's destination,
         // a restore and a deploy alike.
         PortReach.apply(resolved, instanceId, spec);
-        return handle;
     }
 
     /**
@@ -1036,6 +1162,47 @@ public final class InstanceService {
     /** Why a container is made again: a device of its server was given, taken back or made to compute since. */
     public static final Microcopy MADE_AGAIN_DEVICES = HohenheimMicrocopy.INSTANCE.of("container_made_again_devices");
 
+    /** Why a container is made again at its start: its networks are others than it was made on, or are gone. */
+    private static final Microcopy MADE_AGAIN_NETWORKS =
+        HohenheimMicrocopy.INSTANCE.of("container_made_again_networks");
+
+    /** Why a container is made again at its start: a memory, swap or cpu limit was changed since it was made. */
+    private static final Microcopy MADE_AGAIN_LIMITS = HohenheimMicrocopy.INSTANCE.of("container_made_again_limits");
+
+    /** Why a container is made again at its start: a value of its environment, a database's password among them. */
+    private static final Microcopy MADE_AGAIN_ENVIRONMENT =
+        HohenheimMicrocopy.INSTANCE.of("container_made_again_environment");
+
+    /**
+     * {@link #madeOtherwise}, with what a start alone asks: a running workload waits with these for its next start.
+     *
+     * AIDEV-NOTE: a limit is compared, never written into the standing container: Docker reads a 0 in an update as "no
+     * change", so a limit that was taken away could not be. The image and the hardening it was made with are not
+     * asked: both take a deploy. A variable that was taken away is not seen either, as the container cannot tell it
+     * from one its image sets, nor from a database's that does not answer now. An unmoved app is asked madeOtherwise
+     * alone: its own container is what holds it on its named volumes until its move (R14 U3).
+     *
+     * @return empty when the container can be started as it is
+     */
+    private static @NonNull List<Microcopy> startsOtherwise(@NonNull Resolved resolved, int instanceId,
+                                                            @NonNull InstanceSpec spec) throws IOException {
+        List<Microcopy> otherwise = madeOtherwise(resolved, spec);
+        if (resolved.runtime() instanceof CreatedBindingSupport created
+                && !ContainerVolumeMoves.unmoved(resolved.row())) {
+            // Reading its cards writes each network of one's own to its machine, whose rules a restart took too.
+            if (!created.createdOnNetworks(spec.withNetworkCards(OwnNetworks.cardsFor(instanceId)))) {
+                otherwise.add(MADE_AGAIN_NETWORKS);
+            }
+            if (!created.createdWithLimits(spec)) {
+                otherwise.add(MADE_AGAIN_LIMITS);
+            }
+            if (!created.createdWithEnvironment(spec)) {
+                otherwise.add(MADE_AGAIN_ENVIRONMENT);
+            }
+        }
+        return otherwise;
+    }
+
     /**
      * {@link #madeOtherwise} of an instance's container, its host ports as it holds them now: what a caller deciding
      * whether it may be left running as it is reads.
@@ -1050,7 +1217,7 @@ public final class InstanceService {
     }
 
     /**
-     * What an unmoved app's own container was made otherwise than it is declared now, each as the words its remake
+     * What an app's own container was made otherwise than it is declared now, each as the words its remake
      * tells: its host ports (an older build's {@code "HostPort":""}, R16 B1), its host folders and groups (a
      * shared folder given, changed or taken away since it was made, SharedFolders), what a network's way out is
      * given (it became or stopped being one since, GatewayRole), and its devices (a graphics card given, taken back or
@@ -1077,13 +1244,14 @@ public final class InstanceService {
     }
 
     /**
-     * Makes an unmoved app's own container again as it is declared now: from the image that container runs (never
-     * built or pulled again), over its named volumes, through {@link #createPrepared}.
+     * Makes an app's own container again as it is declared now: from the image that container runs (never built or
+     * pulled again), over its folders, or over its named volumes when those are not moved, through
+     * {@link #createPrepared}.
      *
-     * AIDEV-NOTE: the one re-create an unmoved app gets outside its move (R16 B1): started as it is, a container whose
+     * AIDEV-NOTE: the one re-create without the app's image (R16 B1): started as it is, a container whose
      * configuration asks the daemon for a host port other than its claim would serve where neither the proxy nor the
      * firewall look, and one made before a shared folder was given or taken away would never get that change (its
-     * health asking for a restart that does not help). Only what differs makes it again (madeOtherwise). The move's
+     * health asking for a restart that does not help). Only what differs makes it again (startsOtherwise). The move's
      * own hand-back makes it over its named volumes the same way. Every start that reaches it, a person's power start
      * or restart, says so to its caller (R17 item 5); a crash's automatic restart has no caller and logs it.
      *
@@ -1101,8 +1269,12 @@ public final class InstanceService {
                 spec = spec.withImage(running);
             }
         }
+        if (!ContainerVolumeMoves.unmoved(resolved.row())) {
+            prepareFolders(resolved, instanceId, spec, true);
+        }
         Blast.log("INSTANCE: the container of instance", instanceId,
-            "was made otherwise than it is declared now; made again from the image it runs:", told);
+            "was made otherwise than it is declared now; made again from the image it runs:",
+            told.stream().map(Microcopy::key).toList());
         String handle = createPrepared(resolved, instanceId, spec);
         told.forEach(OperationTold::tell);
         return handle;
@@ -1288,8 +1460,14 @@ public final class InstanceService {
         recordPower(instanceId, HohenheimActivityAction.STOPPED, resolved);
     }
 
-    /** A stop the daemon did not confirm: the record stamped {@code error}, its claims parked, the refusal named. */
+    /**
+     * A stop the daemon did not confirm: the record stamped {@code error}, its claims parked, the refusal named; both
+     * left as they were while this process stops ({@link #failedDeploy}).
+     */
     private @NonNull Violations stopFailed(@NonNull Resolved resolved, int instanceId, @NonNull IOException e) {
+        if (ServerStarts.stopping()) {
+            return HohenheimViolations.instanceRefusal("instance_stop_failed", resolved.row(), e);
+        }
         stampGuardedError(resolved, HohenheimActivityAction.WORKLOAD_STOP_FAILED, e.getMessage());
         PortLedger.releaseOwner(InstanceModel.MODEL_ID, instanceId);
         return HohenheimViolations.instanceRefusal("instance_stop_failed", resolved.row(), e);
@@ -2454,7 +2632,7 @@ public final class InstanceService {
                 PortPublications.updateInPlace(resolved, instanceId);
             } catch (PortPublications.PublicationMismatch stopped) {
                 // The verification stopped the workload: settled as a failed deploy, its claims released.
-                throw failedDeploy(resolved, instanceId, stopped, null);
+                throw failedDeploy(resolved, instanceId, stopped, null, Bring.RENEW);
             } catch (IOException refused) {
                 // The daemon kept the definition it had, so the workload runs on as it was.
                 throw DeployFailure.refusal(resolved.row(), refused);

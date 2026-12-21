@@ -327,8 +327,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
     }
 
     /**
-     * Materialize every declared volume with its quota and its ownership, and make the
-     * runtime image present on the host.
+     * Materialize every declared volume with its quota and its ownership.
      *
      * AIDEV-NOTE: the funnel calls this BETWEEN resolving the spec and creating the
      * container ({@code InstanceService.deployWorkloadNow}), which is the ordering the
@@ -342,16 +341,21 @@ public final class WorkspaceKind implements InstanceKindHandler {
     public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
                                                          @NonNull Map<String, Object> settings) {
 
-        Row instance = requireInstance(instanceId);
-        Row image = RuntimeImages.requireFor(instance);
+        requireInstance(instanceId);
 
         ensureHomeDeclared(instanceId, settings);
         InstanceVolumes.mountsFor(instanceId, serverName, volumeOwnerUid(instanceId, serverName));
-        RuntimeImages.ensurePresent(image, serverName, runtimeOf(serverName));
         return Map.of();
     }
 
-    /** Its runtime image built on the host, as {@link #prepareForDeploy} builds it there, when the host lacks it. */
+    /** Its runtime image built on the host when that lacks it. */
+    @Override
+    public void prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings) {
+        RuntimeImages.ensurePresent(RuntimeImages.requireFor(requireInstance(instanceId)), serverName,
+            runtimeOf(serverName));
+    }
+
+    /** Its runtime image built on the host, as {@link #prepareImage} builds it there, when the host lacks it. */
     @Override
     public @Nullable HostPreparation missingImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
                                                     @Nullable Row runtimeImage) {

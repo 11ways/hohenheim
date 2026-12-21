@@ -49,4 +49,27 @@ public interface CreatedBindingSupport {
      * @throws IOException when the workload is absent or the daemon unreachable
      */
     boolean createdWithDevices(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
+     * Whether the container's connection is the network a create of this spec would make it on, and every network it
+     * is joined to still stands: a daemon starts no container whose network was removed, or made again, meanwhile.
+     *
+     * @throws IOException when the workload is absent or the daemon unreachable
+     */
+    boolean createdOnNetworks(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
+     * Whether the container holds the memory, swap and cpu limits a create of this spec would give it.
+     *
+     * @throws IOException when the workload is absent or the daemon unreachable
+     */
+    boolean createdWithLimits(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
+     * Whether the container's environment holds every value a create of this spec would give it; what it holds beside
+     * them (its image's own, a variable taken away since) is not told apart.
+     *
+     * @throws IOException when the workload is absent or the daemon unreachable
+     */
+    boolean createdWithEnvironment(@NonNull InstanceSpec spec) throws IOException;
 }

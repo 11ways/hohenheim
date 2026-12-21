@@ -53,6 +53,26 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.task.TaskRuntime;
 import be.elevenways.zenit.server.task.TaskSchedule;
 import be.elevenways.zenit.server.task.TaskService;
+import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.instance.AppTurns;
+import be.elevenways.hohenheim.server.instance.DockerContainerKind;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.application.FakeApps;
+import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.server.GrantService;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
+import be.elevenways.zenit.server.operation.OperationTold;
+import be.elevenways.zenit.common.orm.history.History;
+import be.elevenways.zenit.test.support.TestAccessContexts;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -60,16 +80,21 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.BiConsumer;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
@@ -729,6 +754,229 @@ class InstanceStatusReconcileTest {
     }
 
     /**
+     * An app that went down by itself comes back in the container it has, whatever became of its image: a sweep never
+     * builds or pulls, and a person's Start falls back to it and says so (Robbedoes 2026-12-21: two sites whose base
+     * image had a new version that could not be built stayed down).
+     */
+    @Test
+    void anAppThatWentDownComesBackInTheContainerItHas() throws Exception {
+        Duration before = Now.offset();
+        try (FakeApps apps = FakeApps.install(datasource)) {
+            apps.daemon().installContainerKind();
+            Db.run(datasource, () -> comesBackInItsContainer(apps.daemon()));
+        } finally {
+            Now.setOffset(before);
+        }
+    }
+
+    private static void comesBackInItsContainer(FakeDockerDaemon daemon) {
+        InstanceStatusReconciler reconciler = new InstanceStatusReconciler();
+        InstanceService service = new InstanceService();
+        String former = "hohenheim/comeback-base:1";
+        String unbuildable = "hohenheim/comeback-base:2";
+        // The same image as its daemon knows it, which a container made again from the image it has is made of.
+        String own = FakeDockerDaemon.digestOf(former);
+        try {
+            new DockerClient(daemon).ensureImage(former, null);
+        } catch (IOException impossible) {
+            throw new UncheckedIOException(impossible);
+        }
+        Row base = Models.get(RuntimeImageModel.class).createEmptyRow();
+        base.set(RuntimeImageModel.NAME, "comeback-base");
+        base.set(RuntimeImageModel.DOCKER_IMAGE, former);
+        base.set(RuntimeImageModel.BUILTIN, true);
+        base.set(RuntimeImageModel.ENABLED, true);
+        Models.get(RuntimeImageModel.class).save(base);
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        app.set(InstanceModel.NAME, "comeback-app");
+        app.set(InstanceModel.KIND, DockerContainerKind.ID.toString());
+        app.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        app.set(InstanceModel.SETTINGS, comebackSettings("1", 512));
+        app.set(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART);
+        Models.get(InstanceModel.class).save(app);
+        int id = app.get(InstanceModel.ID);
+        String handle = FakeDockerDaemon.handleOf(id);
+        service.deploy(id);
+        // Its first container left its host port to the daemon; made once more, it asks for the port it holds.
+        service.restart(id);
+        String made = "create:" + handle;
+        assertThat(daemon.callCount(made)).as("anchor: made twice").isEqualTo(2);
+
+        // 1. Its base image gets a new version nobody can build, and it dies: the sweep starts the container it has.
+        //    Red on 536bfd3b1: the restart built the image first, was refused, and the app stayed down in error.
+        Models.get(RuntimeImageModel.class).find().where(RuntimeImageModel.ID.eq(base.get(RuntimeImageModel.ID)))
+            .assign(RuntimeImageModel.DOCKER_IMAGE, unbuildable).bypassBehaviours().updateAll();
+        storeSettings(id, comebackSettings("2", 512));
+        daemon.killWorkload(handle);
+        assertThat(reconciler.reconcile(id).verdict()).as("step 1: due").isEqualTo(Verdict.DUE);
+        awaitRedeployed(id, "step 1: THE ASSERTION, it runs again");
+        assertThat(daemon.isRunning(handle)).as("step 1: its daemon runs it").isTrue();
+        assertThat(daemon.callCount(made)).as("step 1: in the container it had, not a new one").isEqualTo(2);
+        assertThat(daemon.imageOf(handle)).as("step 1: on the image it had").isEqualTo(former);
+
+        // 2. Its memory limit was lowered while it was down: the container that starts holds the lower one, on the
+        //    image it had. A value of its environment changed since (a database's new password) is taken the same way.
+        daemon.killWorkload(handle);
+        storeSettings(id, comebackSettings("2", 256));
+        reconciler.reconcile(id);
+        awaitRedeployed(id, "step 2: it runs again");
+        assertThat(daemon.memoryLimitOf(handle)).as("step 2: THE ASSERTION, the lowered limit holds")
+            .isEqualTo(256L * 1024 * 1024);
+        assertThat(daemon.imageOf(handle)).as("step 2: made again from the image it had").isEqualTo(own);
+        Now.setOffset(Now.offset().plusMinutes(30));
+        new InstanceVariables().setValue(id, null, "DATABASE_PASSWORD", InstanceVariableModel.KIND_SECRET, "renewed");
+        daemon.killWorkload(handle);
+        reconciler.reconcile(id);
+        awaitRedeployed(id, "step 2: it runs again");
+        assertThat(daemon.envOf(handle)).as("step 2: with the password as it is now")
+            .containsEntry("DATABASE_PASSWORD", "renewed");
+        assertThat(daemon.imageOf(handle)).as("step 2: and still on the image it had").isEqualTo(own);
+
+        // 3. An operator's stop is no death: no sweep brings it back.
+        service.stop(id);
+        int starts = daemon.callCount("start:" + handle);
+        assertThat(reconciler.reconcile(id).verdict()).as("step 3: left alone").isEqualTo(Verdict.SKIPPED);
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).isTrue();
+        assertThat(daemon.callCount("start:" + handle)).as("step 3: nothing started it").isEqualTo(starts);
+
+        // 4. A person's Start cannot have the new image either: it starts the container it has and says what was not
+        //    taken up. Red on 536bfd3b1: refused, the app down.
+        List<Microcopy> told = OperationTold.around(() -> {
+            service.start(id, DeployTrigger.MANUAL);
+            return null;
+        }).told();
+        assertThat(statusOf(id)).as("step 4: it runs").isEqualTo(InstanceModel.STATUS_RUNNING);
+        assertThat(daemon.imageOf(handle)).as("step 4: on the image it had").isEqualTo(own);
+        assertThat(told).as("step 4: THE ASSERTION, and the person reads that its image was not taken up")
+            .extracting(Microcopy::key).containsExactly("container_started_without_new_image");
+
+        // 5. A deploy asks for the new image itself: refused, and the app goes on running.
+        int containers = daemon.callCount(made);
+        assertThatThrownBy(() -> service.deploy(id)).as("step 5: refused").isInstanceOf(RuntimeException.class);
+        assertThat(daemon.callCount(made)).as("step 5: no container was made for it").isEqualTo(containers);
+        assertThat(daemon.imageOf(handle)).as("step 5: it keeps the image it had").isEqualTo(own);
+        assertThat(daemon.isRunning(handle)).as("step 5: it still runs").isTrue();
+        assertThat(statusOf(id)).as("step 5: and reads so").isEqualTo(InstanceModel.STATUS_RUNNING);
+    }
+
+    private static Map<String, Object> comebackSettings(String tag, int memoryMb) {
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("image", "hohenheim/comeback-base");
+        settings.put("tag", tag);
+        settings.put("container_port", 8080);
+        settings.put(InstanceKindFields.MEMORY_LIMIT_MB, memoryMb);
+        return settings;
+    }
+
+    /** A change saved while the app is down, reaching no running workload. */
+    private static void storeSettings(int id, Map<String, Object> settings) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+            .assign(InstanceModel.SETTINGS, settings).bypassBehaviours().updateAll();
+    }
+
+    /**
+     * A refused automatic restart is not the end of it: a sweep tries again until the app is back, on one alert, and a
+     * restart cut off by Hohenheim's own stop was never refused (Robbedoes 2026-12-21: a site stayed in error all
+     * evening after an update of Hohenheim cut its restart off).
+     */
+    @Test
+    void aRefusedRestartIsTriedAgainAndOneCutOffByAStopIsNoRefusal() {
+        Db.run(datasource, () -> {
+            InstanceStatusReconciler reconciler = new InstanceStatusReconciler();
+            UUID admin = ApiSupport.user("comeback-admin-" + UUID.randomUUID() + "@hohenheim.local", "Comeback Admin");
+            GrantService.createDirectGrant(GrantSubjectType.USER, admin, HohenheimSources.ADMIN_ACCESS.value(), true);
+            int id = BackupLaneFixture.instanceRecord("reconcile-refused", hostId);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                .assign(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART).updateAll();
+            new InstanceService().deploy(id);
+            String handle = FakeNativeDaemons.handleOf(id);
+            Duration before = Now.offset();
+            try {
+                // 1. It dies and its restart is refused: error, with that cause, and one alert.
+                refuseRestart(reconciler, id, handle);
+                Row refused = Models.get(InstanceModel.class).findById(id);
+                assertThat(InstanceModel.stoppageCauseOf(refused)).as("step 1: the refused restart is its cause")
+                    .isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED);
+                assertThat(restartAlertsOf(id)).as("step 1: one alert").isEqualTo(1);
+                int lines = historyLinesOf(id);
+
+                // 2. The next sweep tries again and is refused again: no news. Red on 536bfd3b1: never tried again.
+                Now.setOffset(before.plusMinutes(2));
+                refuseRestart(reconciler, id, handle);
+                Row again = Models.get(InstanceModel.class).findById(id);
+                assertThat(InstanceModel.stoppageCauseOf(again)).as("step 2: still the refused restart")
+                    .isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED);
+                assertThat((Instant) again.get(InstanceModel.STOPPAGE_AT)).as("step 2: down since the same moment")
+                    .isEqualTo(refused.get(InstanceModel.STOPPAGE_AT));
+                assertThat(restartAlertsOf(id)).as("step 2: no second alert").isEqualTo(1);
+                assertThat(historyLinesOf(id)).as("step 2: no history line").isEqualTo(lines);
+
+                // 3. The tries are spaced: a sweep that comes sooner leaves it. When one is due it starts, and runs.
+                assertThat(reconciler.reconcile(id).verdict()).as("step 3: not due yet").isEqualTo(Verdict.OBSERVED);
+                Now.setOffset(before.plusMinutes(5));
+                assertThat(reconciler.reconcile(id).verdict()).as("step 3: due").isEqualTo(Verdict.DUE);
+                awaitRedeployed(id, "step 3: THE ASSERTION, the app is back");
+                assertThat(InstanceModel.stoppageCauseOf(Models.get(InstanceModel.class).findById(id)))
+                    .as("step 3: nothing is wrong with it").isNull();
+                assertThat(restartAlertsOf(id)).as("step 3: one alert in all").isEqualTo(1);
+
+                // 4. Refused again, and its server brought it up itself since: it runs, so it reads running.
+                Now.setOffset(before.plusMinutes(30));
+                refuseRestart(reconciler, id, handle);
+                FakeNativeDaemons.daemonOf(hostId).get(handle).running = true;
+                assertThat(reconciler.reconcile(id).verdict()).as("step 4: settled").isEqualTo(Verdict.CORRECTED);
+                assertThat(statusOf(id)).as("step 4: THE ASSERTION, it reads running")
+                    .isEqualTo(InstanceModel.STATUS_RUNNING);
+                int alerts = restartAlertsOf(id);
+
+                // 5. Hohenheim stops in the middle of the next restart, whose start fails for it: no refusal, no
+                //    alert, and the record goes on claiming its workload. Red on 536bfd3b1: error, and an alert.
+                Now.setOffset(before.plusMinutes(60));
+                FakeNativeDaemons.daemonOf(hostId).get(handle).running = false;
+                FakeNativeDaemons.FAIL_NEXT_START.set(new IOException("the call was cut off"));
+                AppTurns.takeWhileStopping(reconciler, id, FakeNativeDaemons.DURING_START::set,
+                    turn -> Db.run(datasource, turn::run));
+                assertThat(statusOf(id)).as("step 5: THE ASSERTION, no error").isEqualTo(InstanceModel.STATUS_RUNNING);
+                assertThat(restartAlertsOf(id)).as("step 5: no alert").isEqualTo(alerts);
+
+                // 6. The next Hohenheim's first sweep finds it down and brings it back.
+                assertThat(new InstanceStatusReconciler().reconcile(id).verdict()).as("step 6: due")
+                    .isEqualTo(Verdict.DUE);
+                awaitRedeployed(id, "step 6: the app is back");
+            } finally {
+                Now.setOffset(before);
+                FakeNativeDaemons.FAIL_NEXT_START.set(null);
+                FakeNativeDaemons.DURING_START.set(null);
+            }
+        });
+    }
+
+    /** The workload is down and its next start fails: a sweep's bring-back of it, refused. */
+    private static void refuseRestart(InstanceStatusReconciler reconciler, int id, String handle) {
+        FakeNativeDaemons.daemonOf(hostId).get(handle).running = false;
+        FakeNativeDaemons.FAIL_NEXT_START.set(new IOException("the daemon could not start " + handle));
+        assertThat(reconciler.reconcile(id).verdict()).as("its bring-back is due").isEqualTo(Verdict.DUE);
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("its bring-back ended").isTrue();
+        assertThat(FakeNativeDaemons.FAIL_NEXT_START.get()).as("it was tried").isNull();
+        assertThat(statusOf(id)).as("it was refused").isEqualTo(InstanceModel.STATUS_ERROR);
+    }
+
+    private static int historyLinesOf(int id) {
+        return History.ofRecord(Models.get(InstanceModel.class), id, TestAccessContexts.allAllowed(), null, 100).entries()
+            .size();
+    }
+
+    /** How often the alert of a refused restart was sent about the app, repeats included. */
+    private static int restartAlertsOf(int id) {
+        return Models.get(NotificationInboxModel.class).find().noCache()
+            .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.DEPLOY_FAILED.token() + ":"
+                + Alerts.about(InstanceModel.MODEL_ID, id))).all().stream()
+            .collect(Collectors.groupingBy(item -> item.get(NotificationInboxModel.RECIPIENT),
+                Collectors.summingInt(item -> item.get(NotificationInboxModel.REPEATS))))
+            .values().stream().mapToInt(Integer::intValue).max().orElse(0);
+    }
+
+    /**
      * A server that started again brings its apps back in their start order, the Proxmox "start order" and "startup
      * delay": the lowest first, each one's wait held before the next, every app without an order after them, an app
      * its operator stopped left stopped, and a guest its daemon left to Hohenheim brought back whatever its crash
@@ -959,6 +1207,12 @@ class InstanceStatusReconcileTest {
             }
             assertThat(startsOf(needing)).as("step 8: the idle engine last, after the wait")
                 .last().isEqualTo(FakeNativeDaemons.handleOf(idle[1]));
+
+            // The two refused ones would be tried again by every sweep from here, their waits before the stack's turn:
+            // their operator stops them.
+            for (int refused : List.of(usesDead, follower)) {
+                service.stop(refused);
+            }
 
             // 9. A stack ordered after them comes back in its own dependency order: its api only once the database
             //    it waits for is healthy, its web after the api runs.

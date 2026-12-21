@@ -26,6 +26,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
@@ -233,12 +234,20 @@ final class InstanceOperationGuard {
      * app
      * that ran for weeks and crashed.
      *
+     * AIDEV-NOTE: a restart cut off because this process stops was not refused: nothing is stamped or sent, the record
+     * goes on claiming its workload, and the next start's sweep brings it back.
+     *
      * @param from the statuses the restart was attempted from
      * @return whether the refusal was recorded as the record's cause
      */
     static boolean stampRestartRefused(@NonNull HostLeases leases, int instanceId, int serverId,
                                        @NonNull Object instanceName, @NonNull Set<String> from,
                                        @NonNull RuntimeException refused) {
+        if (ServerStarts.stopping()) {
+            Blast.log("INSTANCE: the automatic restart of", instanceName, "was cut off by this controller's stop;"
+                + " the next start brings it back -", refused.getMessage());
+            return false;
+        }
         // The outcome this operation staged is what the record says now: a restart that got as far as its own
         // outcome keeps it.
         InstanceOperationLock.of(leases).settle(instanceId);
@@ -273,6 +282,41 @@ final class InstanceOperationGuard {
                 .withArg("reason", refused instanceof Violations words && !words.all().isEmpty()
                     ? words.all().getFirst().message() : Microcopy.literal(HohenheimViolations.reasonOf(refused)))));
         return recorded;
+    }
+
+    /** @return whether the record is in error because its automatic restart was refused, which a sweep tries again */
+    static boolean restartRefused(@NonNull Row row) {
+        return InstanceModel.STATUS_ERROR.equals(row.get(InstanceModel.STATUS))
+            && InstanceModel.stoppageCauseOf(row) == HohenheimActivityAction.WORKLOAD_RESTART_REFUSED;
+    }
+
+    /**
+     * A refused restart was tried again and refused again: the record keeps its cause and the moment it went down, no
+     * alert and no history line are written, and only a reason that is another now replaces the stored one.
+     *
+     * AIDEV-NOTE: the first refusal told an operator (stampRestartRefused); saying it at every retry would bury that.
+     */
+    static void stampRestartRefusedAgain(@NonNull HostLeases leases, int instanceId, int serverId,
+                                         @NonNull Object instanceName, @NonNull RuntimeException refused) {
+        InstanceOperationLock.of(leases).settle(instanceId);
+        Row row = Models.get(InstanceModel.class).findById(instanceId);
+        if (row == null || !restartRefused(row) || ServerStarts.stopping()) {
+            return;
+        }
+        leases.requireFence(serverId);
+        PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
+        String stored = row.get(InstanceModel.STOPPAGE_DETAIL);
+        String said = InstanceModel.stoppageDetailOf(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
+            refused.getMessage());
+        String reason = InstanceModel.stoppageDetailOf(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
+            HohenheimViolations.reasonOf(refused));
+        // The first refusal stored one or the other, as its start got further or not.
+        if (Objects.equals(stored, said) || Objects.equals(stored, reason)) {
+            return;
+        }
+        land(leases, instanceId, serverId, instanceName, true, query -> query
+            .assign(InstanceModel.UPDATED_AT, Now.instant())
+            .assign(InstanceModel.STOPPAGE_DETAIL, reason), () -> { });
     }
 
     /**

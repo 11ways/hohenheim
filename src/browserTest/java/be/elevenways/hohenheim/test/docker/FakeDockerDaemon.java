@@ -148,6 +148,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         /** The device files and their groups the create gave, as the real driver derives them. */
         @NonNull List<String> devices = List.of();
         @NonNull Set<String> deviceGroups = Set.of();
+        /** The HostConfig limits the create gave, as ResourceLimits stamps them. */
+        @NonNull Map<String, Object> limits = Map.of();
         boolean running;
         int hostPort;
         /** The host port the spec asked for (a pre-allocated or remembered number), 0 for the kernel's pick. */
@@ -958,6 +960,12 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         return workload == null ? Map.of() : workload.env;
     }
 
+    /** The memory limit in bytes the container under this handle was created with, 0 for none. */
+    public long memoryLimitOf(@NonNull String handle) {
+        Workload workload = this.workloads.get(handle);
+        return workload != null && workload.limits.get("Memory") instanceof Number limit ? limit.longValue() : 0;
+    }
+
     /** The host directories the container under this handle was created with, host path to its path inside. */
     public @NonNull Map<String, String> bindsOf(@NonNull String handle) {
         Workload workload = this.workloads.get(handle);
@@ -1258,6 +1266,29 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 && workload.deviceGroups.equals(DockerInstanceRuntime.deviceGroups(spec));
         }
 
+        /** This fake models no network but the link networks, which a removal takes the container out of. */
+        @Override
+        public boolean createdOnNetworks(@NonNull InstanceSpec spec) throws IOException {
+            require(spec.handle());
+            return true;
+        }
+
+        @Override
+        public boolean createdWithLimits(@NonNull InstanceSpec spec) throws IOException {
+            return require(spec.handle()).limits.equals(limitsOf(spec));
+        }
+
+        @Override
+        public boolean createdWithEnvironment(@NonNull InstanceSpec spec) throws IOException {
+            return require(spec.handle()).env.entrySet().containsAll(spec.env().entrySet());
+        }
+
+        private static @NonNull Map<String, Object> limitsOf(@NonNull InstanceSpec spec) {
+            Map<String, Object> limits = new LinkedHashMap<>();
+            spec.limits().applyTo(limits);
+            return limits;
+        }
+
         /** Who the daemon says holds the spec's handle: nobody, the spec's owner, or another record. */
         @Override
         public @NonNull WorkloadClaim claimOf(@NonNull InstanceSpec spec) {
@@ -1373,6 +1404,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             created.deviceGroups = Set.copyOf(DockerInstanceRuntime.deviceGroups(spec));
             created.user = spec.runUser() == null ? null : String.valueOf(spec.runUser());
             created.inRole = GatewayRole.holds(OwnerLabels.instanceIdOf(owner));
+            created.limits = limitsOf(spec);
             FakeDockerDaemon.this.workloads.put(spec.handle(), created);
             // Made through the runtime face: no daemon-API body of an earlier container under the name is its own.
             FakeDockerDaemon.this.createBodies.remove(spec.handle());

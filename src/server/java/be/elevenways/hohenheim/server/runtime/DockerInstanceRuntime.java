@@ -3767,13 +3767,7 @@ public final class DockerInstanceRuntime
         if (spec.runUser() != null) {
             containerSpec.put("User", String.valueOf(spec.runUser()));
         }
-        List<String> env = new ArrayList<>();
-        spec.env().forEach((name, value) -> env.add(name + "=" + value));
-        // A terminal without a TERM is a terminal every TUI refuses to draw on; the
-        // declared environment still wins when it names one.
-        if (spec.tty() && !spec.env().containsKey(ConsoleStreamSupport.TERM_VARIABLE)) {
-            env.add(ConsoleStreamSupport.TERM_VARIABLE + "=" + ConsoleStreamSupport.TERM_VALUE);
-        }
+        List<String> env = environmentOf(spec);
         if (!env.isEmpty()) {
             containerSpec.put("Env", env);
         }
@@ -4000,6 +3994,92 @@ public final class DockerInstanceRuntime
             added.forEach(group -> groups.add(String.valueOf(group)));
         }
         return groups;
+    }
+
+    /** What a create of this spec sets as {@code Env}: the create body and {@link #createdWithEnvironment} read it. */
+    private static @NonNull List<String> environmentOf(@NonNull InstanceSpec spec) {
+        List<String> env = new ArrayList<>();
+        spec.env().forEach((name, value) -> env.add(name + "=" + value));
+        // A terminal without a TERM is a terminal every TUI refuses to draw on; the
+        // declared environment still wins when it names one.
+        if (spec.tty() && !spec.env().containsKey(ConsoleStreamSupport.TERM_VARIABLE)) {
+            env.add(ConsoleStreamSupport.TERM_VARIABLE + "=" + ConsoleStreamSupport.TERM_VALUE);
+        }
+        return env;
+    }
+
+    /** The container's {@code Config.Env} against {@link #environmentOf}. */
+    @Override
+    public boolean createdWithEnvironment(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, Object> inspect = this.docker.inspectContainer(spec.handle());
+        return inspect.get("Config") instanceof Map<?, ?> config && config.get("Env") instanceof List<?> env
+            ? env.containsAll(environmentOf(spec)) : environmentOf(spec).isEmpty();
+    }
+
+    /**
+     * The container's {@code HostConfig} limits against those the spec's limits give a create.
+     *
+     * AIDEV-NOTE: the daemon stores what it made of the body: a cpu limit cut to the host's CPUs
+     * (DockerClient.cpusAtHost), and, with no swap declared, as much swap as the memory limit again, or -1 on a kernel
+     * that cannot limit swap.
+     */
+    @Override
+    public boolean createdWithLimits(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, Object> inspect = this.docker.inspectContainer(spec.handle());
+        Map<?, ?> held = inspect.get("HostConfig") instanceof Map<?, ?> map ? map : Map.of();
+        Map<String, Object> given = new LinkedHashMap<>();
+        spec.limits().applyTo(given);
+        long memory = limitOf(given, "Memory");
+        long swap = limitOf(held, "MemorySwap");
+        return limitOf(held, "Memory") == memory
+            && limitOf(held, "MemoryReservation") == limitOf(given, "MemoryReservation")
+            && limitOf(held, "NanoCpus") == this.docker.cpusAtHost(limitOf(given, "NanoCpus"))
+            && (given.containsKey("MemorySwap") ? swap == limitOf(given, "MemorySwap")
+                : swap <= 0 || swap == 2 * memory);
+    }
+
+    /** @return a limit of a {@code HostConfig}, 0 for none */
+    private static long limitOf(@NonNull Map<?, ?> hostConfig, @NonNull String key) {
+        return hostConfig.get(key) instanceof Number limit ? limit.longValue() : 0;
+    }
+
+    /** The networks Docker makes itself, which no one removes. */
+    private static final Set<String> DAEMON_NETWORKS = Set.of("bridge", "host", "none");
+
+    /**
+     * The container's {@code HostConfig.NetworkMode} against the network a create would make it on, and each network
+     * of its {@code NetworkSettings} asked of the daemon by the id it was joined under.
+     */
+    @Override
+    public boolean createdOnNetworks(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, Object> inspect = this.docker.inspectContainer(spec.handle());
+        NetworkCard main = NetworkCard.mainOf(spec.networkCards());
+        String network = main != null ? main.dockerNetwork()
+            : this.posture == NetworkPosture.PRIVATE ? WorkloadNetworks.networkName(spec.handle()) : null;
+        if (network != null && !(inspect.get("HostConfig") instanceof Map<?, ?> hostConfig
+                && network.equals(hostConfig.get("NetworkMode")))) {
+            return false;
+        }
+        if (!(inspect.get("NetworkSettings") instanceof Map<?, ?> settings)
+                || !(settings.get("Networks") instanceof Map<?, ?> joined)) {
+            return true;
+        }
+        for (Map.Entry<?, ?> each : joined.entrySet()) {
+            // Docker's own networks get another id each time it starts and are found by name, and so is one an endpoint
+            // of a container that never ran names no id of.
+            if (!DAEMON_NETWORKS.contains(String.valueOf(each.getKey())) && each.getValue() instanceof Map<?, ?> endpoint
+                    && endpoint.get("NetworkID") instanceof String id && !id.isBlank()) {
+                try {
+                    this.docker.inspectNetwork(id);
+                } catch (DockerClient.ApiException refused) {
+                    if (!refused.isNotFound()) {
+                        throw refused;
+                    }
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** The container's {@code HostConfig} against what a network's way out is given ({@link GatewayRole}). */
