@@ -216,6 +216,30 @@ final class MovedFollowers {
     }
 
     /**
+     * @return the ids of what the move away of the app whose leftover here is {@code leftoverId} left of the containers
+     *         that went along: each in the trash here, following that leftover, its move away done
+     */
+    static @NonNull List<Integer> leftovers(int leftoverId) {
+        List<Integer> left = new ArrayList<>();
+        for (Row follower : Models.get(InstanceModel.class).find().withTrashed().noCache()
+                .where(InstanceModel.IMAGE_APP_ID.eq(leftoverId)).where(InstanceModel.MOVE_TO.isNotNull()).all()) {
+            int id = follower.get(InstanceModel.ID);
+            if (new MoveSubject.App(id).leftover() != null) {
+                left.add(id);
+            }
+        }
+        return left;
+    }
+
+    /** @return whether the app {@code id} is a container that follows an app here stored as leaving, as it is */
+    static boolean followsLeaving(int id) {
+        Row follower = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(id)).first();
+        Integer app = follower == null ? null : follower.get(InstanceModel.IMAGE_APP_ID);
+        return app != null && Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(app))
+            .where(InstanceModel.MOVE_TO.isNotNull()).first() != null;
+    }
+
+    /**
      * Ends the move of the followers that left with the app here: each as its app's settle ends it, started again
      * when the move stopped it, else as it runs.
      */

@@ -283,6 +283,11 @@ public final class AppMoves {
         MoveForwards.recover();
         DatabaseBackups.sweepLeftovers(InstanceBackups.stagingRoot(), "move-out-");
         for (MoveSubject leaving : MoveSubject.leavingAll()) {
+            // A container that went along with its app is settled by its app's settle (MovedFollowers.retire and
+            // hereAgain): asked on its own while the app still lands there, it was taken back mid-landing there.
+            if (leaving instanceof MoveSubject.App app && MovedFollowers.followsLeaving(app.id())) {
+                continue;
+            }
             settleNow(leaving, 0);
         }
     }

@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.cms.SiteOperationHandlers;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.dns.DnsClaimReleases;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -1187,8 +1188,9 @@ final class AppMoveReceiver {
                 String arrivedAs = SiteMoveFacts.of(site, SiteMoveFacts.MOVE_CODE);
                 List<Integer> certificates = SiteMoveFacts.certificatesMade(site);
                 List<Integer> lists = SiteMoveFacts.accessListsOf(site);
+                // Its names still serve on the server it came from: its take-back releases none of them here.
                 if (!SiteModel.SOFT_DELETE.isTrashed(site)) {
-                    SiteOperationHandlers.deleteSite(site);
+                    DnsClaimReleases.handingOn(() -> SiteOperationHandlers.deleteSite(site));
                 }
                 checkpointTakenBack.accept(siteId);
                 Row trashed = StoredRows.byId(Models.get(SiteModel.class), siteId);
@@ -1237,9 +1239,10 @@ final class AppMoveReceiver {
     }
 
     /**
-     * Deletes for good what a move away left of the app or address that just landed here again: an app's trashed
-     * sites with their addresses, then its record with its folders and snapshots, its backups kept; an address's
-     * record with its own; as the trash's own delete for good.
+     * Deletes for good what a move away left of the app or address that just landed here again: what it left of the
+     * containers that went along with an app first, each as the app, then the app's trashed sites with their
+     * addresses, then its record with its folders and snapshots, its backups kept; an address's record with its own;
+     * as the trash's own delete for good.
      *
      * AIDEV-NOTE: only once the landing succeeded, so a landing that fails leaves the leftover as it was; as the
      * person the move runs for, whose operator gate the trash's delete asks. A refused delete leaves it in the trash,

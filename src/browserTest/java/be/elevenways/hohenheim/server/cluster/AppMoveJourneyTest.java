@@ -774,7 +774,8 @@ class AppMoveJourneyTest {
      * after, Kuifje staging nothing of its files as it sends them; Kuifje forwards the name,
      * holds no file of it and refuses to restore its record; the master's zone points at the master and the code lives
      * there. A save of its settings by the tool or a stale write neither drops nor sets its move facts, and no read
-     * shows them. Then it moves back by the master's Move tab and Kuifje replaces what its move away left.
+     * shows them. Then it moves back by the master's Move tab and Kuifje replaces what its move away left, its name
+     * still served.
      */
     @Test
     void anAddressOfItsOwnMovesThereAndBackWithItsFiles() throws Exception {
@@ -975,8 +976,8 @@ class AppMoveJourneyTest {
                 .isEqualTo("site-leftovers 1");
             assertThat(place(ROBBEDOES).ask("site-stored " + name)).as("step 8: none of its files on the master")
                 .isEqualTo("site-stored 0");
-            assertThat((String) Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record))
-                .first().get(DnsRecordModel.VALUE)).as("step 8: repointed back").isEqualTo(KUIFJE_IP);
+            // The master trashed its copy as the move's own retire: its name is handed on to Kuifje, still served.
+            answersAt(record, hostname, KUIFJE, "step 8");
             // 8b. Its landing ended the forward Kuifje still ran: the one certificate row naming it on Kuifje is the
             //     one its landing made, which Kuifje's TLS answers it with, and the row the move away kept went.
             assertThat(kuifje.ask("passes-on " + hostname)).as("step 8b: the forward ended")
@@ -2007,10 +2008,13 @@ class AppMoveJourneyTest {
     /**
      * An app moves with the containers that run its image (a worker and an admin of an API, each with its own command,
      * secret and site): step 1 names them, or refuses naming the one holding what a move does not carry; they land
-     * there following the landed app, on the image it carried, under their codes, the admin's name repointed and
-     * answered there with its path prefix and response headers, and passed on from home until old DNS answers expire;
-     * home holds none of them, also when it settles a landing it never heard at its boot. A container's failing start
-     * there takes the whole move back. Moving a container alone stays refused, in words that say to move its app.
+     * there following the landed app, on the image it carried, under their codes, every moved name repointed, served
+     * and answered by the master's name server, the admin's answered there with its path prefix and response headers,
+     * and passed on from home until old DNS answers expire; home holds none of them, also when it settles a landing it
+     * never heard at its boot. A container's failing start there takes the whole move back and leaves nothing there,
+     * not even in the trash. The app moves back with its containers, nothing deleted by hand: home replaces what their
+     * move away left in its trash, and the master's trashing of its own copies hands every moved name on, still
+     * served. Moving a container alone stays refused, in words that say to move its app.
      *
      * AIDEV-NOTE: before the followers moved along, step 1 said the app could move and its retire here was refused
      * while containers followed it: landed there, not retired here, on two servers.
@@ -2045,6 +2049,10 @@ class AppMoveJourneyTest {
             assertThat(kuifje.ask("serves " + adminHost)).as("step 1: the admin's name")
                 .isEqualTo("serves " + admin + "-site " + adminCertificate);
             int record = DnsFixtures.record(zone, admin, "A", KUIFJE_IP);
+            Map<String, Integer> records = new LinkedHashMap<>();
+            records.put(name + "." + ZONE, DnsFixtures.record(zone, name, "A", KUIFJE_IP));
+            records.put(adminHost, record);
+            records.put(worker + "." + ZONE, DnsFixtures.record(zone, worker, "A", KUIFJE_IP));
             // Kuifje's Docker host answers at Kuifje's address: the master repoints the moved names from it.
             assertThat(kuifje.ask("docker-host-ip " + KUIFJE_IP)).isEqualTo("ok");
             // The app's name and the admin's each have a path prefix and a response header of their own.
@@ -2076,7 +2084,7 @@ class AppMoveJourneyTest {
             assertThat(kuifje.ask("schedule " + followers.get(admin)[0] + " remove")).isEqualTo("ok");
 
             // 4. A container whose start fails on Robbedoes takes the whole move back: the app and both containers
-            //    serve at home as before, nothing of them on Robbedoes.
+            //    serve at home as before, nothing of them on Robbedoes, not even in its trash.
             String home = kuifje.ask("upstream " + name);
             robbedoes.duringNextStart(() -> robbedoes.failNextCreate(new IOException("the daemon refused it")));
             String failed = moved(assistant, code, ROBBEDOES, "step 4");
@@ -2093,6 +2101,9 @@ class AppMoveJourneyTest {
             }
             assertThat(kuifje.ask("serves " + adminHost)).as("step 4: the admin's name at home")
                 .isEqualTo("serves " + admin + "-site " + adminCertificate);
+            assertThat(Models.get(InstanceModel.class).find().withTrashed().noCache()
+                .where(InstanceModel.NAME.in(List.of(name, admin, worker))).all())
+                .as("step 4: nothing of the taken-back landing in Robbedoes's trash").isEmpty();
 
             // 5. The move lands, step 1 naming the containers going along: Robbedoes runs them under their codes,
             //    following the landed app on the image it carried, each with its own secret, the admin's name
@@ -2121,10 +2132,9 @@ class AppMoveJourneyTest {
             }
             assertThat(place(ROBBEDOES).ask("serves " + adminHost)).as("step 5: the admin's name answered there")
                 .isEqualTo("serves " + admin + "-site " + adminCertificate);
-            assertThat((String) Models.get(DnsRecordModel.class).find().noCache()
-                .where(DnsRecordModel.ID.eq(record)).first().get(DnsRecordModel.VALUE))
-                .as("step 5: the admin's name repointed; the run:\n%s\nthe servers said:\n%s", run, moveLines())
-                .isEqualTo(MASTER_IP);
+            for (Map.Entry<String, Integer> moved : records.entrySet()) {
+                answersAt(moved.getValue(), moved.getKey(), ROBBEDOES, "step 5");
+            }
             for (String hostname : List.of(appHost, adminHost)) {
                 assertThat(place(ROBBEDOES).ask("address-shape " + hostname))
                     .as("step 5: %s keeps its path prefix and response headers", hostname)
@@ -2134,7 +2144,35 @@ class AppMoveJourneyTest {
             }
             assertThat(kuifje.ask("holds " + name)).as("step 5: Kuifje holds the app no more").isEqualTo("holds none");
 
-            // 6. Kuifje stops before it hears that a second API landed with its admin: its boot settle retires both
+            // 6. The app moves back to Kuifje with both containers, nothing deleted by hand: Kuifje replaced what their
+            //    move away left in its trash, and runs them under their codes; Robbedoes trashed its copies, holding
+            //    one leftover of each, and every moved name points at Kuifje, served and answered.
+            settleLinked();
+            String back = moved(assistant, code, KUIFJE, "step 6");
+            assertThat(back).as("step 6: the run back, what the servers said:\n%s", moveLines())
+                .contains("status: succeeded")
+                .contains("The copy Kuifje kept in its trash from an earlier move away was deleted for good");
+            assertThat(kuifje.ask("serving " + name)).as("step 6: the app serves its image on Kuifje again")
+                .isEqualTo(serving);
+            for (String each : List.of(name, admin, worker)) {
+                assertThat(kuifje.ask("holds " + each)).as("step 6: %s is on Kuifje again", each)
+                    .startsWith("holds ").doesNotContain("holds none");
+                if (!each.equals(name)) {
+                    assertThat(kuifje.ask("follower-of " + each)).as("step 6: %s follows the app on Kuifje", each)
+                        .isEqualTo("follower-of " + name + " " + image + " " + InstanceModel.STATUS_RUNNING);
+                }
+                assertThat(kuifje.ask("leftovers " + each)).as("step 6: no leftover of %s on Kuifje", each)
+                    .isEqualTo("leftovers 0");
+                assertThat(place(ROBBEDOES).ask("holds " + each)).as("step 6: Robbedoes holds no %s", each)
+                    .isEqualTo("holds none");
+                assertThat(place(ROBBEDOES).ask("leftovers " + each)).as("step 6: one leftover of %s there", each)
+                    .isEqualTo("leftovers 1");
+            }
+            for (Map.Entry<String, Integer> moved : records.entrySet()) {
+                answersAt(moved.getValue(), moved.getKey(), KUIFJE, "step 6");
+            }
+
+            // 7. Kuifje stops before it hears that a second API landed with its admin: its boot settle retires both
             //    there as a heard landing does, the admin's name repointed and passed on.
             String stranded = "api-stranded";
             String strandedAdmin = stranded + "-admin";
@@ -2149,20 +2187,20 @@ class AppMoveJourneyTest {
             settleLinked();
             assertThat(kuifje.ask("lose-land stopped")).isEqualTo("ok");
             Long runId = moveAsked(second[0], "Robbedoes", TenantConduits.operator(), Uuids.v7());
-            assertThat(ended(runId).status()).as("step 6: the run, its landing unheard\n%s", moveLines())
+            assertThat(ended(runId).status()).as("step 7: the run, its landing unheard\n%s", moveLines())
                 .isEqualTo(OperationRunStatus.ABANDONED);
             assertThat(kuifje.ask("recover " + second[0]))
-                .as(() -> "step 6: its boot settles the move; Kuifje said:\n" + kuifje.tail())
+                .as(() -> "step 7: its boot settles the move; Kuifje said:\n" + kuifje.tail())
                 .isEqualTo("recovered trashed");
-            assertThat(place(ROBBEDOES).ask("follower-of " + strandedAdmin)).as("step 6: the admin landed")
+            assertThat(place(ROBBEDOES).ask("follower-of " + strandedAdmin)).as("step 7: the admin landed")
                 .isEqualTo("follower-of " + stranded + " " + secondServing.substring(secondServing.lastIndexOf(' ')
                     + 1) + " " + InstanceModel.STATUS_RUNNING);
-            assertThat(kuifje.ask("holds " + strandedAdmin)).as("step 6: Kuifje holds no admin")
+            assertThat(kuifje.ask("holds " + strandedAdmin)).as("step 7: Kuifje holds no admin")
                 .isEqualTo("holds none");
             assertThat((String) Models.get(DnsRecordModel.class).find().noCache()
                 .where(DnsRecordModel.ID.eq(strandedRecord)).first().get(DnsRecordModel.VALUE))
-                .as("step 6: the admin's name repointed; the servers said:\n%s", moveLines()).isEqualTo(MASTER_IP);
-            assertThat(kuifje.ask("passes-on " + strandedHost)).as("step 6: Kuifje passes the admin's name on")
+                .as("step 7: the admin's name repointed; the servers said:\n%s", moveLines()).isEqualTo(MASTER_IP);
+            assertThat(kuifje.ask("passes-on " + strandedHost)).as("step 7: Kuifje passes the admin's name on")
                 .isEqualTo("passes-on true");
         } finally {
             kuifje.ask("docker-host-ip none");
@@ -4724,6 +4762,17 @@ class AppMoveJourneyTest {
         AppMoveRepoints.merge(changes, ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
             () -> AppMoveRepoints.here(asked)));
         return AppMoveRepoints.read(Map.of("addresses", AppMoveRepoints.report(changes)));
+    }
+
+    /** Asserts the record of the moved name points at the server, is served, and the master's name server says so. */
+    private static void answersAt(int record, String hostname, Server server, String step) throws Exception {
+        Row stored = Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record)).first();
+        assertThat((String) stored.get(DnsRecordModel.VALUE)).as("%s: %s repointed; the servers said:\n%s", step,
+            hostname, moveLines()).isEqualTo(server.ip());
+        assertThat((Object) stored.get(DnsRecordModel.ENABLED)).as("%s: %s still served", step, hostname)
+            .isNotEqualTo(Boolean.FALSE);
+        assertThat(answered(hostname, Type.A)).as("%s: the master's name server answers %s", step, hostname)
+            .containsExactly("A " + server.ip());
     }
 
     /** @return what the master's name server answers for the name and type, each "TYPE VALUE" */

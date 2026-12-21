@@ -224,6 +224,14 @@ sealed interface MoveSubject {
 
         @Override
         public void purge(@NonNull Row leftover, @NonNull AccessContext person) {
+            // What its move away left of the containers that went along follows it in the trash, and goes first.
+            for (int follower : MovedFollowers.leftovers(this.id)) {
+                App left = new App(follower);
+                Row row = left.leftover();
+                if (row != null) {
+                    left.purge(row, person);
+                }
+            }
             for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
                     .where(SiteModel.INSTANCE_ID.eq(this.id)).all()) {
                 OperationPipeline.invoke(OperationRequest.of(SiteWrites.PURGE, CmsPlacementSurface.ADMIN_ACTION)

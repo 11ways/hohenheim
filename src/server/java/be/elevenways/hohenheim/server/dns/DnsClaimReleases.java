@@ -58,7 +58,13 @@ import java.util.Set;
  * soft-deleted, domain row removed or renamed away), NOT route-claim loss. A merely
  * DISABLED site keeps its DNS exactly like it keeps its certificates ("only soft-DELETED
  * sites orphan their certs"), and its tenant still holds hostname authority while
- * disabled. A name still covered by ANOTHER live domain row is not released at all.
+ * disabled. A name still covered by ANOTHER live domain row is not released at all. A domain row of a site already in
+ * the trash conveys no authority (survivingLiveDomains), so removing or renaming it releases nothing: its name was
+ * released when its site went to the trash, or handed on.
+ *
+ * AIDEV-NOTE: a move between servers hands its names on ({@link #handingOn}): the site it trashes here serves the same
+ * names on the server it moved to, whose records this server's zone was just repointed to (AppMoveRepoints), so that
+ * trash is no authority loss. Releasing there switched every moved name off (NXDOMAIN) on the zone's primary.
  *
  * AIDEV-NOTE: rows carrying attribution ({@code generated_by}) are out of scope on
  * purpose -- their declaring tiers reconcile them (GameDomains by exact attribution,
@@ -68,10 +74,20 @@ import java.util.Set;
  */
 public final class DnsClaimReleases {
 
-
     private static volatile boolean installed;
 
+    /** Bound while a move between servers takes its sites out of service here ({@link #handingOn}). */
+    private static final ScopedValue<Boolean> HANDED_ON = ScopedValue.newInstance();
+
     private DnsClaimReleases() {
+    }
+
+    /**
+     * Runs {@code trash}, the move's own trash of the sites it carried to another server: their names are handed on to
+     * that server, never released here.
+     */
+    public static void handingOn(@NonNull Runnable trash) {
+        ScopedValue.where(HANDED_ON, Boolean.TRUE).run(trash);
     }
 
     /** Install the release hooks; idempotent, called at the MODULES boot stage. */
@@ -86,7 +102,7 @@ public final class DnsClaimReleases {
         // rows are excluded explicitly. There is no hard site delete outside tests.
         SiteModel.SCHEMA.addBeforeWriteHook(context -> {
             Row row = context.getRow();
-            if (row == null || !row.has(SiteModel.DELETED_AT.getName())
+            if (row == null || HANDED_ON.isBound() || !row.has(SiteModel.DELETED_AT.getName())
                     || row.get(SiteModel.DELETED_AT) == null
                     || !row.has(SiteModel.ID.getName())) {
                 return;
@@ -120,7 +136,7 @@ public final class DnsClaimReleases {
                 return;
             }
             Row stored = StoredRows.of(Models.get(SiteDomainModel.class), row);
-            if (stored == null) {
+            if (stored == null || !siteLive(stored.get(SiteDomainModel.SITE_ID))) {
                 return;
             }
             String storedHostname = stored.get(SiteDomainModel.HOSTNAME);
@@ -144,9 +160,18 @@ public final class DnsClaimReleases {
                     leaving.add(domainId);
                 }
             }
-            context.eachDoomedRow(domain -> releaseName(domain.get(SiteDomainModel.HOSTNAME),
-                domain.get(SiteDomainModel.MATCH_TYPE), leaving));
+            context.eachDoomedRow(domain -> {
+                if (siteLive(domain.get(SiteDomainModel.SITE_ID))) {
+                    releaseName(domain.get(SiteDomainModel.HOSTNAME), domain.get(SiteDomainModel.MATCH_TYPE),
+                        leaving);
+                }
+            });
         });
+    }
+
+    /** @return whether the site holds hostname authority: stored and not in the trash */
+    private static boolean siteLive(@Nullable Integer siteId) {
+        return siteId != null && Models.get(SiteModel.class).findById(siteId) != null;
     }
 
     /**

@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.server.dns.DnsClaimReleases;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService.Status;
@@ -81,6 +82,33 @@ class ReleasedHostnameDnsTest extends HohenheimHttpTestBase {
         assertThat((Boolean) after.get(DnsRecordModel.ENABLED)).as("4. disabled").isFalse();
         assertThat(DynamicDnsService.credentialFor(recordId))
             .as("4. the bearer credential row is deleted").isNull();
+    }
+
+    /**
+     * A name handed on is no name released: a move between servers trashes its site here while the same name serves on
+     * the server it moved to (DnsClaimReleases.handingOn), and the record, repointed there, keeps serving; deleting the
+     * trashed site's domain row for good afterwards releases nothing either, as a trashed site conveys no authority.
+     */
+    @Test
+    void aNameHandedOnByAMoveKeepsServingThroughItsTrashAndPurge() {
+        String origin = "release-moved.example";
+        int zoneId = createZone(origin);
+        int siteId = site("release-moved-owner", "moved." + origin);
+        Row record = enabledRecord(zoneId, "moved", "10.0.0.5");
+        DnsZoneStore.INSTANCE.reload();
+
+        // 1. The move's own trash of the site hands the name on: still enabled, still served.
+        DnsClaimReleases.handingOn(() -> softDeleteSite(siteId));
+        assertThat((Boolean) Models.get(DnsRecordModel.class).findById(record.get(DnsRecordModel.ID))
+            .get(DnsRecordModel.ENABLED)).as("1. handed on, never released").isTrue();
+        assertThat(servedA(origin, "moved")).as("1. still served").containsExactly("10.0.0.5");
+
+        // 2. The trashed site's domain row deleted for good releases nothing: it held no authority any more.
+        Model domains = Models.get(SiteDomainModel.class);
+        domains.delete(domains.find().where(SiteDomainModel.SITE_ID.eq(siteId)).first());
+        assertThat((Boolean) Models.get(DnsRecordModel.class).findById(record.get(DnsRecordModel.ID))
+            .get(DnsRecordModel.ENABLED)).as("2. its purge releases nothing").isTrue();
+        assertThat(servedA(origin, "moved")).as("2. still served").containsExactly("10.0.0.5");
     }
 
     /**

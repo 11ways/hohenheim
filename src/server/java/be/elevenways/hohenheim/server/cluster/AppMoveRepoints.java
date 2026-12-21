@@ -116,9 +116,9 @@ final class AppMoveRepoints {
 
     /**
      * Refuses an address this server already routes: the move would land a second claim on it. The addresses of what
-     * a move away left of this very app in the trash here are its own, never a claim against it coming back; one of a
-     * site in the trash here serves nothing, and the refusal says where it is and how it is freed.
-     *
+     * a move away left of this very app in the trash here, the containers that went along with it included, are its
+     * own, never a claim against it coming back; one of a site in the trash here serves nothing, and the refusal says
+     * where it is and how it is freed.
      * @param leftoverId the record a move away left of the app here, null for none
      * @throws Violations naming the address
      */
@@ -135,9 +135,10 @@ final class AppMoveRepoints {
                                    @Nullable Integer leftoverSiteId) {
         Set<Object> own = new HashSet<>();
         if (leftoverId != null) {
-            for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
-                    .where(SiteModel.INSTANCE_ID.eq(leftoverId)).all()) {
-                own.add(site.get(SiteModel.ID));
+            own.addAll(MovedSites.sitesOf(leftoverId));
+            // The containers that run its image moved along, their names with them (MovedFollowers.leftovers).
+            for (int follower : MovedFollowers.leftovers(leftoverId)) {
+                own.addAll(MovedSites.sitesOf(follower));
             }
         }
         if (leftoverSiteId != null) {

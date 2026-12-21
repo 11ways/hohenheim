@@ -1822,13 +1822,18 @@ public final class InstanceBackups {
     /**
      * Ends an arrival that never landed, after its record was taken back: the code and marks it held here given up
      * ({@link #forgetArrival}) and the code given back to the leftover it was taken from, which then holds it as it
-     * did before the landing; what fails here is added to {@code failure}, never put in its place.
+     * did before the landing; what fails here is added to {@code failure}, never put in its place. Last, once the
+     * claim its take-back's destroy staged the trash under is let go, its record leaves the trash for good: nobody put
+     * an app that never landed there.
+     *
+     * AIDEV-NOTE: a record that would not go is said and left in the trash, never added to {@code failure}: the
+     * take-back is done, and an arrival kept "pending" for it would keep the databases it landed with too.
      *
      * @param code   the app's code, null when the record held none
      * @param lender the key of the leftover the landing took the code from, null for none
      */
-    private static void endArrival(int instanceId, @Nullable String code, @Nullable String lender,
-                                   @NonNull RuntimeException failure) {
+    private void endArrival(int instanceId, @Nullable String code, @Nullable String lender,
+                            @NonNull RuntimeException failure) {
         try {
             forgetArrival(instanceId);
             if (code != null && lender != null) {
@@ -1838,6 +1843,16 @@ public final class InstanceBackups {
             failure.addSuppressed(unended);
             Blast.log("MOVE: the arrival", instanceId, "that never landed was not ended cleanly");
         }
+        this.instances.operations().afterRelease(instanceId, () -> {
+            try {
+                if (!InstancePurges.purgeTakenBack(instanceId)) {
+                    Blast.log("MOVE: the record of an arrival that never landed was not in the trash -", instanceId);
+                }
+            } catch (RuntimeException kept) {
+                Blast.log("MOVE: the record of an arrival that never landed stays in the trash -", instanceId,
+                    HohenheimViolations.reasonOf(kept));
+            }
+        });
     }
 
     /**

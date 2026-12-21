@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.auth.OperatorTrustedWrites;
 import be.elevenways.hohenheim.server.cms.SiteOperationHandlers;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
+import be.elevenways.hohenheim.server.dns.DnsClaimReleases;
 import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
@@ -1309,15 +1310,18 @@ final class MovedSites {
 
     /**
      * Takes the site out of service here through the site delete every surface uses: in the trash, routed no more;
-     * as the person whose move it is, or, for the settle the system runs, through the delete's own body.
+     * as the person whose move it is, or, for the settle the system runs, through the delete's own body. Its names are
+     * handed on to the server it moved to, never released here (DnsClaimReleases.handingOn): each still serves there.
      */
     static void takeOutOfService(@NonNull Row site, @Nullable AccessContext caller) {
-        if (caller == null) {
-            SiteOperationHandlers.deleteSite(site);
-        } else {
-            OperationPipeline.invoke(OperationRequest.of(SiteWrites.DELETE, CmsPlacementSurface.ADMIN_ACTION)
-                .caller(caller).subjectKeys(List.of(String.valueOf((Object) site.get(SiteModel.ID))))).value();
-        }
+        DnsClaimReleases.handingOn(() -> {
+            if (caller == null) {
+                SiteOperationHandlers.deleteSite(site);
+            } else {
+                OperationPipeline.invoke(OperationRequest.of(SiteWrites.DELETE, CmsPlacementSurface.ADMIN_ACTION)
+                    .caller(caller).subjectKeys(List.of(String.valueOf((Object) site.get(SiteModel.ID))))).value();
+            }
+        });
     }
 
     /** The codes a site and its addresses, redirects and protected paths hold here, by key, read while they are. */

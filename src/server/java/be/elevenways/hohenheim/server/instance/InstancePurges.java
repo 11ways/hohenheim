@@ -216,12 +216,55 @@ public final class InstancePurges {
     }
 
     private static void purge(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
-        if (InstanceOperationHandlers.authored(app)) {
-            purgeRow(app, call);
-        } else {
-            // A generated row is removed only in the system's removal scope (GeneratedRows): its owner left it here.
-            GeneratedRows.sweeping(() -> purgeRow(app, call));
+        Purged purged = removeForGood(app);
+        OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("purged_for_good").withArg("count", purged.folders().size())
+            .withArg("folders", String.join(", ", purged.folders())));
+        if (!purged.databases().isEmpty()) {
+            OperationTold.tell(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_databases_purged")
+                .withArg("databases", String.join(", ", purged.databases())));
         }
+        InstanceOperationHandlers.tellBackupsKept(purged.backups(), call.access());
+    }
+
+    /**
+     * Deletes for good the trashed record of a move's landing that was taken back here, as the trash's delete for good
+     * does, with the trashed rows generated for it (its releases): an arrival that never landed is no app anyone put
+     * in the trash, and nothing of it stays.
+     *
+     * @return whether its record was in the trash and is gone; false for a record not (yet) in the trash
+     * @throws RuntimeException when something of it would not go; the record stays in the trash then
+     */
+    static boolean purgeTakenBack(int instanceId) {
+        Row app = Models.get(InstanceModel.class).find().withTrashed().noCache()
+            .where(InstanceModel.ID.eq(instanceId)).first();
+        if (app == null || !InstanceModel.SOFT_DELETE.isTrashed(app)) {
+            return false;
+        }
+        for (Row generated : Models.get(InstanceModel.class).find().withTrashed().noCache()
+                .where(InstanceModel.GENERATED_FOR_MODEL.eq(InstanceModel.MODEL_ID.toString()))
+                .where(InstanceModel.GENERATED_FOR_ID.eq(instanceId)).all()) {
+            if (InstanceModel.SOFT_DELETE.isTrashed(generated)) {
+                removeForGood(generated);
+            }
+        }
+        removeForGood(app);
+        return true;
+    }
+
+    /** What a delete for good removed, for its caller to say: the folders, the databases and the backups it kept. */
+    private record Purged(@NonNull List<String> folders, @NonNull List<String> databases,
+                          @NonNull List<String> backups) {
+    }
+
+    /** @return what the delete for good of the trashed app removed; a generated row's in the system's removal scope */
+    private static @NonNull Purged removeForGood(@NonNull Row app) {
+        if (InstanceOperationHandlers.authored(app)) {
+            return purgeRow(app);
+        }
+        // A generated row is removed only in the system's removal scope (GeneratedRows): its owner left it here.
+        Purged[] purged = {null};
+        GeneratedRows.sweeping(() -> purged[0] = purgeRow(app));
+        return purged[0];
     }
 
     /**
@@ -249,7 +292,7 @@ public final class InstancePurges {
         }
     }
 
-    private static void purgeRow(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
+    private static @NonNull Purged purgeRow(@NonNull Row app) {
         int id = app.get(InstanceModel.ID);
         requireNotSending(app);
         // Its computers, stopped since its trash, go for good now, their disks too; one its server keeps still names
@@ -301,12 +344,6 @@ public final class InstancePurges {
                 Criteria.and(InstanceModel.ID.eq(id), InstanceModel.SOFT_DELETE.isTrashed())) != 1) {
             throw new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "the trashed app " + id + " moved before its purge");
         }
-        OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("purged_for_good").withArg("count", removed.size())
-            .withArg("folders", String.join(", ", removed)));
-        if (!databases.isEmpty()) {
-            OperationTold.tell(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_databases_purged")
-                .withArg("databases", String.join(", ", databases)));
-        }
-        InstanceOperationHandlers.tellBackupsKept(backups, call.access());
+        return new Purged(removed, databases, backups);
     }
 }
