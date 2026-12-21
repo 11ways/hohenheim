@@ -150,6 +150,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -665,6 +666,9 @@ class AppMoveJourneyTest {
         int plainRecord = DnsFixtures.record(zone, "plain-" + name, "A", KUIFJE_IP);
         Models.get(DnsRecordModel.class).find().where(DnsRecordModel.ID.eq(plainRecord))
             .assign(DnsRecordModel.TTL, 300).updateAll();
+        // An address a person made on Haddock holds the slug of its site: it lands there under the next free one, and
+        // takes its own again on Kuifje.
+        assertThat(haddock.ask("site " + (name + "-site").toUpperCase(Locale.ROOT))).startsWith("site ");
         settleLinked();
         McpHttpSession assistant = assistant();
         List<Server> legs = List.of(KUIFJE, HADDOCK, KUIFJE, HADDOCK);
@@ -755,6 +759,12 @@ class AppMoveJourneyTest {
                     + " before the move: %s; after: %s; where it went, after: %s; what the servers said:%n%s",
                     codesBefore, codesBeforeMove, source.ask("cert-codes"), target.ask("cert-codes"),
                     codeLines()).isEqualTo(carried);
+                String site = name + "-site";
+                String numbered = to == HADDOCK ? site + "-2" : site;
+                assertThat(target.ask("site-slugs " + site)).as(step + ": its site's slug")
+                    .isEqualTo("site-slugs " + numbered + " none");
+                assertThat(run).as(step + ": its outcome names the slug its site has there")
+                    .contains(slugWords(site, to == HADDOCK ? site : site + "-2", from, numbered, to));
                 assertThat((String) Models.get(DnsRecordModel.class).find().noCache()
                     .where(DnsRecordModel.ID.eq(record)).first().get(DnsRecordModel.VALUE))
                     .as(step + ": the master's record").isEqualTo(unaddressed ? from.ip() : to.ip());
@@ -967,7 +977,7 @@ class AppMoveJourneyTest {
                 .contains(guardedWords(name, KUIFJE, ROBBEDOES))
                 .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_leftover_replaced")
                     .withArg("server", "Kuifje")))
-                .doesNotContain("backups");
+                .doesNotContain("internal name").doesNotContain("backups");
             assertThat(kuifje.ask("site-holds " + name)).as("step 8: on Kuifje").endsWith(" " + code + " none");
             assertThat(kuifje.ask("site-files " + name)).as("step 8: its files").isEqualTo(filesThen);
             assertThat(kuifje.ask("site-codes " + name)).as("step 8: its codes").isEqualTo(codes);
@@ -1374,6 +1384,20 @@ class AppMoveJourneyTest {
          * there and none kept on Kuifje.
          */
         SOURCE_WITHOUT_ROOM,
+        /**
+         * An address a person made on Kuifje holds the slug of the master's: a landing taken back leaves both sides
+         * as they were, then it lands under the next free slug, finds its own back on the master, and lands under the
+         * next free one again while the other is in Kuifje's trash; each outcome names the slug it has there, also of
+         * a landing whose answer was lost.
+         */
+        SLUG_TAKEN_THERE,
+        /**
+         * The same, with the permission of the visitors of the master's address named by its slug: refused as the
+         * other server is asked, before anything stops, naming the address in the way, in Kuifje's trash too; once
+         * Kuifje's provider names the permission itself, it lands. Kuifje's move to Haddock is refused there the same
+         * way for the slug it gave up, and back on the master it has that slug, so the permission is what it was.
+         */
+        SLUG_NAMES_PERMISSION,
         /**
          * A file of Kuifje's address reads otherwise as it is sent than as it was measured, in content and then in
          * size: each time the move ends in the same words, its landing never ordered, and Kuifje serves the address
@@ -1899,6 +1923,124 @@ class AppMoveJourneyTest {
                 assertThat(kuifje.ask("site-facts " + name)).as("step 3: no move stored").isEqualTo("site-facts none");
                 assertThat(kuifje.ask("site-upload " + name + " /after.txt after")).as("step 3: an upload")
                     .isEqualTo("site-upload uploaded");
+            }
+            case SLUG_TAKEN_THERE -> {
+                // 1. Kuifje restarts once the records of the master's address landed beside the other one: its boot
+                //    takes them back, and both servers hold what they held.
+                String[] made = after("site ", place(ROBBEDOES).ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                String other = name.toUpperCase(Locale.ROOT);
+                String otherId = after("site ", kuifje.ask("site " + other));
+                String files = MovingApps.siteFiles(name);
+                String held = kuifje.ask("site-slugs " + other);
+                assertThat(held).as("step 1: the other one's slug").isEqualTo("site-slugs " + name + " none");
+                settleLinked();
+                assertThat(kuifje.ask("restart-while-landing on")).isEqualTo("ok");
+                String ended;
+                try {
+                    ended = refusedIn(() -> addressMoveAsked(made[0], "Kuifje"));
+                } finally {
+                    kuifje.ask("restart-while-landing off");
+                }
+                assertThat(ended).as("step 1: settled not landed").isEqualTo(MovingApps.english(
+                    HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_land_not_landed").withArg("name", name)
+                        .withArg("server", "Kuifje")));
+                assertThat(kuifje.ask("landing-restarted")).isEqualTo("landing-restarted taken-back");
+                assertThat(kuifje.ask("site-slugs " + name)).as("step 1: nothing of it on Kuifje")
+                    .isEqualTo("site-slugs none none");
+                assertThat(kuifje.ask("site-slugs " + other)).as("step 1: the other one").isEqualTo(held);
+                assertThat(MovingApps.siteSlugs(name)).as("step 1: on the master")
+                    .isEqualTo("site-slugs " + name + " none");
+                assertThat(MovingApps.siteFacts(name)).as("step 1: no move stored").isEqualTo("site-facts none");
+
+                // 2. Asked again it lands under the next free slug with every file; the other one keeps its own.
+                OperationRun moved = ended(addressMoveAsked(made[0], "Kuifje"));
+                assertThat(moved.status()).as("step 2: moved").isEqualTo(OperationRunStatus.SUCCEEDED);
+                assertThat(MovingApps.english(moved.outcome())).as("step 2: its outcome names the slug")
+                    .contains(slugWords(name, name, ROBBEDOES, name + "-2", KUIFJE));
+                assertThat(kuifje.ask("site-slugs " + name)).as("step 2: its slug on Kuifje")
+                    .isEqualTo("site-slugs " + name + "-2 none");
+                assertThat(kuifje.ask("site-files " + name)).as("step 2: its files").isEqualTo(files);
+                assertThat(kuifje.ask("site-slugs " + other)).as("step 2: the other one").isEqualTo(held);
+
+                // 3. It moves back: its own slug on the master, no word left of the one it had on Kuifje.
+                settleLinked();
+                OperationRun back = ended(addressMoveAsked(peer + "-" + after("site-holds ",
+                    kuifje.ask("site-holds " + name)).split(" ")[0], "Robbedoes"));
+                assertThat(back.status()).as("step 3: moved back").isEqualTo(OperationRunStatus.SUCCEEDED);
+                assertThat(MovingApps.english(back.outcome())).as("step 3: its outcome names the slug")
+                    .contains(slugWords(name, name + "-2", KUIFJE, name, ROBBEDOES));
+                assertThat(MovingApps.siteSlugs(name)).as("step 3: its slug on the master")
+                    .isEqualTo("site-slugs " + name + " none");
+                assertThat(MovingApps.siteFacts(name)).as("step 3: its facts").isEqualTo("site-facts moved_from");
+
+                // 4. The other one in Kuifje's trash holds its slug still: the next free one again, and the outcome
+                //    says so when the landing's answer is lost and the move ends as the target is asked again.
+                assertThat(kuifje.ask("unsite " + otherId)).startsWith("unsite ");
+                settleLinked();
+                assertThat(place(ROBBEDOES).ask("lose-land dropped")).isEqualTo("ok");
+                OperationRun again = ended(addressMoveAsked(after("site-holds ", MovingApps.siteHolds(name))
+                    .split(" ")[0], "Kuifje"));
+                assertThat(again.status()).as("step 4: moved again").isEqualTo(OperationRunStatus.SUCCEEDED);
+                assertThat(MovingApps.english(again.outcome())).as("step 4: its outcome names the slug")
+                    .contains(slugWords(name, name, ROBBEDOES, name + "-2", KUIFJE));
+                assertThat(kuifje.ask("site-slugs " + name)).as("step 4: its slug on Kuifje")
+                    .isEqualTo("site-slugs " + name + "-2 none");
+            }
+            case SLUG_NAMES_PERMISSION -> {
+                // 1. Who may sign in to the master's address is named by its slug on both servers, and another address
+                //    of Kuifje holds that slug: refused as Kuifje is asked, naming it and its code, before anything
+                //    stops and with nothing changed on either server.
+                String[] made = after("site ", place(ROBBEDOES).ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                String provider = name + "-provider";
+                String other = name.toUpperCase(Locale.ROOT);
+                String otherId = after("site ", kuifje.ask("site " + other));
+                String holder = holderOf(kuifje, other);
+                MovingApps.signInWithRealm(name, provider);
+                assertThat(kuifje.ask("realm-provider " + provider + " none")).isEqualTo("ok");
+                settleLinked();
+                for (String key : List.of("move_server_slug_taken", "move_server_slug_in_trash")) {
+                    if (key.endsWith("trash")) {
+                        // 2. In Kuifje's trash the other one holds it still: refused, saying where it is.
+                        assertThat(kuifje.ask("unsite " + otherId)).startsWith("unsite ");
+                    }
+                    slugRefused(key, ended(addressMoveAsked(made[0], "Kuifje")), key, name, holder, KUIFJE);
+                    assertThat(MovingApps.siteHolds(name)).as(key + ": served on the master as it was")
+                        .endsWith(" " + made[1] + " none");
+                    assertThat(MovingApps.siteFacts(name)).as(key + ": no move stored").isEqualTo("site-facts none");
+                    assertThat(kuifje.ask("site-holds " + name)).as(key + ": nothing on Kuifje")
+                        .isEqualTo("site-holds none");
+                }
+
+                // 3. Kuifje's provider names the permission itself, so nothing there depends on the slug: it lands.
+                assertThat(kuifje.ask("realm-provider " + provider + " site.internal")).isEqualTo("ok");
+                assertThat(refusedIn(() -> addressMoveAsked(made[0], "Kuifje"))).as("step 3: moved")
+                    .isEqualTo(OperationRunStatus.SUCCEEDED.name());
+                assertThat(kuifje.ask("site-slugs " + name)).as("step 3: its slug on Kuifje")
+                    .isEqualTo("site-slugs " + name + "-2 none");
+
+                // 4. Kuifje moves it on to Haddock, where the permission is named by the slug it gave up and another
+                //    address holds that one: Haddock's refusal reaches Kuifje's run before anything stops there.
+                assertThat(haddock.ask("site " + other)).startsWith("site ");
+                assertThat(haddock.ask("realm-provider " + provider + " none")).isEqualTo("ok");
+                settleLinked();
+                String onKuifje = kuifje.ask("site-holds " + name);
+                String facts = kuifje.ask("site-facts " + name);
+                String key = after("site-holds ", onKuifje).split(" ")[0];
+                slugRefused("step 4", ended(addressMoveAsked(peer + "-" + key, "Haddock")), "move_server_slug_taken",
+                    name, holderOf(haddock, other), HADDOCK);
+                assertThat(kuifje.ask("site-holds " + name)).as("step 4: served on Kuifje").isEqualTo(onKuifje);
+                assertThat(kuifje.ask("site-facts " + name)).as("step 4: no move stored").isEqualTo(facts);
+                assertThat(haddock.ask("site-holds " + name)).as("step 4: nothing on Haddock")
+                    .isEqualTo("site-holds none");
+
+                // 5. Back on the master, whose provider names no permission, it has the slug it had there: the
+                //    permission its visitors hold still opens it.
+                assertThat(refusedIn(() -> addressMoveAsked(peer + "-" + key, "Robbedoes"))).as("step 5: moved back")
+                    .isEqualTo(OperationRunStatus.SUCCEEDED.name());
+                assertThat(MovingApps.siteSlugs(name)).as("step 5: its slug on the master")
+                    .isEqualTo("site-slugs " + name + " none");
             }
             case TARGET_RESTARTS_WHILE_LANDING -> {
                 // 1. Kuifje's address moves to the master; what its move away left stays in Kuifje's trash.
@@ -5471,5 +5613,27 @@ class AppMoveJourneyTest {
         return MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_path_guarded")
             .withArg("path", "/releases").withArg("site", name).withArg("list", MovingApps.STAFF_LIST)
             .withArg("server", to.name()).withArg("from", from.name()));
+    }
+
+    /** @return the English words of a move's outcome saying the internal name the site has on {@code to} */
+    private static String slugWords(String site, String before, Server from, String slug, Server to) {
+        return MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_slug_changed")
+            .withArg("site", site).withArg("before", before).withArg("from", from.name()).withArg("slug", slug)
+            .withArg("server", to.name()));
+    }
+
+    /** @return the live address of that name on the fork as a refusal names it: its name and code */
+    private static String holderOf(ForkedHohenheim fork, String name) throws Exception {
+        String[] held = fork.ask("site-holds " + name).split(" ");
+        return name + " (" + held[held.length - 2] + ")";
+    }
+
+    /** The run ended refused in {@code key}'s words, in step 2, which asks the other server: nothing stopped yet. */
+    private static void slugRefused(String step, OperationRun run, String key, String site, String holder, Server on) {
+        assertThat(run.status()).as(step + ": refused").isEqualTo(OperationRunStatus.REFUSED);
+        assertThat(MovingApps.english(run.outcome())).as(step + ": in words").isEqualTo(MovingApps.english(
+            HohenheimMicrocopy.INSTANCE_MIGRATE.of(key).withArg("site", site).withArg("slug", site)
+                .withArg("server", on.name()).withArg("holder", holder)));
+        assertThat(run.currentStep()).as(step + ": as the other server is asked, before anything stops").isEqualTo(1);
     }
 }

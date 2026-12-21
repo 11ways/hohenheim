@@ -512,6 +512,7 @@ final class AppMoveReceiver {
                     for (String hostname : Tree.stringList(plan, "hostnames", "receive")) {
                         AppMoveRepoints.requireAddressFree(hostname, address ? null : leftover, leftSites, routes);
                     }
+                    MovedSites.requireSlugs(plan, AppMoveRepoints.ownSites(address ? null : leftover, leftSites));
                     return address ? landableAddress(plan) : landableApp(code, source, plan, person, leftover);
                 });
             if (landable.notYet() != null) {
@@ -928,6 +929,7 @@ final class AppMoveReceiver {
             Map<String, Object> answer = new LinkedHashMap<>();
             answer.put("state", "landed");
             answer.putAll(hostOf(subject.hostId(landed)));
+            answer.put(MovedSites.LANDED_SLUGS, MovedSites.landedSlugs(subject.sites()));
             return answer;
         }
         MoveSubject arrival = MoveSubject.arrival(code, source);
@@ -1069,6 +1071,8 @@ final class AppMoveReceiver {
                             answer.put("landed", true);
                             answer.put("code", transfer.ticket.code);
                             answer.putAll(host);
+                            answer.put(MovedSites.LANDED_SLUGS, MovedSites.landedSlugs(
+                                new MoveSubject.App(appId).sites()));
                         } catch (RuntimeException failed) {
                             if (landedOf(transfer.ticket.code, transfer.ticket.source) == null) {
                                 MovedFollowers.takeBack(followers);
@@ -1211,6 +1215,7 @@ final class AppMoveReceiver {
         answer.put("landed", true);
         answer.put("code", code);
         answer.putAll(hostOf(HostModel.localHostId()));
+        answer.put(MovedSites.LANDED_SLUGS, MovedSites.landedSlugs(Set.copyOf(siteIds.values())));
         if (!leftovers.isEmpty()) {
             boolean replaced = true;
             for (int index = 0; index < left.size(); index++) {

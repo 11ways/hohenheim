@@ -96,9 +96,15 @@ public final class SiteMoveFacts {
      */
     public static final String MOVE_CODES = "move_codes";
 
+    /**
+     * The slug the address had before it landed where another one holds it, kept while it is served under the next
+     * free one: its next landing takes it again where it is free (cluster MovedSites.land).
+     */
+    public static final String OWN_SLUG = "own_slug";
+
     /** Every fact, which a carry strips. */
     public static final List<String> KEYS = List.of(MOVE_TO, MOVE_TO_NAME, MOVE_FROM, MOVED_FROM, FORWARD_UNTIL,
-        FORWARD_TO, MOVE_CODE, MOVE_CERTIFICATES, MOVED_TO, MOVE_ACCESS_LISTS, MOVE_WITH, MOVE_CODES);
+        FORWARD_TO, MOVE_CODE, MOVE_CERTIFICATES, MOVED_TO, MOVE_ACCESS_LISTS, MOVE_WITH, MOVE_CODES, OWN_SLUG);
 
     /** Whether this thread runs the move's own writes of a site's facts and records ({@link #byMove}). */
     private static final ThreadLocal<Boolean> BY_MOVE = new ThreadLocal<>();

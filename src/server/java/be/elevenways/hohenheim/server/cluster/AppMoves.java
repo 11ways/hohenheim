@@ -694,6 +694,12 @@ public final class AppMoves {
             if (!routes.isEmpty()) {
                 plan.put(MovedSites.ROUTES, routes);
             }
+            // The slugs a visitor's permission may be named by: the other server refuses one another address holds.
+            List<Map<String, Object>> slugs = carries.stream()
+                .flatMap(carried -> MovedSites.guardedSlugs(carried).stream()).toList();
+            if (!slugs.isEmpty()) {
+                plan.put(MovedSites.SLUGS, slugs);
+            }
 
             // -- the master orders the other server, which checks the app may land there, makes ready there what the
             //    app lands on and it does not hold yet while the app still runs here, and mints its ticket ---------
@@ -1540,6 +1546,13 @@ public final class AppMoves {
                 Objects.requireNonNullElse(from, LinkedServers.ownName()), false));
             // What guards its sites and paths there: the lists that moved along, and the namesakes there, said.
             outcome.addAll(MovedSites.guards(sites, target, LinkedServers.ownName()));
+            // The internal name of a site that is another one there: another address held it, or it has its own again.
+            List<Map<String, Object>> sent = new ArrayList<>(List.of(sites));
+            this.followers.stream().map(follower -> follower.sent).filter(Objects::nonNull).forEach(sent::add);
+            for (Map<String, Object> carried : sent) {
+                outcome.addAll(MovedSites.slugsChanged(carried, landed.get(MovedSites.LANDED_SLUGS), target,
+                    LinkedServers.ownName()));
+            }
             long repointed = said.values().stream()
                 .filter(changes -> changes.stream().anyMatch(change -> change.repointed)).count();
             if (hostnames.isEmpty()) {

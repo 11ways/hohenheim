@@ -25,6 +25,9 @@ public interface SiteAuthProviderTypeHandler extends SiteAuthProviderType {
      */
     SiteAuthGate createGate(SiteAuthContext context);
 
+    /** @return whether a gate of this type asks a visitor for {@link SiteAuthContext#requiredPermission} */
+    boolean asksPermission();
+
     /**
      * Transform a submitted config blob before it is persisted, given the record's existing config
      * (null when creating). This is the provider's normalization boundary for its storage shape.

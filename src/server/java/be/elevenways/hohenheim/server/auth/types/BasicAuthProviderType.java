@@ -85,6 +85,11 @@ public class BasicAuthProviderType implements SiteAuthProviderTypeHandler {
     }
 
     @Override
+    public boolean asksPermission() {
+        return false;
+    }
+
+    @Override
     public SiteAuthGate createGate(SiteAuthContext context) {
         return new BasicAuthGate(context);
     }

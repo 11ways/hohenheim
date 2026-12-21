@@ -558,8 +558,31 @@ final class MovingApps {
         created.set(SiteAuthProviderModel.CONFIG, new BasicAuthProviderType()
             .normalizeConfigForSave(Map.of("credentials", Map.of(DOOR_USER, DOOR_PASSWORD)), null));
         Models.get(SiteAuthProviderModel.class).save(created);
+        signIn(site, created);
+    }
+
+    /** Signs the visitors of the live site of that name in through the realm provider made here. */
+    static void signInWithRealm(@NonNull String site, @NonNull String provider) {
+        signIn(site, realmProvider(provider, null));
+    }
+
+    /** @return the realm (Proteus) sign-in provider of that name, made when missing, asking {@code permission} */
+    static @NonNull Row realmProvider(@NonNull String provider, @Nullable String permission) {
+        Row stored = Models.get(SiteAuthProviderModel.class).find().noCache()
+            .where(SiteAuthProviderModel.NAME.eq(provider)).first();
+        Row row = stored != null ? stored : Models.get(SiteAuthProviderModel.class).createEmptyRow();
+        row.set(SiteAuthProviderModel.NAME, provider);
+        row.set(SiteAuthProviderModel.PROVIDER_TYPE, "hohenheim:proteus");
+        row.set(SiteAuthProviderModel.CONFIG, new LinkedHashMap<>(Map.of("endpoint",
+            ForkedHohenheim.PROTEUS_ENDPOINT, "realm_client", "sites", "access_key", "key")));
+        row.set(SiteAuthProviderModel.REQUIRED_PERMISSION, permission);
+        Models.get(SiteAuthProviderModel.class).save(row);
+        return row;
+    }
+
+    private static void signIn(@NonNull String site, @NonNull Row provider) {
         Row row = Objects.requireNonNull(liveSite(site), "a live site of that name");
-        row.set(SiteModel.AUTH_PROVIDER_ID, created.get(SiteAuthProviderModel.ID));
+        row.set(SiteModel.AUTH_PROVIDER_ID, provider.get(SiteAuthProviderModel.ID));
         Models.get(SiteModel.class).save(row);
     }
 

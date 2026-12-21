@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
@@ -87,6 +88,15 @@ sealed interface MoveSubject {
         @Override
         public boolean servedBy(@NonNull Row site) {
             return Objects.equals(site.get(SiteModel.INSTANCE_ID), this.id) && !SiteModel.SOFT_DELETE.isTrashed(site);
+        }
+
+        @Override
+        public @NonNull Set<Integer> sites() {
+            Set<Integer> sites = MovedSites.sitesOf(this.id);
+            for (Row follower : AppImageFollowers.followersAmong(List.of(this.id)).getOrDefault(this.id, List.of())) {
+                sites.addAll(MovedSites.sitesOf(follower.get(InstanceModel.ID)));
+            }
+            return sites;
         }
 
         @Override
@@ -274,6 +284,16 @@ sealed interface MoveSubject {
         @Override
         public boolean servedBy(@NonNull Row site) {
             return Objects.equals(site.get(SiteModel.ID), this.id);
+        }
+
+        @Override
+        public @NonNull Set<Integer> sites() {
+            Set<Integer> sites = new LinkedHashSet<>(Set.of(this.id));
+            Row site = this.row();
+            if (site != null) {
+                MovedSharers.along(site).forEach(sharer -> sites.add(sharer.get(SiteModel.ID)));
+            }
+            return sites;
         }
 
         @Override
@@ -552,6 +572,10 @@ sealed interface MoveSubject {
 
     /** @return whether the site, a site row of the server holding it, is one of the sites the move carries */
     boolean servedBy(@NonNull Row site);
+
+    /** @return the keys of the sites here a move of it carries, those of what goes along with it included */
+    @NonNull Set<Integer> sites();
+
     /** @return the subject's key */
     int id();
 

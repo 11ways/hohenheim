@@ -1480,6 +1480,12 @@ public final class ForkedHohenheim implements AutoCloseable {
                 case "site-slugs" -> MovingApps.siteSlugs(words[1]);
                 // "guarded-list NAME": an access list of that name letting one network in: "guarded-list <id>".
                 case "guarded-list" -> "guarded-list " + MovingApps.guardedList(words[1]);
+                // "realm-provider NAME PERMISSION": the realm sign-in provider of that name here asks it, none for no
+                // permission of its own (MovingApps.realmProvider): "ok".
+                case "realm-provider" -> {
+                    MovingApps.realmProvider(words[1], "none".equals(words[2]) ? null : words[2]);
+                    yield "ok";
+                }
                 // "guard SITENAME": the live site of that name gets a redirect and a protected path
                 // (MovingApps.guard): "ok".
                 case "guard" -> {

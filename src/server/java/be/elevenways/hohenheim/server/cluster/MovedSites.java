@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.FreeNames;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
@@ -13,6 +14,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.auth.OperatorTrustedWrites;
+import be.elevenways.hohenheim.server.auth.SiteAuthGates;
 import be.elevenways.hohenheim.server.cms.SiteOperationHandlers;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.dns.DnsClaimReleases;
@@ -152,6 +154,15 @@ final class MovedSites {
 
     /** The plan's key of what each moved name routes ({@link #routes}). */
     static final String ROUTES = "routes";
+
+    /** The plan's key of the slugs a visitor's permission may be named by ({@link #guardedSlugs}). */
+    static final String SLUGS = "slugs";
+
+    /** A site's wire key naming the slug it gave up where another address holds it (SiteMoveFacts.OWN_SLUG). */
+    private static final String OWN_SLUG = "@own_slug";
+
+    /** The landed answer's key of the slug each landed site has there, by its code ({@link #landedSlugs}). */
+    static final String LANDED_SLUGS = "landed_slugs";
 
     /** The carry's key of the rules of the access lists that move along, parents before their children. */
     private static final String RULES = "access_rules";
@@ -456,6 +467,7 @@ final class MovedSites {
         if (!travelling.isEmpty()) {
             carryLists(carried, lists, travelling);
         }
+        carryOwnSlugs(carried, sites, siteWire);
         return sendsGuards ? carried : asEarlierBuild(carried);
     }
 
@@ -899,6 +911,193 @@ final class MovedSites {
         SiteDomainModel.PATH.getName(), SiteDomainModel.LISTEN_ON.getName());
 
     /**
+     * @return each carried site a sign-in provider or an access list guards, with its name and the slug it lands
+     *         under, for the server that lands it to judge whether that slug names a visitor's permission there
+     *         ({@link #requireSlugs})
+     */
+    static @NonNull List<Map<String, Object>> guardedSlugs(@NonNull Map<String, Object> carried) {
+        return wires(carried, "sites").stream().map(site -> guardedSlug(carried, site)).filter(Objects::nonNull)
+            .toList();
+    }
+
+    /**
+     * @return the carried site's entry in {@link #guardedSlugs}: the names of the providers of the site and of the
+     *         rules moving along that name no permission, and of the lists that guard it or a path of it there by name;
+     *         null for a site nothing guards
+     */
+    private static @Nullable Map<String, Object> guardedSlug(@NonNull Map<String, Object> carried,
+                                                            @NonNull Map<String, Object> site) {
+        Set<Object> providers = new LinkedHashSet<>();
+        Set<Object> lists = new LinkedHashSet<>();
+        if (site.get(PROVIDER) != null) {
+            providers.add(site.get(PROVIDER));
+        }
+        List<Map<String, Object>> guards = new ArrayList<>(List.of(site));
+        wires(carried, CARRIED.get(1)).stream()
+            .filter(path -> Objects.equals(canonical(path.get("@site")), key(site))).forEach(guards::add);
+        for (Map<String, Object> guard : guards) {
+            if (guard.get(LIST_KEY) != null) {
+                wires(carried, RULES).stream()
+                    .filter(rule -> Objects.equals(canonical(rule.get("@list")), canonical(guard.get(LIST_KEY)))
+                        && rule.get(PROVIDER) != null
+                        && !Boolean.FALSE.equals(rule.get(AccessRuleModel.ENABLED.getName()))
+                        && namesNoPermission(RawValues.map(rule.get(AccessRuleModel.DATA.getName()))))
+                    .forEach(rule -> providers.add(rule.get(PROVIDER)));
+            } else if (guard.get(LIST) != null) {
+                lists.add(guard.get(LIST));
+            }
+        }
+        String slug = landingSlug(site);
+        if (slug == null || providers.isEmpty() && lists.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put(SiteModel.NAME.getName(), site.get(SiteModel.NAME.getName()));
+        entry.put(SiteModel.SLUG.getName(), slug);
+        entry.put(AUTH_PROVIDERS, List.copyOf(providers));
+        entry.put(ACCESS_LISTS, List.copyOf(lists));
+        return entry;
+    }
+
+    /** @return the slug a carried site lands under where it is free: the one it gave up before, else the one it has */
+    private static @Nullable String landingSlug(@NonNull Map<String, Object> site) {
+        return site.get(OWN_SLUG) instanceof String gaveUp ? gaveUp
+            : site.get(SiteModel.SLUG.getName()) instanceof String slug ? slug : null;
+    }
+
+    /**
+     * Puts into the wire of each site the slug it gave up where another address held it, which it takes again where it
+     * is free; not when the slug it has now names its visitors' permission here, nor when another site of the carry
+     * lands under the one it gave up: then the slug it has now is its own.
+     *
+     * @param wires the carry's sites, in the order of {@code sites}
+     */
+    private static void carryOwnSlugs(@NonNull Map<String, Object> carried, @NonNull List<Row> sites,
+                                      @NonNull List<Map<String, Object>> wires) {
+        Set<Object> landing = new HashSet<>();
+        wires.forEach(wire -> landing.add(wire.get(SiteModel.SLUG.getName())));
+        for (int index = 0; index < wires.size(); index++) {
+            String gaveUp = SiteMoveFacts.of(sites.get(index), SiteMoveFacts.OWN_SLUG);
+            if (gaveUp == null) {
+                continue;
+            }
+            Map<String, Object> guarded = guardedSlug(carried, wires.get(index));
+            if ((guarded == null || !slugNamesPermission(guarded)) && landing.add(gaveUp)) {
+                wires.get(index).put(OWN_SLUG, gaveUp);
+            }
+        }
+    }
+
+    private static boolean namesNoPermission(@NonNull Map<String, Object> ruleData) {
+        return !(ruleData.get(AccessRuleModel.PROVIDER_REQUIRED_PERMISSION.getName()) instanceof String named)
+            || named.isBlank();
+    }
+
+    /**
+     * Refuses a site whose slug names the permission its visitors need here (SiteAuthGates.effectivePermission) when
+     * another address here holds that slug: landed under another one, everybody who may sign in there is shut out.
+     *
+     * AIDEV-NOTE: a slug is unique among trashed sites too, and only that permission depends on it: everything else
+     * reads a site by its key, so any other site lands under the next free slug ({@link #land}).
+     *
+     * @param plan what names the sites under {@link #SLUGS}; an earlier build's plan names none, and its landing
+     *             judges them
+     * @param own  the sites here that are the moving subject's own leftovers, which give up their slugs
+     * @return the slugs that must land as they are
+     * @throws Violations naming the address that holds one, and its code
+     */
+    static @NonNull Set<String> requireSlugs(@NonNull Map<String, Object> plan, @NonNull Set<Integer> own) {
+        Set<String> kept = new HashSet<>();
+        for (Map<String, Object> site : wires(plan, SLUGS)) {
+            if (!slugNamesPermission(site)) {
+                continue;
+            }
+            String slug = String.valueOf(site.get(SiteModel.SLUG.getName()));
+            Row holder = slugHolder(slug);
+            if (holder != null && !own.contains(holder.get(SiteModel.ID))) {
+                String code = RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf((Object) holder.get(
+                    SiteModel.ID)));
+                String name = String.valueOf((Object) holder.get(SiteModel.NAME));
+                throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of(SiteModel.SOFT_DELETE.isTrashed(holder)
+                        ? "move_server_slug_in_trash" : "move_server_slug_taken")
+                    .withArg("site", String.valueOf(site.get(SiteModel.NAME.getName()))).withArg("slug", slug)
+                    .withArg("holder", code == null ? name : name + " (" + code + ")")
+                    .withArg("server", LinkedServers.ownName()));
+            }
+            kept.add(slug);
+        }
+        return kept;
+    }
+
+    /** @return whether a provider here of a guarded site ({@link #guardedSlugs}) asks a permission its slug names */
+    private static boolean slugNamesPermission(@NonNull Map<String, Object> site) {
+        for (Object provider : Tree.optionalList(site, AUTH_PROVIDERS, SLUGS)) {
+            for (Row held : PROVIDER_NAMESAKES.named(provider)) {
+                if (SiteAuthGates.slugNamesPermission(held, null)) {
+                    return true;
+                }
+            }
+        }
+        for (Object list : Tree.optionalList(site, ACCESS_LISTS, SLUGS)) {
+            for (Row held : LIST_NAMESAKES.named(list)) {
+                for (Row rule : Models.get(AccessRuleModel.class).findForAccessList(held.get(AccessListModel.ID))) {
+                    Map<String, Object> data = AccessRuleModel.dataOf(rule);
+                    if (AccessRuleModel.TYPE_AUTH_PROVIDER.equals(rule.get(AccessRuleModel.TYPE))
+                            && !Boolean.FALSE.equals(rule.get(AccessRuleModel.ENABLED)) && namesNoPermission(data)
+                            && SiteAuthGates.slugNamesPermission(StoredRows.byId(
+                                Models.get(SiteAuthProviderModel.class), RawValues.parsedInt(data.get(
+                                    AccessRuleModel.PROVIDER_ID.getName()))), null)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** @return the site here holding the slug, in the trash or not; null for a free one */
+    private static @Nullable Row slugHolder(@NonNull String slug) {
+        return Models.get(SiteModel.class).find().withTrashed().noCache().where(SiteModel.SLUG.eq(slug)).first();
+    }
+
+    /** @return the slug of each of those sites that is live here, by its code: what a landed answer says of them */
+    static @NonNull Map<String, Object> landedSlugs(@NonNull Set<Integer> siteIds) {
+        Map<String, Object> slugs = new LinkedHashMap<>();
+        for (Row site : siteIds.isEmpty() ? List.<Row>of() : Models.get(SiteModel.class).find().noCache()
+                .where(SiteModel.ID.in(List.copyOf(siteIds))).all()) {
+            String code = RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf((Object) site.get(
+                SiteModel.ID)));
+            if (code != null) {
+                slugs.put(code, site.get(SiteModel.SLUG));
+            }
+        }
+        return slugs;
+    }
+
+    /**
+     * What a move's outcome says of each site it carried whose slug where it landed is not the one it had here.
+     *
+     * @param landed the landed answer's {@link #LANDED_SLUGS}; an earlier build's names none, and nothing is said
+     * @param server the name of the server it moved to
+     * @param from   the name of the server it left
+     */
+    static @NonNull List<Microcopy> slugsChanged(@NonNull Map<String, Object> carried, @Nullable Object landed,
+                                                 @NonNull String server, @NonNull String from) {
+        Map<String, Object> slugs = RawValues.map(landed);
+        List<Microcopy> lines = new ArrayList<>();
+        for (Map<String, Object> wire : wires(carried, "sites")) {
+            if (slugs.get(String.valueOf(wire.get("@code"))) instanceof String slug
+                    && !slug.equals(wire.get(SiteModel.SLUG.getName()))) {
+                lines.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_slug_changed")
+                    .withArg("site", String.valueOf(wire.get(SiteModel.NAME.getName()))).withArg("slug", slug)
+                    .withArg("before", String.valueOf(wire.get(SiteModel.SLUG.getName())))
+                    .withArg("server", server).withArg("from", from));
+            }
+        }
+        return lines;
+    }
+
+    /**
      * What a move's outcome says of each certificate the carry copies for names that stay here too: the other server
      * serves the moved names with the copy until its own certificate replaces it ({@link #land}).
      *
@@ -975,7 +1174,7 @@ final class MovedSites {
             // A move back ends the forward the move away left here, before anything of the app lands again.
             MoveForwards.end(leftoverId);
         }
-        land(carried, appId, left, Map.of(), null);
+        SiteMoveFacts.byMove(() -> land(carried, appId, left, Map.of(), null));
     }
 
     /**
@@ -1091,6 +1290,7 @@ final class MovedSites {
             renamed.set(SiteModel.SLUG, slug.endsWith(LEFT_SLUG + leftId) ? slug : slug + LEFT_SLUG + leftId);
             saveLeftover(renamed);
         }
+        Set<String> keptSlugs = requireSlugs(Map.of(SLUGS, guardedSlugs(carried)), leftSites);
         String here = LinkedServers.ownName();
         Map<Object, Integer> certificates = new HashMap<>();
         for (Map<String, Object> wire : wires(carried, "certificates")) {
@@ -1146,8 +1346,20 @@ final class MovedSites {
             keys.put(SiteModel.AUTH_PROVIDER_ID.getName(), wire.get(PROVIDER) == null ? null
                 : namesakeKey(PROVIDER_NAMESAKES, wire.get(PROVIDER),
                     () -> siteProviderMissing(siteName, wire.get(PROVIDER), here)));
+            Map<String, Object> settings = SiteMoveFacts.without(wire.get(SiteModel.SETTINGS.getName()));
+            String own = landingSlug(wire);
+            if (own != null) {
+                // The next free one where another address holds its own; one that names its visitors' permission here
+                // is free (requireSlugs), and no other site of the carry takes it.
+                String free = FreeNames.firstFree(own, "-", candidate -> slugHolder(candidate) != null
+                    || keptSlugs.contains(candidate) && !candidate.equals(own));
+                keys.put(SiteModel.SLUG.getName(), free);
+                if (!free.equals(own)) {
+                    settings.put(SiteMoveFacts.OWN_SLUG, own);
+                    keys.put(SiteModel.SETTINGS.getName(), settings);
+                }
+            }
             if (!facts.isEmpty()) {
-                Map<String, Object> settings = SiteMoveFacts.without(wire.get(SiteModel.SETTINGS.getName()));
                 settings.putAll(facts);
                 // What a take-back of this landing deletes: the certificates and access lists it made, none that
                 // were here before.

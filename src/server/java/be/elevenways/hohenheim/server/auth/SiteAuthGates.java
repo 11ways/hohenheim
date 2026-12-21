@@ -34,6 +34,18 @@ public final class SiteAuthGates {
     }
 
     /**
+     * @param demanded the permission an access rule names itself, null for a site's own provider or a rule naming none
+     * @return whether the permission a visitor needs is named by the site's slug ({@link #effectivePermission}): the
+     *         provider asks for one, and neither the rule nor the provider's record names it
+     */
+    public static boolean slugNamesPermission(@Nullable Row providerRow, @Nullable String demanded) {
+        SiteAuthProviderTypeHandler handler = providerRow == null ? null
+            : SiteAuthProviders.getHandler(providerRow.get(SiteAuthProviderModel.PROVIDER_TYPE));
+        return handler != null && handler.asksPermission() && (demanded == null || demanded.isBlank())
+            && effectivePermission(providerRow.get(SiteAuthProviderModel.REQUIRED_PERMISSION), null) == null;
+    }
+
+    /**
      * A built gate, or the reason there is none.
      *
      * @param refusal a short, operator-facing reason (it names the provider in the UI)

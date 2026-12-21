@@ -165,14 +165,7 @@ final class AppMoveRepoints {
      */
     static void requireAddressFree(@NonNull String hostname, @Nullable Integer leftoverId,
                                    @NonNull Set<Integer> leftoverSites, @NonNull Routes routes) {
-        Set<Object> own = new HashSet<>(leftoverSites);
-        if (leftoverId != null) {
-            own.addAll(MovedSites.sitesOf(leftoverId));
-            // The containers that run its image moved along, their names with them (MovedFollowers.leftovers).
-            for (int follower : MovedFollowers.leftovers(leftoverId)) {
-                own.addAll(MovedSites.sitesOf(follower));
-            }
-        }
+        Set<Integer> own = ownSites(leftoverId, leftoverSites);
         for (Row domain : Models.get(SiteDomainModel.class).find().noCache()
                 .where(SiteDomainModel.HOSTNAME.eq(hostname)).all()) {
             Object siteId = domain.get(SiteDomainModel.SITE_ID);
@@ -189,6 +182,21 @@ final class AppMoveRepoints {
             throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_address_taken")
                 .withArg("address", hostname));
         }
+    }
+
+    /**
+     * @return the sites here that are the moving subject's own: what moves away left of its addresses, of the app
+     *         {@code leftoverId} and of the containers that run its image and went along (MovedFollowers.leftovers)
+     */
+    static @NonNull Set<Integer> ownSites(@Nullable Integer leftoverId, @NonNull Set<Integer> leftoverSites) {
+        Set<Integer> own = new HashSet<>(leftoverSites);
+        if (leftoverId != null) {
+            own.addAll(MovedSites.sitesOf(leftoverId));
+            for (int follower : MovedFollowers.leftovers(leftoverId)) {
+                own.addAll(MovedSites.sitesOf(follower));
+            }
+        }
+        return own;
     }
 
     /**

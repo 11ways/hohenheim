@@ -88,6 +88,11 @@ public class ProteusAuthProviderType implements SiteAuthProviderTypeHandler {
     }
 
     @Override
+    public boolean asksPermission() {
+        return true;
+    }
+
+    @Override
     public SiteAuthGate createGate(SiteAuthContext context) {
         Map<String, Object> config = context.providerSettings();
         String endpoint = Objects.toString(config.get(ENDPOINT), null);
