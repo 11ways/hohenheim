@@ -146,6 +146,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -392,9 +393,12 @@ class AppMoveJourneyTest {
             HardDeletes.where(Models.get(SiteAuthProviderModel.class), SiteAuthProviderModel.NAME.in(providers));
         }
         HardDeletes.where(Models.get(CertificateModel.class), CertificateModel.NICE_NAME.in(certificates));
-        for (Row landed : Models.get(InstanceModel.class).find().noCache()
-                .where(InstanceModel.NAME.in(MADE)).all()) {
-            new InstanceService().destroyWithData(landed.get(InstanceModel.ID));
+        // A container that takes its image from an app goes before that app, whose delete it refuses.
+        List<Row> landed = new ArrayList<>(Models.get(InstanceModel.class).find().noCache()
+            .where(InstanceModel.NAME.in(MADE)).all());
+        landed.sort(Comparator.comparing(row -> row.get(InstanceModel.IMAGE_APP_ID) == null));
+        for (Row each : landed) {
+            new InstanceService().destroyWithData(each.get(InstanceModel.ID));
         }
         MovingApps.release();
     }
@@ -1996,6 +2000,173 @@ class AppMoveJourneyTest {
                 .isEqualTo("git-access " + key);
             assertThat(kuifje.ask("holds " + name)).as("step 5: Kuifje holds it no more").isEqualTo("holds none");
         } finally {
+            settleLinked();
+        }
+    }
+
+    /**
+     * An app moves with the containers that run its image (a worker and an admin of an API, each with its own command,
+     * secret and site): step 1 names them, or refuses naming the one holding what a move does not carry; they land
+     * there following the landed app, on the image it carried, under their codes, the admin's name repointed and
+     * answered there with its path prefix and response headers, and passed on from home until old DNS answers expire;
+     * home holds none of them, also when it settles a landing it never heard at its boot. A container's failing start
+     * there takes the whole move back. Moving a container alone stays refused, in words that say to move its app.
+     *
+     * AIDEV-NOTE: before the followers moved along, step 1 said the app could move and its retire here was refused
+     * while containers followed it: landed there, not retired here, on two servers.
+     */
+    @Test
+    void anAppMovesWithTheContainersThatRunItsImage() throws Exception {
+        String name = "api-followed";
+        String worker = name + "-worker";
+        String admin = name + "-admin";
+        String adminHost = admin + "." + ZONE;
+        MADE.addAll(List.of(name, worker, admin));
+        assertThat(place(ROBBEDOES).ask("release-host")).startsWith("release-host ");
+        FakeDockerDaemon robbedoes = MovingApps.docker();
+        McpHttpSession assistant = assistant();
+        try {
+            // 1. Kuifje's API serves a release built of its repository; the worker and the admin run its image, each
+            //    with a secret and a site of its own, the admin's name pointed at Kuifje.
+            String[] connection = after("git-connection ", kuifje.ask("git-connection " + name + "-git")).split(" ");
+            String[] made = after("built-app ", kuifje.ask("built-app " + name + " application " + name + "."
+                + ZONE + " " + connection[0] + " built")).split(" ");
+            String code = made[1];
+            String serving = kuifje.ask("serving " + name);
+            String image = serving.substring(serving.lastIndexOf(' ') + 1);
+            Map<String, String[]> followers = new LinkedHashMap<>();
+            for (String follower : List.of(admin, worker)) {
+                followers.put(follower, after("follower ", kuifje.ask("follower " + follower + " " + name + " "
+                    + follower + "." + ZONE)).split(" "));
+                assertThat(kuifje.ask("follower-of " + follower)).as("step 1: %s runs the app's image", follower)
+                    .isEqualTo("follower-of " + name + " " + image + " " + InstanceModel.STATUS_RUNNING);
+            }
+            String adminCertificate = followers.get(admin)[2];
+            assertThat(kuifje.ask("serves " + adminHost)).as("step 1: the admin's name")
+                .isEqualTo("serves " + admin + "-site " + adminCertificate);
+            int record = DnsFixtures.record(zone, admin, "A", KUIFJE_IP);
+            // Kuifje's Docker host answers at Kuifje's address: the master repoints the moved names from it.
+            assertThat(kuifje.ask("docker-host-ip " + KUIFJE_IP)).isEqualTo("ok");
+            // The app's name and the admin's each have a path prefix and a response header of their own.
+            String appHost = name + "." + ZONE;
+            Map<String, String> shapes = new LinkedHashMap<>();
+            for (String hostname : List.of(appHost, adminHost)) {
+                String shape = kuifje.ask("address-shape " + hostname + " /" + hostname.substring(0,
+                    hostname.indexOf('.')) + " X-Served-As " + hostname);
+                assertThat(shape).as("step 1: %s shaped", hostname).startsWith("address-shape /");
+                shapes.put(hostname, shape);
+            }
+            settleLinked();
+
+            // 2. A container moved alone is refused, in words that say to move its app.
+            assertThat(refusedIn(() -> moveAsked(followers.get(worker)[0], "Robbedoes", TenantConduits.operator(),
+                Uuids.v7()))).as("step 2: refused alone").isEqualTo(MovingApps.english(HohenheimMicrocopy
+                .INSTANCE_MIGRATE.of("move_server_follower_alone").withArg("name", worker).withArg("app", name)));
+
+            // 3. A container holding what a move does not carry refuses its app's move in step 1, naming it; nothing
+            //    of them changed.
+            assertThat(kuifje.ask("schedule " + followers.get(admin)[0] + " add")).isEqualTo("ok");
+            String untouched = kuifje.ask("holds " + admin);
+            assertThat(refusedIn(() -> moveAsked(made[0], "Robbedoes", TenantConduits.operator(), Uuids.v7())))
+                .as("step 3: refused in step 1").isEqualTo(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                    .of("move_server_follower_refused").withArg("name", admin).withArg("app", name)
+                    .withArg("reason", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_keeps_schedules")
+                        .withArg("name", admin).withArg("count", 1L))));
+            assertThat(kuifje.ask("holds " + admin)).as("step 3: untouched").isEqualTo(untouched);
+            assertThat(kuifje.ask("schedule " + followers.get(admin)[0] + " remove")).isEqualTo("ok");
+
+            // 4. A container whose start fails on Robbedoes takes the whole move back: the app and both containers
+            //    serve at home as before, nothing of them on Robbedoes.
+            String home = kuifje.ask("upstream " + name);
+            robbedoes.duringNextStart(() -> robbedoes.failNextCreate(new IOException("the daemon refused it")));
+            String failed = moved(assistant, code, ROBBEDOES, "step 4");
+            assertThat(failed).as("step 4: the run failed in the container's landing words\n%s", moveLines())
+                .doesNotContain("status: succeeded").contains("outcome: Restore of " + admin + " failed");
+            assertThat(kuifje.ask("upstream " + name)).as("step 4: served at home").isEqualTo(home);
+            for (String each : List.of(name, admin, worker)) {
+                assertThat(place(ROBBEDOES).ask("holds " + each)).as("step 4: no %s there", each)
+                    .isEqualTo("holds none");
+            }
+            for (String follower : followers.keySet()) {
+                assertThat(kuifje.ask("follower-of " + follower)).as("step 4: %s runs at home", follower)
+                    .isEqualTo("follower-of " + name + " " + image + " " + InstanceModel.STATUS_RUNNING);
+            }
+            assertThat(kuifje.ask("serves " + adminHost)).as("step 4: the admin's name at home")
+                .isEqualTo("serves " + admin + "-site " + adminCertificate);
+
+            // 5. The move lands, step 1 naming the containers going along: Robbedoes runs them under their codes,
+            //    following the landed app on the image it carried, each with its own secret, the admin's name
+            //    repointed and answered there with its certificate, every moved name with its path prefix and
+            //    response headers; Kuifje holds none of them and passes every moved name on until old DNS answers
+            //    expire.
+            MovingApps.dockerHostIp(MASTER_FAKE_HOST, MASTER_IP);
+            String run = moved(assistant, code, ROBBEDOES, "step 5");
+            assertThat(run).as("step 5: the run, what the servers said:\n%s", moveLines()).contains("status: succeeded")
+                .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_followers_along")
+                    .withArg("containers", admin + ", " + worker)));
+            assertThat(place(ROBBEDOES).ask("serving " + name)).as("step 5: the app's image").isEqualTo(serving);
+            for (Map.Entry<String, String[]> follower : followers.entrySet()) {
+                String there = place(ROBBEDOES).ask("holds " + follower.getKey());
+                assertThat(there).as("step 5: %s there under its code", follower.getKey())
+                    .startsWith("holds ").endsWith(" none")
+                    .contains(" " + follower.getValue()[1] + " " + InstanceModel.STATUS_RUNNING + " ");
+                assertThat(place(ROBBEDOES).ask("follower-of " + follower.getKey()))
+                    .as("step 5: %s follows the landed app", follower.getKey())
+                    .isEqualTo("follower-of " + name + " " + image + " " + InstanceModel.STATUS_RUNNING);
+                assertThat(place(ROBBEDOES).ask("variables " + there.split(" ")[1]))
+                    .as("step 5: %s keeps its secret", follower.getKey())
+                    .isEqualTo("variables " + MovingApps.VARIABLE + "=token-of-" + follower.getKey());
+                assertThat(kuifje.ask("holds " + follower.getKey())).as("step 5: Kuifje holds no %s", follower.getKey())
+                    .isEqualTo("holds none");
+            }
+            assertThat(place(ROBBEDOES).ask("serves " + adminHost)).as("step 5: the admin's name answered there")
+                .isEqualTo("serves " + admin + "-site " + adminCertificate);
+            assertThat((String) Models.get(DnsRecordModel.class).find().noCache()
+                .where(DnsRecordModel.ID.eq(record)).first().get(DnsRecordModel.VALUE))
+                .as("step 5: the admin's name repointed; the run:\n%s\nthe servers said:\n%s", run, moveLines())
+                .isEqualTo(MASTER_IP);
+            for (String hostname : List.of(appHost, adminHost)) {
+                assertThat(place(ROBBEDOES).ask("address-shape " + hostname))
+                    .as("step 5: %s keeps its path prefix and response headers", hostname)
+                    .isEqualTo(shapes.get(hostname));
+                assertThat(kuifje.ask("passes-on " + hostname)).as("step 5: Kuifje passes %s on", hostname)
+                    .isEqualTo("passes-on true");
+            }
+            assertThat(kuifje.ask("holds " + name)).as("step 5: Kuifje holds the app no more").isEqualTo("holds none");
+
+            // 6. Kuifje stops before it hears that a second API landed with its admin: its boot settle retires both
+            //    there as a heard landing does, the admin's name repointed and passed on.
+            String stranded = "api-stranded";
+            String strandedAdmin = stranded + "-admin";
+            String strandedHost = strandedAdmin + "." + ZONE;
+            MADE.addAll(List.of(stranded, strandedAdmin));
+            String[] second = after("built-app ", kuifje.ask("built-app " + stranded + " application " + stranded
+                + "." + ZONE + " " + connection[0] + " built")).split(" ");
+            String secondServing = kuifje.ask("serving " + stranded);
+            assertThat(kuifje.ask("follower " + strandedAdmin + " " + stranded + " " + strandedHost))
+                .startsWith("follower ");
+            int strandedRecord = DnsFixtures.record(zone, strandedAdmin, "A", KUIFJE_IP);
+            settleLinked();
+            assertThat(kuifje.ask("lose-land stopped")).isEqualTo("ok");
+            Long runId = moveAsked(second[0], "Robbedoes", TenantConduits.operator(), Uuids.v7());
+            assertThat(ended(runId).status()).as("step 6: the run, its landing unheard\n%s", moveLines())
+                .isEqualTo(OperationRunStatus.ABANDONED);
+            assertThat(kuifje.ask("recover " + second[0]))
+                .as(() -> "step 6: its boot settles the move; Kuifje said:\n" + kuifje.tail())
+                .isEqualTo("recovered trashed");
+            assertThat(place(ROBBEDOES).ask("follower-of " + strandedAdmin)).as("step 6: the admin landed")
+                .isEqualTo("follower-of " + stranded + " " + secondServing.substring(secondServing.lastIndexOf(' ')
+                    + 1) + " " + InstanceModel.STATUS_RUNNING);
+            assertThat(kuifje.ask("holds " + strandedAdmin)).as("step 6: Kuifje holds no admin")
+                .isEqualTo("holds none");
+            assertThat((String) Models.get(DnsRecordModel.class).find().noCache()
+                .where(DnsRecordModel.ID.eq(strandedRecord)).first().get(DnsRecordModel.VALUE))
+                .as("step 6: the admin's name repointed; the servers said:\n%s", moveLines()).isEqualTo(MASTER_IP);
+            assertThat(kuifje.ask("passes-on " + strandedHost)).as("step 6: Kuifje passes the admin's name on")
+                .isEqualTo("passes-on true");
+        } finally {
+            kuifje.ask("docker-host-ip none");
+            MovingApps.dockerHostIp(MASTER_FAKE_HOST, "none");
             settleLinked();
         }
     }

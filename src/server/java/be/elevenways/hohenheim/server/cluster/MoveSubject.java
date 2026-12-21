@@ -155,6 +155,14 @@ sealed interface MoveSubject {
             return MovedSites.carried(this.id);
         }
 
+        @Override
+        public @NonNull List<String> movedHostnames(@NonNull Map<String, Object> carried) {
+            List<String> names = new ArrayList<>(MovedSites.hostnames(carried));
+            // The containers that run its image moved with it, and their names with them (MovedFollowers).
+            names.addAll(MovedFollowers.leavingHostnames(this.id));
+            return names;
+        }
+
         /**
          * Its Git connections' homes hear of the move before its destroy, whose trash write ends its leaving: asked
          * again, they hear it again. Only the give-up of its code follows that write: its code is what the settle asks
@@ -172,6 +180,8 @@ sealed interface MoveSubject {
             // another server's connection no app here builds from any more is not kept.
             MovedConnections.passedOn(this.id, code);
             MovedConnections.dropUnused(MovedConnections.namedBy(record), this.id);
+            // The containers that took its image from it moved with it: they go before it, whose delete they refuse.
+            outcome.addAll(MovedFollowers.retire(this.id, moved, forwarding, target));
             new InstanceService().destroy(this.id, UnfinishedDestroys.Policy.REQUESTED);
             AppMoves.forgetCode(this.id);
             outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_source_trashed")
@@ -187,6 +197,8 @@ sealed interface MoveSubject {
         public void hereAgain(@NonNull Row record, @Nullable String statusBefore) {
             InstanceService instances = new InstanceService();
             MovedSites.unhold(this.id);
+            // The containers stamped as moving with it stay here with it.
+            MovedFollowers.hereAgain(this.id);
             if (statusBefore != null) {
                 instances.clearMovingAway(this.id, statusBefore);
                 return;
@@ -206,7 +218,8 @@ sealed interface MoveSubject {
 
         @Override
         public boolean takeBack(@Nullable AccessContext person) {
-            return AppMoveReceiver.abandonWithDatabases(this.id);
+            // Its containers still arriving go first: a container following it refuses its destroy.
+            return MovedFollowers.takeBackArriving(this.id) && AppMoveReceiver.abandonWithDatabases(this.id);
         }
 
         @Override
@@ -548,6 +561,11 @@ sealed interface MoveSubject {
     /** @return what its move sent, read again from what that move stored, in the trash or not (MovedSites.carried) */
     @NonNull Map<String, Object> carried();
 
+    /** @return the names its move sent, as {@code carried} names them, with those of what moved along with it */
+    default @NonNull List<String> movedHostnames(@NonNull Map<String, Object> carried) {
+        return MovedSites.hostnames(carried);
+    }
+
     /** @return its code here, null when it holds none */
     default @Nullable String code() {
         return RecordCodes.codeUnjudged(model(), String.valueOf(id()));
@@ -614,9 +632,9 @@ sealed interface MoveSubject {
      * Adds what a retire of sites said: each certificate kept here, its moved names taken off now or, while they are
      * forwarded, at the forward's end; and each copy carried there.
      */
-    private static void said(@NonNull List<String> certificatesKept, boolean forwarding,
-                             @NonNull Map<String, Object> carried, @NonNull String target,
-                             @NonNull List<Microcopy> outcome) {
+    static void said(@NonNull List<String> certificatesKept, boolean forwarding,
+                     @NonNull Map<String, Object> carried, @NonNull String target,
+                     @NonNull List<Microcopy> outcome) {
         for (String kept : certificatesKept) {
             outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of(forwarding ? "move_server_certificate_kept_forwarded"
                 : "move_server_certificate_kept").withArg("certificate", kept));

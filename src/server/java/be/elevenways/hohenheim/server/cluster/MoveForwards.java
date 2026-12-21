@@ -240,6 +240,12 @@ public final class MoveForwards {
         Instant until = Now.instant().plus(longest);
         try {
             write(holder, until, address);
+            if (holder instanceof MoveSubject.App app) {
+                // The containers that moved with it are passed on as long, each on its own record (MovedFollowers).
+                for (int follower : MovedFollowers.leavingIds(app.id())) {
+                    write(new MoveSubject.App(follower), until, address);
+                }
+            }
             schedule(null);
         } catch (RuntimeException unwritten) {
             // It is served there whatever this says: its sites here go as a move without a forward lets them go.

@@ -27974,5 +27974,10 @@
   "site_files_left_storage_failed": {"text": "de opslag was niet bereikbaar of verwijderde ze niet; het serverlogboek zegt waarom", "scope": "violations"},
   "site_files_left_still_there": {"text": "de opslag toont daar na het verwijderen nog bestanden", "scope": "violations"},
   "site_files_left_none": {"text": "Server {$server} houdt geen bestanden van verwijderde sites bij: er is niets te verwijderen", "scope": "violations"},
-  "app_unscheduled": [{"text": "App {$name} bewaart gegevens die geen planning back-upt", "scope": "attention_title"}, {"text": "Ze bewaart gegevens in eigen mappen of op een eigen schijf, en geen ingeschakelde planning maakt er een back-up van. Geeft u haar een planning met een back-upstap, of zegt u bij de app dat ze geen back-up nodig heeft.", "scope": "attention_detail"}]
+  "app_unscheduled": [{"text": "App {$name} bewaart gegevens die geen planning back-upt", "scope": "attention_title"}, {"text": "Ze bewaart gegevens in eigen mappen of op een eigen schijf, en geen ingeschakelde planning maakt er een back-up van. Geeft u haar een planning met een back-upstap, of zegt u bij de app dat ze geen back-up nodig heeft.", "scope": "attention_detail"}],
+  "move_server_follower_alone": {"text": "{$name} neemt haar image van {$app} en verhuist mee. Verhuist u {$app}: {$name} gaat mee", "scope": "instance_migrate"},
+  "move_server_followers_along": {"text": "De containers die haar image draaien gaan mee: {$containers}", "scope": "instance_migrate"},
+  "move_server_follower_refused": {"text": "{$name} neemt haar image van {$app} en zou meeverhuizen, maar kan niet: {$reason}", "scope": "instance_migrate"},
+  "move_server_follower_databases": {"text": "{$name} gebruikt databases, en een verhuizing neemt de databases van een container die het image van een app draait nog niet mee. Haalt u ze eerst weg", "scope": "instance_migrate"},
+  "move_server_follower_git": {"text": "{$name} bouwt vanuit een Git-verbinding, en een verhuizing neemt de verbinding van een container die het image van een app draait niet mee. Haalt u ze eerst weg", "scope": "instance_migrate"}
 }

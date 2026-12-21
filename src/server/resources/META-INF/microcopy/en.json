@@ -27974,5 +27974,10 @@
   "site_files_left_storage_failed": {"text": "the storage could not be reached or did not remove it; the server log has why", "scope": "violations"},
   "site_files_left_still_there": {"text": "the storage still lists files there after the removal", "scope": "violations"},
   "site_files_left_none": {"text": "Server {$server} keeps no files of deleted sites: there is nothing to remove", "scope": "violations"},
-  "app_unscheduled": [{"text": "App {$name} keeps data that no schedule backs up", "scope": "attention_title"}, {"text": "It keeps data in folders or a disk of its own, and no switched-on schedule backs it up. Give it a schedule with a back up step, or say on the app that it needs no backup.", "scope": "attention_detail"}]
+  "app_unscheduled": [{"text": "App {$name} keeps data that no schedule backs up", "scope": "attention_title"}, {"text": "It keeps data in folders or a disk of its own, and no switched-on schedule backs it up. Give it a schedule with a back up step, or say on the app that it needs no backup.", "scope": "attention_detail"}],
+  "move_server_follower_alone": {"text": "{$name} takes its image from {$app} and moves with it. Move {$app}: {$name} goes along", "scope": "instance_migrate"},
+  "move_server_followers_along": {"text": "The containers that run its image go along: {$containers}", "scope": "instance_migrate"},
+  "move_server_follower_refused": {"text": "{$name} takes its image from {$app} and would move with it, but cannot: {$reason}", "scope": "instance_migrate"},
+  "move_server_follower_databases": {"text": "{$name} uses databases, and a move does not take the databases of a container that runs an app's image along yet. Take them away first", "scope": "instance_migrate"},
+  "move_server_follower_git": {"text": "{$name} builds from a Git connection, and a move does not take the connection of a container that runs an app's image along. Take it away first", "scope": "instance_migrate"}
 }

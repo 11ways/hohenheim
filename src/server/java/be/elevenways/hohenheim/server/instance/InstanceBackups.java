@@ -1754,7 +1754,8 @@ public final class InstanceBackups {
      * @param leftover the id of the app's leftover here, null for none: the code it still holds is taken over
      */
     private record Arrival(@NonNull String code, @NonNull String source, @NonNull Landed attach,
-                           @NonNull Landed landed, @Nullable Integer leftover, @NonNull String here) {
+                           @NonNull Landed landed, @Nullable Integer leftover, @NonNull String here,
+                           @Nullable Integer imageApp) {
     }
 
     /**
@@ -1778,7 +1779,23 @@ public final class InstanceBackups {
                                           @NonNull String code, @NonNull String source, @Nullable Integer leftover,
                                           @NonNull String here, @NonNull Landed attach, @NonNull Landed landed) {
         return restoreOpened(new ArchivePayload(opened), staging, opened.manifest().instanceName(), serverId, null,
-            null, null, null, new Arrival(code, source, attach, landed, leftover, here));
+            null, null, null, new Arrival(code, source, attach, landed, leftover, here, null));
+    }
+
+    /**
+     * {@link #restoreMoved} of a container that takes its image from an app that moved with it: it lands following
+     * {@code imageApp}, the app landed here in the same move, under the code it had there.
+     *
+     * @param imageApp the landed app it takes its image from, still arriving
+     * @throws Violations naming the refusal or the failure; the record is taken back then
+     */
+    public @NonNull Restored restoreMovedFollower(BackupArchive.@NonNull Opened opened, @NonNull Path staging,
+                                                  int serverId, @NonNull String code, @NonNull String source,
+                                                  @Nullable Integer leftover, @NonNull String here, int imageApp) {
+        Landed none = instanceId -> {
+        };
+        return restoreOpened(new ArchivePayload(opened), staging, opened.manifest().instanceName(), serverId, null,
+            null, null, null, new Arrival(code, source, none, none, leftover, here, imageApp));
     }
 
     /**
@@ -1961,7 +1978,7 @@ public final class InstanceBackups {
         // A copy of a container that takes its image from an app would be a second container of that app: refused
         // in words before anything is made. Restore it onto the container itself (unchanged); an older manifest
         // names no app and restores as it always did.
-        if (profile != null && profile.imageAppName() != null) {
+        if (profile != null && profile.imageAppName() != null && (moved == null || moved.imageApp() == null)) {
             throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("restore_follows_app")
                 .withArg("app", profile.imageAppName()));
         }
@@ -2041,6 +2058,10 @@ public final class InstanceBackups {
             // under another code, and it never starts under one (RecordCodeBehaviour.Allocated.adopt).
             MoveWork.marking();
             record.set(InstanceModel.MOVE_FROM, moved.source());
+            // A follower that moved with its app takes its image from the app landed beside it.
+            if (moved.imageApp() != null) {
+                record.set(InstanceModel.IMAGE_APP_ID, moved.imageApp());
+            }
             record.set(InstanceModel.MOVED_FROM, moved.source());
             // The reach its source gave it there, carried (OperatorTrustedWrites.landing keeps it at the insert).
             Map<String, Object> carried = manifest.moved();

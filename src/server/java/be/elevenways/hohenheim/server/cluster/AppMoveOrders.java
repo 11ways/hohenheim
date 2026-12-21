@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.mcp.HohenheimDataTools;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -169,9 +170,15 @@ final class AppMoveOrders {
                 host = row;
             }
         }
+        // An app's sites, and those of the containers that take its image from it and move with it (MovedFollowers).
+        Set<Integer> followers = subject instanceof MoveSubject.App app
+            ? MovedFollowers.among(app.id(), PeerRecords.rowsOf(peer, Models.get(InstanceModel.class))) : Set.of();
         Set<Integer> sites = new HashSet<>();
         for (KeptRow site : PeerRecords.rowsOf(peer, Models.get(SiteModel.class))) {
-            if (subject.servedBy(site)) {
+            // An address of its own serves no app: its INSTANCE_ID is null, which an immutable set refuses to look up.
+            Integer servedApp = site.get(SiteModel.INSTANCE_ID);
+            if (subject.servedBy(site) || servedApp != null && followers.contains(servedApp)
+                    && !SiteModel.SOFT_DELETE.isTrashed(site)) {
                 sites.add(site.get(SiteModel.ID));
             }
         }
@@ -193,8 +200,20 @@ final class AppMoveOrders {
         }
         Row host = Models.get(HostModel.class).findById(subject.hostId(record));
         return new Known(subject.name(record), subject.kind(record),
-            new LinkedHashSet<>(MovedSites.hostnames(subject.carry())),
+            new LinkedHashSet<>(hostnamesOf(subject)),
             host == null ? null : host.get(HostModel.PUBLIC_IPV4), host == null ? null : host.get(HostModel.PUBLIC_IPV6));
+    }
+
+    /** @return the names the sites of this server's own subject serve, an app's followers' sites included */
+    private static @NonNull List<String> hostnamesOf(@NonNull MoveSubject subject) {
+        List<String> names = new ArrayList<>(MovedSites.hostnames(subject.carry()));
+        if (subject instanceof MoveSubject.App app) {
+            for (Row follower : AppImageFollowers.followersAmong(List.of(app.id())).getOrDefault(app.id(),
+                    List.of())) {
+                names.addAll(MovedSites.hostnames(MovedSites.carry(follower.get(InstanceModel.ID))));
+            }
+        }
+        return names;
     }
 
     /** The order of a move of this server's own app, from what this server stores; its id is given to "". */

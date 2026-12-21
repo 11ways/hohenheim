@@ -10,11 +10,13 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.auth.AccessRuleNodes;
 import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.FileVerbs;
 import be.elevenways.hohenheim.server.files.SiteFiles;
+import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
 import be.elevenways.hohenheim.server.tls.AcmeService;
 import be.elevenways.hohenheim.server.tls.UpstreamTrust;
@@ -70,6 +72,7 @@ import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
@@ -142,6 +145,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -189,11 +193,12 @@ final class MovingApps {
         return volumes;
     }
 
-    /** @return this JVM's fake Docker daemon, installed on first use */
+    /** @return this JVM's fake Docker daemon, installed on first use, releases and containers both running on it */
     static synchronized @NonNull FakeDockerDaemon docker() {
         if (docker == null) {
             docker = new FakeDockerDaemon();
             docker.install();
+            docker.installContainerKind();
         }
         return docker;
     }
@@ -1123,6 +1128,13 @@ final class MovingApps {
         Models.get(HostModel.class).save(local);
     }
 
+    /** Sets the public IPv4 of the Docker host of {@code hostName} here ({@link #releaseHost}), or "none". */
+    static void dockerHostIp(@NonNull String hostName, @NonNull String ipv4) {
+        Row host = Objects.requireNonNull(Models.get(HostModel.class).findById(releaseHostId(hostName)));
+        host.set(HostModel.PUBLIC_IPV4, "none".equals(ipv4) ? null : ipv4);
+        Models.get(HostModel.class).save(host);
+    }
+
     /** @return the id of the host of the fake runtime of that name, admitted with {@code ipv4} on first use */
     static int fakeHost(@NonNull String hostName, @NonNull String ipv4) {
         FakeNativeDaemons.register();
@@ -1376,6 +1388,30 @@ final class MovingApps {
             throw new IllegalStateException(unreadable);
         }
         return "serves " + (site == null ? "none" : site.get(SiteModel.NAME)) + " " + sha;
+    }
+
+    /**
+     * Gives the address {@code hostname} here the path prefix {@code path}, stripped, and the one response header
+     * {@code header}, when a path is given.
+     *
+     * @return "address-shape", its path prefix, whether it strips it and its response headers by name; "address-shape
+     *         none" when no address here has the name
+     */
+    static @NonNull String addressShape(@NonNull String hostname, @Nullable String path, @Nullable String header,
+                                        @Nullable String value) {
+        Row domain = Models.get(SiteDomainModel.class).find().noCache()
+            .where(SiteDomainModel.HOSTNAME.eq(hostname)).first();
+        if (domain == null) {
+            return "address-shape none";
+        }
+        if (path != null && header != null && value != null) {
+            domain.set(SiteDomainModel.PATH, path);
+            domain.set(SiteDomainModel.STRIP_PATH, true);
+            domain.set(SiteDomainModel.RESPONSE_HEADERS, Map.of(header, value));
+            Models.get(SiteDomainModel.class).save(domain);
+        }
+        return "address-shape " + domain.get(SiteDomainModel.PATH) + " " + domain.get(SiteDomainModel.STRIP_PATH)
+            + " " + new TreeMap<>(RawValues.map(domain.get(SiteDomainModel.RESPONSE_HEADERS)));
     }
 
     /** @return what the app's folder holds in {@code file} on this server, "none" when it holds no such file */
@@ -1668,10 +1704,17 @@ final class MovingApps {
         return "static-app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
     }
 
-    /** @return the id of the Docker host of that name here, admitted on first use: a static site runs on Docker */
+    /**
+     * The Docker host of that name here, admitted on first use: a static site runs on Docker.
+     *
+     * AIDEV-NOTE: its memory holds every app the class's journeys land there before teardown (512 MB each, the
+     * containers moving with an app included), so it is admitted with room for all of them.
+     *
+     * @return its id
+     */
     private static int dockerHost(@NonNull String hostName) {
         Row host = Models.get(HostModel.class).findByName(hostName);
-        return host != null ? host.get(HostModel.ID) : HostFixtures.admittedDockerHost(hostName, 4096);
+        return host != null ? host.get(HostModel.ID) : HostFixtures.admittedDockerHost(hostName, 16384);
     }
 
     /** The commit a built release-managed app's serving release was built of ({@link #releasedApp}). */
@@ -1843,5 +1886,67 @@ final class MovingApps {
         } catch (Violations refused) {
             return "git-rename refused " + english(refused.all().getFirst().message());
         }
+    }
+
+    /**
+     * Makes a Docker container on the host of the live app {@code appName} here that takes its image from that app,
+     * with the secret {@link #VARIABLE} and a site at {@code hostnames}, and starts it.
+     *
+     * @return "follower", its id, its code and the sha256 of its certificate
+     */
+    static @NonNull String follower(@NonNull String name, @NonNull String appName, @NonNull List<String> hostnames) {
+        Row app = Objects.requireNonNull(Models.get(InstanceModel.class).find().noCache()
+            .where(InstanceModel.NAME.eq(appName)).first(), "the app it follows");
+        Row follower = Models.get(InstanceModel.class).createEmptyRow();
+        follower.set(InstanceModel.NAME, name);
+        follower.set(InstanceModel.KIND, DockerContainerKind.ID.toString());
+        follower.set(InstanceModel.HOST_ID, app.get(InstanceModel.HOST_ID));
+        follower.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("command", "worker --queue",
+            "container_port", 8080)));
+        follower.set(InstanceModel.IMAGE_APP_ID, app.get(InstanceModel.ID));
+        Models.get(InstanceModel.class).save(follower);
+        int id = follower.get(InstanceModel.ID);
+        secret(id, name);
+        new InstanceService().deploy(id);
+        return "follower " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
+            + addressed(id, name, hostnames, List.of());
+    }
+
+    /**
+     * @return "follower-of", then the name of the app the live container of that name here takes its image from, the
+     *         image that app serves it and the container's status; "follower-of none" when no live record has the name
+     */
+    static @NonNull String followerOf(@NonNull String name) {
+        Row follower = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first();
+        if (follower == null) {
+            return "follower-of none";
+        }
+        Integer appId = follower.get(InstanceModel.IMAGE_APP_ID);
+        Row app = appId == null ? null : Models.get(InstanceModel.class).findById(appId);
+        AppImageFollowers.Source source = AppImageFollowers.sourceOf(follower);
+        return "follower-of " + (app == null ? "none" : app.get(InstanceModel.NAME)) + " "
+            + (source == null || source.image().isEmpty() ? "none" : source.image()) + " "
+            + follower.get(InstanceModel.STATUS);
+    }
+
+    /** Gives the live record {@code id} a switched-off schedule ("add") or takes its schedules off ("remove"): "ok". */
+    static @NonNull String schedule(int id, boolean add) {
+        if (add) {
+            Row schedule = Models.get(RecordScheduleModel.class).createEmptyRow();
+            schedule.set(RecordScheduleModel.MODEL, InstanceModel.MODEL_ID.toString());
+            schedule.set(RecordScheduleModel.RECORD_ID, String.valueOf(id));
+            schedule.set(RecordScheduleModel.NAME, "nightly restart");
+            schedule.set(RecordScheduleModel.CRON, "0 4 * * *");
+            schedule.set(RecordScheduleModel.ENABLED, false);
+            Models.get(RecordScheduleModel.class).save(schedule);
+        } else {
+            for (Row schedule : Models.get(RecordScheduleModel.class).find().noCache()
+                    .where(RecordScheduleModel.MODEL.eq(InstanceModel.MODEL_ID.toString()))
+                    .where(RecordScheduleModel.RECORD_ID.eq(String.valueOf(id))).all()) {
+                HardDeletes.where(Models.get(RecordScheduleModel.class),
+                    RecordScheduleModel.ID.eq(schedule.get(RecordScheduleModel.ID)));
+            }
+        }
+        return "ok";
     }
 }

@@ -1240,8 +1240,26 @@ public final class ForkedHohenheim implements AutoCloseable {
                 // (MovingApps.releasedApp).
                 case "built-app" -> MovingApps.releasedApp(words[1], words[2], movingHost,
                     List.of(words[3].split(",")), Integer.parseInt(words[4]), "built".equals(words[5]));
+                // "follower NAME APP HOSTNAMES": a started container taking its image from APP, with a secret and a
+                // site (MovingApps.follower): "follower <id> <code> <certificate sha256>".
+                case "follower" -> MovingApps.follower(words[1], words[2], List.of(words[3].split(",")));
+                // "follower-of NAME": the app it takes its image from, that image and its status
+                // (MovingApps.followerOf).
+                case "follower-of" -> MovingApps.followerOf(words[1]);
+                // "schedule ID add|remove": a switched-off schedule on the record, or none (MovingApps.schedule).
+                case "schedule" -> MovingApps.schedule(Integer.parseInt(words[1]), "add".equals(words[2]));
                 // "release-host": readies this server to take release-managed apps (MovingApps.releaseHost).
                 case "release-host" -> MovingApps.releaseHost(movingHost);
+                // "docker-host-ip IPV4|none": the public IPv4 of the Docker host release-managed apps here run on
+                // (MovingApps.dockerHostIp): "ok".
+                case "docker-host-ip" -> {
+                    MovingApps.dockerHostIp(movingHost, words[1]);
+                    yield "ok";
+                }
+                // "address-shape HOSTNAME [PATH HEADER VALUE]": the address's path prefix and response headers,
+                // given first when named (MovingApps.addressShape).
+                case "address-shape" -> MovingApps.addressShape(words[1], words.length > 4 ? words[2] : null,
+                    words.length > 4 ? words[3] : null, words.length > 4 ? words[4] : null);
                 // "serving NAME": the commit and image its serving release runs (MovingApps.serving).
                 case "serving" -> MovingApps.serving(words[1]);
                 // "upstream NAME": whether the proxy forwards its address here, and why (MovingApps.upstream).

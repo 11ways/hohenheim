@@ -74,6 +74,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 /**
  * Moves an app to another server of the cluster, on the server it runs on: checked here and there, stopped, captured
@@ -429,7 +430,7 @@ public final class AppMoves {
             // Out of service already, which its retire does only once it landed: the retire is finished, unasked.
             try {
                 Map<String, Object> carried = subject.carried();
-                subject.retire(record, code, new LinkedHashSet<>(MovedSites.hostnames(carried)), null,
+                subject.retire(record, code, new LinkedHashSet<>(subject.movedHostnames(carried)), null,
                     MoveForwards.forwards(subject), carried, target, new ArrayList<>());
             } catch (RuntimeException failed) {
                 Blast.log("MOVE: finishing the retire of", name, "here failed -", HohenheimViolations.reasonOf(failed));
@@ -444,7 +445,7 @@ public final class AppMoves {
                 // The master repointed the addresses as it answered, from its own records (AppMoveOrders.settle).
                 Map<String, Set<AppMoveRepoints.AddressChange>> addresses = addressesOf(settled.answer());
                 Map<String, Object> carried = subject.carried();
-                List<String> moved = MovedSites.hostnames(carried);
+                List<String> moved = subject.movedHostnames(carried);
                 // Forwarded before its sites go, as the move itself does it (Run.retire).
                 boolean forwarding = MoveForwards.start(subject, settled.answer(), moved, addresses, settled.answer(),
                     target).forwarding();
@@ -475,6 +476,31 @@ public final class AppMoves {
     static void forgetCode(int appId) {
         Model instances = Models.get(InstanceModel.class);
         InstanceModel.CODE.forget(instances, instances.getResolvedDatasource(), List.of(String.valueOf(appId)));
+    }
+
+    /**
+     * @return why the app cannot move to another server now, in the words a host move uses, its following of an app
+     *         aside; null when it can
+     */
+    static @Nullable Microcopy unmovable(@NonNull Row app) {
+        int id = app.get(InstanceModel.ID);
+        if (GameDomains.isPaired(id)) {
+            return HohenheimViolations.instanceRefusalText("migrate_game_paired", app, null);
+        }
+        if (AppLinks.isLinked(id)) {
+            return HohenheimViolations.instanceRefusalText("migrate_app_linked", app, null);
+        }
+        return InstanceBackups.moveRefusal(app);
+    }
+
+    /** @return the names each carry gives, every name once, in the order the carries give them */
+    private static @NonNull List<String> union(@NonNull List<Map<String, Object>> carries,
+                                               @NonNull Function<Map<String, Object>, List<String>> names) {
+        Set<String> all = new LinkedHashSet<>();
+        for (Map<String, Object> carried : carries) {
+            all.addAll(names.apply(carried));
+        }
+        return List.copyOf(all);
     }
 
     /** One move, its state as it goes. */
@@ -510,6 +536,8 @@ public final class AppMoves {
         private @Nullable String address;
         private CarriedDatabases.Outgoing databases;
         private List<Map<String, Object>> connections = List.of();
+        /** The containers that take their image from the app and move with it (MovedFollowers). */
+        private List<MovedFollowers.Outgoing> followers = List.of();
         private @Nullable String stepSaid;
         private @Nullable Instant stepSince;
         private @Nullable Microcopy lineShown;
@@ -578,6 +606,7 @@ public final class AppMoves {
             // What it holds that a move does not take along is said now, before anything of it stops.
             try {
                 requireMovable();
+                this.followers = MovedFollowers.refuseBeforeStop(this.app);
                 MoveLosses.refuseBeforeStop(this.app);
                 // The Git connection goes along in the sealed archive: refuse now when it is not here.
                 this.connections = MovedConnections.carry(this.app);
@@ -617,15 +646,24 @@ public final class AppMoves {
             MoveKeys.Half half = MoveKeys.half();
             Map<String, Object> plan = this.site != null ? this.addressPlan(half) : this.appPlan(half);
             // The access lists and sign-in providers that guard it, by name: the other server answers which it lacks.
-            List<String> lists = MovedSites.accessListsNeeded(sites);
+            List<Map<String, Object>> carries = new ArrayList<>(List.of(sites));
+            for (MovedFollowers.Outgoing follower : this.followers) {
+                Map<String, Object> carried = MovedSites.carry(follower.id);
+                Microcopy missing = MovedSites.guardMissing(carried, this.server);
+                if (missing != null) {
+                    throw settledRefusal(missing);
+                }
+                carries.add(carried);
+            }
+            List<String> lists = union(carries, MovedSites::accessListsNeeded);
             if (!lists.isEmpty()) {
                 plan.put(MovedSites.ACCESS_LISTS, lists);
             }
-            List<String> moving = MovedSites.accessListsMoving(sites);
+            List<String> moving = union(carries, MovedSites::accessListsMoving);
             if (!moving.isEmpty()) {
                 plan.put(MovedSites.ACCESS_LISTS_MOVING, moving);
             }
-            List<String> providers = MovedSites.authProvidersNeeded(sites);
+            List<String> providers = union(carries, MovedSites::authProvidersNeeded);
             if (!providers.isEmpty()) {
                 plan.put(MovedSites.AUTH_PROVIDERS, providers);
             }
@@ -679,14 +717,20 @@ public final class AppMoves {
             plan.put(CarriedDatabases.DATABASES, this.databases.plan());
             plan.put(CarriedDatabases.DATABASE_BYTES, this.databases.bytes());
             plan.put(CarriedDatabases.DATABASE_SERVER, databaseServer());
+            List<Microcopy> checked = new ArrayList<>();
             if (this.databases.isEmpty()) {
-                this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_checked"));
+                checked.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_checked"));
             } else {
                 // The dumps are written here beside the app's folders before the archive packs them all.
                 AppMoveReceiver.requireStagingRoom(Math.addExact(folderBytes, this.databases.bytes()));
-                this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_checked_databases")
+                checked.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_checked_databases")
                     .withArg("size", this.databases.bytes()));
             }
+            Microcopy along = MovedFollowers.goingAlong(this.followers);
+            if (along != null) {
+                checked.add(along);
+            }
+            this.call.reportStepDone(CmsMicrocopy.sentences(checked));
             return plan;
         }
 
@@ -713,6 +757,9 @@ public final class AppMoves {
             // Before anything stops: what the server would land unguarded or drop (one of an earlier build, or a
             // guard with no namesake there). The carry goes on as that server lands it.
             sites = judged(sites, ticket, target);
+            for (MovedFollowers.Outgoing follower : this.followers) {
+                judged(MovedSites.carry(follower.id), ticket, target);
+            }
             // Before anything stops: addresses the master cannot point there without the target's IPv4 are said now.
             List<Microcopy> ordered = new ArrayList<>(List.of(HohenheimMicrocopy.INSTANCE_MIGRATE
                 .of("move_server_ordered").withArg("server", target).withArg("host", String.valueOf(ticket.get("host")))));
@@ -725,7 +772,8 @@ public final class AppMoves {
                     }
                 }
             }
-            if (!MovedSites.hostnames(sites).isEmpty() && text(ticket.get("ipv4")) == null) {
+            if (!(MovedSites.hostnames(sites).isEmpty() && MovedFollowers.hostnames(this.followers).isEmpty())
+                    && text(ticket.get("ipv4")) == null) {
                 ordered.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_target_unaddressed_warning")
                     .withArg("server", target));
             }
@@ -826,19 +874,38 @@ public final class AppMoves {
                 }
                 Path staging = Objects.requireNonNull(folder, "an app's staging folder");
                 boolean wasRunning = InstanceModel.STATUS_RUNNING.equals(this.app.get(InstanceModel.STATUS));
+                List<Microcopy> stops = new ArrayList<>();
                 if (wasRunning && standsStill()) {
                     this.instances.stop(this.appId);
                     this.stopped = true;
-                    this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_stopped")
-                        .withArg("name", name));
-                } else {
+                    stops.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_stopped").withArg("name", name));
+                }
+                for (MovedFollowers.Outgoing follower : this.followers) {
+                    if (InstanceModel.STATUS_RUNNING.equals(follower.row().get(InstanceModel.STATUS))
+                            && MovedFollowers.standsStill(follower.id)) {
+                        this.instances.stop(follower.id);
+                        follower.stopped = true;
+                        stops.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_stopped")
+                            .withArg("name", follower.name));
+                    }
+                }
+                if (stops.isEmpty()) {
                     this.call.reportStepSkipped();
+                } else {
+                    this.call.reportStepDone(CmsMicrocopy.sentences(stops));
                 }
                 Path archive = staging.resolve("archive.hib");
                 OutgoingArchive outgoing;
                 // Held from here, until the stamp after its capture takes over: which access lists move along is
                 // stored, then the carry that is sent is made from that set, nothing of it changed by a person since.
+                List<MoveWork.Held> holds = new ArrayList<>();
                 try (var ignored = MoveWork.hold(this.appId, target)) {
+                    for (MovedFollowers.Outgoing follower : this.followers) {
+                        holds.add(MoveWork.hold(follower.id, target));
+                        follower.held = true;
+                        follower.sent = judged(MovedSites.carryHeld(follower.id, answered.get(MovedSites.CARRIES)),
+                            answered, target);
+                    }
                     Map<String, Object> moved = new LinkedHashMap<>();
                     moved.put("code", this.code);
                     moved.put("sites", this.sentCarry(answered, target));
@@ -849,6 +916,8 @@ public final class AppMoves {
                         OperatorTrustedWrites.carriedMark(InstanceModel.class, this.app));
                     Map<String, Path> dumps = this.databases.dump(staging.resolve("databases"), moved,
                         keys.archive(ticket));
+                    // Each follower in an archive of its own, carried in the app's beside its dumps.
+                    dumps.putAll(MovedFollowers.capture(this.followers, moved, staging, keys.archive(ticket)));
                     new InstanceBackups().captureForMove(this.appId, (manifest, files) -> {
                         Map<String, Path> carried = new LinkedHashMap<>(files);
                         carried.putAll(dumps);
@@ -860,6 +929,14 @@ public final class AppMoves {
                     // From here the app may end up there: the record says where it goes before a byte leaves.
                     this.statusBefore = this.instances.markMovingAway(this.appId, targetToken, target, this.stopped);
                     this.leaving = true;
+                    for (MovedFollowers.Outgoing follower : this.followers) {
+                        // Stamped under its own claim, as the app's stamp is under the claim this move holds.
+                        MoveWork.run(follower.id, () -> this.instances.holdingClaim(follower.id,
+                            () -> this.instances.markMovingAway(follower.id, targetToken, target, follower.stopped)));
+                        follower.leaving = true;
+                    }
+                } finally {
+                    holds.forEach(MoveWork.Held::close);
                 }
                 return this.sendAndLand(name, target, targetToken, ticket, keys, outgoing);
             } catch (IOException | RuntimeException failed) {
@@ -1282,6 +1359,11 @@ public final class AppMoves {
                 // Held but never stamped: the set it stored goes, so nothing reads it as a move's.
                 try {
                     MovedSites.unhold(this.appId);
+                    for (MovedFollowers.Outgoing follower : this.followers) {
+                        if (follower.held) {
+                            MovedSites.unhold(follower.id);
+                        }
+                    }
                 } catch (RuntimeException uncleared) {
                     Blast.log("MOVE: could not take the stored access lists off", name, "-",
                         HohenheimViolations.reasonOf(uncleared));
@@ -1305,6 +1387,20 @@ public final class AppMoves {
                 this.call.reportStepUndone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_restarted")
                     .withArg("name", name));
             }
+            // A follower the move stopped before any stamp starts again here; a stamped one its app's hereAgain starts.
+            for (MovedFollowers.Outgoing follower : this.followers) {
+                if (follower.stopped && !follower.leaving) {
+                    try {
+                        this.instances.start(follower.id, DeployTrigger.SYSTEM);
+                    } catch (RuntimeException restart) {
+                        Blast.log("MOVE: could not start", follower.name, "again after a failed move -",
+                            HohenheimViolations.reasonOf(restart));
+                        this.call.reportStepUndone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_not_restarted")
+                            .withArg("name", follower.name));
+                        return confirmed ? TakenBack.STOPPED_HERE : TakenBack.UNKNOWN;
+                    }
+                }
+            }
             return confirmed ? TakenBack.WHOLE : TakenBack.UNKNOWN;
         }
 
@@ -1314,7 +1410,8 @@ public final class AppMoves {
          */
         private void retire(@NonNull String target, @NonNull String targetToken, @NonNull Map<String, Object> landed,
                             @NonNull Map<String, Object> sites) {
-            List<String> hostnames = MovedSites.hostnames(sites);
+            List<String> hostnames = new ArrayList<>(MovedSites.hostnames(sites));
+            hostnames.addAll(MovedFollowers.hostnames(this.followers));
             // A master that settled a lost landing repointed already: its answer says what became of each address.
             Map<String, Object> repointing = landed;
             Map<String, Set<AppMoveRepoints.AddressChange>> addresses = addressesOf(landed);
@@ -1419,19 +1516,14 @@ public final class AppMoves {
             Integer followed = this.app.get(InstanceModel.IMAGE_APP_ID);
             if (followed != null) {
                 Row followedApp = Models.get(InstanceModel.class).findById(followed);
-                throw Violations.ofForm(HohenheimViolations.instanceRefusalText("migrate_follows_app", this.app, null)
+                throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_follower_alone")
+                    .withArg("name", String.valueOf((Object) this.app.get(InstanceModel.NAME)))
                     .withArg("app", followedApp == null ? String.valueOf(followed)
                         : String.valueOf((Object) followedApp.get(InstanceModel.NAME))));
             }
-            if (GameDomains.isPaired(this.appId)) {
-                throw HohenheimViolations.instanceRefusal("migrate_game_paired", this.app, null);
-            }
-            if (AppLinks.isLinked(this.appId)) {
-                throw HohenheimViolations.instanceRefusal("migrate_app_linked", this.app, null);
-            }
-            Microcopy unreleased = InstanceBackups.moveRefusal(this.app);
-            if (unreleased != null) {
-                throw Violations.ofForm(unreleased);
+            Microcopy unmovable = unmovable(this.app);
+            if (unmovable != null) {
+                throw Violations.ofForm(unmovable);
             }
         }
 

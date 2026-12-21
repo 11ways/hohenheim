@@ -996,25 +996,42 @@ final class AppMoveReceiver {
                                 || !new InstanceService().resolve(runs).liveStatus().running()) {
                             throw new IllegalStateException("The moved app does not run here");
                         }
-                        // Read before the landing's transaction, which must be the last thing here that can fail:
-                        // once it committed the app has landed, and a failure after it would take a landed app back.
-                        Map<String, Object> host = hostOf(transfer.ticket.serverId);
-                        // From here it ends landed: an abandon told before ends it now, one told after is refused.
-                        transfer.pass();
-                        checkpointPast.accept(transfer);
-                        // Its sites and the end of its arrival in one transaction: from here on it has landed.
-                        Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {
-                            MovedSites.land(sites, appId, leftover == null ? null : leftover.get(InstanceModel.ID));
-                            // An earlier source reads the sites that landed unguarded: none, this build refuses them.
-                            answer.put("left_behind", List.of());
-                            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
-                                .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
-                            MovedConnections.landedHere(appId);
-                        });
-                        checkpointLanded.accept(transfer);
-                        answer.put("landed", true);
-                        answer.put("code", transfer.ticket.code);
-                        answer.putAll(host);
+                        // The containers that run its image land beside it, following it; one that fails takes the
+                        // whole landing back (MovedFollowers).
+                        List<MovedFollowers.Landed> followers = MovedFollowers.land(opened, work, moved,
+                            transfer.keys.archive(transfer.ticketText), transfer.ticket.serverId,
+                            transfer.ticket.source, appId);
+                        try {
+                            // Read before the landing's transaction, which must be the last thing here that can
+                            // fail: once it committed the app has landed, and a failure after it would take a landed
+                            // app back.
+                            Map<String, Object> host = hostOf(transfer.ticket.serverId);
+                            // From here it ends landed: an abandon told before ends it now, one told after is
+                            // refused.
+                            transfer.pass();
+                            checkpointPast.accept(transfer);
+                            // Its sites and the end of its arrival in one transaction: from here on it has landed.
+                            Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {
+                                MovedSites.land(sites, appId, leftover == null ? null
+                                    : leftover.get(InstanceModel.ID));
+                                MovedFollowers.landed(followers);
+                                // An earlier source reads the sites that landed unguarded: none, this build refuses
+                                // them.
+                                answer.put("left_behind", List.of());
+                                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                                    .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
+                                MovedConnections.landedHere(appId);
+                            });
+                            checkpointLanded.accept(transfer);
+                            answer.put("landed", true);
+                            answer.put("code", transfer.ticket.code);
+                            answer.putAll(host);
+                        } catch (RuntimeException failed) {
+                            if (landedOf(transfer.ticket.code, transfer.ticket.source) == null) {
+                                MovedFollowers.takeBack(followers);
+                            }
+                            throw failed;
+                        }
                     });
             } catch (RuntimeException failed) {
                 // The app was taken back as the landing failed; the databases it landed with follow it, and the
