@@ -66,6 +66,7 @@ public final class OperationHistoryParts {
             .add(BuildOperationModel.PIDS_LIMIT)
             .add(BuildOperationModel.TIMEOUT_SECONDS)
             .add(BuildOperationModel.PEAK_DISK_BYTES)
+            .add(BuildOperationModel.PEAK_MEMORY_BYTES)
             .add(BuildOperationModel.ARTIFACT_BYTES)
             .add(BuildOperationModel.DURATION_MS)
             .add(BuildOperationModel.LOG)
@@ -78,6 +79,7 @@ public final class OperationHistoryParts {
                 BuildOperationModel.PIDS_LIMIT.getName(),
                 BuildOperationModel.TIMEOUT_SECONDS.getName(),
                 BuildOperationModel.PEAK_DISK_BYTES.getName(),
+                BuildOperationModel.PEAK_MEMORY_BYTES.getName(),
                 BuildOperationModel.ARTIFACT_BYTES.getName(),
                 BuildOperationModel.DURATION_MS.getName()))
             .build();

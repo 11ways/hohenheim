@@ -199,7 +199,7 @@ public final class NixpacksBuilder implements Builders {
                 request.builderKind(), request.contextDir(), EMITTED_DOCKERFILE,
                 request.tag(), variables, request.sourceRef(), request.registry(),
                 request.quota());
-            BuildPlan imagePlan = new DockerfileBuilder().plan(derived, buildId, log, sandbox);
+            BuildPlan imagePlan = DockerfileBuilder.imagePlan(derived, buildId, log, false);
             return withStableSnapshots(imagePlan);
         } finally {
             BuildSandbox.deleteQuietly(outcome.collectedDirTar());
@@ -213,7 +213,7 @@ public final class NixpacksBuilder implements Builders {
             command.add("--ignore-path=" + path);
         }
         return new BuildPlan(plan.builderImage(), List.copyOf(command), plan.env(),
-            plan.contextPath(), plan.artifactPath(), plan.stagedFiles());
+            plan.contextPath(), plan.artifactPath(), plan.stagedFiles(), plan.sourceHistory());
     }
 
     /**

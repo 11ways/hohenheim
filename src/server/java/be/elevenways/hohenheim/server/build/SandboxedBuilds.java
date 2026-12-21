@@ -116,7 +116,7 @@ public final class SandboxedBuilds {
                     case EXITED -> BuildOperationModel.LIFECYCLE.stored(OperationStatus.FAILED);
                 };
                 return finish(buildId, request, status, null, outcome.exitCode(),
-                    reasonOf(outcome, quota), log, outcome.peakDiskBytes(), 0, startedAt);
+                    reasonOf(outcome, quota), log, outcome.peakDiskBytes(), outcome.peakMemoryBytes(), 0, startedAt);
             }
             BuildArtifacts.Artifact loaded = BuildArtifacts.load(this.docker, artifact,
                 request.tag(), outcome.artifactBytes());
@@ -129,7 +129,7 @@ public final class SandboxedBuilds {
                     request.forId(), loaded.imageId());
             }
             return finish(buildId, request, BuildOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED),
-                loaded.imageId(), 0, null, log, outcome.peakDiskBytes(), loaded.bytes(),
+                loaded.imageId(), 0, null, log, outcome.peakDiskBytes(), outcome.peakMemoryBytes(), loaded.bytes(),
                 startedAt);
         } catch (IOException refused) {
             String reason = HohenheimViolations.reasonOf(refused);
@@ -138,13 +138,13 @@ public final class SandboxedBuilds {
             // refused" must never be log archaeology.
             recordDetection(buildId, builder);
             return finish(buildId, request, BuildOperationModel.LIFECYCLE.stored(OperationStatus.REFUSED), null, -1,
-                reason, log, 0, 0, startedAt);
+                reason, log, 0, null, 0, startedAt);
         } catch (RuntimeException unexpected) {
             String reason = HohenheimViolations.reasonOf(unexpected);
             log.line("[hohenheim] build aborted: " + reason);
             finish(buildId, request, BuildOperationModel.LIFECYCLE.stored(OperationStatus.FAILED), null, -1, reason,
                 log,
-                0, 0, startedAt);
+                0, null, 0, startedAt);
             throw unexpected;
         } finally {
             // Unconditional: a credential outliving its build is the leak this lane exists
@@ -190,17 +190,17 @@ public final class SandboxedBuilds {
             String imageId = work.imageId(buildId, log);
             BuildArtifacts.pruneSuperseded(this.docker, request.forModel().toString(), request.forId(), imageId);
             return finish(buildId, request, BuildOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED), imageId,
-                0, null, log, 0, 0, startedAt);
+                0, null, log, 0, null, 0, startedAt);
         } catch (IOException refused) {
             String reason = HohenheimViolations.reasonOf(refused);
             log.line("[hohenheim] " + reason);
             return finish(buildId, request, BuildOperationModel.LIFECYCLE.stored(OperationStatus.REFUSED), null, -1,
-                reason, log, 0, 0, startedAt);
+                reason, log, 0, null, 0, startedAt);
         } catch (RuntimeException unexpected) {
             String reason = HohenheimViolations.reasonOf(unexpected);
             log.line("[hohenheim] build aborted: " + reason);
             finish(buildId, request, BuildOperationModel.LIFECYCLE.stored(OperationStatus.FAILED), null, -1, reason,
-                log, 0, 0, startedAt);
+                log, 0, null, 0, startedAt);
             throw unexpected;
         } finally {
             live.unsubscribe();
@@ -250,7 +250,7 @@ public final class SandboxedBuilds {
     private @NonNull Result finish(int buildId, @NonNull BuildRequest request,
                                    @NonNull String status, @Nullable String imageId,
                                    int exitCode, @Nullable String reason, @NonNull BuildLog log,
-                                   long peakDisk, long artifactBytes, long startedAt) {
+                                   long peakDisk, @Nullable Long peakMemory, long artifactBytes, long startedAt) {
         // The output ended: the redactor's held tail is ordinary text now, in the log before it is stored or read.
         log.flush();
         // The reason quotes daemon or builder text, which can echo a secret: redacted through the same secrets as the
@@ -269,6 +269,7 @@ public final class SandboxedBuilds {
             row.set(BuildOperationModel.FAILURE_REASON, safeReason);
             row.set(BuildOperationModel.LOG, log.text());
             row.set(BuildOperationModel.PEAK_DISK_BYTES, peakDisk);
+            row.set(BuildOperationModel.PEAK_MEMORY_BYTES, peakMemory);
             row.set(BuildOperationModel.ARTIFACT_BYTES, artifactBytes);
             row.set(BuildOperationModel.FINISHED_AT, finished);
             row.set(BuildOperationModel.DURATION_MS, (int) (finished.toEpochMilli() - startedAt));
@@ -292,7 +293,9 @@ public final class SandboxedBuilds {
             case DISK_EXCEEDED -> "The build exceeded its disk quota (peak "
                 + outcome.peakDiskBytes() + " bytes) and was killed";
             case MEMORY_EXCEEDED -> "The build ran out of memory under its " + quota.memoryMb()
-                + " MiB memory quota and was killed";
+                + " MiB memory quota and was killed; " + (outcome.peakMemoryBytes() == null
+                    ? "its memory use was never measured"
+                    : "the highest use measured before the kill was " + outcome.peakMemoryBytes() + " bytes");
             case EXITED -> outcome.exitCode() == 0
                 ? "The build exited 0 but produced no readable artifact"
                 : "The build exited " + outcome.exitCode();

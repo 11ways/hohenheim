@@ -27,6 +27,7 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.protoblast.diagnostic.FileTrees;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -38,6 +39,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import org.junit.jupiter.api.Tag;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,8 +63,11 @@ class SandboxedBuildLiveTest {
 
     private static final Path SOCKET = Path.of(DockerClient.DEFAULT_SOCKET);
 
-    /** Owner of the standalone builds here (a synthetic instance id). */
-    private static final int OWNER_ID = 977_101;
+    /**
+     * Owner of the standalone builds here: a real application record, because a build's log is redacted through its
+     * owner's secrets and an owner that cannot be read masks the whole log.
+     */
+    private static int ownerId;
 
     /** The build-context file name of the journey's HTTP answer. */
     private static final String RESPONDER_FILE = "answer.sh";
@@ -78,6 +83,10 @@ class SandboxedBuildLiveTest {
         // thread-hopping work a different controller's token than the records came from.
         datasource = APP.database();
         netns = PrivateNetns.installEnforcing();
+        Db.run(datasource, () -> {
+            HostFixtures.admitLocal();
+            ownerId = application("hohenheim-build-owner", Map.of());
+        });
     }
 
     @AfterAll
@@ -122,7 +131,7 @@ class SandboxedBuildLiveTest {
             //    absent and unreachable. The probe exits 0 either way -- the ASSERTION is
             //    on what it printed, so a reachable daemon fails THIS step instead of the
             //    build failing for some unrelated reason.
-            SandboxedBuilds.Result probe = build(docker, OWNER_ID, "probe", fromAlpine("""
+            SandboxedBuilds.Result probe = build(docker, ownerId, "probe", fromAlpine("""
                 RUN echo "hh-socket=$(test -S /var/run/docker.sock && echo present || echo absent)"
                 RUN echo "hh-daemon=$(wget -q -T 3 -O - http://172.17.0.1:2375/version >/dev/null 2>&1 && echo reachable || echo unreachable)"
                 """), Map.of(), 300_000);
@@ -138,7 +147,7 @@ class SandboxedBuildLiveTest {
 
             // 3. A build that TRIES to use the socket FAILS, rather than succeeding
             //    quietly with a step that silently did nothing.
-            SandboxedBuilds.Result uses = build(docker, OWNER_ID, "uses", fromAlpine("""
+            SandboxedBuilds.Result uses = build(docker, ownerId, "uses", fromAlpine("""
                 RUN test -S /var/run/docker.sock
                 """), Map.of(), 300_000);
             assertThat(uses.succeeded()).as("step 3: a build that needs the daemon fails")
@@ -150,7 +159,7 @@ class SandboxedBuildLiveTest {
             //    assertions in the site journey would be proving that nothing at all is
             //    passed, which is a check that cannot fail.
             String registryPassword = "REGISTRY-LEASE-SECRET-" + System.nanoTime();
-            SandboxedBuilds.Result args = buildWithQuota(docker, OWNER_ID, "args", fromAlpine("""
+            SandboxedBuilds.Result args = buildWithQuota(docker, ownerId, "args", fromAlpine("""
                 ARG HH_BUILD_ARG
                 RUN echo "hh-arg=$HH_BUILD_ARG"
                 RUN echo "hh-registry-config=$(test -f /kaniko/.docker/config.json && echo staged || echo missing)"
@@ -192,7 +201,7 @@ class SandboxedBuildLiveTest {
 
             // 1. TIME: a build that sleeps past its wall-clock quota is killed, the
             //    operation says timed_out, and it carries no image to deploy.
-            SandboxedBuilds.Result timedOut = build(docker, OWNER_ID, "slow", fromAlpine("""
+            SandboxedBuilds.Result timedOut = build(docker, ownerId, "slow", fromAlpine("""
                 RUN sleep 300
                 """), Map.of(), 25_000);
             assertThat(timedOut.succeeded()).as("step 1: a timed-out build is not a success")
@@ -218,7 +227,7 @@ class SandboxedBuildLiveTest {
 
             // 3. DISK: a build that keeps writing crosses its disk quota and is killed by
             //    the watchdog, with the peak the daemon actually reported on the record.
-            SandboxedBuilds.Result fat = buildWithQuota(docker, OWNER_ID, "fat", fromAlpine("""
+            SandboxedBuilds.Result fat = buildWithQuota(docker, ownerId, "fat", fromAlpine("""
                 RUN i=0; while [ $i -lt 400 ]; do dd if=/dev/zero of=/fill.$i bs=1M count=8 2>/dev/null; sleep 0.2; i=$((i+1)); done
                 """), Map.of(), new BuildQuota(2.0, 1024, 64L * 1024 * 1024, 240_000, 128,
                     256 * 1024, 512L * 1024 * 1024));
@@ -257,7 +266,7 @@ class SandboxedBuildLiveTest {
             HostFixtures.admitLocal();
 
             // 1. Two stages: the last copies a file out of the first AND a file out of the context.
-            SandboxedBuilds.Result built = build(docker, OWNER_ID, "stages", fromAlpine("""
+            SandboxedBuilds.Result built = build(docker, ownerId, "stages", fromAlpine("""
                 RUN echo first > /first.txt
                 FROM %s
                 COPY --from=0 /first.txt /first.txt
@@ -265,6 +274,81 @@ class SandboxedBuildLiveTest {
                 """.formatted(TestImages.ALPINE)), Map.of(), 240_000);
             assertThat(built.succeeded()).as("step 1: the last stage read the context (%s)", tail(logOf(built)))
                 .isTrue();
+        });
+    }
+
+    /**
+     * A build's memory goes to the build: a checkout larger than the memory quota builds under it, a generated
+     * Dockerfile never receives the repository's history, and what the build used is measured on its record.
+     */
+    @Test
+    void aBuildsMemoryGoesToTheBuild() {
+        LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET),
+            "Docker socket not present");
+        LiveLane.require(LiveLane.Need.NETNS, netns != null,
+            "no private netns: the sandbox refuses to build unprotected");
+        DockerClient docker = new DockerClient();
+        LiveLane.requireImage(docker, TestImages.ALPINE);
+        BuildQuota small = new BuildQuota(2.0, 256, 2048L * 1024 * 1024, 300_000, 128, 256 * 1024,
+            512L * 1024 * 1024);
+
+        Db.run(datasource, () -> {
+            HostFixtures.admitLocal();
+
+            // 1. A static site whose checkout (400 MiB that does not compress, and a .git folder) is larger than its
+            //    256 MiB quota builds: the builder no longer holds its layers compressed in memory (measured: the
+            //    same checkout killed kaniko v1.23.2 for memory without --compressed-caching=false). Its build command
+            //    proves the history stayed on the controller.
+            Path checkout = largeCheckout("large-static");
+            try {
+                SandboxedBuilds.Result site = new SandboxedBuilds(docker,
+                    WorkloadNetworkPolicy.forHost(HostModel.MODE_LOCAL), () -> {}).run(new BuildRequest(
+                        InstanceModel.MODEL_ID, ownerId, BuildOperationModel.KIND_STATIC, checkout, null,
+                        "hohenheim-buildtest-large-static-" + System.nanoTime() + ":latest", Map.of(), "test-ref",
+                        null, small, new BuildRequest.StaticSite(TestImages.ALPINE,
+                            "test ! -e .git && mkdir -p out && echo built > out/index.html", "", "out", "")));
+                removeImage(docker, site.imageId());
+                assertThat(site.succeeded()).as("step 1: the large checkout built under 256 MiB (%s)",
+                    tail(logOf(site))).isTrue();
+                Row siteRow = Models.get(BuildOperationModel.class).findById(site.buildId());
+                assertThat((Long) siteRow.get(BuildOperationModel.PEAK_MEMORY_BYTES))
+                    .as("step 1: what it used is an observation on its record, under the quota")
+                    .isPositive().isLessThanOrEqualTo(256L * 1024 * 1024);
+                assertThat(logOf(site)).as("step 1: the log says the history stayed out")
+                    .contains("the repository's .git folder stays out of this build");
+            } finally {
+                FileTrees.deleteQuietly(checkout);
+            }
+
+            // 2. A user's Dockerfile still receives the checkout whole, .git included, as docker build sends it.
+            Path history = createContext("history", fromAlpine("COPY .git/HEAD /head.txt\n"));
+            try {
+                addHistory(history);
+                SandboxedBuilds.Result own = new SandboxedBuilds(docker,
+                    WorkloadNetworkPolicy.forHost(HostModel.MODE_LOCAL), () -> {}).run(new BuildRequest(
+                        InstanceModel.MODEL_ID, ownerId, BuildOperationModel.KIND_DOCKERFILE, history, "Dockerfile",
+                        "hohenheim-buildtest-history-" + System.nanoTime() + ":latest", Map.of(), "test-ref", null,
+                        defaultQuota(240_000)));
+                removeImage(docker, own.imageId());
+                assertThat(own.succeeded()).as("step 2: the user's Dockerfile copied from .git (%s)",
+                    tail(logOf(own))).isTrue();
+            } finally {
+                FileTrees.deleteQuietly(history);
+            }
+
+            // 3. A build that itself holds more than its quota is killed for memory, and the refusal names what was
+            //    measured instead of leaving the next reader to guess.
+            SandboxedBuilds.Result hungry = buildWithQuota(docker, ownerId, "hungry", fromAlpine("""
+                RUN head -c 900m /dev/zero | tail > /dev/null
+                """), Map.of(), small);
+            assertThat(hungry.status()).as("step 3: the memory quota bound")
+                .isEqualTo(BuildOperationModel.LIFECYCLE.stored(OperationStatus.QUOTA_EXCEEDED));
+            Row hungryRow = Models.get(BuildOperationModel.class).findById(hungry.buildId());
+            assertThat((String) hungryRow.get(BuildOperationModel.FAILURE_REASON))
+                .as("step 3: the refusal names the quota and the measured peak")
+                .contains("under its 256 MiB memory quota").contains("the highest use measured before the kill was");
+            assertThat((Long) hungryRow.get(BuildOperationModel.PEAK_MEMORY_BYTES))
+                .as("step 3: and the record keeps it").isPositive();
         });
     }
 
@@ -444,6 +528,33 @@ class SandboxedBuildLiveTest {
             Path context = Files.createTempDirectory("hohenheim-build-live-" + name);
             Files.writeString(context.resolve("Dockerfile"), dockerfile);
             return context;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** A checkout of 400 one-MiB files that do not compress, with a .git folder. */
+    private static Path largeCheckout(String name) {
+        try {
+            Path checkout = Files.createTempDirectory("hohenheim-build-live-" + name);
+            Random random = new Random(7);
+            byte[] block = new byte[1024 * 1024];
+            for (int i = 0; i < 400; i++) {
+                random.nextBytes(block);
+                Files.write(checkout.resolve("blob-" + i + ".bin"), block);
+            }
+            addHistory(checkout);
+            return checkout;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** A .git folder in the checkout, as a clone leaves one. */
+    private static void addHistory(Path checkout) {
+        try {
+            Files.createDirectories(checkout.resolve(".git"));
+            Files.writeString(checkout.resolve(".git/HEAD"), "ref: refs/heads/main\n");
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

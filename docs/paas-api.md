@@ -491,6 +491,11 @@ Settings per kind (every key optional unless said otherwise):
   a newer deploy, a rollback, a Stop or a controller restart ends it early. All
   three, and `build_directory`, are operator-only: a tenant write is refused
   (`tenant_field_frozen`).
+  A Dockerfile build receives the checkout whole, `.git` included (its `.dockerignore`
+  decides what `COPY` takes, as `docker build` does); a Nixpacks build and a static
+  site's build never receive the repository's `.git` folder. A build's record keeps
+  `peak_memory_bytes`, the highest memory use sampled while it ran (empty when none was
+  read), beside `peak_disk_bytes`.
 - `hohenheim:workspace`: the git source below plus `start_command`, `container_port`,
   `home_quota_mb`, `environment_variables` (secret), `memory_limit_mb`, `cpu_limit`,
   `console_kind`.

@@ -19736,6 +19736,10 @@
     "text": "Hoogste schijfgebruik",
     "scope": "hohenheim_field"
   },
+  "peak_memory_bytes": {
+    "text": "Hoogste geheugengebruik",
+    "scope": "hohenheim_field"
+  },
   "artifact_bytes": {
     "text": "Artefactgrootte",
     "scope": "hohenheim_field"

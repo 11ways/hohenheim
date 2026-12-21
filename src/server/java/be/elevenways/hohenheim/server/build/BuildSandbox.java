@@ -8,12 +8,15 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.runtime.ConsoleStream;
 import be.elevenways.hohenheim.server.runtime.ConsoleText;
+import be.elevenways.hohenheim.server.runtime.DockerStatsFeed;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.StatsReading;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
@@ -29,6 +32,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 /**
@@ -112,17 +117,28 @@ public final class BuildSandbox {
     }
 
     /**
-     * @param artifact null unless the build exited 0 AND its artifact was read back
-     *                 within the artifact cap
+     * @param artifact        null unless the build exited 0 AND its artifact was read back
+     *                        within the artifact cap
+     * @param peakMemoryBytes the highest working set the daemon's stats reported for the build, or null when no
+     *                        reading arrived (unknown, never zero)
      */
     public record Outcome(@NonNull Ending ending, int exitCode, long peakDiskBytes,
-                          @Nullable Path artifact, long artifactBytes) {
+                          @Nullable Path artifact, long artifactBytes, @Nullable Long peakMemoryBytes) {
 
         /** Success is EXITED with 0 AND an artifact -- never two of the three. */
         public boolean succeeded() {
             return this.ending == Ending.EXITED && this.exitCode == 0 && this.artifact != null;
         }
+
+        /** @return this outcome with the memory peak its sampler measured */
+        @NonNull Outcome withPeakMemory(@Nullable Long measured) {
+            return new Outcome(this.ending, this.exitCode, this.peakDiskBytes, this.artifact, this.artifactBytes,
+                measured);
+        }
     }
+
+    /** The top-level folder of a checkout that holds its git history. */
+    static final String SOURCE_HISTORY = ".git";
 
     private final @NonNull DockerClient docker;
     private final @NonNull WorkloadNetworkPolicy policy;
@@ -151,10 +167,14 @@ public final class BuildSandbox {
 
         // Cheapest, loudest refusal first: an oversized context never reaches the daemon,
         // and a host that cannot enforce the policy never gets a container at all.
-        long contextBytes = directorySize(contextDir);
+        long contextBytes = directorySize(contextDir, leftOut(plan.sourceHistory()));
         if (contextBytes > quota.diskBytes()) {
             throw new IOException("REFUSED to build: the build context is " + contextBytes
                 + " bytes, over the " + quota.diskBytes() + " byte disk quota");
+        }
+        if (!plan.sourceHistory() && Files.isDirectory(contextDir.resolve(SOURCE_HISTORY))) {
+            log.line("[hohenheim] the repository's " + SOURCE_HISTORY + " folder stays out of this build: the"
+                + " Dockerfile Hohenheim generated never reads it");
         }
         // Builds declare OPEN egress: fetching base images, packages and dependencies
         // is what a build does; the tenant-range denies still apply.
@@ -183,7 +203,18 @@ public final class BuildSandbox {
                 + quota.cpus() + " cpus, " + quota.memoryMb() + " MiB memory, "
                 + quota.diskLimitMb() + " MiB disk, " + quota.timeoutSeconds() + "s, "
                 + quota.effectivePidsLimit() + " pids");
-            Outcome outcome = watch(buildId, handle, plan, quota, log);
+            MemoryPeak memory = MemoryPeak.follow(this.docker, handle, log);
+            Outcome outcome;
+            try {
+                outcome = watch(buildId, handle, plan, quota, log);
+            } finally {
+                memory.stop();
+            }
+            outcome = outcome.withPeakMemory(memory.peak());
+            log.line("[hohenheim] " + (outcome.peakMemoryBytes() == null
+                ? "the build's memory use was never measured"
+                : "highest memory use measured: " + outcome.peakMemoryBytes() / ByteUnit.MEGABYTE.factor()
+                    + " MiB of its " + quota.memoryMb() + " MiB quota"));
             stream.close();
             joinQuietly(reader);
             return outcome;
@@ -214,11 +245,11 @@ public final class BuildSandbox {
             throws IOException {
         Supervision watched = supervise(buildId, handle, quota, log);
         if (watched.ending() != Ending.EXITED) {
-            return new Outcome(watched.ending(), -1, watched.peakDiskBytes(), null, 0);
+            return new Outcome(watched.ending(), -1, watched.peakDiskBytes(), null, 0, null);
         }
         if (watched.exitCode() != 0) {
             log.line("[hohenheim] build exited " + watched.exitCode());
-            return new Outcome(Ending.EXITED, watched.exitCode(), watched.peakDiskBytes(), null, 0);
+            return new Outcome(Ending.EXITED, watched.exitCode(), watched.peakDiskBytes(), null, 0, null);
         }
         return collectArtifact(handle, plan, quota, log, watched.peakDiskBytes());
     }
@@ -354,7 +385,8 @@ public final class BuildSandbox {
         String handle = handleOf(buildId) + "-" + phaseName;
         Map<String, String> ownerLabels = OwnerLabels.of(BuildOperationModel.MODEL_ID, buildId);
 
-        long contextBytes = directorySize(contextDir);
+        // A phase is Hohenheim's own tool (detection), which never reads the repository's history.
+        long contextBytes = directorySize(contextDir, leftOut(false));
         if (contextBytes > quota.diskBytes()) {
             throw new IOException("REFUSED to build: the build context is " + contextBytes
                 + " bytes, over the " + quota.diskBytes() + " byte disk quota");
@@ -384,11 +416,11 @@ public final class BuildSandbox {
             // base image with no /workspace (or tool dir) baked in, and Docker's archive
             // PUT refuses a target directory that does not exist.
             // The context is a source tree (Tar.Ownerships.SOURCE_TREE); staged tool binaries keep their own modes.
-            this.docker.putArchiveCreating(handle, phase.contextPath(), contextDir, null,
+            this.docker.putArchiveCreating(handle, phase.contextPath(), contextDir, null, leftOut(false),
                 Tar.Ownerships.SOURCE_TREE);
             for (Phase.StagedBinary staged : phase.stagedBinaries()) {
                 this.docker.putArchiveCreating(handle, staged.targetDir(), staged.hostDir(),
-                    staged.files(), Tar.Ownerships.AS_ON_DISK);
+                    staged.files(), Set.of(), Tar.Ownerships.AS_ON_DISK);
             }
             ConsoleStream stream = this.docker.attach(handle);
             Thread reader = drainInto(stream, log, handle);
@@ -447,12 +479,12 @@ public final class BuildSandbox {
             artifact = Files.createTempFile("hohenheim-build-artifact", ".tar");
             long size = this.docker.getArchiveFileTo(handle, plan.artifactPath(), artifact,
                 quota.artifactBytes());
-            return new Outcome(Ending.EXITED, 0, peakDisk, artifact, size);
+            return new Outcome(Ending.EXITED, 0, peakDisk, artifact, size, null);
         } catch (IOException e) {
             log.line("[hohenheim] the build exited 0 but its artifact could not be read: "
                 + (HohenheimViolations.reasonOf(e)));
             deleteQuietly(artifact);
-            return new Outcome(Ending.EXITED, 0, peakDisk, null, 0);
+            return new Outcome(Ending.EXITED, 0, peakDisk, null, 0, null);
         }
     }
 
@@ -494,7 +526,8 @@ public final class BuildSandbox {
     /** Creating, as a phase does: the context directory under {@code /kaniko} is not in the builder image. */
     private void pushContext(@NonNull String handle, @NonNull BuildPlan plan,
                              @NonNull Path contextDir) throws IOException {
-        this.docker.putArchiveCreating(handle, plan.contextPath(), contextDir, null, Tar.Ownerships.SOURCE_TREE);
+        this.docker.putArchiveCreating(handle, plan.contextPath(), contextDir, null, leftOut(plan.sourceHistory()),
+            Tar.Ownerships.SOURCE_TREE);
     }
 
     private void stageFiles(@NonNull String handle, @NonNull BuildPlan plan) throws IOException {
@@ -550,23 +583,86 @@ public final class BuildSandbox {
         }
     }
 
-    /**
-     * Total bytes of a directory tree; the context cap's input. A symlink counts as a link,
-     * never as its target: the archive lane pushes links as links.
-     */
-    static long directorySize(@NonNull Path root) throws IOException {
+    /** Total bytes of a directory tree, a symlink as a link, without the top-level children it is sent without. */
+    static long directorySize(@NonNull Path root, @NonNull Set<String> leftOut) throws IOException {
         if (!Files.isDirectory(root)) {
             throw new IOException("Build context '" + root + "' is not a directory");
         }
-        try (Stream<Path> walk = Files.walk(root)) {
-            return walk.filter(file -> Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
-                .mapToLong(file -> {
-                    try {
-                        return Files.size(file);
-                    } catch (IOException unreadable) {
-                        return 0;
+        long total = 0;
+        try (Stream<Path> children = Files.list(root)) {
+            for (Path child : children.filter(child -> !leftOut.contains(child.getFileName().toString())).toList()) {
+                try (Stream<Path> walk = Files.walk(child)) {
+                    total += walk.filter(file -> Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
+                        .mapToLong(file -> {
+                            try {
+                                return Files.size(file);
+                            } catch (IOException unreadable) {
+                                return 0;
+                            }
+                        }).sum();
+                }
+            }
+        }
+        return total;
+    }
+
+    /** @return the top-level children of a checkout a build is sent without */
+    static @NonNull Set<String> leftOut(boolean sourceHistory) {
+        return sourceHistory ? Set.of() : Set.of(SOURCE_HISTORY);
+    }
+
+    /**
+     * The highest working set Docker's stats stream reports for one running container, followed on its own thread.
+     *
+     * AIDEV-NOTE: a SAMPLED peak (one reading about every second): a spike between two readings, or the moment the
+     * kernel killed the build, is not in it. Cgroup v2's own memory.peak is gone with the container's cgroup the
+     * moment it exits, and the controller may reach the daemon only through its API.
+     */
+    private static final class MemoryPeak {
+
+        private final @Nullable DockerStatsFeed feed;
+        private final @Nullable Thread reader;
+        private final AtomicLong highest = new AtomicLong(-1);
+
+        private MemoryPeak(@Nullable DockerStatsFeed feed, @NonNull String handle) {
+            this.feed = feed;
+            this.reader = feed == null ? null
+                : JobRunner.createProcessGlobal("build-memory-" + handle).startBlockingThread(() -> {
+                    StatsReading reading;
+                    while ((reading = feed.next()) != null) {
+                        // A container not (or no longer) running reports no usage: no reading, not a zero.
+                        if (reading.memoryBytes() > 0) {
+                            this.highest.accumulateAndGet(reading.memoryBytes(), Math::max);
+                        }
                     }
-                }).sum();
+                });
+        }
+
+        /** Follow {@code handle}'s stats; a daemon that refuses them leaves the peak unknown, never the build. */
+        static @NonNull MemoryPeak follow(@NonNull DockerClient docker, @NonNull String handle,
+                                          @NonNull BuildLog log) {
+            try {
+                return new MemoryPeak(new DockerStatsFeed(docker.followStats(handle)), handle);
+            } catch (IOException refused) {
+                log.line("[hohenheim] the build's memory use cannot be followed: "
+                    + HohenheimViolations.reasonOf(refused));
+                return new MemoryPeak(null, handle);
+            }
+        }
+
+        void stop() {
+            if (this.feed != null) {
+                this.feed.close();
+            }
+            if (this.reader != null) {
+                joinQuietly(this.reader);
+            }
+        }
+
+        /** @return the highest working set read, or null when no reading arrived */
+        @Nullable Long peak() {
+            long peak = this.highest.get();
+            return peak < 0 ? null : peak;
         }
     }
 

@@ -1754,10 +1754,13 @@ public class DockerClient {
      *
      * @param files the entries to include relative to {@code hostDir}, or null for the
      *              whole directory
+     * @param leftOut names of {@code hostDir}'s own children the whole directory is sent without (unread with
+     *                {@code files})
      * @param ownerships how each entry's owner and mode are written: as on disk, or as a source tree
      */
     public void putArchiveCreating(String containerId, String targetDir, Path hostDir,
-                                   List<String> files, Tar.Ownerships ownerships) throws IOException {
+                                   List<String> files, Set<String> leftOut, Tar.Ownerships ownerships)
+            throws IOException {
         String prefix = entryPrefixOf(targetDir);
         List<String> names = new ArrayList<>();
         if (files != null) {
@@ -1769,6 +1772,9 @@ public class DockerClient {
             if (files == null) {
                 writer.addDirectoryHeader(hostDir, prefix.isEmpty() ? "./" : prefix + "/");
                 for (Path child : childrenOf(hostDir)) {
+                    if (leftOut.contains(child.getFileName().toString())) {
+                        continue;
+                    }
                     writer.add(child, (prefix.isEmpty() ? "./" : prefix + "/") + child.getFileName());
                 }
                 return;

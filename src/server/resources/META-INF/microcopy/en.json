@@ -19736,6 +19736,10 @@
     "text": "Peak disk use",
     "scope": "hohenheim_field"
   },
+  "peak_memory_bytes": {
+    "text": "Peak memory use",
+    "scope": "hohenheim_field"
+  },
   "artifact_bytes": {
     "text": "Artifact size",
     "scope": "hohenheim_field"

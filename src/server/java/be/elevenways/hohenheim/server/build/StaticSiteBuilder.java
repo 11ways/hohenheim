@@ -76,7 +76,7 @@ public final class StaticSiteBuilder implements Builders {
         BuildRequest derived = new BuildRequest(request.forModel(), request.forId(), request.builderKind(),
             request.contextDir(), EMITTED_DOCKERFILE, request.tag(), request.buildArgs(), request.sourceRef(),
             request.registry(), request.quota());
-        return new DockerfileBuilder().plan(derived, buildId, log, sandbox);
+        return DockerfileBuilder.imagePlan(derived, buildId, log, false);
     }
 
     /** The unprivileged user (nobody:nogroup) the serving stage runs as. */

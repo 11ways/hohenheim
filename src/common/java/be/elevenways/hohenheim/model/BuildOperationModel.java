@@ -212,6 +212,10 @@ public class BuildOperationModel extends Model {
     public static final LongField PEAK_DISK_BYTES = SCHEMA.addField(
         LongField.builder("peak_disk_bytes").filterable(false)
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("peak_disk_bytes")).byteSize(ByteUnit.BYTE).build());
+    /** Highest working set the build's stats stream REPORTED (sampled, so a spike can be missed); null unmeasured. */
+    public static final LongField PEAK_MEMORY_BYTES = SCHEMA.addField(
+        LongField.builder("peak_memory_bytes").filterable(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("peak_memory_bytes")).byteSize(ByteUnit.BYTE).build());
     public static final LongField ARTIFACT_BYTES = SCHEMA.addField(
         LongField.builder("artifact_bytes").filterable(false)
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("artifact_bytes")).byteSize(ByteUnit.BYTE).build());

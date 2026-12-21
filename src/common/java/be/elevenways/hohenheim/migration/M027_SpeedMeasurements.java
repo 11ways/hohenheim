@@ -310,10 +310,15 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         // The folders of deleted sites their storage still holds (lane hh-screens, 2026-12-20).
         builder.alterTable("servers", table -> table.addColumn("left_site_files", ColumnType.TEXT,
             column -> column.nullable(true)));
+        // A build's measured memory peak beside its disk peak (lane hh-gw, 2026-12-21).
+        builder.alterTable("build_operations", table -> table.addColumn("peak_memory_bytes", ColumnType.LONG,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A build's measured memory peak beside its disk peak (lane hh-gw, 2026-12-21).
+        builder.alterTable("build_operations", table -> table.dropColumn("peak_memory_bytes"));
         // The folders of deleted sites their storage still holds (lane hh-screens, 2026-12-20).
         builder.alterTable("servers", table -> table.dropColumn("left_site_files"));
         // A way out through an app that passes nothing (lane hh-pool, 2026-12-19, wave WO1).

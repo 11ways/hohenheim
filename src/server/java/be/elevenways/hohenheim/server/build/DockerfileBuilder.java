@@ -44,10 +44,22 @@ public final class DockerfileBuilder implements Builders {
         return BuildOperationModel.KIND_DOCKERFILE;
     }
 
+    /** A user's Dockerfile receives the checkout whole, {@code .git} included, as {@code docker build} sends it. */
     @Override
     public @NonNull BuildPlan plan(@NonNull BuildRequest request, int buildId,
                                    @NonNull BuildLog log, @NonNull BuildSandbox sandbox)
             throws IOException {
+        return imagePlan(request, buildId, log, true);
+    }
+
+    /**
+     * The image build of {@code request}'s Dockerfile, for this kind and for the kinds that generate one.
+     *
+     * @param sourceHistory whether the repository's {@code .git} folder travels with the context: a Dockerfile
+     *                      Hohenheim generated never reads it, so it stays on the controller
+     */
+    static @NonNull BuildPlan imagePlan(@NonNull BuildRequest request, int buildId, @NonNull BuildLog log,
+                                        boolean sourceHistory) throws IOException {
         String dockerfile = request.dockerfile() == null || request.dockerfile().isBlank()
             ? "Dockerfile" : request.dockerfile().trim();
         requireInsideContext(request.contextDir(), dockerfile);
@@ -58,6 +70,13 @@ public final class DockerfileBuilder implements Builders {
             "--destination", request.tag(),
             "--no-push",
             "--no-push-cache",
+            // AIDEV-NOTE: the builder's own memory. With compressed caching (kaniko's default) the executor holds
+            // every snapshot layer gzipped IN MEMORY: measured on kaniko v1.23.2 (Daystrom, 2026-12-21), a static
+            // site of 14,300 files (506 MB tree, 354 MB .git) peaked at 2,482 MB executor RSS and was killed under
+            // the 2048 MiB quota before its build command ran; with this flag the executor peaked at 69 MB and the
+            // exported image was byte-identical. --snapshot-mode=redo and --single-snapshot each left it above
+            // 2 GB, and --single-snapshot moved the digest.
+            "--compressed-caching=false",
             "--tar-path", ARTIFACT_PATH,
             // AIDEV-NOTE: REPRODUCIBLE is load-bearing, not a nicety. Without it the
             // builder stamps a wall-clock timestamp into the image config, so two builds
@@ -96,7 +115,7 @@ public final class DockerfileBuilder implements Builders {
         }
 
         return new BuildPlan(builderImage(), List.copyOf(command), Map.of(),
-            CONTEXT_PATH, ARTIFACT_PATH, stagedFiles);
+            CONTEXT_PATH, ARTIFACT_PATH, stagedFiles, sourceHistory);
     }
 
     /** The configured daemonless builder image. */

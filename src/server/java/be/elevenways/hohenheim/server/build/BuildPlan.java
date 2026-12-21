@@ -20,11 +20,13 @@ import java.util.Map;
  * @param contextPath  directory inside the container the build context is pushed into
  * @param artifactPath file inside the container the finished image tar is read from
  * @param stagedFiles  extra files pushed in before start (container path to content)
+ * @param sourceHistory whether the checkout's {@code .git} folder is pushed with the context
  */
 public record BuildPlan(@NonNull String builderImage,
                         @NonNull List<String> command,
                         @NonNull Map<String, String> env,
                         @NonNull String contextPath,
                         @NonNull String artifactPath,
-                        @NonNull Map<String, String> stagedFiles) {
+                        @NonNull Map<String, String> stagedFiles,
+                        boolean sourceHistory) {
 }
