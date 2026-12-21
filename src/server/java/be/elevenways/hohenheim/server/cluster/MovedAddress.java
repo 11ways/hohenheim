@@ -124,37 +124,107 @@ final class MovedAddress {
         return RecordCodeKinds.allocatedOf(code) == SiteModel.CODE;
     }
 
-    /** One file the address serves: its path under the site's own files, the storage it is read from and its size. */
-    record Listed(@NonNull String path, @NonNull StorageAdapter storage, @NonNull String key, long size) {
+    /** The prefix of each file's entry of an address that goes along: followed by its code and the file's path. */
+    static final String SHARERS_PREFIX = "sharers/";
+
+    /**
+     * One file an address serves: its path under the site's own files, the storage it is read from and its size.
+     *
+     * @param sharer the code of the address holding it when it goes along with another one (MovedSharers); empty for
+     *               a file of the address the move was asked for
+     */
+    record Listed(@NonNull String path, @NonNull StorageAdapter storage, @NonNull String key, long size,
+                  @NonNull String sharer) {
+    }
+
+    /**
+     * A file's place in the archive of a move.
+     *
+     * AIDEV-NOTE: a file of the address the move was asked for is spelled as an archive of one address always was, so
+     * a build that knows no address going along lands it; a path starts with no slash, so no key of the others meets
+     * one of its.
+     */
+    private record Place(@NonNull String sharer, @NonNull String path) {
+
+        /** @return its key in the archive's sizes and sums */
+        @NonNull String key() {
+            return this.sharer.isEmpty() ? this.path : "/" + this.sharer + "/" + this.path;
+        }
+
+        @NonNull String entry() {
+            return this.sharer.isEmpty() ? FILES_PREFIX + this.path
+                : SHARERS_PREFIX + this.sharer + "/" + this.path;
+        }
+
+        /** @return the place an entry names, null for an entry of no file; one outside an address's files is refused */
+        static @Nullable Place of(@NonNull String entry) throws IOException {
+            if (entry.startsWith(FILES_PREFIX)) {
+                return new Place("", pathOf(entry, entry.substring(FILES_PREFIX.length())));
+            }
+            if (!entry.startsWith(SHARERS_PREFIX)) {
+                return null;
+            }
+            String named = pathOf(entry, entry.substring(SHARERS_PREFIX.length()));
+            int code = named.indexOf('/');
+            if (code < 0) {
+                throw new IOException("The archive names a file of no address: " + entry);
+            }
+            return new Place(named.substring(0, code), named.substring(code + 1));
+        }
     }
 
     /**
      * Refuses an address that cannot move to another server, in words naming it and what to do, before anything of
-     * the move starts: one serving an app (it moves with its app), one serving a folder of this host, the panel's own.
+     * the move starts ({@link #unmovable}).
      *
      * @throws Violations naming the first reason
      */
     static void refuseBeforeStart(@NonNull Row site) {
+        Microcopy why = unmovable(site);
+        if (why != null) {
+            throw Violations.ofForm(why);
+        }
+    }
+
+    /**
+     * @return why the address cannot move to another server, naming it and what to do: one serving an app (it moves
+     *         with its app), one serving a folder of this host, the panel's own; null when it can
+     */
+    static @Nullable Microcopy unmovable(@NonNull Row site) {
         String name = String.valueOf((Object) site.get(SiteModel.NAME));
         Integer appId = site.get(SiteModel.INSTANCE_ID);
         if (appId != null) {
             Row app = Models.get(InstanceModel.class).findById(appId);
-            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_serves_app")
+            return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_serves_app")
                 .withArg("name", name).withArg("app", app == null ? String.valueOf(appId)
-                    : String.valueOf((Object) app.get(InstanceModel.NAME))));
+                    : String.valueOf((Object) app.get(InstanceModel.NAME)));
         }
         Map<String, Object> settings = RawValues.map(site.get(SiteModel.SETTINGS));
         if (StaticUpstreamKind.ID.toString().equals(site.get(SiteModel.UPSTREAM_KIND))
                 && !SiteFiles.servesOwnFiles(settings)) {
-            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_host_folder")
+            return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_host_folder")
                 .withArg("name", name).withArg("folder", String.valueOf(settings.get(
-                    StaticUpstreamKind.ROOT_PATH.getName()))));
+                    StaticUpstreamKind.ROOT_PATH.getName())));
         }
         String panel = DeleteImpact.adminHostnameOfSite(site.get(SiteModel.ID), null);
-        if (panel != null) {
-            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_panel")
-                .withArg("name", name).withArg("host", panel));
+        return panel == null ? null : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_panel")
+            .withArg("name", name).withArg("host", panel);
+    }
+
+    /**
+     * @param group the address the move was asked for, then those that go along with it
+     * @return {@link #files(Row)} of each, those of the others under their codes
+     * @throws IOException when a storage cannot be listed
+     */
+    static @NonNull List<Listed> files(@NonNull List<Row> group) throws IOException {
+        List<Listed> files = new ArrayList<>(files(group.getFirst()));
+        for (Row sharer : group.subList(1, group.size())) {
+            String code = MovedSharers.codeOf(sharer);
+            for (Listed file : files(sharer)) {
+                files.add(new Listed(file.path(), file.storage(), file.key(), file.size(), code));
+            }
         }
+        return files;
     }
 
     /**
@@ -181,7 +251,7 @@ final class MovedAddress {
             for (StoredObject object : objects) {
                 String path = object.key().substring(keys.length());
                 if (!path.isEmpty() && !path.endsWith("/")) {
-                    listed.putIfAbsent(path, new Listed(path, storage, object.key(), object.size()));
+                    listed.putIfAbsent(path, new Listed(path, storage, object.key(), object.size(), ""));
                 }
             }
         }
@@ -296,7 +366,9 @@ final class MovedAddress {
         Map<String, Object> facts = new LinkedHashMap<>(moved);
         List<Map<String, Object>> listed = new ArrayList<>();
         for (Listed file : files) {
-            listed.add(Map.of("path", file.path(), "size", file.size()));
+            // Named by its address only when that goes along, so an archive of one address is as it always was.
+            listed.add(file.sharer().isEmpty() ? Map.of("path", file.path(), "size", file.size())
+                : Map.of("path", file.path(), "size", file.size(), "sharer", file.sharer()));
         }
         facts.put("files", listed);
         facts.put(FILE_COUNT, files.size());
@@ -312,7 +384,8 @@ final class MovedAddress {
             Map<String, Object> sums = new LinkedHashMap<>();
             byte[] buffer = new byte[PACK_BUFFER_BYTES];
             for (Listed file : files) {
-                zip.putNextEntry(entry(FILES_PREFIX + file.path(), packedAt));
+                Place place = new Place(file.sharer(), file.path());
+                zip.putNextEntry(entry(place.entry(), packedAt));
                 MessageDigest digest = sha256();
                 long size = 0;
                 try (InputStream stored = file.storage().get(file.key());
@@ -329,7 +402,7 @@ final class MovedAddress {
                     throw new OutgoingArchive.Changed("The file " + file.path() + " changed size while it was packed");
                 }
                 zip.closeEntry();
-                sums.put(file.path(), HexFormat.of().formatHex(digest.digest()));
+                sums.put(place.key(), HexFormat.of().formatHex(digest.digest()));
             }
             zip.putNextEntry(entry(SUMS_ENTRY, packedAt));
             zip.write(Zenit.DRY.toJson(sums).getBytes(StandardCharsets.UTF_8));
@@ -396,7 +469,7 @@ final class MovedAddress {
         return entry;
     }
 
-    /** What a whole read of an archive verified: the carry, the files by path with their size and sha256. */
+    /** What a whole read of an archive verified: the carry, the files by their key with their size and sha256. */
     record Verified(@NonNull Map<String, Object> moved, @NonNull Map<String, Long> sizes,
                     @NonNull Map<String, String> sums, long bytes) {
     }
@@ -417,16 +490,16 @@ final class MovedAddress {
              InputStream plain = BackupCipher.decrypting(MAGIC, encrypted, "the archive of " + code, keys)) {
             ZipInputStream zip = new ZipInputStream(plain);
             for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                Place place = Place.of(entry.getName());
                 if (FACTS_ENTRY.equals(entry.getName())) {
                     moved = map(zip.readAllBytes());
                 } else if (SUMS_ENTRY.equals(entry.getName())) {
                     sums = map(zip.readAllBytes());
-                } else if (entry.getName().startsWith(FILES_PREFIX)) {
-                    String path = pathOf(entry.getName());
+                } else if (place != null) {
                     MessageDigest digest = sha256();
                     long size = new DigestInputStream(zip, digest).transferTo(OutputStream.nullOutputStream());
-                    sizes.put(path, size);
-                    seen.put(path, HexFormat.of().formatHex(digest.digest()));
+                    sizes.put(place.key(), size);
+                    seen.put(place.key(), HexFormat.of().formatHex(digest.digest()));
                 } else {
                     throw new IOException("The archive holds an entry no address carries: " + entry.getName());
                 }
@@ -442,8 +515,9 @@ final class MovedAddress {
                     || !(listed.get("size") instanceof Number size)) {
                 throw new IOException("The archive's list of files is not readable");
             }
-            if (!Objects.equals(sizes.get(path), size.longValue()) || !Objects.equals(seen.get(path), sums.get(path))) {
-                throw new IOException("The file " + path + " did not arrive as it was sent");
+            String key = new Place(listed.get("sharer") instanceof String sharer ? sharer : "", path).key();
+            if (!Objects.equals(sizes.get(key), size.longValue()) || !Objects.equals(seen.get(key), sums.get(key))) {
+                throw new IOException("The file " + key + " did not arrive as it was sent");
             }
             total = Math.addExact(total, size.longValue());
         }
@@ -457,27 +531,33 @@ final class MovedAddress {
     }
 
     /**
-     * Puts every file of a verified archive in this server's own site files of the landed site {@code siteId}, each
+     * Puts every file of a verified archive in this server's own site files of the landed site it is of, each
      * digested as it is put and held to the sha256 the archive's whole read verified, then counts what that place
-     * holds of it: exactly the files and bytes verified.
+     * holds of them: exactly the files and bytes verified.
      *
+     * @param code   the code of the address the move was asked for, whose files the archive names by no code
+     * @param sites  every landed site by its code
      * @param before told before each file is put, so a landing told to take itself back stops there
      * @throws IOException when a file did not land whole and unchanged, or the place holds other than what was sent
      */
-    static void land(@NonNull Path archive, @NonNull BackupKeys keys, @NonNull Verified verified, int siteId,
+    static void land(@NonNull Path archive, @NonNull BackupKeys keys, @NonNull Verified verified,
+                     @NonNull String code, @NonNull Map<String, Integer> sites,
                      @NonNull Consumer<String> before) throws IOException {
-        StorageAdapter place = SiteFiles.storageNamed(SiteFiles.STORAGE);
-        String prefix = SiteFiles.keysOf(siteId);
+        StorageAdapter storage = SiteFiles.storageNamed(SiteFiles.STORAGE);
         try (InputStream encrypted = Files.newInputStream(archive);
              InputStream plain = BackupCipher.decrypting(MAGIC, encrypted, "the archive of the landed address",
                  keys)) {
             ZipInputStream zip = new ZipInputStream(plain);
             for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
-                if (!entry.getName().startsWith(FILES_PREFIX)) {
+                Place place = Place.of(entry.getName());
+                if (place == null) {
                     continue;
                 }
-                String path = pathOf(entry.getName());
-                before.accept(path);
+                Integer siteId = sites.get(place.sharer().isEmpty() ? code : place.sharer());
+                if (siteId == null) {
+                    throw new IOException("The archive holds a file of an address it does not carry: " + entry.getName());
+                }
+                before.accept(place.key());
                 MessageDigest digest = sha256();
                 InputStream put = new DigestInputStream(landing.apply(new FilterInputStream(zip) {
                     @Override
@@ -485,23 +565,27 @@ final class MovedAddress {
                         // The entry's stream ends here; the archive's stream stays open for the next entry.
                     }
                 }), digest);
-                place.put(prefix + path, put, PutOptions.NONE);
+                storage.put(SiteFiles.keysOf(siteId) + place.path(), put, PutOptions.NONE);
                 put.transferTo(OutputStream.nullOutputStream());
-                if (!HexFormat.of().formatHex(digest.digest()).equals(verified.sums().get(path))) {
-                    throw new IOException("The file " + path + " did not land as it was sent");
+                if (!HexFormat.of().formatHex(digest.digest()).equals(verified.sums().get(place.key()))) {
+                    throw new IOException("The file " + place.key() + " did not land as it was sent");
                 }
             }
             plain.transferTo(OutputStream.nullOutputStream());
         }
         long count = 0;
         long bytes = 0;
-        for (StoredObject object : place.objects(prefix)) {
-            String path = object.key().substring(prefix.length());
-            if (!Objects.equals(verified.sizes().get(path), object.size())) {
-                throw new IOException("The file " + path + " is not held here as it was sent");
+        for (Map.Entry<String, Integer> site : sites.entrySet()) {
+            String prefix = SiteFiles.keysOf(site.getValue());
+            String sharer = site.getKey().equals(code) ? "" : site.getKey();
+            for (StoredObject object : storage.objects(prefix)) {
+                String key = new Place(sharer, object.key().substring(prefix.length())).key();
+                if (!Objects.equals(verified.sizes().get(key), object.size())) {
+                    throw new IOException("The file " + key + " is not held here as it was sent");
+                }
+                count++;
+                bytes += object.size();
             }
-            count++;
-            bytes += object.size();
         }
         if (count != verified.sizes().size() || bytes != verified.bytes()) {
             throw new IOException("This server holds " + count + " files of " + bytes + " bytes of the address; "
@@ -544,9 +628,8 @@ final class MovedAddress {
         return landed;
     }
 
-    /** @return the path an entry names under the site's own files; one that leaves them is refused */
-    private static @NonNull String pathOf(@NonNull String entry) throws IOException {
-        String path = entry.substring(FILES_PREFIX.length());
+    /** @return the path under an address's files that an entry names; one that leaves them is refused */
+    private static @NonNull String pathOf(@NonNull String entry, @NonNull String path) throws IOException {
         for (String segment : path.split("/", -1)) {
             if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment) || segment.contains("\\")) {
                 throw new IOException("The archive names a file outside the address's files: " + entry);

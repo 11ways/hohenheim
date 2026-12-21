@@ -4,6 +4,8 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.model.DnsRecordModel;
+import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
@@ -148,10 +150,37 @@ final class AppMoveOrders {
         }
         boolean address = kept.model().equals(SiteModel.MODEL_ID);
         Known known = known(peer, kept);
+        Microcopy unaddressed = sourceUnaddressed(known, String.valueOf((Object) server.get(LinkedServerModel.NAME)));
+        if (unaddressed != null) {
+            return new Ordered(null, unaddressed);
+        }
         String id = remember(new Order(String.valueOf((Object) server.get(LinkedServerModel.ID)),
             call.caller().detach(), Now.instant().plus(LIFE), kept.code(), known.name(), known.kind(), source,
             Objects.requireNonNull(target), known.names(), new AtomicBoolean(), address));
         return new Ordered(id, null);
+    }
+
+    /**
+     * @return the words a move is refused in before it starts when a zone of the cluster holds an address record of a
+     *         moving name whose family the server it leaves has no known public address in: only that address tells
+     *         whether the record is that server's, so the landed move would leave it, and the name, there; null else
+     */
+    private static @Nullable Microcopy sourceUnaddressed(@NonNull Known known, @NonNull String server) {
+        if (known.names().isEmpty() || known.v4() != null && known.v6() != null) {
+            return null;
+        }
+        Microcopy words = AppMoveRepoints.sourceUnaddressed(known.names(), server, known.v4(), known.v6(),
+            Models.get(DnsZoneModel.class).find().noCache().all(),
+            Models.get(DnsRecordModel.class).find().noCache().all());
+        for (Row managed : LinkedServers.all()) {
+            if (words == null && LinkedServers.roleOf(managed) == LinkRole.MANAGES) {
+                String peer = ClusterRecords.peerKey(managed);
+                words = AppMoveRepoints.sourceUnaddressed(known.names(), server, known.v4(), known.v6(),
+                    PeerRecords.rowsOf(peer, Models.get(DnsZoneModel.class)),
+                    PeerRecords.rowsOf(peer, Models.get(DnsRecordModel.class)));
+            }
+        }
+        return words;
     }
 
     /** The models a move between servers moves: an app, and an address of its own. */
@@ -182,9 +211,13 @@ final class AppMoveOrders {
                 sites.add(site.get(SiteModel.ID));
             }
         }
+        // The addresses of their own that serve one of its names go along with it: DNS follows every name of them.
+        Set<Integer> moving = subject instanceof MoveSubject.Address ? MovedSharers.with(sites,
+            PeerRecords.rowsOf(peer, Models.get(SiteModel.class)),
+            PeerRecords.rowsOf(peer, Models.get(SiteDomainModel.class))) : sites;
         Set<String> names = new LinkedHashSet<>();
         for (KeptRow domain : PeerRecords.rowsOf(peer, Models.get(SiteDomainModel.class))) {
-            if (sites.contains(domain.get(SiteDomainModel.SITE_ID)) && domain.get(SiteDomainModel.HOSTNAME) != null) {
+            if (moving.contains(domain.get(SiteDomainModel.SITE_ID)) && domain.get(SiteDomainModel.HOSTNAME) != null) {
                 names.add(String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME)).toLowerCase(Locale.ROOT));
             }
         }
@@ -237,6 +270,10 @@ final class AppMoveOrders {
         Microcopy refused = targetRefusal(target, named, ControllerIdentity.token());
         if (refused != null) {
             return new Ordered(null, refused);
+        }
+        Microcopy unaddressed = sourceUnaddressed(known, LinkedServers.ownName());
+        if (unaddressed != null) {
+            return new Ordered(null, unaddressed);
         }
         String id = remember(new Order("", caller.detach(), Now.instant().plus(LIFE), code, known.name(),
             known.kind(), ControllerIdentity.token(), Objects.requireNonNull(target), known.names(),
@@ -312,10 +349,11 @@ final class AppMoveOrders {
     /**
      * What the master passes on of either plan only when the source gave it, so a plan without it is the shape it
      * always was: the access lists and sign-in providers the carried sites, paths and rules need by name, which the
-     * target answers it lacks or holds.
+     * target answers it lacks or holds; what each moved name routes, which the target judges against what it serves;
+     * and the codes of the addresses that go along, whose leftovers there are the move's own.
      */
     static final List<String> FROM_SOURCE_WHEN_GIVEN = List.of(MovedSites.ACCESS_LISTS,
-        MovedSites.ACCESS_LISTS_MOVING, MovedSites.AUTH_PROVIDERS);
+        MovedSites.ACCESS_LISTS_MOVING, MovedSites.AUTH_PROVIDERS, MovedSites.ROUTES, MovedSites.SHARERS);
 
     /**
      * Orders the order's target to check the app may land there and mint its ticket, as the order's caller: only for

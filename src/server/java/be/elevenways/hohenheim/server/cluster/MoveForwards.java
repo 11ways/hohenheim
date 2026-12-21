@@ -246,6 +246,12 @@ public final class MoveForwards {
                     write(new MoveSubject.App(follower), until, address);
                 }
             }
+            if (holder instanceof MoveSubject.Address moved) {
+                // The addresses that moved with it as they share its names, each at its own path (MovedSharers).
+                for (Row sharer : MovedSharers.leaving(moved.id())) {
+                    write(new MoveSubject.Address(sharer.get(SiteModel.ID)), until, address);
+                }
+            }
             schedule(null);
         } catch (RuntimeException unwritten) {
             // It is served there whatever this says: its sites here go as a move without a forward lets them go.
@@ -389,6 +395,10 @@ public final class MoveForwards {
     /** Ends the forward stored on {@code holder}, whose moved names are the addresses of {@code sites}. */
     private static void end(@NonNull MoveSubject holder, @NonNull List<Integer> sites) {
         Moved moved = moved(sites);
+        // A name another forward here still passes on, at another path, keeps its certificates until that one ends.
+        List<Integer> others = active().stream().flatMap(forward -> forward.sites().stream())
+            .map(site -> (Integer) site.get(SiteModel.ID)).filter(site -> !sites.contains(site)).toList();
+        moved.names().removeAll(moved(others).names());
         // One commit: the route the forward answered and the certificates it kept go together, so no reload between
         // them routes a forward without its certificate, and a record read cleared holds no kept certificate.
         Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {

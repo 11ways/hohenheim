@@ -66,7 +66,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -500,9 +502,15 @@ final class AppMoveReceiver {
                 () -> {
                     MoveSubject left = MoveSubject.byCode(code);
                     Integer leftover = left == null || left.leftover() == null ? null : left.id();
+                    Set<Integer> leftSites = new HashSet<>();
+                    if (address) {
+                        List<String> codes = new ArrayList<>(List.of(code));
+                        codes.addAll(Tree.stringList(plan, MovedSites.SHARERS, "receive"));
+                        leftoversOf(codes).forEach(own -> leftSites.add(own.id()));
+                    }
+                    AppMoveRepoints.Routes routes = AppMoveRepoints.Routes.of(plan);
                     for (String hostname : Tree.stringList(plan, "hostnames", "receive")) {
-                        AppMoveRepoints.requireAddressFree(hostname, address ? null : leftover,
-                            address ? leftover : null);
+                        AppMoveRepoints.requireAddressFree(hostname, address ? null : leftover, leftSites, routes);
                     }
                     return address ? landableAddress(plan) : landableApp(code, source, plan, person, leftover);
                 });
@@ -1106,15 +1114,23 @@ final class AppMoveReceiver {
         return subject != null && subject.leftover() != null ? subject : null;
     }
 
+    /** @return what moves away left here of the addresses of their own of those codes, for each that left one */
+    private static @NonNull List<MoveSubject> leftoversOf(@NonNull List<String> codes) {
+        return codes.stream().filter(MovedAddress::namesAddress).map(AppMoveReceiver::leftoverOf)
+            .filter(Objects::nonNull).toList();
+    }
+
     /**
-     * {@link #land}'s body for an address of its own, as the person the master spoke for: the archive read to its end
-     * first, so nothing is made of one that does not hold what was named, and the room for its files judged again;
-     * its records land arriving (not served), its files land in this server's own site-files place, are counted, and
-     * only then does it end arriving, its codes adopted in that same last transaction: landed.
+     * {@link #land}'s body for an address of its own and those that go along with it (MovedSharers), as the person the
+     * master spoke for: the archive read to its end first, so nothing is made of one that does not hold what was named,
+     * and the room for their files judged again; their records land arriving (not served), their files land in this
+     * server's own site-files place, are counted, and only then do they end arriving, all at once, their codes adopted
+     * in that same last transaction: landed.
      *
      * AIDEV-NOTE: two transactions, never one lasting as long as the files take: the records, then the codes and the
-     * end of the arrival (MovedSites.landAddress). Anything failing between takes the arriving address back, its
-     * files with it (its purge, SiteFiles.removeAllOf), and its leftover here keeps its codes and gets its slug back.
+     * end of the arrival (MovedSites.landAddress). Anything failing between takes every arriving address back, their
+     * files with them (its purge, SiteFiles.removeAllOf), and each leftover here keeps its codes and gets its slug
+     * back.
      */
     private static @NonNull Map<String, Object> landAddress(@NonNull Transfer transfer) throws IOException {
         BackupKeys keys = transfer.keys.archive(transfer.ticketText);
@@ -1140,25 +1156,31 @@ final class AppMoveReceiver {
         carried.put("sites", sites);
         // A site an earlier build sent without its own guard is refused before anything of it lands here.
         MovedSites.refuseUnguarded(carried);
-        MoveSubject left = leftoverOf(code);
-        Row leftover = left == null ? null : left.row();
+        List<String> codes = new ArrayList<>(List.of(code));
+        codes.addAll(Tree.stringList(carried, MovedSites.SHARERS, "sites"));
+        List<MoveSubject> left = leftoversOf(codes);
+        List<Row> leftovers = left.stream().map(own -> Objects.requireNonNull(own.row(), "a leftover")).toList();
         transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_landing_files")
             .withArg("server", LinkedServers.ownName()).withArg("count", verified.sizes().size())
             .withArg("size", verified.bytes()), AppMoves.patienceFor(verified.bytes()));
         Map<String, Object> arriving = new LinkedHashMap<>();
         arriving.put(SiteMoveFacts.MOVE_FROM, source);
         arriving.put(SiteMoveFacts.MOVE_CODE, code);
+        if (codes.size() > 1) {
+            arriving.put(SiteMoveFacts.MOVE_CODES, codes);
+        }
         MovedSites.AddressLanding[] landing = new MovedSites.AddressLanding[1];
         Models.get(SiteModel.class).getResolvedDatasource().withTransaction(transaction ->
-            landing[0] = MovedSites.landAddress(carried, leftover, arriving));
-        int siteId = landing[0].siteId();
+            landing[0] = MovedSites.landAddress(carried, codes, leftovers, arriving));
+        Map<String, Integer> siteIds = landing[0].siteIds();
+        int siteId = siteIds.get(code);
         Map<String, Object> answer = new LinkedHashMap<>();
         // An earlier source reads the sites that landed unguarded: none, this build refuses them.
         answer.put("left_behind", List.of());
         // Its records are here, not served (disabled) and arriving: a write to its files is refused in the move's words.
         checkpointArriving.accept(siteId);
         try {
-            MovedAddress.land(transfer.file, keys, verified, siteId, path -> {
+            MovedAddress.land(transfer.file, keys, verified, code, siteIds, path -> {
                 if (transfer.abandoned()) {
                     throw new Abandoned();
                 }
@@ -1168,14 +1190,16 @@ final class AppMoveReceiver {
             Map<String, Object> landed = new LinkedHashMap<>();
             landed.put(SiteMoveFacts.MOVE_FROM, null);
             landed.put(SiteMoveFacts.MOVE_CODE, null);
+            landed.put(SiteMoveFacts.MOVE_CODES, null);
             landed.put(SiteMoveFacts.MOVE_CERTIFICATES, null);
             landed.put(SiteMoveFacts.MOVE_ACCESS_LISTS, null);
             landed.put(SiteMoveFacts.MOVED_FROM, source);
-            // Its codes, its leftover's forward and the end of its arrival together: from here on it has landed.
+            // Their codes, their leftovers' forwards and the end of their arrival together: from here on it has landed.
             Models.get(SiteModel.class).getResolvedDatasource().withTransaction(transaction ->
                 SiteMoveFacts.byMove(() -> {
                     landing[0].finish().forEach(Runnable::run);
-                    return SiteMoveFacts.write(siteId, landed);
+                    siteIds.values().forEach(landedId -> SiteMoveFacts.write(landedId, landed));
+                    return null;
                 }));
             checkpointLanded.accept(transfer);
         } catch (IOException | RuntimeException failed) {
@@ -1187,23 +1211,28 @@ final class AppMoveReceiver {
         answer.put("landed", true);
         answer.put("code", code);
         answer.putAll(hostOf(HostModel.localHostId()));
-        if (leftover != null) {
-            answer.put("replaced", replaceLeftover(Objects.requireNonNull(left), leftover, transfer.ticket.person));
+        if (!leftovers.isEmpty()) {
+            boolean replaced = true;
+            for (int index = 0; index < left.size(); index++) {
+                replaced &= replaceLeftover(left.get(index), leftovers.get(index), transfer.ticket.person);
+            }
+            answer.put("replaced", replaced);
         }
         return answer;
     }
 
     /**
-     * Takes back an address that never finished arriving: exactly what its landing made here (the record with its
-     * addresses, redirects and protected paths, the certificates it noted it made, its files) and nothing that was here
-     * before it; the leftover of an earlier move away gets its slug back, whoever takes it back.
+     * Takes back an address that never finished arriving, with those that arrive in the same move (MovedSharers):
+     * exactly what their landing made here (the records with their addresses, redirects and protected paths, the
+     * certificates it noted it made, their files) and nothing that was here before it; the leftover of an earlier move
+     * away of each gets its slug back, whoever takes it back.
      *
      * AIDEV-NOTE: always as the system, whoever asks: it is the move's own work, which its gate authorized when the
      * move was asked, and the person a landing runs for (on a managed server, the master's operator spoken for) may
      * not reach by its scoped reads a record still arriving; read so, the take-back found nothing and said it was done.
      *
      * @param person the person the move runs for, null for the system's settle and the boot
-     * @return whether it is gone
+     * @return whether all of them are gone
      */
     static boolean takeBackAddress(int siteId, @Nullable AccessContext person) {
         return ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
@@ -1212,56 +1241,63 @@ final class AppMoveReceiver {
 
     /** {@link #takeBackAddress}'s body, as the system. */
     private static boolean takeBackArriving(int siteId, @Nullable AccessContext person) {
-        String code;
+        List<Row> arriving = arrivingWith(siteId);
+        if (arriving.isEmpty()) {
+            return true;
+        }
+        List<String> codes = new ArrayList<>();
+        Set<Integer> certificates = new LinkedHashSet<>();
+        Set<Integer> lists = new LinkedHashSet<>();
         try {
-            code = MoveWork.supplySite(siteId, () -> {
-                Row site = StoredRows.byId(Models.get(SiteModel.class), siteId);
-                if (site == null) {
-                    return null;
-                }
-                String arrivedAs = SiteMoveFacts.of(site, SiteMoveFacts.MOVE_CODE);
-                List<Integer> certificates = SiteMoveFacts.certificatesMade(site);
-                List<Integer> lists = SiteMoveFacts.accessListsOf(site);
+            // Every one out of the routes and the lists first, then all of them gone in one transaction: a boot or a
+            // settle that finds some of them left finds them arriving still, and takes back the rest.
+            for (Row site : arriving) {
+                SiteMoveFacts.codesArriving(site).stream().filter(code -> !codes.contains(code)).forEach(codes::add);
+                certificates.addAll(SiteMoveFacts.certificatesMade(site));
+                lists.addAll(SiteMoveFacts.accessListsOf(site));
                 // Its names still serve on the server it came from: its take-back releases none of them here.
                 if (!SiteModel.SOFT_DELETE.isTrashed(site)) {
-                    DnsClaimReleases.handingOn(() -> SiteOperationHandlers.deleteSite(site));
+                    MoveWork.runSite(site.get(SiteModel.ID),
+                        () -> DnsClaimReleases.handingOn(() -> SiteOperationHandlers.deleteSite(site)));
                 }
-                checkpointTakenBack.accept(siteId);
-                Row trashed = StoredRows.byId(Models.get(SiteModel.class), siteId);
-                Models.get(SiteModel.class).getResolvedDatasource().withTransaction(transaction -> {
+            }
+            checkpointTakenBack.accept(siteId);
+            Models.get(SiteModel.class).getResolvedDatasource().withTransaction(transaction -> {
+                for (Row site : arriving) {
+                    Row trashed = StoredRows.byId(Models.get(SiteModel.class), site.get(SiteModel.ID));
                     // Its addresses, redirects and protected paths go with it (SiteModel.cascadeDomainRows).
                     if (trashed != null) {
-                        SiteModel.SOFT_DELETE.forceDelete(trashed);
+                        MoveWork.runSite(site.get(SiteModel.ID), () -> SiteModel.SOFT_DELETE.forceDelete(trashed));
                     }
-                    for (Row certificate : certificates.isEmpty() ? List.<Row>of() : Models.get(CertificateModel.class)
-                            .find().noCache().where(CertificateModel.ID.in(certificates)).all()) {
-                        Models.get(CertificateModel.class).delete(certificate);
-                    }
-                    // The access lists it landed with go with their rules (AccessRuleCascades), but one a live record
-                    // here was pointed at meanwhile (only a build without their gate lets that happen): it stays.
-                    Set<Integer> unheld = MovedSites.namedOnlyBy(lists, Set.of());
-                    for (Row list : unheld.isEmpty() ? List.<Row>of() : Models.get(AccessListModel.class).find()
-                            .noCache().where(AccessListModel.ID.in(List.copyOf(unheld))).all()) {
-                        Models.get(AccessListModel.class).delete(list);
-                    }
-                    if (unheld.size() < lists.size()) {
-                        Blast.log("MOVE: the take-back of an arriving address kept the access lists here that a"
-                            + " record here was pointed at meanwhile -", lists, "less", unheld);
-                    }
-                });
-                return arrivedAs;
+                }
+                for (Row certificate : certificates.isEmpty() ? List.<Row>of() : Models.get(CertificateModel.class)
+                        .find().noCache().where(CertificateModel.ID.in(List.copyOf(certificates))).all()) {
+                    Models.get(CertificateModel.class).delete(certificate);
+                }
+                // The access lists they landed with go with their rules (AccessRuleCascades), but one a live record
+                // here was pointed at meanwhile (only a build without their gate lets that happen): it stays.
+                Set<Integer> unheld = MovedSites.namedOnlyBy(lists, Set.of());
+                for (Row list : unheld.isEmpty() ? List.<Row>of() : Models.get(AccessListModel.class).find()
+                        .noCache().where(AccessListModel.ID.in(List.copyOf(unheld))).all()) {
+                    Models.get(AccessListModel.class).delete(list);
+                }
+                if (unheld.size() < lists.size()) {
+                    Blast.log("MOVE: the take-back of an arriving address kept the access lists here that a"
+                        + " record here was pointed at meanwhile -", lists, "less", unheld);
+                }
             });
         } catch (RuntimeException refused) {
             Blast.log("MOVE: an arriving address could not be taken back -", HohenheimViolations.reasonOf(refused),
                 person == null ? "" : "(as the person the move runs for)");
             return false;
         }
-        if (StoredRows.byId(Models.get(SiteModel.class), siteId) != null) {
-            return false;
+        for (Row site : arriving) {
+            if (StoredRows.byId(Models.get(SiteModel.class), site.get(SiteModel.ID)) != null) {
+                return false;
+            }
         }
-        MoveSubject left = code == null ? null : leftoverOf(code);
-        Row leftover = left == null ? null : left.row();
-        if (leftover != null) {
+        for (MoveSubject left : leftoversOf(codes)) {
+            Row leftover = Objects.requireNonNull(left.row(), "a leftover");
             try {
                 MovedSites.restoreSlug(leftover);
             } catch (RuntimeException kept) {
@@ -1270,6 +1306,22 @@ final class AppMoveReceiver {
             }
         }
         return true;
+    }
+
+    /** @return the arriving address {@code siteId} and those its move lands with it, trashed or not; none once gone */
+    private static @NonNull List<Row> arrivingWith(int siteId) {
+        Row site = StoredRows.byId(Models.get(SiteModel.class), siteId);
+        if (site == null) {
+            return List.of();
+        }
+        String source = SiteMoveFacts.of(site, SiteMoveFacts.MOVE_FROM);
+        String code = SiteMoveFacts.of(site, SiteMoveFacts.MOVE_CODE);
+        if (source == null || code == null) {
+            return List.of(site);
+        }
+        return Models.get(SiteModel.class).find().withTrashed().noCache().where(SiteModel.INSTANCE_ID.isNull()).all()
+            .stream().filter(other -> source.equals(SiteMoveFacts.of(other, SiteMoveFacts.MOVE_FROM))
+                && code.equals(SiteMoveFacts.of(other, SiteMoveFacts.MOVE_CODE))).toList();
     }
 
     /**

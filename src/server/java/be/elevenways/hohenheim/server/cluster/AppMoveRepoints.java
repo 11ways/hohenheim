@@ -4,11 +4,14 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.cms.DnsRecordSets;
+import be.elevenways.hohenheim.server.cms.SiteDomainRouteInvariant;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
+import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.typed.Tree;
@@ -22,6 +25,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -75,6 +80,11 @@ final class AppMoveRepoints {
         UNADDRESSED(false, true, "move_server_target_unaddressed"),
         /** A record of the name points at neither server: left as it is. */
         ELSEWHERE(false, false, "move_server_left_elsewhere"),
+        /**
+         * The public address of the server the name left is not known in that family, so whether the record points
+         * there was not established: left as it is, never said to point elsewhere, and a person points the name.
+         */
+        SOURCE_UNKNOWN(false, true, "move_server_source_unknown"),
         /** An alias of the old server, and no name of the new server is known to point it at. */
         ALIAS_LEFT(false, true, "move_server_make_alias"),
         /**
@@ -115,25 +125,47 @@ final class AppMoveRepoints {
     }
 
     /**
-     * Refuses an address this server already routes: the move would land a second claim on it. The addresses of what
-     * a move away left of this very app in the trash here, the containers that went along with it included, are its
-     * own, never a claim against it coming back; one of a site in the trash here serves nothing, and the refusal says
-     * where it is and how it is freed.
-     * @param leftoverId the record a move away left of the app here, null for none
-     * @throws Violations naming the address
+     * What the names of a move route, as its plan says: a hostname the plan names no route for (a source or master of
+     * an earlier build) is judged by name alone.
      */
-    static void requireAddressFree(@NonNull String hostname, @Nullable Integer leftoverId) {
-        requireAddressFree(hostname, leftoverId, null);
+    record Routes(@NonNull Map<String, List<Row>> byName) {
+
+        /** @throws TypedFormatException for routes this build does not read */
+        static @NonNull Routes of(@NonNull Map<String, Object> plan) {
+            Map<String, List<Row>> byName = new HashMap<>();
+            List<Object> routes = Tree.optionalList(plan, MovedSites.ROUTES, "receive");
+            for (int index = 0; index < routes.size(); index++) {
+                Map<String, Object> wire = Tree.map(routes.get(index), Tree.index("receive.routes", index));
+                Row route = MovedSites.routeOf(wire);
+                String hostname = route.get(SiteDomainModel.HOSTNAME);
+                if (hostname != null) {
+                    byName.computeIfAbsent(hostname.toLowerCase(Locale.ROOT), name -> new ArrayList<>()).add(route);
+                }
+            }
+            return new Routes(byName);
+        }
+
+        /** @return whether {@code held}, an address here of that name, meets one of its routes */
+        boolean meets(@NonNull String hostname, @NonNull Row held) {
+            List<Row> routes = this.byName.get(hostname.toLowerCase(Locale.ROOT));
+            return routes == null || routes.stream().anyMatch(route -> SiteDomainRouteInvariant.sameRoute(route, held));
+        }
     }
 
     /**
-     * {@link #requireAddressFree(String, Integer)} for an app's or an address of its own's leftover.
+     * Refuses an address this server already routes: the move would land a second claim on it. One name may be served
+     * on several paths, so an address here on another path of it is in no one's way ({@link Routes}). The addresses of
+     * what a move away left of this very app in the trash here, the containers that went along with it included, are
+     * its own, never a claim against it coming back, as are those an address of its own and those that go along with
+     * it left; one of a site in the trash here serves nothing, and the refusal says where it is and how it is freed.
      *
-     * @param leftoverSiteId what a move away left of the address of its own here, null for none
+     * @param leftoverId    the record a move away left of the app here, null for none
+     * @param leftoverSites what moves away left here of the addresses of their own that land
+     * @throws Violations naming the address
      */
     static void requireAddressFree(@NonNull String hostname, @Nullable Integer leftoverId,
-                                   @Nullable Integer leftoverSiteId) {
-        Set<Object> own = new HashSet<>();
+                                   @NonNull Set<Integer> leftoverSites, @NonNull Routes routes) {
+        Set<Object> own = new HashSet<>(leftoverSites);
         if (leftoverId != null) {
             own.addAll(MovedSites.sitesOf(leftoverId));
             // The containers that run its image moved along, their names with them (MovedFollowers.leftovers).
@@ -141,13 +173,10 @@ final class AppMoveRepoints {
                 own.addAll(MovedSites.sitesOf(follower));
             }
         }
-        if (leftoverSiteId != null) {
-            own.add(leftoverSiteId);
-        }
         for (Row domain : Models.get(SiteDomainModel.class).find().noCache()
                 .where(SiteDomainModel.HOSTNAME.eq(hostname)).all()) {
             Object siteId = domain.get(SiteDomainModel.SITE_ID);
-            if (own.contains(siteId)) {
+            if (own.contains(siteId) || !routes.meets(hostname, domain)) {
                 continue;
             }
             Row site = siteId == null ? null : Models.get(SiteModel.class).find().withTrashed().noCache()
@@ -187,26 +216,29 @@ final class AppMoveRepoints {
         String toHost = hostName(Tree.optionalString(body, "to_host", path));
         List<Map<String, Object>> held = new ArrayList<>();
         DnsRecordModel records = Models.get(DnsRecordModel.class);
+        List<Row> zones = Models.get(DnsZoneModel.class).find().noCache().all();
         for (String asked : Tree.stringList(body, "names", path)) {
             String name = DnsNames.canonicalName(asked);
-            Row zone = zoneOf(name);
+            Row zone = zoneOf(zones, name);
             if (zone == null) {
                 continue;
             }
             String owner = owner(zone, name);
             Set<String> changes = new LinkedHashSet<>();
-            List<Row> own = records.find().noCache().where(DnsRecordModel.ZONE_ID.eq(zone.get(DnsZoneModel.ID)))
-                .where(DnsRecordModel.NAME.eq(owner)).all();
+            // Read again for each name: what the one before changed is in it.
+            List<Row> inZone = records.find().noCache().where(DnsRecordModel.ZONE_ID.eq(zone.get(DnsZoneModel.ID)))
+                .all();
+            List<Row> own = named(inZone, owner);
             // Per type, what the name's records hold once the move is through, in the order they are stored.
             Map<String, List<DnsRecordSets.MovedValue>> after = new LinkedHashMap<>();
             Map<String, Integer> ttls = new LinkedHashMap<>();
             Set<String> touched = new LinkedHashSet<>();
             if (own.isEmpty()) {
-                ownRecord(records, zone, name, fromV4, fromV6, toV4, toV6, changes, after, ttls, touched);
+                ownRecord(wildcardOf(inZone, zone, name), fromV4, fromV6, toV4, toV6, changes, after, ttls, touched);
             }
             boolean reachesTarget = toV4 != null && own.stream().anyMatch(record ->
                 DnsRecordModel.TYPE_A.equals(record.get(DnsRecordModel.TYPE)) && !dynamic(record)
-                    && (toV4.equals(valueOf(record)) || valueOf(record).equals(fromV4)));
+                    && (sameAddress(toV4, valueOf(record)) || sameAddress(fromV4, valueOf(record))));
             for (Row record : own) {
                 String type = record.get(DnsRecordModel.TYPE);
                 String value = valueOf(record);
@@ -216,12 +248,14 @@ final class AppMoveRepoints {
                     boolean v4 = DnsRecordModel.TYPE_A.equals(type);
                     String from = v4 ? fromV4 : fromV6;
                     String target = v4 ? toV4 : toV6;
-                    if (target != null && target.equals(value)) {
+                    if (sameAddress(target, value)) {
                         change = AddressChange.REPOINTED;
-                    } else if (from == null || !from.equals(value)) {
+                    } else if (from != null && !sameAddress(from, value)) {
                         change = AddressChange.ELSEWHERE;
                     } else if (dynamic(record)) {
                         change = AddressChange.DYNAMIC;
+                    } else if (from == null) {
+                        change = AddressChange.SOURCE_UNKNOWN;
                     } else if (target != null) {
                         change = AddressChange.REPOINTED;
                         to = target;
@@ -268,7 +302,7 @@ final class AppMoveRepoints {
             Map<String, Object> reported = new LinkedHashMap<>();
             reported.put("name", name);
             reported.put("changes", List.copyOf(changes));
-            Integer ttl = cachedFor(records, zone, name, own);
+            Integer ttl = cachedFor(zone, own.isEmpty() ? wildcardOf(inZone, zone, name) : own);
             if (ttl != null) {
                 reported.put("ttl", ttl);
             }
@@ -277,11 +311,58 @@ final class AppMoveRepoints {
         return Map.of("names", held);
     }
 
-    /** @return the longest time in seconds a resolver keeps an address answer of the name, null when none answers */
-    private static @Nullable Integer cachedFor(@NonNull DnsRecordModel records, @NonNull Row zone, @NonNull String name,
-                                              @NonNull List<Row> own) {
+    /**
+     * Whether the records the cluster holds of the moving names can be judged once they moved: an address record is
+     * the old server's only by that server's public address, and one of a family whose address is not known would be
+     * left there, the name with it.
+     *
+     * @param server  the name of the server they leave
+     * @param fromV4  its public IPv4 address, null when it is not known
+     * @param fromV6  its public IPv6 address, null when it is not known
+     * @param zones   the zones one server of the cluster holds
+     * @param records every record of those zones
+     * @return the words of a move refused before it starts, naming the first such record and what to fill in; null
+     *         when every address record can be judged
+     */
+    static @Nullable Microcopy sourceUnaddressed(@NonNull Set<String> names, @NonNull String server,
+                                                 @Nullable String fromV4, @Nullable String fromV6,
+                                                 @NonNull List<? extends Row> zones,
+                                                 @NonNull List<? extends Row> records) {
+        for (String asked : names) {
+            String name = DnsNames.canonicalName(asked);
+            Row zone = zoneOf(zones, name);
+            if (zone == null) {
+                continue;
+            }
+            Integer zoneId = zone.get(DnsZoneModel.ID);
+            List<? extends Row> inZone = records.stream().filter(record -> zoneId.equals(record.get(
+                DnsRecordModel.ZONE_ID))).toList();
+            List<? extends Row> own = named(inZone, owner(zone, name));
+            for (Row record : own.isEmpty() ? wildcardOf(inZone, zone, name) : own) {
+                String type = record.get(DnsRecordModel.TYPE);
+                boolean v4 = DnsRecordModel.TYPE_A.equals(type);
+                if (!v4 && !DnsRecordModel.TYPE_AAAA.equals(type) || (v4 ? fromV4 : fromV6) != null
+                        || Boolean.FALSE.equals(record.get(DnsRecordModel.ENABLED))) {
+                    continue;
+                }
+                return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_source_unaddressed").withArg("address", name)
+                    .withArg("type", type).withArg("server", server).withArg("field", HohenheimMicrocopy.HOHENHEIM_FIELD
+                        .of((v4 ? HostModel.PUBLIC_IPV4 : HostModel.PUBLIC_IPV6).getName()));
+            }
+        }
+        return null;
+    }
+
+    /** @return whether both spell one address, however each writes it ({@link IpLiterals#parse}); never for null */
+    private static boolean sameAddress(@Nullable String address, @NonNull String value) {
+        byte[] bytes = IpLiterals.parse(address);
+        return bytes != null && Arrays.equals(bytes, IpLiterals.parse(value));
+    }
+
+    /** @return the longest time in seconds a resolver keeps an answer of those records, null when none answers */
+    private static @Nullable Integer cachedFor(@NonNull Row zone, @NonNull List<Row> answering) {
         Integer longest = null;
-        for (Row record : own.isEmpty() ? wildcardOf(records, zone, name) : own) {
+        for (Row record : answering) {
             String type = record.get(DnsRecordModel.TYPE);
             if (DnsRecordModel.TYPE_A.equals(type) || DnsRecordModel.TYPE_AAAA.equals(type)
                     || DnsRecordModel.TYPE_CNAME.equals(type)) {
@@ -442,12 +523,10 @@ final class AppMoveRepoints {
      * for its AAAA too: an AAAA of its own is made only when the wildcard answers AAAA with the old server's address
      * and the new server has one. The wildcard itself is never touched.
      */
-    private static void ownRecord(@NonNull DnsRecordModel records, @NonNull Row zone, @NonNull String name,
-                                  @Nullable String fromV4, @Nullable String fromV6, @Nullable String toV4,
-                                  @Nullable String toV6, @NonNull Set<String> changes,
+    private static void ownRecord(@NonNull List<Row> wildcard, @Nullable String fromV4, @Nullable String fromV6,
+                                  @Nullable String toV4, @Nullable String toV6, @NonNull Set<String> changes,
                                   @NonNull Map<String, List<DnsRecordSets.MovedValue>> after,
                                   @NonNull Map<String, Integer> ttls, @NonNull Set<String> touched) {
-        List<Row> wildcard = wildcardOf(records, zone, name);
         for (String type : List.of(DnsRecordModel.TYPE_A, DnsRecordModel.TYPE_AAAA)) {
             boolean v4 = DnsRecordModel.TYPE_A.equals(type);
             String from = v4 ? fromV4 : fromV6;
@@ -456,7 +535,9 @@ final class AppMoveRepoints {
                 if (!type.equals(answer.get(DnsRecordModel.TYPE))) {
                     continue;
                 }
-                if (from == null || !from.equals(valueOf(answer))) {
+                if (from == null) {
+                    changes.add(AddressChange.SOURCE_UNKNOWN.token());
+                } else if (!sameAddress(from, valueOf(answer))) {
                     changes.add(AddressChange.ELSEWHERE.token());
                 } else if (to == null) {
                     // An own A record would stop the wildcard's AAAA as well: with no IPv4 to give it, none is made.
@@ -472,33 +553,36 @@ final class AppMoveRepoints {
         }
     }
 
-    /** @return the zone a server here is the primary of that holds the name, the deepest; null for none */
-    private static @Nullable Row zoneOf(@NonNull String name) {
-        Row deepest = null;
-        for (Row zone : Models.get(DnsZoneModel.class).find()
-                .where(DnsZoneModel.ORIGIN.in(DnsNames.candidateOrigins(name))).all()) {
-            if (deepest == null || String.valueOf((Object) zone.get(DnsZoneModel.ORIGIN)).length()
-                    > String.valueOf((Object) deepest.get(DnsZoneModel.ORIGIN)).length()) {
+    /** @return the zone among {@code zones} that holds the name and is served as primary, the deepest; null for none */
+    private static <T extends Row> @Nullable T zoneOf(@NonNull List<T> zones, @NonNull String name) {
+        List<String> origins = List.copyOf(DnsNames.candidateOrigins(name));
+        T deepest = null;
+        for (T zone : zones) {
+            String origin = zone.get(DnsZoneModel.ORIGIN);
+            if (origins.contains(origin) && (deepest == null
+                    || origin.length() > String.valueOf((Object) deepest.get(DnsZoneModel.ORIGIN)).length())) {
                 deepest = zone;
             }
         }
         return deepest == null || DnsZoneModel.ROLE_SECONDARY.equals(DnsZoneModel.roleOf(deepest)) ? null : deepest;
     }
 
+    /** @return the records of that owner among those of its zone */
+    private static <T extends Row> @NonNull List<T> named(@NonNull List<T> inZone, @NonNull String owner) {
+        return inZone.stream().filter(record -> owner.equals(record.get(DnsRecordModel.NAME))).toList();
+    }
+
     /** @return the records of the wildcard that answers the name in its zone, empty for none */
-    private static @NonNull List<Row> wildcardOf(@NonNull DnsRecordModel records, @NonNull Row zone,
-                                                 @NonNull String name) {
+    private static <T extends Row> @NonNull List<T> wildcardOf(@NonNull List<T> inZone, @NonNull Row zone,
+                                                               @NonNull String name) {
         String origin = String.valueOf((Object) zone.get(DnsZoneModel.ORIGIN));
-        int zoneId = zone.get(DnsZoneModel.ID);
         String encloser = name;
         while (!encloser.equals(origin) && encloser.indexOf('.') > 0) {
             encloser = encloser.substring(encloser.indexOf('.') + 1);
             String parent = owner(zone, encloser);
-            List<Row> wildcard = records.find().where(DnsRecordModel.ZONE_ID.eq(zoneId))
-                .where(DnsRecordModel.NAME.eq(DnsNames.wildcardBelow(parent))).all();
+            List<T> wildcard = named(inZone, DnsNames.wildcardBelow(parent));
             // The closest encloser decides: a wildcard below it answers, a node of its own without one ends the walk.
-            if (!wildcard.isEmpty() || DnsNames.APEX.equals(parent) || records.find()
-                    .where(DnsRecordModel.ZONE_ID.eq(zoneId)).where(DnsRecordModel.NAME.eq(parent)).count() > 0) {
+            if (!wildcard.isEmpty() || DnsNames.APEX.equals(parent) || !named(inZone, parent).isEmpty()) {
                 return wildcard;
             }
         }

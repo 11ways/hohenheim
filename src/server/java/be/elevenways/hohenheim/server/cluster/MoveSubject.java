@@ -30,6 +30,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -345,6 +346,7 @@ sealed interface MoveSubject {
          * certificates, and last one transaction giving up its codes, ending what guards its leftover with the access
          * lists its move stored as sent along (MovedSites.retireGuards) and turning its MOVE_TO into MOVED_TO; each
          * step reads what is left, so the settle and the boot, which find it leaving in the trash, finish what one left.
+         * The addresses that left with it (MovedSharers) go through each step beside it, and end in that transaction.
          *
          * @throws Unfinished when a storage kept some of its files: still leaving, its words saying they are removed
          *                    again, as the settle's backoff and each boot ask
@@ -353,33 +355,50 @@ sealed interface MoveSubject {
         public void retire(@NonNull Row record, @NonNull String code, @NonNull Set<String> moved,
                            @Nullable AccessContext caller, boolean forwarding, @NonNull Map<String, Object> carried,
                            @NonNull String target, @NonNull List<Microcopy> outcome) {
-            Row site = row();
-            if (site == null || fact(site, Fact.MOVE_TO) == null) {
+            if (leaving() == null) {
                 return;
             }
-            if (!trashed(site)) {
-                MovedSites.takeOutOfService(site, caller);
-                site = Objects.requireNonNull(row(), "the address taken out of service");
+            for (Row site : leavingGroup()) {
+                if (!trashed(site)) {
+                    MoveWork.runSite(site.get(SiteModel.ID), () -> MovedSites.takeOutOfService(site, caller));
+                }
             }
             MovedAddress.retiring.accept(MovedAddress.Retired.OUT_OF_SERVICE);
+            List<Row> group = leavingGroup();
             // Its files go here: the copy that serves is there, and their room is why it moved.
-            Microcopy filesKept = MovedAddress.removeFiles(site);
-            if (filesKept != null) {
-                throw new Unfinished(filesKept);
+            for (Row site : group) {
+                Microcopy filesKept = MovedAddress.removeFiles(site);
+                if (filesKept != null) {
+                    throw new Unfinished(filesKept);
+                }
             }
             MovedAddress.retiring.accept(MovedAddress.Retired.FILES_REMOVED);
             said(MovedSites.certificates(moved, forwarding), forwarding, carried, target, outcome);
-            Map<String, Object> moveEnds = new HashMap<>();
-            moveEnds.put(SiteMoveFacts.MOVE_TO, null);
-            moveEnds.put(SiteMoveFacts.MOVED_TO, fact(site, Fact.MOVE_TO));
-            MovedSites.Codes codes = MovedSites.codesOf(site);
+            List<String> gone = group.stream().map(MovedSharers::codeOf).toList();
+            List<MovedSites.Codes> codes = group.stream().map(MovedSites::codesOf).toList();
+            Set<Integer> keys = new LinkedHashSet<>();
+            group.forEach(site -> keys.add(site.get(SiteModel.ID)));
             Models.get(SiteModel.class).getResolvedDatasource().withTransaction(transaction -> {
-                codes.forget();
-                outcome.addAll(MovedSites.retireGuards(Set.of(this.id), target));
-                SiteMoveFacts.write(this.id, moveEnds);
+                codes.forEach(MovedSites.Codes::forget);
+                outcome.addAll(MovedSites.retireGuards(keys, target));
+                for (Row site : group) {
+                    Map<String, Object> moveEnds = new HashMap<>();
+                    moveEnds.put(SiteMoveFacts.MOVE_TO, null);
+                    moveEnds.put(SiteMoveFacts.MOVE_WITH, null);
+                    moveEnds.put(SiteMoveFacts.MOVED_TO, fact(site, Fact.MOVE_TO));
+                    SiteMoveFacts.write(site.get(SiteModel.ID), moveEnds);
+                }
             });
-            outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_source_trashed").withArg("code", code)
-                .withArg("server", LinkedServers.ownName()));
+            for (String trashed : gone) {
+                outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_source_trashed")
+                    .withArg("code", trashed).withArg("server", LinkedServers.ownName()));
+            }
+        }
+
+        /** @return its record and those that leave with it, as stored now */
+        private @NonNull List<Row> leavingGroup() {
+            return MovedSharers.group(Objects.requireNonNull(row(), "the leaving address"),
+                MovedSharers.leaving(this.id));
         }
 
         @Override
@@ -388,6 +407,11 @@ sealed interface MoveSubject {
             facts.put(SiteMoveFacts.MOVE_TO, null);
             facts.put(SiteMoveFacts.MOVE_TO_NAME, null);
             facts.put(SiteMoveFacts.MOVE_ACCESS_LISTS, null);
+            facts.put(SiteMoveFacts.MOVE_WITH, null);
+            // Itself last: while it leaves, its settle ends the move of those that leave with it too.
+            for (Row sharer : MovedSharers.leaving(this.id)) {
+                SiteMoveFacts.write(sharer.get(SiteModel.ID), facts);
+            }
             SiteMoveFacts.write(this.id, facts);
         }
 

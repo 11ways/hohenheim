@@ -1289,6 +1289,17 @@ public final class ForkedHohenheim implements AutoCloseable {
                 // protected path (MovingApps.ownFilesSite): "site <id> <code> <certificate sha256>".
                 case "own-files-site" -> MovingApps.ownFilesSite(words[1], List.of(words[2].split(",")),
                     Integer.parseInt(words[3]));
+                // "shared-name-sites NAME HOSTNAME": two addresses of their own serving one name
+                // (MovingApps.sharedNameSites): "sites <id> <code> <id> <code>".
+                case "shared-name-sites" -> MovingApps.sharedNameSites(words[1], words[2]);
+                // "path-site NAME HOSTNAME PATH": an address of its own at PATH of the name (MovingApps.pathSite):
+                // "path-site <id>".
+                case "path-site" -> "path-site " + MovingApps.pathSite(words[1], words[2], words[3], null);
+                // "pause NAME": the live address of that name here serves nothing from now on: "ok".
+                case "pause" -> {
+                    MovingApps.pause(words[1]);
+                    yield "ok";
+                }
                 // "site-holds NAME": the live address of that name here (MovingApps.siteHolds).
                 case "site-holds" -> MovingApps.siteHolds(words[1]);
                 // "site-files NAME": the files the live address of that name serves (MovingApps.siteFiles).

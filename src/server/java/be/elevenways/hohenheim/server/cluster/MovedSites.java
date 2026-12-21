@@ -137,12 +137,21 @@ final class MovedSites {
 
     /**
      * What this build lands beside a site's record, names and certificates, as its ticket answers it; each is also
-     * the carry's key of those records.
+     * the carry's key of those records, but for the last, {@link #SHARERS}.
      */
-    static final List<String> CARRIED = List.of("redirects", "protected_paths", "access_lists");
+    static final List<String> CARRIED = List.of("redirects", "protected_paths", "access_lists", "sharers");
 
     /** The carry's key of the access lists that move along. */
     static final String LISTS = CARRIED.get(2);
+
+    /**
+     * The carry's and the plan's key of the codes of the addresses of their own that go along with the one the move
+     * was asked for, as they serve its names too (MovedSharers); none, and no key, for an address that shares none.
+     */
+    static final String SHARERS = CARRIED.get(3);
+
+    /** The plan's key of what each moved name routes ({@link #routes}). */
+    static final String ROUTES = "routes";
 
     /** The carry's key of the rules of the access lists that move along, parents before their children. */
     private static final String RULES = "access_rules";
@@ -216,10 +225,24 @@ final class MovedSites {
         return carry(liveSites(appId), null);
     }
 
-    /** @return the address of its own {@code siteId} as a move's plan reads it before anything is held */
+    /**
+     * @return the address of its own {@code siteId} as a move's plan reads it before anything is held, with those that
+     *         go along with it ({@link MovedSharers#along})
+     */
     static @NonNull Map<String, Object> carrySite(int siteId) {
         Row site = StoredRows.byId(Models.get(SiteModel.class), siteId);
-        return carry(site == null ? List.of() : List.of(site), null);
+        return site == null ? carry(List.of(), null) : carryGroup(MovedSharers.group(site, MovedSharers.along(site)),
+            null);
+    }
+
+    /** @return the carry of addresses of their own that move as one, the one the move was asked for first */
+    private static @NonNull Map<String, Object> carryGroup(@NonNull List<Row> group,
+                                                           @Nullable Collection<Integer> stored) {
+        Map<String, Object> carried = carry(group, stored);
+        if (group.size() > 1) {
+            carried.put(SHARERS, group.stream().skip(1).map(MovedSharers::codeOf).toList());
+        }
+        return carried;
     }
 
     /**
@@ -244,14 +267,15 @@ final class MovedSites {
         return carry(sites, travelling);
     }
 
-    /** {@link #carryHeld(int, Object)} of the address of its own {@code siteId}, marked leaving already. */
+    /** {@link #carryHeld(int, Object)} of the address of its own {@code siteId} and those that leave with it. */
     static @NonNull Map<String, Object> carryHeldSite(int siteId, @Nullable Object carries) {
         Row site = Objects.requireNonNull(StoredRows.byId(Models.get(SiteModel.class), siteId), "the moving address");
-        List<Integer> travelling = travelling(List.of(site), carries);
+        List<Row> group = MovedSharers.group(site, MovedSharers.leaving(siteId));
+        List<Integer> travelling = travelling(group, carries);
         Map<String, Object> fact = new HashMap<>();
         fact.put(SiteMoveFacts.MOVE_ACCESS_LISTS, travelling);
-        SiteMoveFacts.write(siteId, fact);
-        return carry(List.of(site), travelling);
+        keys(group).forEach(key -> SiteMoveFacts.write(key, fact));
+        return carryGroup(group, travelling);
     }
 
     /** Takes the set {@link #carryHeld(int, Object)} stored off every site of the app: its move did not leave. */
@@ -286,11 +310,12 @@ final class MovedSites {
         return sent.isEmpty() ? carry(live, null) : carry(sent, travelling);
     }
 
-    /** {@link #carried(int)} of the address of its own {@code siteId}, trashed or not. */
+    /** {@link #carried(int)} of the address of its own {@code siteId} and those that left with it, trashed or not. */
     static @NonNull Map<String, Object> carriedSite(int siteId) {
         Row site = StoredRows.byId(Models.get(SiteModel.class), siteId);
-        return site == null ? carry(List.of(), null) : carry(List.of(site),
-            SiteMoveFacts.holdsAccessLists(site) ? SiteMoveFacts.accessListsOf(site) : null);
+        return site == null ? carry(List.of(), null) : carryGroup(MovedSharers.group(site,
+            MovedSharers.leaving(siteId)), SiteMoveFacts.holdsAccessLists(site) ? SiteMoveFacts.accessListsOf(site)
+            : null);
     }
 
     private static @NonNull List<Row> liveSites(int appId) {
@@ -845,6 +870,35 @@ final class MovedSites {
     }
 
     /**
+     * @return what each carried address routes, for the server that lands it to judge against what it serves by its
+     *         own rule of two routes (AppMoveRepoints.Routes)
+     */
+    static @NonNull List<Map<String, Object>> routes(@NonNull Map<String, Object> carried) {
+        List<Map<String, Object>> routes = new ArrayList<>();
+        for (Map<String, Object> domain : wires(carried, "domains")) {
+            Map<String, Object> route = new LinkedHashMap<>();
+            for (String part : ROUTE_PARTS) {
+                route.put(part, domain.get(part));
+            }
+            routes.add(route);
+        }
+        return routes;
+    }
+
+    /** @return the address record {@code route} of {@link #routes} describes, stored nowhere */
+    static @NonNull Row routeOf(@NonNull Map<String, Object> route) {
+        Row domain = Models.get(SiteDomainModel.class).createEmptyRow();
+        for (String part : ROUTE_PARTS) {
+            domain.set(part, route.get(part));
+        }
+        return domain;
+    }
+
+    /** The columns of an address's record that say what it routes (SiteDomainRouteInvariant.sameRoute). */
+    private static final List<String> ROUTE_PARTS = List.of(SiteDomainModel.HOSTNAME.getName(),
+        SiteDomainModel.PATH.getName(), SiteDomainModel.LISTEN_ON.getName());
+
+    /**
      * What a move's outcome says of each certificate the carry copies for names that stay here too: the other server
      * serves the moved names with the copy until its own certificate replaces it ({@link #land}).
      *
@@ -942,39 +996,47 @@ final class MovedSites {
     }
 
     /**
-     * What an address of its own's records left of its landing: the site landed arriving, and what its landing's last
-     * transaction does once its files are here.
+     * What the records of addresses of their own left of their landing: the sites landed arriving, and what their
+     * landing's last transaction does once their files are here.
      *
-     * @param finish ends the forward its leftover here kept and adopts every code it carries, its leftover's included
+     * @param siteIds the landed sites by their code, in the carry's order: the address the move was asked for first
+     * @param finish  ends the forward each one's leftover here kept and adopts every code carried, a leftover's included
      */
-    record AddressLanding(int siteId, @NonNull List<Runnable> finish) {
+    record AddressLanding(@NonNull Map<String, Integer> siteIds, @NonNull List<Runnable> finish) {
     }
 
     /**
-     * {@link #land(Map, int, Integer)} of an address of its own: it serves no app, what a move away left of it is its
-     * own trashed record, and it lands arriving ({@code facts}, SiteMoveFacts.MOVE_FROM) until its files are here.
+     * {@link #land(Map, int, Integer)} of an address of its own and those that move with it: they serve no app, what
+     * a move away left of each is its own trashed record, and they land arriving ({@code facts},
+     * SiteMoveFacts.MOVE_FROM) until their files are here.
      *
-     * AIDEV-NOTE: its codes are NOT adopted here: its files land between these records and the end of its arrival,
-     * and a landing that fails there must cost no record its code. The leftover's codes, and the forward it keeps,
-     * pass to the landed records only in the landing's last transaction ({@link AddressLanding#finish}), with the end
-     * of the arrival, as an app's sites land in its last one. Only the leftover's slug is taken now (a slug is unique
-     * among trashed sites too): a landing taken back gives it back ({@link #restoreSlug}).
+     * AIDEV-NOTE: their codes are NOT adopted here: their files land between these records and the end of their
+     * arrival, and a landing that fails there must cost no record its code. A leftover's codes, and the forward it
+     * keeps, pass to the landed records only in the landing's last transaction ({@link AddressLanding#finish}), with
+     * the end of the arrival, as an app's sites land in its last one. Only a leftover's slug is taken now (a slug is
+     * unique among trashed sites too): a landing taken back gives it back ({@link #restoreSlug}).
+     *
+     * @param codes the code of each address the carry holds, in its order
      */
-    static @NonNull AddressLanding landAddress(@NonNull Map<String, Object> carried, @Nullable Row leftover,
-                                               @NonNull Map<String, Object> facts) {
+    static @NonNull AddressLanding landAddress(@NonNull Map<String, Object> carried, @NonNull List<String> codes,
+                                               @NonNull List<Row> leftovers, @NonNull Map<String, Object> facts) {
         List<Runnable> finish = new ArrayList<>();
-        // It arrives from here on: the gates of what a move carries read again (MoveWork.anyInMove).
+        // They arrive from here on: the gates of what a move carries read again (MoveWork.anyInMove).
         MoveWork.marking();
-        if (leftover != null) {
+        for (Row leftover : leftovers) {
             int leftId = leftover.get(SiteModel.ID);
             finish.add(() -> MoveForwards.endAddress(leftId));
         }
-        List<Integer> landed = SiteMoveFacts.byMove(() -> land(carried, null,
-            leftover == null ? List.of() : List.of(leftover), facts, finish));
-        if (landed.size() != 1) {
-            throw new IllegalStateException("An address lands as one site; the archive carried " + landed.size());
+        List<Integer> landed = SiteMoveFacts.byMove(() -> land(carried, null, leftovers, facts, finish));
+        if (landed.size() != codes.size()) {
+            throw new IllegalStateException("The archive carried " + landed.size() + " addresses and named "
+                + codes.size());
         }
-        return new AddressLanding(landed.getFirst(), List.copyOf(finish));
+        Map<String, Integer> siteIds = new LinkedHashMap<>();
+        for (int index = 0; index < codes.size(); index++) {
+            siteIds.put(codes.get(index), landed.get(index));
+        }
+        return new AddressLanding(siteIds, List.copyOf(finish));
     }
 
     /**

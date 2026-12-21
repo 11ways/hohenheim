@@ -84,9 +84,21 @@ public final class SiteMoveFacts {
      */
     public static final String MOVE_ACCESS_LISTS = "move_access_lists";
 
+    /**
+     * On an address that leaves because another one's move takes it along, as both serve one name: the key of that
+     * other address here, whose move settles, takes back and retires this one too (cluster MovedSharers).
+     */
+    public static final String MOVE_WITH = "move_with";
+
+    /**
+     * The codes of every address that lands in one move, on each of them while they arrive, when more than one does:
+     * {@link #MOVE_CODE} then holds the code of the address the move was asked for on all of them.
+     */
+    public static final String MOVE_CODES = "move_codes";
+
     /** Every fact, which a carry strips. */
     public static final List<String> KEYS = List.of(MOVE_TO, MOVE_TO_NAME, MOVE_FROM, MOVED_FROM, FORWARD_UNTIL,
-        FORWARD_TO, MOVE_CODE, MOVE_CERTIFICATES, MOVED_TO, MOVE_ACCESS_LISTS);
+        FORWARD_TO, MOVE_CODE, MOVE_CERTIFICATES, MOVED_TO, MOVE_ACCESS_LISTS, MOVE_WITH, MOVE_CODES);
 
     /** Whether this thread runs the move's own writes of a site's facts and records ({@link #byMove}). */
     private static final ThreadLocal<Boolean> BY_MOVE = new ThreadLocal<>();
@@ -129,6 +141,17 @@ public final class SiteMoveFacts {
     /** @return whether the site holds a move's set of access lists, an empty one included: its move sent it */
     public static boolean holdsAccessLists(@NonNull Row site) {
         return RawValues.map(site.get(SiteModel.SETTINGS)).get(MOVE_ACCESS_LISTS) instanceof List<?>;
+    }
+
+    /** @return the codes of every address the move the site arrives in lands here ({@link #MOVE_CODES}) */
+    public static @NonNull List<String> codesArriving(@NonNull Row site) {
+        List<String> codes = new ArrayList<>();
+        if (RawValues.map(site.get(SiteModel.SETTINGS)).get(MOVE_CODES) instanceof List<?> listed) {
+            listed.forEach(code -> codes.add(String.valueOf(code)));
+        } else if (of(site, MOVE_CODE) != null) {
+            codes.add(of(site, MOVE_CODE));
+        }
+        return codes;
     }
 
     private static @NonNull List<Integer> made(@NonNull Row site, @NonNull String fact) {

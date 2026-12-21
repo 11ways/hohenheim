@@ -167,8 +167,6 @@ public final class SiteDomainRouteInvariant {
         String matchType = Objects.toString(row.afterWrite(SiteDomainModel.MATCH_TYPE, stored), null);
         String canonicalHostname = SiteDomainModel.canonicalHostname(hostname, matchType);
         String path = normalizedPath(row.afterWrite(SiteDomainModel.PATH, stored));
-        List<String> listenOn = ListenerAddressMatcher.parse(
-            Objects.toString(row.afterWrite(SiteDomainModel.LISTEN_ON, stored), null));
         Object ownId = row.has(SiteDomainModel.ID.getName()) ? row.get(SiteDomainModel.ID) : null;
         boolean introducesClaim = introducesClaim(stored, row, canonicalHostname, matchType);
 
@@ -196,9 +194,7 @@ public final class SiteDomainRouteInvariant {
             }
             String candidateHostname = SiteDomainModel.canonicalHostname(
                 candidate.get(SiteDomainModel.HOSTNAME), candidate.get(SiteDomainModel.MATCH_TYPE));
-            if (!Objects.equals(path, normalizedPath(candidate.get(SiteDomainModel.PATH)))
-                || !listenersOverlap(listenOn,
-                    ListenerAddressMatcher.parse(candidate.get(SiteDomainModel.LISTEN_ON)))) {
+            if (!sameRoute(row, stored, candidate)) {
                 continue;
             }
             boolean identical = Objects.equals(canonicalHostname, candidateHostname);
@@ -349,8 +345,6 @@ public final class SiteDomainRouteInvariant {
             String ownHostname = SiteDomainModel.canonicalHostname(
                 own.get(SiteDomainModel.HOSTNAME), own.get(SiteDomainModel.MATCH_TYPE));
             String ownMatchType = Objects.toString(own.get(SiteDomainModel.MATCH_TYPE), null);
-            String ownPath = normalizedPath(own.get(SiteDomainModel.PATH));
-            List<String> ownListen = ListenerAddressMatcher.parse(own.get(SiteDomainModel.LISTEN_ON));
             // The stored row IS the pending write here, so this asks whether the row
             // already holds its claim live -- false for every row of a site that is going
             // live, which is what keeps the stage-then-enable two-step refused.
@@ -370,9 +364,7 @@ public final class SiteDomainRouteInvariant {
                 }
                 String candidateHostname = SiteDomainModel.canonicalHostname(
                     candidate.get(SiteDomainModel.HOSTNAME), candidate.get(SiteDomainModel.MATCH_TYPE));
-                if (!Objects.equals(ownPath, normalizedPath(candidate.get(SiteDomainModel.PATH)))
-                    || !listenersOverlap(ownListen,
-                        ListenerAddressMatcher.parse(candidate.get(SiteDomainModel.LISTEN_ON)))) {
+                if (!sameRoute(own, candidate)) {
                     continue;
                 }
                 // Every candidate here is on ANOTHER site, so a hostname-set overlap is a
@@ -412,9 +404,21 @@ public final class SiteDomainRouteInvariant {
         }
     }
 
-    /** THE overlap rule lives with the matcher, so the quarantine judges it identically. */
-    private static boolean listenersOverlap(@NonNull List<String> first, @NonNull List<String> second) {
-        return ListenerAddressMatcher.overlap(first, second);
+    /**
+     * @return whether two addresses of one hostname route the same requests, so one of them would never be served:
+     *         equal canonical paths on listeners that overlap; a name may be served on several paths, each its own route
+     */
+    public static boolean sameRoute(@NonNull Row first, @NonNull Row second) {
+        return sameRoute(first, null, second);
+    }
+
+    /** {@link #sameRoute(Row, Row)} of a row as its pending write leaves it over {@code stored}. */
+    private static boolean sameRoute(@NonNull Row pending, @Nullable Row stored, @NonNull Row other) {
+        return Objects.equals(normalizedPath(pending.afterWrite(SiteDomainModel.PATH, stored)),
+                normalizedPath(other.get(SiteDomainModel.PATH)))
+            && ListenerAddressMatcher.overlap(ListenerAddressMatcher.parse(Objects.toString(
+                pending.afterWrite(SiteDomainModel.LISTEN_ON, stored), null)),
+                ListenerAddressMatcher.parse(other.get(SiteDomainModel.LISTEN_ON)));
     }
 
     /** Canonical route path for uniqueness, delegated to the routing authority. */

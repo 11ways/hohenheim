@@ -284,8 +284,10 @@ public final class AppMoves {
         DatabaseBackups.sweepLeftovers(InstanceBackups.stagingRoot(), "move-out-");
         for (MoveSubject leaving : MoveSubject.leavingAll()) {
             // A container that went along with its app is settled by its app's settle (MovedFollowers.retire and
-            // hereAgain): asked on its own while the app still lands there, it was taken back mid-landing there.
-            if (leaving instanceof MoveSubject.App app && MovedFollowers.followsLeaving(app.id())) {
+            // hereAgain): asked on its own while the app still lands there, it was taken back mid-landing there. So is
+            // an address that went along with another one, whose code alone the other server landed the move under.
+            if (leaving instanceof MoveSubject.App app && MovedFollowers.followsLeaving(app.id())
+                    || leaving instanceof MoveSubject.Address address && MovedSharers.followsLeaving(address.id())) {
                 continue;
             }
             settleNow(leaving, 0);
@@ -520,8 +522,10 @@ public final class AppMoves {
         private final @Nullable Row site;
         /** The record the move's facts and forward are stored on: the app's, or the address's. */
         private final MoveSubject holder;
-        /** The address's uploads held since the move's last look at its files, null while they are not. */
-        private SiteFiles.@Nullable Moving uploadsHeld;
+        /** The addresses of their own that go along with this one, as they serve its names too (MovedSharers). */
+        private List<Row> sharers = List.of();
+        /** The uploads held of each address that moves since the move's last look at its files. */
+        private final List<SiteFiles.Moving> uploadsHeld = new ArrayList<>();
         private final String server;
         private final AccessContext access;
         private final @Nullable Row master;
@@ -582,16 +586,27 @@ public final class AppMoves {
             }
             try {
                 MovedAddress.refuseBeforeStart(site);
+                this.sharers = MovedSharers.refuseBeforeStart(site);
             } catch (Violations refusal) {
                 throw settledRefusal(refusal.all().get(0).message());
             }
+            List<Integer> claimed = new ArrayList<>();
             try {
+                // Each is in this move from here on: its own move, or a settle of it, waits for this one's end.
+                for (Row sharer : this.sharers) {
+                    int sharerId = sharer.get(SiteModel.ID);
+                    if (!ADDRESSES_MOVING.add(sharerId)) {
+                        throw settledRefusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_moving")
+                            .withArg("name", String.valueOf((Object) sharer.get(SiteModel.NAME)))
+                            .withArg("server", this.server));
+                    }
+                    claimed.add(sharerId);
+                }
                 this.moveHeld(String.valueOf((Object) site.get(SiteModel.NAME)));
             } finally {
                 // From its record's move facts on, those refuse its uploads (SiteFiles.requireRoom), a restart too.
-                if (this.uploadsHeld != null) {
-                    this.uploadsHeld.close();
-                }
+                this.uploadsHeld.forEach(SiteFiles.Moving::close);
+                claimed.forEach(ADDRESSES_MOVING::remove);
             }
         }
 
@@ -612,6 +627,7 @@ public final class AppMoves {
             try {
                 requireMovable();
                 this.followers = MovedFollowers.refuseBeforeStop(this.app);
+                MovedSharers.refuseBeforeStop(this.app, this.followers);
                 MoveLosses.refuseBeforeStop(this.app);
                 // The Git connection goes along in the sealed archive: refuse now when it is not here.
                 this.connections = MovedConnections.carry(this.app);
@@ -672,6 +688,12 @@ public final class AppMoves {
             if (!providers.isEmpty()) {
                 plan.put(MovedSites.AUTH_PROVIDERS, providers);
             }
+            // What the names route, so the other server judges what it serves by route; one of an earlier build by name.
+            List<Map<String, Object>> routes = carries.stream()
+                .flatMap(carried -> MovedSites.routes(carried).stream()).toList();
+            if (!routes.isEmpty()) {
+                plan.put(MovedSites.ROUTES, routes);
+            }
 
             // -- the master orders the other server, which checks the app may land there, makes ready there what the
             //    app lands on and it does not hold yet while the app still runs here, and mints its ticket ---------
@@ -688,7 +710,7 @@ public final class AppMoves {
             Row site = Objects.requireNonNull(this.site);
             List<MovedAddress.Listed> files;
             try {
-                files = MovedAddress.files(site);
+                files = MovedAddress.files(MovedSharers.group(site, this.sharers));
             } catch (IOException unread) {
                 throw settledRefusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
                     .withArg("reason", HohenheimViolations.reasonOf(unread)));
@@ -699,8 +721,15 @@ public final class AppMoves {
             plan.put("half", half.wire());
             plan.put(MovedAddress.FILE_COUNT, files.size());
             plan.put(MovedAddress.FILE_BYTES, MovedAddress.bytesOf(files));
-            this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_checked")
-                .withArg("count", files.size()).withArg("size", MovedAddress.bytesOf(files)));
+            List<Microcopy> checked = new ArrayList<>(List.of(HohenheimMicrocopy.INSTANCE_MIGRATE
+                .of("move_address_checked").withArg("count", files.size())
+                .withArg("size", MovedAddress.bytesOf(files))));
+            Microcopy along = MovedSharers.goingAlong(this.sharers);
+            if (along != null) {
+                plan.put(MovedSites.SHARERS, this.sharers.stream().map(MovedSharers::codeOf).toList());
+                checked.add(along);
+            }
+            this.call.reportStepDone(CmsMicrocopy.sentences(checked));
             return plan;
         }
 
@@ -969,10 +998,10 @@ public final class AppMoves {
         }
 
         /**
-         * Measures the address's archive: its uploads held from its last look at its files on (SiteFiles.moveStarts,
-         * refused in the move's words), its record saying where it goes and the carry that is sent made from what it
-         * stores (MoveSubject.carryHeld), its files packed straight from their storages into the measure, nothing
-         * written here.
+         * Measures the archive of the address and those that go along with it: their uploads held from the last look at
+         * their files on (SiteFiles.moveStarts, refused in the move's words), their records saying where they go and
+         * the carry that is sent made from what they store (MoveSubject.carryHeld), their files packed straight from
+         * their storages into the measure, nothing written here.
          *
          * @return the archive, sent and landed as an app's is, packed again from the storages as it is sent
          */
@@ -980,22 +1009,35 @@ public final class AppMoves {
                                                      @NonNull String targetToken,
                                                      @NonNull Map<String, Object> answered, @NonNull String ticket,
                                                      MoveKeys.@NonNull Derived keys) throws IOException {
-            int siteId = Objects.requireNonNull(this.site).get(SiteModel.ID);
-            this.uploadsHeld = SiteFiles.moveStarts(siteId, HohenheimMicrocopy.INSTANCE_MIGRATE
-                .of("move_address_uploads_held").withArg("name", name).withArg("server", target));
+            Row asked = Objects.requireNonNull(this.site);
+            List<Integer> siteIds = MovedSharers.group(asked, this.sharers).stream()
+                .map(site -> (Integer) site.get(SiteModel.ID)).toList();
+            if (!MovedSharers.group(asked, MovedSharers.along(asked)).stream()
+                    .map(site -> (Integer) site.get(SiteModel.ID)).toList().equals(siteIds)) {
+                throw settledRefusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_sharers_changed")
+                    .withArg("name", name));
+            }
+            for (Row site : MovedSharers.group(asked, this.sharers)) {
+                this.uploadsHeld.add(SiteFiles.moveStarts(site.get(SiteModel.ID), HohenheimMicrocopy.INSTANCE_MIGRATE
+                    .of("move_address_uploads_held").withArg("name", String.valueOf((Object) site.get(SiteModel.NAME)))
+                    .withArg("server", target)));
+            }
             this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_held").withArg("name", name));
             // From here it may end up there: its record says where it goes before anything of it is read to be sent,
-            // then which access lists move along, from which the carry that is sent is made.
-            Map<String, Object> facts = new LinkedHashMap<>();
-            facts.put(SiteMoveFacts.MOVE_TO, targetToken);
-            facts.put(SiteMoveFacts.MOVE_TO_NAME, target);
-            SiteMoveFacts.write(siteId, facts);
-            this.leaving = true;
+            // then which access lists move along, from which the carry that is sent is made. Its own record first: a
+            // take-back or a settle of it ends the move of those that go along too, whichever were written.
+            for (int siteId : siteIds) {
+                Map<String, Object> facts = new LinkedHashMap<>();
+                facts.put(SiteMoveFacts.MOVE_TO, targetToken);
+                facts.put(SiteMoveFacts.MOVE_TO_NAME, target);
+                facts.put(SiteMoveFacts.MOVE_WITH, siteId == this.holder.id() ? null : String.valueOf(this.holder.id()));
+                SiteMoveFacts.write(siteId, facts);
+                this.leaving = true;
+            }
             Map<String, Object> sent = this.sentCarry(answered, target);
-            // Its last look at its files: read as stored now (a storage move before the hold switched where they are).
-            Row site = Objects.requireNonNull(Models.get(SiteModel.class).find().noCache()
-                .where(SiteModel.ID.eq(siteId)).first(), "the moving address");
-            List<MovedAddress.Listed> files = MovedAddress.files(site);
+            // Their last look at their files: read as stored now (a storage move before the hold switched where they are).
+            List<MovedAddress.Listed> files = MovedAddress.files(MovedSharers.group(Objects.requireNonNull(
+                this.holder.leaving(), "the moving address"), MovedSharers.leaving(this.holder.id())));
             Map<String, Object> moved = new LinkedHashMap<>();
             moved.put("code", this.code);
             moved.put("sites", sent);
@@ -1375,10 +1417,8 @@ public final class AppMoves {
                 }
             }
             // A move that did not land gives the address back its uploads at once.
-            if (this.uploadsHeld != null) {
-                this.uploadsHeld.close();
-                this.uploadsHeld = null;
-            }
+            this.uploadsHeld.forEach(SiteFiles.Moving::close);
+            this.uploadsHeld.clear();
             if (this.stopped) {
                 try {
                     this.instances.start(this.appId, DeployTrigger.SYSTEM);

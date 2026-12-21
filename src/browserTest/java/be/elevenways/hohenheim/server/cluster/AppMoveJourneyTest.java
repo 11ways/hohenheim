@@ -164,6 +164,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
@@ -1019,6 +1020,186 @@ class AppMoveJourneyTest {
     }
 
     /**
+     * A name two addresses of their own serve moves whole: Kuifje's site at the root of a name and the one answering
+     * under its /.well-known, with one certificate and one access list between them, go to Haddock when the first is
+     * asked, and back when the second is. Visitors ask both paths over https without a pause throughout, of the
+     * server the name's DNS answers and of the one it leaves, whose old answers live on: every one gets the page of
+     * the site at that path, first where the sites were, then where they are, through the forward each keeps. Both
+     * keep their files, codes and list, and each server keeps one leftover of each. A move back that stops once the
+     * records landed takes both back: Haddock serves both, and each leftover on Kuifje has its slug again.
+     */
+    @Test
+    void aNameTwoAddressesServeMovesWholeThereAndBack() throws Exception {
+        String name = "shared-name";
+        String known = name + "-known";
+        ADDRESSES.addAll(List.of(name, known));
+        String hostname = name + "." + ZONE;
+        int kuifjeHttps = closedPort();
+        int haddockHttps = closedPort();
+        kuifje.ask("proxy " + kuifjeHttps);
+        haddock.ask("proxy " + haddockHttps);
+        assertThat(kuifje.ask("route-address " + HADDOCK_IP + " " + haddockHttps)).isEqualTo("ok");
+        assertThat(haddock.ask("route-address " + KUIFJE_IP + " " + kuifjeHttps)).isEqualTo("ok");
+        assertThat(kuifje.ask("trust none")).isEqualTo("ok");
+        assertThat(haddock.ask("trust none")).isEqualTo("ok");
+        assertThat(kuifje.ask("local-ip " + KUIFJE_IP)).isEqualTo("ok");
+        assertThat(haddock.ask("local-ip " + HADDOCK_IP)).isEqualTo("ok");
+        Map<String, Integer> ports = Map.of(KUIFJE_IP, kuifjeHttps, HADDOCK_IP, haddockHttps);
+        try {
+            // 1. Kuifje serves both, the name's record points at it, its old answer kept five minutes.
+            String[] made = after("sites ", kuifje.ask("shared-name-sites " + name + " " + hostname)).split(" ");
+            int record = DnsFixtures.record(zone, name, "A", KUIFJE_IP);
+            DnsZoneStore.INSTANCE.reload();
+            Models.get(DnsRecordModel.class).find().where(DnsRecordModel.ID.eq(record))
+                .assign(DnsRecordModel.TTL, 300).updateAll();
+            Map<String, String> held = new LinkedHashMap<>();
+            for (String site : List.of(name, known)) {
+                for (String asked : List.of("site-files ", "site-codes ")) {
+                    held.put(asked + site, kuifje.ask(asked + site));
+                }
+            }
+            settleLinked();
+            McpHttpSession assistant = assistant();
+
+            // 2. Asked for the one at the root, the move says the other goes along and takes both to Haddock.
+            String run;
+            try (Visits visits = new Visits(ports, hostname, KUIFJE_IP, name, known)) {
+                run = moved(assistant, made[1], HADDOCK, "step 2");
+                assertThat(visits.unanswered()).as("step 2: visitors of either path while both moved, what the servers"
+                    + " said:\n%s", moveLines()).isEmpty();
+            }
+            assertThat(run).as("step 2: the run, what the servers said:\n%s", moveLines())
+                .contains("status: succeeded")
+                .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_sharers_along")
+                    .withArg("addresses", made[3] + " " + known)));
+            sharedNameServedBy(HADDOCK, KUIFJE, held, name, "step 2");
+            answersAt(record, hostname, HADDOCK, "step 2");
+            assertThat(kuifje.ask("site-facts " + known)).as("step 2: the other one forwards as well, moved away")
+                .isEqualTo("site-facts forward_to,forward_until,move_to_name,moved_to");
+
+            // 3. Moving back, Kuifje restarts once the records landed: both are taken back, each leftover's slug its
+            //    own again, and Haddock serves both as before.
+            settleLinked();
+            assertThat(kuifje.ask("restart-while-landing on")).isEqualTo("ok");
+            try {
+                assertThat(moved(assistant, made[1], KUIFJE, "step 3")).as("step 3: the run, what the servers"
+                    + " said:\n%s", moveLines()).doesNotContain("status: succeeded");
+            } finally {
+                kuifje.ask("restart-while-landing off");
+            }
+            assertThat(kuifje.ask("landing-restarted")).as("step 3: what its boot left").isEqualTo(
+                "landing-restarted taken-back");
+            sharedNameServedBy(HADDOCK, KUIFJE, held, name, "step 3");
+            for (String site : List.of(name, known)) {
+                assertThat(kuifje.ask("site-slugs " + site)).as("step 3: the leftover's slug").isEqualTo(
+                    "site-slugs none " + site);
+                assertThat(haddock.ask("site-facts " + site)).as("step 3: no move stored").isEqualTo(
+                    "site-facts moved_from");
+            }
+
+            // 4. Asked for the one under /.well-known, both move back: Kuifje replaces both leftovers and its
+            //    forwards end.
+            try (Visits visits = new Visits(ports, hostname, HADDOCK_IP, name, known)) {
+                run = moved(assistant, made[3], KUIFJE, "step 4");
+                assertThat(visits.unanswered()).as("step 4: visitors of either path while both moved, what the servers"
+                    + " said:\n%s", moveLines()).isEmpty();
+            }
+            assertThat(run).as("step 4: the run, what the servers said:\n%s", moveLines())
+                .contains("status: succeeded")
+                .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_leftover_replaced")
+                    .withArg("server", "Kuifje")));
+            sharedNameServedBy(KUIFJE, HADDOCK, held, name, "step 4");
+            answersAt(record, hostname, KUIFJE, "step 4");
+            assertThat(kuifje.ask("passes-on " + hostname)).as("step 4: Kuifje's forwards ended")
+                .isEqualTo("passes-on false");
+            assertThat(kuifje.ask("cert-rows " + hostname)).as("step 4: one certificate row names it there")
+                .matches("cert-rows \\d+");
+        } finally {
+            kuifje.ask("local-ip none");
+            haddock.ask("local-ip none");
+        }
+    }
+
+    /** Both addresses of the shared name are live on {@code on} as they were made, and in the trash of {@code left}. */
+    private static void sharedNameServedBy(Server on, Server left, Map<String, String> held, String name, String step)
+            throws Exception {
+        for (Map.Entry<String, String> asked : held.entrySet()) {
+            assertThat(place(on).ask(asked.getKey())).as("%s: %s on %s", step, asked.getKey(), on.name())
+                .isEqualTo(asked.getValue());
+        }
+        for (String site : List.of(name, name + "-known")) {
+            assertThat(place(on).ask("site-leftovers " + site)).as("%s: %s on %s", step, site, on.name())
+                .isEqualTo("site-leftovers 0");
+            assertThat(place(left).ask("site-holds " + site)).as("%s: %s on %s", step, site, left.name())
+                .isEqualTo("site-holds none");
+            assertThat(place(left).ask("site-leftovers " + site)).as("%s: %s on %s", step, site, left.name())
+                .isEqualTo("site-leftovers 1");
+            assertThat(place(left).ask("site-stored " + site)).as("%s: files of %s on %s", step, site, left.name())
+                .isEqualTo("site-stored 0");
+        }
+        // The one list both name moved with them.
+        assertThat(place(on).ask("lists-named " + name)).as("%s: its list", step).isEqualTo("lists-named 1");
+        assertThat(place(left).ask("lists-named " + name)).as("%s: no copy of it", step).isEqualTo("lists-named 0");
+    }
+
+    /**
+     * Visitors of the root page and of /.well-known of one name over https, one after another until closed: at the
+     * server the master's name server answers for the name now, and at the one the name leaves.
+     */
+    private static final class Visits implements AutoCloseable {
+
+        private final List<String> unanswered = new CopyOnWriteArrayList<>();
+        private final AtomicInteger rounds = new AtomicInteger();
+        private final Thread loop;
+        private volatile boolean running = true;
+
+        Visits(Map<String, Integer> ports, String hostname, String left, String root, String known) {
+            this.loop = Thread.ofVirtual().name("visits").start(() -> {
+                while (this.running) {
+                    Set<String> servers = new LinkedHashSet<>(List.of(left));
+                    try {
+                        answered(hostname, Type.A).forEach(answer -> servers.add(answer.substring("A ".length())));
+                    } catch (Exception unasked) {
+                        this.unanswered.add("no DNS answer: " + unasked);
+                    }
+                    for (String server : servers) {
+                        visit(ports.get(server), hostname, server, "/index.html", "index.html of " + root);
+                        visit(ports.get(server), hostname, server, "/.well-known/matrix/server.txt",
+                            "matrix/server.txt of " + known);
+                    }
+                    this.rounds.incrementAndGet();
+                }
+            });
+        }
+
+        private void visit(int port, String hostname, String server, String path, String page) {
+            String answer;
+            try {
+                answer = https(port, hostname, path);
+            } catch (Exception failed) {
+                answer = String.valueOf(failed);
+            }
+            if (!answer.startsWith("HTTP/1.1 200") || !answer.contains(page)) {
+                this.unanswered.add(server + path + ": " + answer.lines().findFirst().orElse("nothing"));
+            }
+        }
+
+        /** @return each visit that did not get its page, after one more whole round now */
+        List<String> unanswered() {
+            int now = this.rounds.get();
+            Poll.until("a round of visits", Duration.ofSeconds(10), Duration.ofMillis(20),
+                () -> this.rounds.get() > now + 1);
+            return this.unanswered.stream().distinct().toList();
+        }
+
+        @Override
+        public void close() throws InterruptedException {
+            this.running = false;
+            this.loop.join(Duration.ofSeconds(10));
+        }
+    }
+
+    /**
      * What guards an address of its own moves with it: the master's download site, behind a password on a list only
      * it uses and with a protected path /files on a list made with it whose group holds a signed-link rule (the secret
      * in force and the one it replaced, still in its grace time), moves to Kuifje by the tool. Kuifje guards it from
@@ -1246,7 +1427,33 @@ class AppMoveJourneyTest {
          * points another site of Kuifje at the list behind every gate: the boot finishes the retire and keeps the
          * list, which that site names, so no move ever leaves a site naming a list that is gone.
          */
-        RETIRE_KEEPS_A_LIST_NAMED_MEANWHILE
+        RETIRE_KEEPS_A_LIST_NAMED_MEANWHILE,
+        /**
+         * Another address of the master serves a host folder at a path of the address's name: it cannot go along, so the
+         * move is refused before anything of either is held, naming it, the name, why and what to do; paused, it is in
+         * no one's way and stays.
+         */
+        SHARES_ITS_NAME_WITH_A_HOST_FOLDER,
+        /**
+         * An address of Kuifje serves a path of its app's name: the app is refused before anything stops, naming the
+         * address that does not go with it, and the address naming the app's.
+         */
+        SHARES_ITS_NAME_WITH_AN_APP,
+        /**
+         * Two addresses of Kuifje serve one name, and the first file of the second lands on the master changed, the
+         * first one's files in place already: the landing takes both back, and Kuifje serves both as before.
+         */
+        LANDING_FAILS_AT_THE_SECOND_OF_ITS_NAME,
+        /**
+         * The master serves the name of Kuifje's two addresses itself: refused while it does so on a path one of them
+         * serves, and once it serves another path, both land beside it.
+         */
+        NAME_SERVED_THERE_ON_ANOTHER_PATH,
+        /**
+         * The master's zone holds an address record of Kuifje's address and Kuifje's public IPv4 address is not set:
+         * refused before anything is held, naming the record, Kuifje and the field; set, the move repoints the record.
+         */
+        SOURCE_ADDRESS_NOT_SET
     }
 
     /**
@@ -1798,6 +2005,160 @@ class AppMoveJourneyTest {
                 assertThat(kuifje.ask("site-facts " + name)).as("step 3: no move stored").isEqualTo("site-facts none");
                 assertThat(kuifje.ask("site-upload " + name + " /after.txt after")).as("step 3: an upload")
                     .isEqualTo("site-upload uploaded");
+            }
+            case SHARES_ITS_NAME_WITH_A_HOST_FOLDER -> {
+                // 1. The master's address at the root of the name, its folder at /files of it: refused in words.
+                String folder = name + "-folder";
+                ADDRESSES.add(folder);
+                String[] made = after("site ", place(ROBBEDOES).ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                Row served = Models.get(SiteModel.class).findById(MovingApps.pathSite(folder, hostname, "/files", null));
+                served.set(SiteModel.SETTINGS, new LinkedHashMap<>(Map.of(StaticUpstreamKind.ROOT_PATH.getName(),
+                    "/srv/" + name)));
+                Models.get(SiteModel.class).save(served);
+                assertThat(refusedIn(() -> addressMoveAsked(made[0], "Kuifje"))).as("step 1: refused in words")
+                    .isEqualTo(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_sharer_refused")
+                        .withArg("name", name).withArg("address", hostname).withArg("sharer", folder)
+                        .withArg("reason", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_host_folder")
+                            .withArg("name", folder).withArg("folder", "/srv/" + name))));
+                for (String site : List.of(name, folder)) {
+                    assertThat(MovingApps.siteFacts(site)).as("step 1: nothing of %s held", site)
+                        .isEqualTo("site-facts none");
+                }
+
+                // 2. Paused, as the words say, it serves nothing of the name: the address moves, and it stays.
+                MovingApps.pause(folder);
+                assertThat(refusedIn(() -> addressMoveAsked(made[0], "Kuifje"))).as("step 2: moved, the servers said:"
+                    + "\n%s", moveLines()).isEqualTo(OperationRunStatus.SUCCEEDED.name());
+                assertThat(kuifje.ask("site-holds " + name)).as("step 2: on Kuifje").endsWith(" " + made[1] + " none");
+                assertThat(kuifje.ask("site-holds " + folder)).as("step 2: alone").isEqualTo("site-holds none");
+                assertThat(MovingApps.siteHolds(folder)).as("step 2: the paused one stays").doesNotContain(
+                    "site-holds none");
+            }
+            case SHARES_ITS_NAME_WITH_AN_APP -> {
+                // 1. Kuifje's app is refused, naming the address at /.well-known of its name; it runs on.
+                String known = name + "-known";
+                String appKey = after("app ", kuifje.ask("moving-app " + name + " " + KUIFJE_IP + " " + hostname))
+                    .split(" ")[0];
+                String started = kuifje.ask("started " + appKey);
+                String knownKey = after("path-site ", kuifje.ask("path-site " + known + " " + hostname
+                    + " /.well-known"));
+                settleLinked();
+                assertThat(refusedIn(() -> moveAsked(appKey, "Robbedoes", TenantConduits.operator(), Uuids.v7())))
+                    .as("step 1: refused in words").isEqualTo(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                        .of("move_server_name_shared").withArg("name", name).withArg("address", hostname)
+                        .withArg("sharer", known)));
+                assertThat(kuifje.ask("started " + appKey)).as("step 1: its app runs on").isEqualTo(started);
+
+                // 2. The address, asked itself, is refused naming the app's site and the app.
+                assertThat(refusedIn(() -> addressMoveAsked(peer + "-" + knownKey, "Robbedoes")))
+                    .as("step 2: refused in words").isEqualTo(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                        .of("move_address_sharer_serves_app").withArg("name", known).withArg("address", hostname)
+                        .withArg("sharer", name + "-site").withArg("app", name)));
+                assertThat(kuifje.ask("site-facts " + known)).as("step 2: nothing held").isEqualTo("site-facts none");
+
+                // 3. Paused, it serves nothing, but its name's DNS would leave with it, and the app's site its
+                //    visitors: refused in the same words.
+                assertThat(kuifje.ask("pause " + known)).isEqualTo("ok");
+                settleLinked();
+                assertThat(refusedIn(() -> addressMoveAsked(peer + "-" + knownKey, "Robbedoes")))
+                    .as("step 3: refused in words").isEqualTo(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                        .of("move_address_sharer_serves_app").withArg("name", known).withArg("address", hostname)
+                        .withArg("sharer", name + "-site").withArg("app", name)));
+            }
+            case LANDING_FAILS_AT_THE_SECOND_OF_ITS_NAME -> {
+                // 1. The three files of the first are in the master's place when the first file of the second lands
+                //    changed: refused, naming that file.
+                String known = name + "-known";
+                String[] made = after("sites ", kuifje.ask("shared-name-sites " + name + " " + hostname)).split(" ");
+                Map<String, String> files = Map.of(name, kuifje.ask("site-files " + name), known,
+                    kuifje.ask("site-files " + known));
+                settleLinked();
+                String before = MovingApps.recordCounts();
+                int[] arriving = {0};
+                AtomicInteger put = new AtomicInteger();
+                AppMoveReceiver.checkpointArriving = siteId -> arriving[0] = siteId;
+                MovedAddress.landing = in -> put.incrementAndGet() > 3 ? MovingApps.changingFirstByte(in) : in;
+                String ended;
+                try {
+                    ended = refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes"));
+                } finally {
+                    MovedAddress.landing = UnaryOperator.identity();
+                    AppMoveReceiver.checkpointArriving = siteId -> {
+                    };
+                }
+                assertThat(ended).as("step 1: refused, naming the file").contains(made[3])
+                    .contains("did not land as it was sent");
+
+                // 2. The master took back both: no record, certificate or list of theirs, no file in its place.
+                assertThat(MovingApps.recordCounts()).as("step 2: what the master stores").isEqualTo(before);
+                assertThat(MovingApps.listsNamed(name)).as("step 2: no list of theirs").isEqualTo("lists-named 0");
+                assertThat(MovingApps.placeHolds(arriving[0])).as("step 2: no file of the first")
+                    .isEqualTo("place-holds 0");
+
+                // 3. Kuifje serves both as they were, their move undone, and takes uploads to both again.
+                for (String site : List.of(name, known)) {
+                    assertThat(kuifje.ask("site-files " + site)).as("step 3: files of %s", site)
+                        .isEqualTo(files.get(site));
+                    assertThat(kuifje.ask("site-facts " + site)).as("step 3: no move of %s stored", site)
+                        .isEqualTo("site-facts none");
+                    assertThat(kuifje.ask("site-upload " + site + " /after.txt after")).as("step 3: to %s", site)
+                        .isEqualTo("site-upload uploaded");
+                }
+            }
+            case SOURCE_ADDRESS_NOT_SET -> {
+                // 1. Nothing tells whether the record points at Kuifje: refused, nothing held, the record as it was.
+                String[] made = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                int record = DnsFixtures.record(zone, name, "A", KUIFJE_IP);
+                DnsZoneStore.INSTANCE.reload();
+                assertThat(kuifje.ask("local-ip none")).isEqualTo("ok");
+                settleLinked();
+                assertThat(refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes")))
+                    .as("step 1: refused in words").isEqualTo(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                        .of("move_server_source_unaddressed").withArg("address", hostname).withArg("type", "A")
+                        .withArg("server", "Kuifje").withArg("field", HohenheimMicrocopy.HOHENHEIM_FIELD
+                            .of("public_ipv4"))));
+                assertThat(kuifje.ask("site-facts " + name)).as("step 1: nothing held").isEqualTo("site-facts none");
+                answersAt(record, hostname, KUIFJE, "step 1");
+
+                // 2. Filled in as the words say, the move repoints the record.
+                assertThat(kuifje.ask("local-ip " + KUIFJE_IP)).isEqualTo("ok");
+                assertThat(place(ROBBEDOES).ask("local-ip " + MASTER_IP)).isEqualTo("ok");
+                try {
+                    settleLinked();
+                    assertThat(refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes")))
+                        .as("step 2: moved, the servers said:\n%s", moveLines())
+                        .isEqualTo(OperationRunStatus.SUCCEEDED.name());
+                    answersAt(record, hostname, ROBBEDOES, "step 2");
+                } finally {
+                    kuifje.ask("local-ip none");
+                    place(ROBBEDOES).ask("local-ip none");
+                }
+            }
+            case NAME_SERVED_THERE_ON_ANOTHER_PATH -> {
+                // 1. The master serves /.well-known of the name, as one of Kuifje's two does: refused, naming it.
+                String there = name + "-there";
+                String known = name + "-known";
+                ADDRESSES.addAll(List.of(there, known));
+                MovingApps.pathSite(there, hostname, "/.well-known", null);
+                String[] made = after("sites ", kuifje.ask("shared-name-sites " + name + " " + hostname)).split(" ");
+                settleLinked();
+                assertThat(refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes")))
+                    .as("step 1: refused in words").isEqualTo(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                        .of("move_server_address_taken").withArg("address", hostname)));
+
+                // 2. At /api it is in no one's way: both land beside it, each at its path, all three served there.
+                Row route = Models.get(SiteDomainModel.class).find().noCache()
+                    .where(SiteDomainModel.HOSTNAME.eq(hostname)).first();
+                route.set(SiteDomainModel.PATH, "/api");
+                Models.get(SiteDomainModel.class).save(route);
+                assertThat(refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes"))).as("step 2: moved,"
+                    + " the servers said:\n%s", moveLines()).isEqualTo(OperationRunStatus.SUCCEEDED.name());
+                for (String site : List.of(name, known, there)) {
+                    assertThat(Models.get(SiteModel.class).find().noCache().where(SiteModel.NAME.eq(site)).first()
+                        .get(SiteModel.ENABLED)).as("step 2: %s served", site).isEqualTo(Boolean.TRUE);
+                }
             }
             default -> throw new IllegalStateException("no row " + row);
         }
@@ -4178,7 +4539,13 @@ class AppMoveJourneyTest {
             "move_server_left_elsewhere", true, Held.WILDCARD),
         /** The wildcard answers with the old server, the new one's IPv4 is not set: nothing made, a person told. */
         WILDCARD_UNADDRESSED(ZONE, List.of("A " + KUIFJE_IP), null, MASTER_HOST, List.of(), "unaddressed",
-            "move_server_target_unaddressed", false, Held.WILDCARD);
+            "move_server_target_unaddressed", false, Held.WILDCARD),
+        /** The old server's IPv6 address, spelled otherwise than its server declares it: the same address. */
+        AAAA_SPELLED_OTHERWISE(ZONE, List.of("A " + KUIFJE_IP, "AAAA 2001:db8:0:0:0:0:0:10"), MASTER_V6, MASTER_HOST,
+            List.of("A " + MASTER_IP, "AAAA " + MASTER_V6), "repointed", null),
+        /** The old server's public IPv4 is not known any more: the record is left, never said to point elsewhere. */
+        SOURCE_UNKNOWN(ZONE, List.of("A " + KUIFJE_IP), null, MASTER_HOST, List.of("A " + KUIFJE_IP),
+            "source_unknown", "move_server_source_unknown");
 
         /** How the zone holds the row's records before the move. */
         enum Held {
@@ -4256,7 +4623,7 @@ class AppMoveJourneyTest {
         DnsZoneStore.INSTANCE.reload();
         Map<String, Object> asked = new LinkedHashMap<>();
         asked.put("names", List.of(name));
-        asked.put("from_v4", KUIFJE_IP);
+        asked.put("from_v4", shape == Shape.SOURCE_UNKNOWN ? null : KUIFJE_IP);
         asked.put("from_v6", KUIFJE_V6);
         asked.put("from_host", CHILD_HOST);
         asked.put("to_v4", shape.addressed ? MASTER_IP : null);

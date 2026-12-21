@@ -646,6 +646,45 @@ final class MovingApps {
             + issued.sha();
     }
 
+    /**
+     * Makes a name two addresses of their own serve, as a site and what answers under its /.well-known do: {@code name}
+     * at its root holding {@link #ADDRESS_FILES}, and {@code name}-known at /.well-known, that prefix stripped, both
+     * with one certificate and a protected path /files on one access list only they name, "{@code name} door".
+     *
+     * @return "sites", then the id and code of each, the one at the root first
+     */
+    static @NonNull String sharedNameSites(@NonNull String name, @NonNull String hostname) {
+        int certificate = certificate(name + "-cert", List.of(hostname), issue(List.of(hostname)))
+            .get(CertificateModel.ID);
+        int list = guardedList(name + " door");
+        int root = ownFilesRecord(name, 50, ADDRESS_FILES).get(SiteModel.ID);
+        domain(root, hostname, certificate);
+        int known = pathSite(name + "-known", hostname, "/.well-known", certificate);
+        for (int site : List.of(root, known)) {
+            protect(site, "/files", list);
+        }
+        return "sites " + root + " " + RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(root)) + " " + known
+            + " " + RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(known));
+    }
+
+    /** @return the id of an address of its own made here, serving two files under {@code path} of the name, stripped */
+    static int pathSite(@NonNull String name, @NonNull String hostname, @NonNull String path,
+                        @Nullable Integer certificate) {
+        int id = ownFilesRecord(name, 50, List.of("index.html", "matrix/server.txt")).get(SiteModel.ID);
+        Row domain = domainRow(id, hostname, certificate);
+        domain.set(SiteDomainModel.PATH, path);
+        domain.set(SiteDomainModel.STRIP_PATH, true);
+        Models.get(SiteDomainModel.class).save(domain);
+        return id;
+    }
+
+    /** Takes the live address of that name out of the routes, as an operator's pause of it does. */
+    static void pause(@NonNull String name) {
+        Row site = Objects.requireNonNull(liveSite(name), "a live address of that name");
+        site.set(SiteModel.ENABLED, false);
+        Models.get(SiteModel.class).save(site);
+    }
+
     /** @return a stored static-files site of that name serving its own files under its own limit, holding these */
     private static @NonNull Row ownFilesRecord(@NonNull String name, int limitMb, @NonNull List<String> files) {
         Row site = Models.get(SiteModel.class).createEmptyRow();
@@ -676,10 +715,14 @@ final class MovingApps {
         Row list = Objects.requireNonNull(Models.get(AccessListModel.class).find().noCache()
             .where(AccessListModel.NAME.eq(STAFF_LIST)).first(), "the journeys' staff list");
         redirect(siteId, "/old", "/index.html");
+        protect(siteId, "/releases", list.get(AccessListModel.ID));
+    }
+
+    private static void protect(int siteId, @NonNull String guarded, int listId) {
         Row path = Models.get(ProtectedPathModel.class).createEmptyRow();
         path.set(ProtectedPathModel.SITE_ID, siteId);
-        path.set(ProtectedPathModel.PATH, "/releases");
-        path.set(ProtectedPathModel.ACCESS_LIST_ID, list.get(AccessListModel.ID));
+        path.set(ProtectedPathModel.PATH, guarded);
+        path.set(ProtectedPathModel.ACCESS_LIST_ID, listId);
         Models.get(ProtectedPathModel.class).save(path);
     }
 
