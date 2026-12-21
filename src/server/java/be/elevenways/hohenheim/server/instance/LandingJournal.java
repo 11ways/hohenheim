@@ -139,10 +139,11 @@ final class LandingJournal {
     /**
      * Removes at the server exactly what the record's journal names.
      *
+     * @return the container it removed, null when the landing made none (a container of the name it did not make stays)
      * @throws IOException when its server cannot take a landing back any more, a line cannot be read, or the daemon
      *                     refuses
      */
-    static void takeBack(@NonNull Resolved resolved) throws IOException {
+    static @Nullable String takeBack(@NonNull Resolved resolved) throws IOException {
         String journal = resolved.row().get(InstanceModel.LANDING_MADE);
         String workload = null;
         List<LandingSupport.MadeVolume> volumes = new ArrayList<>();
@@ -159,12 +160,13 @@ final class LandingJournal {
             }
         }
         if (workload == null && volumes.isEmpty()) {
-            return;
+            return null;
         }
         if (!(resolved.runtime() instanceof LandingSupport support)) {
             throw new IOException("The server of app " + resolved.row().get(InstanceModel.ID) + " no longer takes"
                 + " back what a landing made, so what it made there was not taken back: " + journal);
         }
         support.takeBack(workload, volumes);
+        return workload;
     }
 }

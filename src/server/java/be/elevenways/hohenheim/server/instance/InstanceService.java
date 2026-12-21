@@ -1396,6 +1396,7 @@ public final class InstanceService {
         }
         Resolved resolved = resolve(instanceId);
         this.leases.requireFence(resolved.serverId());
+        String outcome;
         try {
             // Destroy is an intended end: never a crash, and no session survives it.
             InstanceConsoles.markStopExpected(instanceId);
@@ -1404,10 +1405,13 @@ public final class InstanceService {
             if (LandingJournal.journaled(resolved.row())) {
                 // A copy that never landed: exactly what it made at the daemon goes, never what held one of its names
                 // before (LandingJournal); its device rows go with the record.
-                LandingJournal.takeBack(resolved);
+                String made = LandingJournal.takeBack(resolved);
                 new InstanceDevices(this).forgetRows(instanceId);
+                outcome = "- what its landing made taken back ("
+                    + (made == null ? "no container" : "container " + made) + "), nothing else of its name touched";
             } else {
                 resolved.runtime().destroy(resolved.spec().handle());
+                outcome = "- container removed, volumes kept";
                 // Device rows and their daemon-side volumes die WITH the workload,
                 // verified -- destroy soft-deletes the record, so nothing else would ever
                 // release those reservations or reclaim those volumes.
@@ -1461,8 +1465,8 @@ public final class InstanceService {
         // The end, LAST: stopped and trashed once the claim is let go (see the method's note).
         InstanceOperationGuard.stageEnd(this.leases, instanceId, resolved.serverId(), InstanceModel.STATUS_STOPPED,
             name, InstanceService::trash, this.beforeEndWrite);
-        Blast.log("INSTANCE: destroyed", resolved.spec().handle(),
-            "- container removed, volumes kept; the record is trashed once the destroy lets go of it");
+        Blast.log("INSTANCE: destroyed", resolved.spec().handle(), outcome
+            + "; the record is trashed once the destroy lets go of it");
     }
 
     /**

@@ -2033,7 +2033,9 @@ class AppMoveJourneyTest {
      * never heard at its boot. A container's failing start there takes the whole move back and leaves nothing there,
      * not even in the trash. The app moves back with its containers, nothing deleted by hand: home replaces what their
      * move away left in its trash, and the master's trashing of its own copies hands every moved name on, still
-     * served. Moving a container alone stays refused, in words that say to move its app.
+     * served. A landing there that fails then leaves the master as it was, each code still naming its leftover, so the
+     * next move there replaces those leftovers. Moving a container alone stays refused, in words that say to move its
+     * app.
      *
      * AIDEV-NOTE: before the followers moved along, step 1 said the app could move and its retire here was refused
      * while containers followed it: landed there, not retired here, on two servers.
@@ -2189,6 +2191,54 @@ class AppMoveJourneyTest {
             }
             for (Map.Entry<String, Integer> moved : records.entrySet()) {
                 answersAt(moved.getValue(), moved.getKey(), KUIFJE, "step 6");
+            }
+
+            // 6b. A landing on Robbedoes that fails is taken back and leaves Robbedoes as it was before it began: the
+            //     code of the app and of each container names what their move away left in its trash there, before
+            //     the landing and after it, and nothing else of them is there.
+            Map<String, String> codes = new LinkedHashMap<>();
+            codes.put(name, code);
+            followers.forEach((follower, values) -> codes.put(follower, values[1]));
+            Map<String, String> leftoversThere = new LinkedHashMap<>();
+            for (Map.Entry<String, String> each : codes.entrySet()) {
+                List<Row> kept = Models.get(InstanceModel.class).find().withTrashed().noCache()
+                    .where(InstanceModel.NAME.eq(each.getKey())).where(InstanceModel.MOVE_TO.isNotNull()).all()
+                    .stream().filter(InstanceModel.SOFT_DELETE::isTrashed).toList();
+                assertThat(kept).as("step 6b: Robbedoes keeps one leftover of %s", each.getKey()).hasSize(1);
+                leftoversThere.put(each.getKey(), String.valueOf((Object) kept.getFirst().get(InstanceModel.ID)));
+                assertThat(RecordCodes.keyOfCode(InstanceModel.MODEL_ID, each.getValue()))
+                    .as("step 6b: before the landing, %s's code names its leftover", each.getKey())
+                    .isEqualTo(leftoversThere.get(each.getKey()));
+            }
+            settleLinked();
+            robbedoes.duringNextStart(() -> robbedoes.failNextCreate(new IOException("the daemon refused it")));
+            String failedAgain = moved(assistant, code, ROBBEDOES, "step 6b");
+            assertThat(failedAgain).as("step 6b: the run failed in the container's landing words\n%s", moveLines())
+                .doesNotContain("status: succeeded").contains("outcome: Restore of " + admin + " failed");
+            for (Map.Entry<String, String> each : codes.entrySet()) {
+                assertThat(RecordCodes.keyOfCode(InstanceModel.MODEL_ID, each.getValue()))
+                    .as("step 6b: after the landing taken back, %s's code names its leftover", each.getKey())
+                    .isEqualTo(leftoversThere.get(each.getKey()));
+                assertThat(place(ROBBEDOES).ask("holds " + each.getKey())).as("step 6b: no %s there", each.getKey())
+                    .isEqualTo("holds none");
+                assertThat(place(ROBBEDOES).ask("leftovers " + each.getKey()))
+                    .as("step 6b: the one leftover of %s there", each.getKey()).isEqualTo("leftovers 1");
+                assertThat(kuifje.ask("holds " + each.getKey())).as("step 6b: %s still on Kuifje", each.getKey())
+                    .doesNotContain("holds none");
+            }
+
+            // 6c. The next move there lands, nothing purged by hand: Robbedoes replaces what their move away left in
+            //     its trash and runs the app and both containers.
+            settleLinked();
+            String again = moved(assistant, code, ROBBEDOES, "step 6c");
+            assertThat(again).as("step 6c: the run, what the servers said:\n%s", moveLines())
+                .contains("status: succeeded")
+                .contains("The copy Robbedoes kept in its trash from an earlier move away was deleted for good");
+            for (String each : codes.keySet()) {
+                assertThat(place(ROBBEDOES).ask("holds " + each)).as("step 6c: %s runs on Robbedoes", each)
+                    .startsWith("holds ").doesNotContain("holds none");
+                assertThat(kuifje.ask("holds " + each)).as("step 6c: Kuifje holds no %s", each)
+                    .isEqualTo("holds none");
             }
 
             // 7. Kuifje stops before it hears that a second API landed with its admin: its boot settle retires both

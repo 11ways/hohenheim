@@ -273,33 +273,67 @@ public final class MoveWork {
      * (a stop or a failure between its retire and that) leaves them current on its leftover, and the app coming back
      * was refused its own code ("C215 already names another record here", live 2026-12-04). A living holder is never
      * taken from, whatever else it shares with the app: it may still serve another site.
+     * AIDEV-NOTE: the leftover is named as the lender also when it held the code only as its earlier spelling, as a
+     * finished move away leaves it: the adopt makes the arrival the record that spelling names, so a landing taken back
+     * that did not give it back ({@link #giveBackCode}) left the code naming a gone record, and the app's next move
+     * here met its own leftover's sites as a stranger's (hht2, 2026-12-21).
      *
      * @param server this server's name, as the refusal says it
-     * @return the key the code was taken from, null when nothing here held it
+     * @return the record the code was taken from and how it held it, as its current code or as this app's leftover's
+     *         earlier spelling; null when nothing here lent it
      * @throws DomainRefusal (IN_USE) naming the record that holds it here, and whether it is in the trash
      */
     @SuppressWarnings("unchecked")
-    public static @Nullable String adoptCode(@NonNull Coded kind, int id, @NonNull String code,
+    public static @Nullable Lent adoptCode(@NonNull Coded kind, int id, @NonNull String code,
                                              @NonNull Predicate<Row> leftover, @NonNull String server) {
         Model model = kind.model();
         String holder = RecordCodes.keyOfCode(model.getModelId(), code);
-        String taken = null;
-        if (holder != null && !holder.equals(String.valueOf(id))
-                && code.equalsIgnoreCase(RecordCodes.codeUnjudged(model.getModelId(), holder))) {
+        Lent taken = null;
+        if (holder != null && !holder.equals(String.valueOf(id))) {
+            boolean current = code.equalsIgnoreCase(RecordCodes.codeUnjudged(model.getModelId(), holder));
             Row held = model.find().withTrashed().noCache()
                 .where(((Field<Object, ?>) model.getPrimaryKeyField()).eq(Integer.valueOf(holder))).first();
             boolean trashed = held != null && kind.inTrash().test(held);
-            if (held != null && !(trashed && leftover.test(held))) {
+            boolean lent = trashed && leftover.test(held);
+            if (current && held != null && !lent) {
                 throw new DomainRefusal(ZenitRefusalReason.IN_USE, "code " + code + " is held here by " + holder,
                     HohenheimMicrocopy.INSTANCE_MIGRATE.of(trashed ? "move_server_code_held_trashed"
                         : "move_server_code_held").withArg("code", code).withArg("holder", kind.named().apply(held))
                         .withArg("server", server));
             }
-            kind.codes().forget(model, model.getResolvedDatasource(), List.of(holder));
-            taken = holder;
+            if (current) {
+                kind.codes().forget(model, model.getResolvedDatasource(), List.of(holder));
+            }
+            taken = current || lent ? new Lent(holder, current) : null;
         }
         kind.codes().adopt(model, String.valueOf(id), code);
         return taken;
+    }
+
+    /**
+     * The record a moved record's code was taken from here, and whether it held it as its current code or only as an
+     * earlier spelling.
+     */
+    public record Lent(@NonNull String key, boolean current) {
+    }
+
+    /**
+     * Gives the code a record taken back held to the record it was taken from ({@link #adoptCode}'s answer), as that
+     * record held it before: its current code again, or its earlier spelling, naming it with no live code, as a
+     * finished move away left it. Call it after the taken-back record gave the code up.
+     *
+     * AIDEV-NOTE: an earlier spelling is given back as one: adopted and given up again, as the spelling given up last
+     * names it (RecordCodes.keyOfCode); the lender's give-up is written after the taken-back record's, the adopt's
+     * statements between them.
+     */
+    public static void giveBackCode(RecordCodeBehaviour.@NonNull Allocated codes, @NonNull Model model,
+                                    @NonNull Lent lender, @NonNull String code) {
+        model.getResolvedDatasource().withTransaction(transaction -> {
+            codes.adopt(model, lender.key(), code);
+            if (!lender.current()) {
+                codes.forget(model, model.getResolvedDatasource(), List.of(lender.key()));
+            }
+        });
     }
 
     /**

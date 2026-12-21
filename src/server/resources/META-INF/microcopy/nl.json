@@ -27980,5 +27980,5 @@
   "move_server_follower_refused": {"text": "{$name} neemt haar image van {$app} en zou meeverhuizen, maar kan niet: {$reason}", "scope": "instance_migrate"},
   "move_server_follower_databases": {"text": "{$name} gebruikt databases, en een verhuizing neemt de databases van een container die het image van een app draait nog niet mee. Haalt u ze eerst weg", "scope": "instance_migrate"},
   "move_server_follower_git": {"text": "{$name} bouwt vanuit een Git-verbinding, en een verhuizing neemt de verbinding van een container die het image van een app draait niet mee. Haalt u ze eerst weg", "scope": "instance_migrate"},
-  "move_server_runtime_silent": {"text": "{$runtime} op {$host}, waar {$server} de app zou laten draaien, antwoordt niet, dus er is niets gestopt of verstuurd: {$reason}", "scope": "instance_migrate"}
+  "move_server_runtime_silent": {"text": "{$server} zou de app op {$host} laten draaien, maar {$runtime} antwoordt daar niet, dus er is niets gestopt of verstuurd: {$reason}", "scope": "instance_migrate"}
 }

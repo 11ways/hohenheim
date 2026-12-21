@@ -1810,7 +1810,7 @@ public final class InstanceBackups {
     public boolean abandonArrival(int instanceId) {
         RuntimeException unfinished = new IllegalStateException("the landing of a moved app never finished");
         String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(instanceId));
-        String lender = code == null ? null : lenderOf(instanceId);
+        MoveWork.Lent lender = code == null ? null : lenderOf(instanceId);
         boolean[] takenBack = {false};
         MoveWork.run(instanceId, () -> takenBack[0] = abandonRestore(instanceId, unfinished));
         if (takenBack[0]) {
@@ -1821,23 +1821,23 @@ public final class InstanceBackups {
 
     /**
      * Ends an arrival that never landed, after its record was taken back: the code and marks it held here given up
-     * ({@link #forgetArrival}) and the code given back to the leftover it was taken from, which then holds it as it
-     * did before the landing; what fails here is added to {@code failure}, never put in its place. Last, once the
-     * claim its take-back's destroy staged the trash under is let go, its record leaves the trash for good: nobody put
-     * an app that never landed there.
+     * ({@link #forgetArrival}) and the code given back to the leftover it was taken from (MoveWork.giveBackCode),
+     * which then holds it as it did before the landing; what fails here is added to {@code failure}, never put
+     * in its place. Last, once the claim its take-back's destroy staged the trash under is let go, its record leaves
+     * the trash for good: nobody put an app that never landed there.
      *
      * AIDEV-NOTE: a record that would not go is said and left in the trash, never added to {@code failure}: the
      * take-back is done, and an arrival kept "pending" for it would keep the databases it landed with too.
      *
      * @param code   the app's code, null when the record held none
-     * @param lender the key of the leftover the landing took the code from, null for none
+     * @param lender the leftover the landing took the code from and how it held it, null for none
      */
-    private void endArrival(int instanceId, @Nullable String code, @Nullable String lender,
+    private void endArrival(int instanceId, @Nullable String code, MoveWork.@Nullable Lent lender,
                             @NonNull RuntimeException failure) {
         try {
             forgetArrival(instanceId);
             if (code != null && lender != null) {
-                InstanceModel.CODE.adopt(Models.get(InstanceModel.class), lender, code);
+                MoveWork.giveBackCode(InstanceModel.CODE, Models.get(InstanceModel.class), lender, code);
             }
         } catch (RuntimeException unended) {
             failure.addSuppressed(unended);
@@ -1860,14 +1860,14 @@ public final class InstanceBackups {
      * app in this server's trash that holds no code now.
      *
      * AIDEV-NOTE: found by the app's name: no column of the arrival names it, and core reads back only the record a
-     * code's spelling named last (RecordCodes.keyOfCode), which is the arrival once its code is given up. A leftover
-     * that gave its code up at its own move away gets it back too, as harmless: the next landing takes it again. Two
-     * such leftovers of the name answer none, and the code stays given up: a retry still lands, its adopt passing
-     * over an earlier spelling.
+     * code's spelling named last (RecordCodes.keyOfCode), which is the arrival once it adopted the code. It is given
+     * back as its earlier spelling, as a finished move away left it: whether it held it live (a give-up that never
+     * ran, which the adopt repaired) is not kept past the landing's process. Two such leftovers of the name answer
+     * none, and the code stays given up: a retry still lands, its adopt passing over an earlier spelling.
      *
-     * @return its key; null unless exactly one such record is here
+     * @return it, holding the code as an earlier spelling; null unless exactly one such record is here
      */
-    private static @Nullable String lenderOf(int arrivalId) {
+    private static MoveWork.@Nullable Lent lenderOf(int arrivalId) {
         Model instances = Models.get(InstanceModel.class);
         Row arrival = instances.find().withTrashed().noCache().where(InstanceModel.ID.eq(arrivalId)).first();
         if (arrival == null) {
@@ -1882,7 +1882,7 @@ public final class InstanceBackups {
             }
         }
         keys.removeAll(RecordCodes.codesUnjudged(InstanceModel.MODEL_ID, keys).keySet());
-        return keys.size() == 1 ? keys.getFirst() : null;
+        return keys.size() == 1 ? new MoveWork.Lent(keys.getFirst(), false) : null;
     }
 
     /**
@@ -2065,7 +2065,7 @@ public final class InstanceBackups {
                 InstanceService.runtimeFor(restoredKind, HostModel.nameOf(serverId)), manifest.payload())) {
             LandingJournal.begin(record);
         }
-        String[] taken = {null};
+        MoveWork.Lent[] taken = {null};
         if (moved == null) {
             saveLanding(record);
         } else {
