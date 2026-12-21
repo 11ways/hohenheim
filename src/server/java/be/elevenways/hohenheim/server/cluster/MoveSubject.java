@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.model.DeployTrigger;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.instance.InstancePurges;
@@ -191,6 +192,12 @@ sealed interface MoveSubject {
                 return;
             }
             boolean restart = Boolean.TRUE.equals(record.get(InstanceModel.MOVE_RESTART));
+            // A move that never stopped it (AppMoves.Run.standsStill) left it serving: what runs here says so.
+            Integer runs = restart ? null : ApplicationReleases.consumerInstanceOf(this.id);
+            if (runs != null && instances.resolve(runs).liveStatus().running()) {
+                instances.clearMovingAway(this.id, InstanceModel.STATUS_RUNNING);
+                return;
+            }
             instances.clearMovingAway(this.id, InstanceModel.STATUS_STOPPED);
             if (restart) {
                 instances.start(this.id, DeployTrigger.SYSTEM);

@@ -930,7 +930,7 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
     }
 
     /** The body of a COMPLETE chunked stream, or null while the zero chunk is missing. */
-    private static byte @Nullable [] dechunked(byte[] raw) {
+    static byte @Nullable [] dechunked(byte[] raw) {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         int position = 0;
         while (true) {

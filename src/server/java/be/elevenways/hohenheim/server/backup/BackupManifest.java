@@ -446,11 +446,31 @@ public record BackupManifest(int version,
     /** One use of an owned folder: the computer by its name, where it mounts the folder and whether it writes there. */
     public record FolderUse(@NonNull String computer, @NonNull String path, boolean writes) {}
 
-    /** Stable runtime catalog identity and the immutable source/image needed after host loss. */
-    public record ApplicationEntry(@NonNull Map<String, Object> runtimeImage,
-                                   @NonNull PayloadEntry artifact,
+    /**
+     * Stable runtime catalog identity and the immutable source/image needed after host loss.
+     *
+     * AIDEV-NOTE: {@code artifact} is null, and {@code commit} names the commit the image was built of, only in a
+     * move's archive of an app built from its repository: a backup refuses such an app (InstanceBackups.sourceRefusal),
+     * and a move carries the serving release's image instead of an uploaded file. Linked servers run one build, so no
+     * format version says it.
+     */
+    public record ApplicationEntry(@Nullable Map<String, Object> runtimeImage,
+                                   @Nullable PayloadEntry artifact,
                                    @NonNull PayloadEntry image,
-                                   @NonNull List<VolumeDeclaration> declarations) {}
+                                   @NonNull List<VolumeDeclaration> declarations,
+                                   @Nullable String commit) {
+
+        /** An application run from an uploaded artifact. */
+        public ApplicationEntry(@NonNull Map<String, Object> runtimeImage, @NonNull PayloadEntry artifact,
+                                @NonNull PayloadEntry image, @NonNull List<VolumeDeclaration> declarations) {
+            this(runtimeImage, artifact, image, declarations, null);
+        }
+
+        /** @return the payload files it carries: the artifact when it has one, then the image */
+        public @NonNull List<PayloadEntry> payloads() {
+            return this.artifact == null ? List.of(this.image) : List.of(this.artifact, this.image);
+        }
+    }
 
     /**
      * One volume as its owner declared it.
@@ -706,8 +726,15 @@ public record BackupManifest(int version,
         }
         if (this.application != null) {
             Map<String, Object> app = new LinkedHashMap<>();
-            app.put("runtime_image", this.application.runtimeImage());
-            app.put("artifact", payloadMap(this.application.artifact()));
+            if (this.application.runtimeImage() != null) {
+                app.put("runtime_image", this.application.runtimeImage());
+            }
+            if (this.application.artifact() != null) {
+                app.put("artifact", payloadMap(this.application.artifact()));
+            }
+            if (this.application.commit() != null) {
+                app.put("commit", this.application.commit());
+            }
             app.put("image", payloadMap(this.application.image()));
             List<Map<String, Object>> declarations = new ArrayList<>();
             for (VolumeDeclaration volume : this.application.declarations()) {
@@ -844,8 +871,12 @@ public record BackupManifest(int version,
             summary.put("file_count", this.profile.files().size());
         }
         if (this.application != null) {
-            summary.put("artifact_sha256", this.application.artifact().sha256());
-            summary.put("runtime_image", this.application.runtimeImage().get("name"));
+            if (this.application.artifact() != null) {
+                summary.put("artifact_sha256", this.application.artifact().sha256());
+            }
+            if (this.application.runtimeImage() != null) {
+                summary.put("runtime_image", this.application.runtimeImage().get("name"));
+            }
         }
         return summary;
     }
@@ -1324,11 +1355,17 @@ public record BackupManifest(int version,
             return null;
         }
         if (version < 3 || !(root.get("application") instanceof Map<?, ?> app)
-                || !(app.get("runtime_image") instanceof Map<?, ?> runtime)
                 || !(app.get("declarations") instanceof List<?> declared)) {
             throw new IOException("Application backup inventory is incomplete");
         }
-        requireText(runtime.get("name"), "application.runtime_image.name");
+        // An app built from its repository (a move's, carrying its commit) may run on no runtime image of the catalog.
+        Map<?, ?> runtime = app.get("runtime_image") instanceof Map<?, ?> named ? named : null;
+        if (runtime == null && app.get("commit") == null) {
+            throw new IOException("Application backup inventory is incomplete");
+        }
+        if (runtime != null) {
+            requireText(runtime.get("name"), "application.runtime_image.name");
+        }
         List<VolumeDeclaration> declarations = new ArrayList<>();
         for (Object value : declared) {
             if (!(value instanceof Map<?, ?> volume)) {
@@ -1340,14 +1377,17 @@ public record BackupManifest(int version,
             }
             declarations.add(declaration);
         }
-        PayloadEntry artifact = payloadFrom(app.get("artifact"));
+        // A move's archive of an app built from its repository carries no artifact, the commit its image was made of.
+        PayloadEntry artifact = app.get("artifact") == null ? null : payloadFrom(app.get("artifact"));
         PayloadEntry image = payloadFrom(app.get("image"));
-        if (artifact.file().equals(image.file())) {
-            throw new IOException("Application image and source share a payload filename");
+        String commit = app.get("commit") == null ? null : requireText(app.get("commit"), "application.commit");
+        if (artifact == null ? commit == null : artifact.file().equals(image.file())) {
+            throw new IOException(artifact == null ? "Application backup carries neither its source nor its commit"
+                : "Application image and source share a payload filename");
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> runtimeImage = (Map<String, Object>) runtime;
-        return new ApplicationEntry(runtimeImage, artifact, image, List.copyOf(declarations));
+        return new ApplicationEntry(runtimeImage, artifact, image, List.copyOf(declarations), commit);
     }
 
     private static void requireSegment(String value, String field) throws IOException {

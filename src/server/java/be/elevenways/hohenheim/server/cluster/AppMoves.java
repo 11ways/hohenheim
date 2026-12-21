@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
@@ -24,6 +25,7 @@ import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.instance.AppLinks;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.MoveWork;
@@ -824,7 +826,7 @@ public final class AppMoves {
                 }
                 Path staging = Objects.requireNonNull(folder, "an app's staging folder");
                 boolean wasRunning = InstanceModel.STATUS_RUNNING.equals(this.app.get(InstanceModel.STATUS));
-                if (wasRunning) {
+                if (wasRunning && standsStill()) {
                     this.instances.stop(this.appId);
                     this.stopped = true;
                     this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_stopped")
@@ -856,7 +858,7 @@ public final class AppMoves {
                     this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_archived")
                         .withArg("size", outgoing.size()));
                     // From here the app may end up there: the record says where it goes before a byte leaves.
-                    this.statusBefore = this.instances.markMovingAway(this.appId, targetToken, target, wasRunning);
+                    this.statusBefore = this.instances.markMovingAway(this.appId, targetToken, target, this.stopped);
                     this.leaving = true;
                 }
                 return this.sendAndLand(name, target, targetToken, ticket, keys, outgoing);
@@ -1427,6 +1429,23 @@ public final class AppMoves {
             if (AppLinks.isLinked(this.appId)) {
                 throw HohenheimViolations.instanceRefusal("migrate_app_linked", this.app, null);
             }
+            Microcopy unreleased = InstanceBackups.moveRefusal(this.app);
+            if (unreleased != null) {
+                throw Violations.ofForm(unreleased);
+            }
+        }
+
+        /**
+         * Whether the app must stand stopped while it is captured: what it writes after its capture would be lost.
+         *
+         * AIDEV-NOTE: a release-managed app runs an immutable image; only its kept folders, the folders it owns and its
+         * databases hold what it writes. One holding none of them keeps serving here until it serves there (an app
+         * built from its repository, typically), and a move that fails leaves it serving as it was.
+         */
+        private boolean standsStill() {
+            return !InstanceKinds.isReleaseManaged(this.app.get(InstanceModel.KIND))
+                || InstanceVolumes.declaresAny(this.appId) || !this.databases.isEmpty()
+                || !Models.get(SharedFolderModel.class).findOwnedBy(List.of(this.appId)).isEmpty();
         }
 
         /** @return the shared database server the caller named on the other server, null for none */

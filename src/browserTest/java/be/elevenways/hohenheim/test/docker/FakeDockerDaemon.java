@@ -1912,6 +1912,14 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         String text = new String(request, StandardCharsets.ISO_8859_1);
         String[] parts = text.substring(0, text.indexOf("\r\n")).split(" ");
         String target = parts.length > 1 ? parts[1] : "/";
+        // An image's export carries the reference it runs under; its load makes that image known here by its digest.
+        if (target.startsWith("/images/") && target.endsWith("/get") && "GET".equals(parts[0])) {
+            return exportImage(java.net.URLDecoder.decode(target.substring("/images/".length(),
+                target.length() - "/get".length()), StandardCharsets.UTF_8));
+        }
+        if (target.startsWith("/images/load") && "POST".equals(parts[0])) {
+            return new ImageLoad();
+        }
         // A container's archive is its files' (FakeContainerFiles), the volumes it mounts included.
         if (target.startsWith("/containers/") && target.contains("/archive?")) {
             String handle = target.substring("/containers/".length(), target.indexOf("/archive?"));
@@ -2041,6 +2049,94 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 return "";
             }
         };
+    }
+
+    /** What an image export of this fake holds before the reference it carries. */
+    private static final String IMAGE_EXPORT = "fake-image ";
+
+    /** @return the export of the image of that id or reference: the reference it is known or run under, or a 404 */
+    private synchronized @NonNull DockerStreamConnection exportImage(@NonNull String id) {
+        List<String> known = new ArrayList<>(this.images);
+        this.workloads.values().forEach(workload -> known.add(workload.image));
+        for (String reference : known) {
+            if (reference.equals(id) || digestOf(reference).equals(id)) {
+                this.calls.add("image-save:" + reference);
+                return buffered(response(200, IMAGE_EXPORT + reference, "application/x-tar"));
+            }
+        }
+        return buffered(json(404, Map.of("message", "No such image: " + id)));
+    }
+
+    /**
+     * An image load: once its chunked body ended, the reference an export of a fake daemon carried is known here
+     * under its name and its digest, as a real daemon knows a loaded image by its id.
+     */
+    private final class ImageLoad implements DockerStreamConnection {
+
+        private final ByteArrayOutputStream written = new ByteArrayOutputStream();
+        private @Nullable ByteArrayInputStream answer;
+        private boolean closed;
+
+        @Override
+        public synchronized int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+            long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (this.answer == null && !this.closed) {
+                long left = until - System.nanoTime();
+                if (left <= 0) {
+                    throw new IOException("FakeDockerDaemon: the image load's body never ended");
+                }
+                try {
+                    wait(Math.max(1, left / 1_000_000));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("FakeDockerDaemon: interrupted waiting for the image load", interrupted);
+                }
+            }
+            if (this.answer == null) {
+                throw new IOException("FakeDockerDaemon: closed before the image load's body ended");
+            }
+            return this.answer.read(buffer, offset, length);
+        }
+
+        @Override
+        public synchronized void write(byte @NonNull [] data) {
+            this.written.writeBytes(data);
+            byte[] body = FakeContainerFiles.dechunked(this.written.toByteArray());
+            if (body == null) {
+                return;
+            }
+            String text = new String(body, StandardCharsets.UTF_8);
+            if (!text.startsWith(IMAGE_EXPORT)) {
+                this.answer = new ByteArrayInputStream(json(200, Map.of("errorDetail",
+                    Map.of("message", "FakeDockerDaemon: not an image this fake exported"))));
+            } else {
+                String reference = text.substring(IMAGE_EXPORT.length());
+                synchronized (FakeDockerDaemon.this) {
+                    FakeDockerDaemon.this.images.add(reference);
+                    FakeDockerDaemon.this.images.add(digestOf(reference));
+                    FakeDockerDaemon.this.calls.add("image-load:" + reference);
+                }
+                this.answer = new ByteArrayInputStream(json(200, Map.of("stream",
+                    "Loaded image ID: " + digestOf(reference) + "\n")));
+            }
+            notifyAll();
+        }
+
+        @Override
+        public synchronized void close() {
+            this.closed = true;
+            notifyAll();
+        }
+
+        @Override
+        public synchronized boolean isReleased() {
+            return this.closed;
+        }
+
+        @Override
+        public @NonNull String diagnostics() {
+            return "";
+        }
     }
 
     /** A streamed exchange whose whole answer is ready and which takes no body. */

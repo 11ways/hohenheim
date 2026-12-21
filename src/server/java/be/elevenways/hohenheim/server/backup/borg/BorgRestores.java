@@ -242,8 +242,7 @@ public final class BorgRestores {
         // A Docker volume is held at its position alone (BackupManifest checks it): no name of the manifest is a path.
         manifest.volumes().forEach(volume -> paths.add(BackupArchive.VOLUME_PREFIX + volume.file()));
         if (manifest.application() != null) {
-            paths.add(PROGRAM + manifest.application().artifact().file());
-            paths.add(PROGRAM + manifest.application().image().file());
+            manifest.application().payloads().forEach(program -> paths.add(PROGRAM + program.file()));
         }
         BorgHelper.Outcome measured = read(repository, List.of("hohenheim-measure",
             BorgHelper.ARCHIVE_PREFIX + archive), paths, Map.of(), 0);
@@ -307,8 +306,7 @@ public final class BorgRestores {
                     bytes.get(SHARED + owned.name())), owned.usedBytes()));
         }
         if (manifest.application() != null) {
-            for (BackupManifest.PayloadEntry program : List.of(manifest.application().artifact(),
-                    manifest.application().image())) {
+            for (BackupManifest.PayloadEntry program : manifest.application().payloads()) {
                 folderBytes.put(program.file(), bytes.get(PROGRAM + program.file()));
             }
         }
@@ -399,7 +397,7 @@ public final class BorgRestores {
         Map<String, Path> files = new LinkedHashMap<>();
         Map<String, Path> collect = new LinkedHashMap<>();
         List<String> paths = new ArrayList<>();
-        for (BackupManifest.PayloadEntry program : List.of(application.artifact(), application.image())) {
+        for (BackupManifest.PayloadEntry program : application.payloads()) {
             Long held = opened.bytes().get(program.file());
             if (held == null || held > limit) {
                 throw new IOException("The program file " + program.file() + " holds " + held
@@ -418,7 +416,7 @@ public final class BorgRestores {
             throw new IOException("Borg could not fetch the program files: " + BorgHelper.lastLine(
                 BorgBackups.messagesOf(fetched.errors())));
         }
-        for (BackupManifest.PayloadEntry program : List.of(application.artifact(), application.image())) {
+        for (BackupManifest.PayloadEntry program : application.payloads()) {
             if (!program.sha256().equals(BackupArchive.sha256Of(files.get(program.file())))) {
                 throw new IOException("The program file " + program.file() + " is not the one its manifest names");
             }

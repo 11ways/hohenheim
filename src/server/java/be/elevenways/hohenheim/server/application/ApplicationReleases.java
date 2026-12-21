@@ -234,18 +234,27 @@ public final class ApplicationReleases {
         }
     }
 
+    /** {@link #restore(int, String, String, InstanceService.RestoreVolumes)} of an app run from an uploaded artifact. */
+    public static @NonNull Release restore(int applicationId, @NonNull String verifiedImageId,
+                                           InstanceService.@NonNull RestoreVolumes restoreVolumes) {
+        return restore(applicationId, verifiedImageId, null, restoreVolumes);
+    }
+
     /**
      * Restore an imported image and its owner-keyed volumes before the first start.
      *
      * AIDEV-NOTE: recorded as {@link DeployTrigger#SYSTEM} work of whoever asked for the restore: a restore is the
      * control plane rebuilding a record, not a person pressing Deploy on it.
+     *
+     * @param commit the commit the image was built of, for an app built from its repository that a move carried; null
+     *               for one laid over an uploaded artifact, whose source facts the restore planted
      */
-    public static @NonNull Release restore(int applicationId, @NonNull String verifiedImageId,
+    public static @NonNull Release restore(int applicationId, @NonNull String verifiedImageId, @Nullable String commit,
                                            InstanceService.@NonNull RestoreVolumes restoreVolumes) {
         try {
             return DeployAttribution.supply(DeployTrigger.SYSTEM, () -> InstanceOperationLock.production().exclusive(
                 applicationId, InstanceOperationLock.Contention.QUEUE,
-                () -> restoreLocked(applicationId, verifiedImageId, restoreVolumes)));
+                () -> restoreLocked(applicationId, verifiedImageId, commit, restoreVolumes)));
         } finally {
             // A restore makes a NEW app no container can name yet; asked anyway, so every switch door asks.
             AppImageFollowers.converge(applicationId);
@@ -254,11 +263,12 @@ public final class ApplicationReleases {
 
     /** {@link #restore}'s body; the caller holds the application's operation lock. */
     private static @NonNull Release restoreLocked(int applicationId, @NonNull String verifiedImageId,
+                                                  @Nullable String commit,
                                                   InstanceService.@NonNull RestoreVolumes restoreVolumes) {
         if (ownedServing(applicationId) != null) {
             throw new IllegalStateException("Restore requires a new application and an imported image digest");
         }
-        return importedRelease(applicationId, verifiedImageId, restoreVolumes, false);
+        return importedRelease(applicationId, verifiedImageId, commit, restoreVolumes, false);
     }
 
     /**
@@ -268,13 +278,16 @@ public final class ApplicationReleases {
      *                  every first deploy for a person's deploy of a restored app that waited (RestoreWaits)
      */
     private static @NonNull Release importedRelease(int applicationId, @NonNull String verifiedImageId,
+                                                    @Nullable String commit,
                                                     InstanceService.@Nullable RestoreVolumes restoreVolumes,
                                                     boolean preDeploy) {
         if (!ImageIds.isContentAddressed(verifiedImageId)) {
             throw new IllegalStateException("Restore requires a new application and an imported image digest");
         }
         Row application = requireApplication(applicationId);
-        Map<String, Object> source = resolvedSettings(application, Map.of());
+        // A moved app built from its repository serves the commit its image was built of; its next deploy builds here.
+        Map<String, Object> source = resolvedSettings(application, commit == null ? Map.of()
+            : Map.of("commit_sha", commit));
         String fingerprint = ReleaseEngine.sourceFingerprint(applicationId, source);
         Map<String, Object> imported = new LinkedHashMap<>(source);
         imported.remove("build_context");
@@ -315,7 +328,7 @@ public final class ApplicationReleases {
         // deploy policy let only a person's deploy here.
         String held = RestoreWaits.heldImage(application);
         if (held != null && overrides.isEmpty() && ownedServing(applicationId) == null) {
-            return importedRelease(applicationId, held, null, true);
+            return importedRelease(applicationId, held, null, null, true);
         }
         Map<String, Object> settings = resolvedSettings(application, overrides);
         String applicationName = application.get(InstanceModel.NAME);

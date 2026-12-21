@@ -57,6 +57,7 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -123,6 +124,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -1904,6 +1906,95 @@ class AppMoveJourneyTest {
                 .isEqualTo("git-held none");
             assertThat(kuifje.ask("git-reach " + git)).as("step 5: still the public internet alone at home")
                 .isEqualTo("git-reach public");
+        } finally {
+            settleLinked();
+        }
+    }
+
+    /**
+     * A release-managed app built from Git moves with the image its serving release runs: it lands serving that image
+     * of the same commit under its code, builds there with the connection it took along, and serves at home until it
+     * serves there, the proxy forwarding to its serving release while the app's record is moving. A landing that
+     * fails leaves it serving at home and nothing there; one that never built is refused in step 1, before anything
+     * stops; a backup of it stays refused, since only a move carries what built it.
+     */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"application", "static-site"})
+    void aReleaseManagedAppBuiltFromGitMovesWithItsServingImage(String kind) throws Exception {
+        String name = "git-" + kind;
+        String unbuilt = name + "-unbuilt";
+        MADE.addAll(List.of(name, unbuilt));
+        assertThat(place(ROBBEDOES).ask("release-host")).startsWith("release-host ");
+        FakeDockerDaemon robbedoes = MovingApps.docker();
+        McpHttpSession assistant = assistant();
+        try {
+            // 1. Kuifje's app builds from a connection of its own; its serving release runs an image of the commit, and
+            //    the proxy forwards its address to it.
+            String[] connection = after("git-connection ", kuifje.ask("git-connection " + name + "-git")).split(" ");
+            String[] made = after("built-app ", kuifje.ask("built-app " + name + " " + kind + " " + name + "."
+                + ZONE + " " + connection[0] + " built")).split(" ");
+            String code = made[1];
+            String key = after("git-access ", kuifje.ask("git-access " + name));
+            assertThat(key).as("step 1: it builds with the connection's key").matches("[0-9a-f]{64}");
+            String serving = kuifje.ask("serving " + name);
+            assertThat(serving).as("step 1: a release of the commit").startsWith("serving " + MovingApps.COMMIT
+                + " sha256:");
+            String image = serving.substring(serving.lastIndexOf(' ') + 1);
+            String home = kuifje.ask("upstream " + name);
+            assertThat(home).as("step 1: served").startsWith("upstream served ");
+            String releaseStatus = home.substring(home.lastIndexOf(' ') + 1);
+
+            // 2. A backup of it is still refused: only a move carries the image its repository was built into.
+            assertThat(kuifje.ask("backup-now " + name)).as("step 2: a backup refused")
+                .isEqualTo("backup-now refused " + MovingApps.english(HohenheimMicrocopy.VIOLATIONS
+                    .of("instance_backup_source_unreproducible").withArg("name", name)));
+
+            // 3. An app of the same source that never built is refused in step 1, in words, and stays as it was.
+            String[] never = after("built-app ", kuifje.ask("built-app " + unbuilt + " " + kind + " " + unbuilt
+                + "." + ZONE + " " + connection[0] + " unbuilt")).split(" ");
+            settleLinked();
+            String untouched = kuifje.ask("holds " + unbuilt);
+            assertThat(refusedIn(() -> moveAsked(never[0], "Robbedoes", TenantConduits.operator(), Uuids.v7())))
+                .as("step 3: refused in step 1").isEqualTo(MovingApps.english(HohenheimMicrocopy.VIOLATIONS
+                    .of("application_never_built").withArg("name", unbuilt)));
+            assertThat(kuifje.ask("holds " + unbuilt)).as("step 3: untouched").isEqualTo(untouched);
+
+            // 4. A landing whose start fails on Robbedoes leaves it served at home, never stopped, and nothing there.
+            robbedoes.failNextCreate(new IOException("the daemon refused the create"));
+            String failed = moved(assistant, code, ROBBEDOES, "step 4");
+            assertThat(failed).as("step 4: the run failed in the landing's words\n%s", moveLines())
+                .doesNotContain("status: succeeded").contains("step 3: Stop the app (skipped)")
+                .contains("outcome: Restore of " + name + " failed: Application restore failed");
+            assertThat(kuifje.ask("upstream " + name)).as("step 4: served at home").isEqualTo(home);
+            assertThat(place(ROBBEDOES).ask("holds " + name)).as("step 4: nothing there").isEqualTo("holds none");
+            assertThat(place(ROBBEDOES).ask("git-held " + connection[1])).as("step 4: no copy of the connection")
+                .isEqualTo("git-held none");
+
+            // 5. The move lands: while Robbedoes starts it, Kuifje's proxy still forwards its address to the serving
+            //    release, whose status the move leaves alone. Robbedoes serves the image it carried, of the same
+            //    commit, under its code, nothing built, and builds with the same key; Kuifje holds it no more.
+            AtomicReference<String> during = new AtomicReference<>();
+            robbedoes.duringNextStart(() -> {
+                try {
+                    during.set(kuifje.ask("upstream " + name));
+                } catch (Exception unasked) {
+                    throw new IllegalStateException(unasked);
+                }
+            });
+            String run = moved(assistant, code, ROBBEDOES, "step 5");
+            assertThat(run).as("step 5: the run, what the servers said:\n%s", moveLines()).contains("status: succeeded")
+                .contains("outcome: " + code + " runs on Robbedoes now").contains("with the same code")
+                .contains("step 3: Stop the app (skipped)").doesNotContain("PRIVATE KEY").doesNotContain(key);
+            assertThat(during.get()).as("step 5: served at home while it lands").startsWith("upstream served ")
+                .endsWith(" " + releaseStatus);
+            assertThat(robbedoes.calls()).as("step 5: the carried image loaded").contains("image-load:" + image);
+            assertThat(place(ROBBEDOES).ask("serving " + name)).as("step 5: the same commit and image")
+                .isEqualTo(serving);
+            assertThat(place(ROBBEDOES).ask("upstream " + name)).as("step 5: served there")
+                .startsWith("upstream served ");
+            assertThat(place(ROBBEDOES).ask("git-access " + name)).as("step 5: builds with the same key")
+                .isEqualTo("git-access " + key);
+            assertThat(kuifje.ask("holds " + name)).as("step 5: Kuifje holds it no more").isEqualTo("holds none");
         } finally {
             settleLinked();
         }

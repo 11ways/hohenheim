@@ -906,8 +906,7 @@ public final class BackupArchive {
             throws IOException {
         Map<String, BackupManifest.PayloadEntry> payloads = new LinkedHashMap<>();
         if (manifest.application() != null) {
-            for (BackupManifest.PayloadEntry payload
-                    : List.of(manifest.application().artifact(), manifest.application().image())) {
+            for (BackupManifest.PayloadEntry payload : manifest.application().payloads()) {
                 payloads.put(APPLICATION_PREFIX + payload.file(), payload);
             }
         }
@@ -935,7 +934,7 @@ public final class BackupArchive {
             return Map.of();
         }
         Map<String, Path> files = new LinkedHashMap<>();
-        for (BackupManifest.PayloadEntry payload : List.of(application.artifact(), application.image())) {
+        for (BackupManifest.PayloadEntry payload : application.payloads()) {
             files.put(payload.file(), extractEntry(opened, APPLICATION_PREFIX + payload.file(),
                 directory.resolve(payload.file())));
         }
@@ -1001,7 +1000,7 @@ public final class BackupArchive {
             return Map.of();
         }
         Map<String, Path> files = new LinkedHashMap<>();
-        for (BackupManifest.PayloadEntry payload : List.of(application.artifact(), application.image())) {
+        for (BackupManifest.PayloadEntry payload : application.payloads()) {
             files.put(payload.file(), take(checked, APPLICATION_PREFIX + payload.file(),
                 directory.resolve(payload.file())));
         }

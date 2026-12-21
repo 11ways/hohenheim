@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.cms.SiteOperationHandlers;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.MoveWork;
@@ -987,9 +988,12 @@ final class AppMoveReceiver {
                             transfer.at(restoring, restoringExpected);
                         }
                     }, appId -> {
+                        // A release-managed app runs as its serving release; any other app runs as itself.
                         Row app = Models.get(InstanceModel.class).findById(appId);
-                        if (app == null || !InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS))
-                                || !new InstanceService().resolve(appId).liveStatus().running()) {
+                        Integer runs = app == null ? null : ApplicationReleases.consumerInstanceOf(appId);
+                        Row running = runs == null ? null : Models.get(InstanceModel.class).findById(runs);
+                        if (running == null || !InstanceModel.STATUS_RUNNING.equals(running.get(InstanceModel.STATUS))
+                                || !new InstanceService().resolve(runs).liveStatus().running()) {
                             throw new IllegalStateException("The moved app does not run here");
                         }
                         // Read before the landing's transaction, which must be the last thing here that can fail:

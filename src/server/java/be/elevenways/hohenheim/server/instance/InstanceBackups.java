@@ -406,6 +406,19 @@ public final class InstanceBackups {
     }
 
     /**
+     * Why an app cannot be carried to another server by its capture, said before the move stops anything: a
+     * release-managed app that never served has no release to carry.
+     *
+     * @return the refusal, null when its capture can carry it
+     */
+    public static @Nullable Microcopy moveRefusal(@NonNull Row row) {
+        return InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))
+            && ApplicationReleases.ownedServing(row.get(InstanceModel.ID)) == null
+            ? HohenheimMicrocopy.VIOLATIONS.of("application_never_built")
+                .withArg("name", String.valueOf((Object) row.get(InstanceModel.NAME))) : null;
+    }
+
+    /**
      * Explicit-target variant (tests, future re-target flows).
      *
      * AIDEV-NOTE: the backup's activity row is written HERE, once, whichever surface asked (the API, the admin, a
@@ -567,7 +580,8 @@ public final class InstanceBackups {
     private int backupApplication(int instanceId, @Nullable Integer targetId,
                                   @Nullable StorageAdapter target, @NonNull Attempt attempt) {
         Row owner = requireRow(instanceId);
-        if (sourceUnreproducible(owner)) {
+        // A move carries the serving release's image instead (captureApplication); a backup cannot restore it.
+        if (attempt.move == null && sourceUnreproducible(owner)) {
             throw Violations.ofForm(Objects.requireNonNull(backupRefusal(owner)));
         }
         Row serving = ApplicationReleases.ownedServing(instanceId);
@@ -1995,8 +2009,11 @@ public final class InstanceBackups {
         if (application) {
             requireApplicationInventory(manifest);
             checkRestore(() -> RestoreCapacity.require(serverId, Math.addExact(manifest.totalVolumeBytes(),
-                Math.addExact(manifest.application().artifact().size(), manifest.application().image().size()))));
-            runtimeImageId = bindRuntimeImage(manifest.application().runtimeImage(), payload.trusted());
+                manifest.application().payloads().stream().mapToLong(BackupManifest.PayloadEntry::size)
+                    .reduce(0L, Math::addExact))));
+            // An app built from its repository may run on no runtime image of the catalog (BackupManifest).
+            runtimeImageId = manifest.application().runtimeImage() == null ? null
+                : bindRuntimeImage(manifest.application().runtimeImage(), payload.trusted());
         } else if (manifest.application() != null) {
             throw new IllegalStateException("Application payload belongs to a non-application kind");
         } else if (manifest.profile() != null && manifest.profile().runtimeImage() != null) {
@@ -2165,8 +2182,13 @@ public final class InstanceBackups {
                     }
                 }
                 Map<String, Path> applicationFiles = payload.application(staging.resolve("application"));
-                ArtifactDeploys.restoreSource(newId,
-                    applicationFiles.get(manifest.application().artifact().file()));
+                BackupManifest.PayloadEntry artifact = manifest.application().artifact();
+                if (artifact != null) {
+                    ArtifactDeploys.restoreSource(newId, applicationFiles.get(artifact.file()));
+                } else if (records) {
+                    // Only a move carries an app built from its repository: a backup of one is refused.
+                    throw new IOException("Only a move lands an application built from its repository");
+                }
                 int serverId = record.get(InstanceModel.HOST_ID);
                 DockerClient docker = new HostService().clientFor(serverId);
                 this.instances.leases().requireFence(serverId);
@@ -2187,12 +2209,13 @@ public final class InstanceBackups {
                     throw new IOException("Restored application volume inventory differs from backup");
                 }
                 if (!holds) {
-                    ApplicationReleases.restore(newId, manifest.imageId(), candidate -> {
-                        if (!tars.isEmpty()) {
-                            InstanceSnapshots.requireSupport(candidate).restoreVolumes(candidate.spec(), declared,
-                                tars);
-                        }
-                    });
+                    ApplicationReleases.restore(newId, manifest.imageId(), manifest.application().commit(),
+                        candidate -> {
+                            if (!tars.isEmpty()) {
+                                InstanceSnapshots.requireSupport(candidate).restoreVolumes(candidate.spec(), declared,
+                                    tars);
+                            }
+                        });
                 }
                 Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts, poolMoved,
                     foldersLeft(manifest), said(placed));
@@ -4254,35 +4277,51 @@ public final class InstanceBackups {
     }
 
     /**
-     * @return the source an application's backup judges its serving release by: its configuration over the artifact
-     *         and commit that release serves; null while no artifact serves it
+     * @return the source an application's backup or move judges its serving release by: its configuration over the
+     *         artifact, or for an app built from its repository the commit, that release serves; null while neither
+     *         serves it
      */
     public static ReleaseEngine.@Nullable SourceIdentity servingSource(@NonNull Row owner, @NonNull Row serving) {
         int applicationId = owner.get(InstanceModel.ID);
+        Map<String, Object> servingSettings = RawValues.map(serving.get(InstanceModel.SETTINGS));
         Path artifact = ArtifactDeploys.servingArtifact(applicationId);
-        if (artifact == null) {
+        Map<String, Object> overrides = new LinkedHashMap<>();
+        if (artifact != null) {
+            overrides.putAll(ArtifactDeploys.sourceOverrides(applicationId));
+            // Keep the canonical artifact builder facts, but judge the SERVING source.
+            // A code-only rollback changes the forward pointer without changing config.
+            overrides.put("artifact_path", artifact.toAbsolutePath().toString());
+        } else if (!sourceUnreproducible(owner)) {
             return null;
         }
-        Map<String, Object> servingSettings = RawValues.map(serving.get(InstanceModel.SETTINGS));
-        Map<String, Object> overrides = new LinkedHashMap<>(ArtifactDeploys.sourceOverrides(applicationId));
-        // Keep the canonical artifact builder facts, but judge the SERVING source.
-        // A code-only rollback changes the forward pointer without changing config.
-        overrides.put("artifact_path", artifact.toAbsolutePath().toString());
+        // A build of its repository records the commit it checked out over the same configuration (its checkout's
+        // folder is no part of the source identity).
         overrides.put("commit_sha", servingSettings.get("commit_sha"));
         return ReleaseEngine.sourceIdentity(applicationId, ApplicationReleases.resolvedSettings(owner, overrides));
     }
 
+    /**
+     * Captures an application's source and the image its serving release runs: the uploaded artifact it was laid over,
+     * or, for an app built from its repository (only a move captures one), the commit that image was built of.
+     */
     private BackupManifest.ApplicationEntry captureApplication(Row owner, Resolved serving,
             ImageIdentity image, Path staging, Map<String, Path> files) throws IOException {
         int appId = owner.get(InstanceModel.ID);
         Path applicationDirectory = Files.createDirectories(staging.resolve("application"));
-        Path accepted = ArtifactDeploys.servingArtifact(appId);
-        if (accepted == null || !Files.isRegularFile(accepted)) {
+        Map<String, Object> servingSettings = RawValues.map(serving.row().get(InstanceModel.SETTINGS));
+        // What serves decides, as servingSource judges it: an uploaded artifact when one serves, else its repository.
+        Path served = ArtifactDeploys.servingArtifact(appId);
+        boolean built = served == null && sourceUnreproducible(owner);
+        String commit = built ? RawValues.trimmed(servingSettings.get("commit_sha")) : null;
+        if (built && (commit == null || commit.isEmpty())) {
+            throw new IOException("The serving release names no commit it was built of");
+        }
+        Path accepted = built ? null : served;
+        if (!built && (accepted == null || !Files.isRegularFile(accepted))) {
             throw new IOException("Application has no accepted immutable uploaded artifact");
         }
-        String digest = BackupArchive.sha256Of(accepted);
-        Map<String, Object> servingSettings = RawValues.map(serving.row().get(InstanceModel.SETTINGS));
-        if (!digest.equals(servingSettings.get("commit_sha"))) {
+        String digest = accepted == null ? null : BackupArchive.sha256Of(accepted);
+        if (digest != null && !digest.equals(servingSettings.get("commit_sha"))) {
             throw new IOException("Accepted artifact is not the serving release source;"
                 + " backup refuses a source/runtime mismatch");
         }
@@ -4293,13 +4332,18 @@ public final class InstanceBackups {
                     + " wait for its drain before taking a cold backup");
             }
         }
-        if (Files.size(accepted) > InstanceSnapshots.maxArchiveBytes()) {
-            throw new IOException("Application artifact exceeds the backup payload limit");
-        }
-        Path artifact = applicationDirectory.resolve("artifact.jar");
-        Files.copy(accepted, artifact);
-        if (!digest.equals(BackupArchive.sha256Of(artifact))) {
-            throw new IOException("Accepted artifact changed during backup capture");
+        BackupManifest.PayloadEntry source = null;
+        if (accepted != null) {
+            if (Files.size(accepted) > InstanceSnapshots.maxArchiveBytes()) {
+                throw new IOException("Application artifact exceeds the backup payload limit");
+            }
+            Path artifact = applicationDirectory.resolve("artifact.jar");
+            Files.copy(accepted, artifact);
+            if (!digest.equals(BackupArchive.sha256Of(artifact))) {
+                throw new IOException("Accepted artifact changed during backup capture");
+            }
+            files.put(BackupArchive.APPLICATION_PREFIX + "artifact.jar", artifact);
+            source = new BackupManifest.PayloadEntry("artifact.jar", digest, Files.size(artifact));
         }
         if (!ImageIds.isImageId(image.id())) {
             throw new IOException("Serving application has no immutable runtime image identity");
@@ -4307,16 +4351,16 @@ public final class InstanceBackups {
         Path imageTar = applicationDirectory.resolve("runtime-image.tar");
         new HostService().clientFor(serving.serverId())
             .saveImage(image.id(), imageTar, InstanceSnapshots.maxArchiveBytes());
-        files.put(BackupArchive.APPLICATION_PREFIX + "artifact.jar", artifact);
         files.put(BackupArchive.APPLICATION_PREFIX + "runtime-image.tar", imageTar);
         List<BackupManifest.VolumeDeclaration> declarations = new ArrayList<>();
         for (Row volume : InstanceVolumes.keptFor(appId)) {
             declarations.add(declarationOf(volume));
         }
-        return new BackupManifest.ApplicationEntry(runtimeIdentity(RuntimeImages.requireFor(owner)),
-            new BackupManifest.PayloadEntry("artifact.jar", digest, Files.size(artifact)),
+        Map<String, Object> runtime = built && owner.get(InstanceModel.RUNTIME_IMAGE_ID) == null ? null
+            : runtimeIdentity(RuntimeImages.requireFor(owner));
+        return new BackupManifest.ApplicationEntry(runtime, source,
             new BackupManifest.PayloadEntry("runtime-image.tar", BackupArchive.sha256Of(imageTar),
-                Files.size(imageTar)), List.copyOf(declarations));
+                Files.size(imageTar)), List.copyOf(declarations), commit);
     }
 
 

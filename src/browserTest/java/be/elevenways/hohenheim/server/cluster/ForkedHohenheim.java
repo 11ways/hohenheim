@@ -1235,6 +1235,19 @@ public final class ForkedHohenheim implements AutoCloseable {
                 case "git-users" -> MovingApps.gitUsers(words[1]);
                 // "static-app NAME": a static site app here on a Docker host (MovingApps.staticApp).
                 case "static-app" -> MovingApps.staticApp(words[1], movingHost);
+                // "built-app NAME KIND HOSTNAMES CONNECTION built|unbuilt": a release-managed app here on the fake
+                // Docker daemon building from that connection, serving a release of MovingApps.COMMIT when built
+                // (MovingApps.releasedApp).
+                case "built-app" -> MovingApps.releasedApp(words[1], words[2], movingHost,
+                    List.of(words[3].split(",")), Integer.parseInt(words[4]), "built".equals(words[5]));
+                // "release-host": readies this server to take release-managed apps (MovingApps.releaseHost).
+                case "release-host" -> MovingApps.releaseHost(movingHost);
+                // "serving NAME": the commit and image its serving release runs (MovingApps.serving).
+                case "serving" -> MovingApps.serving(words[1]);
+                // "upstream NAME": whether the proxy forwards its address here, and why (MovingApps.upstream).
+                case "upstream" -> MovingApps.upstream(words[1]);
+                // "backup-now NAME": a backup of it, or the words it is refused in (MovingApps.backupNow).
+                case "backup-now" -> MovingApps.backupNow(words[1]);
                 // "git-key CODE": the digest of the key that connection clones with here (MovingApps.gitKey).
                 case "git-key" -> MovingApps.gitKey(words[1]);
                 // "git-held-by CODE": how many servers this home handed that connection to (MovingApps.gitHeldBy).

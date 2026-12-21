@@ -28,6 +28,11 @@ import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
+import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.docker.ReleaseKind;
+import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -49,6 +54,7 @@ import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -165,6 +171,9 @@ final class MovingApps {
 
     private static @Nullable FakeHostVolumes volumes;
 
+    /** This JVM's fake Docker daemon the release-managed apps run on, installed on first use. */
+    private static @Nullable FakeDockerDaemon docker;
+
     private MovingApps() {
     }
 
@@ -180,11 +189,25 @@ final class MovingApps {
         return volumes;
     }
 
-    /** Puts this JVM's real folder storage back. */
+    /** @return this JVM's fake Docker daemon, installed on first use */
+    static synchronized @NonNull FakeDockerDaemon docker() {
+        if (docker == null) {
+            docker = new FakeDockerDaemon();
+            docker.install();
+        }
+        return docker;
+    }
+
+    /** Puts this JVM's real folder storage and Docker daemon back. */
     static synchronized void release() {
         if (volumes != null) {
             FakeHostVolumes.uninstall();
             volumes = null;
+        }
+        if (docker != null) {
+            docker.close();
+            FakeDockerDaemon.restore();
+            docker = null;
         }
     }
 
@@ -210,12 +233,7 @@ final class MovingApps {
         InstanceVolumes.declare(id, FOLDER, "/srv/" + FOLDER, null, false);
         writeFile(id, FILE, ("shop " + name).getBytes(StandardCharsets.UTF_8));
 
-        Row variable = Models.get(InstanceVariableModel.class).createEmptyRow();
-        variable.set(InstanceVariableModel.INSTANCE_ID, id);
-        variable.set(InstanceVariableModel.KEY, VARIABLE);
-        variable.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
-        variable.set(InstanceVariableModel.SECRET_VALUE, "token-of-" + name);
-        Models.get(InstanceVariableModel.class).save(variable);
+        secret(id, name);
         InstanceFileModel files = Models.get(InstanceFileModel.class);
         Row config = files.createEmptyRow();
         config.set(InstanceFileModel.INSTANCE_ID, id);
@@ -224,7 +242,17 @@ final class MovingApps {
         config.set(InstanceFileModel.MODE, "0640");
         OwnedFileParts.byHohenheim(() -> files.save(config));
         new InstanceService().deploy(id);
+        return "app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
+            + addressed(id, name, hostnames, kept);
+    }
 
+    /**
+     * Gives the app {@code id} a site of its name at {@code hostnames}, under one certificate naming {@code kept} too.
+     *
+     * @return the sha256 of that certificate
+     */
+    private static @NonNull String addressed(int id, @NonNull String name, @NonNull List<String> hostnames,
+                                             @NonNull List<String> kept) {
         Row site = Models.get(SiteModel.class).createEmptyRow();
         site.set(SiteModel.NAME, name + "-site");
         site.set(SiteModel.SLUG, name + "-site");
@@ -241,8 +269,7 @@ final class MovingApps {
         for (String hostname : hostnames) {
             domain(site.get(SiteModel.ID), hostname, certificate.get(CertificateModel.ID));
         }
-        return "app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
-            + issued.sha();
+        return issued.sha();
     }
 
     /** @return the certificate of that name for the names, active and renewing, its key kept, stored */
@@ -1645,6 +1672,114 @@ final class MovingApps {
     private static int dockerHost(@NonNull String hostName) {
         Row host = Models.get(HostModel.class).findByName(hostName);
         return host != null ? host.get(HostModel.ID) : HostFixtures.admittedDockerHost(hostName, 4096);
+    }
+
+    /** The commit a built release-managed app's serving release was built of ({@link #releasedApp}). */
+    static final String COMMIT = "a1b2c3d4".repeat(5);
+
+    /**
+     * Makes a release-managed app of {@code kind} ("application" or "static-site") on the fake Docker daemon's host
+     * of {@code hostName} here, building from the Git connection {@code connectionId}, with a secret variable and a
+     * site at {@code hostnames}; a built one serves a release of an image built of {@link #COMMIT}, recording its
+     * source as a build of its repository records it, one never built serves nothing.
+     *
+     * @return "built-app", its id, its code and the sha256 of its certificate
+     */
+    static @NonNull String releasedApp(@NonNull String name, @NonNull String kind, @NonNull String hostName,
+                                       @NonNull List<String> hostnames, int connectionId, boolean built) {
+        int hostId = releaseHostId(hostName);
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        app.set(InstanceModel.NAME, name);
+        app.set(InstanceModel.KIND, switch (kind) {
+            case "application" -> ApplicationKind.ID.toString();
+            case "static-site" -> StaticSiteKind.ID.toString();
+            default -> throw new IllegalArgumentException("no release-managed kind " + kind);
+        });
+        app.set(InstanceModel.SETTINGS, "application".equals(kind)
+            ? new LinkedHashMap<>(Map.of("container_port", 8080)) : new LinkedHashMap<>());
+        app.set(InstanceModel.HOST_ID, hostId);
+        Models.get(InstanceModel.class).save(app);
+        int id = app.get(InstanceModel.ID);
+        secret(id, name);
+        gitSource(id, connectionId);
+        String fingerprint = ReleaseEngine.sourceFingerprint(id, ApplicationReleases.resolvedSettings(
+            Models.get(InstanceModel.class).findById(id), Map.of("commit_sha", COMMIT)));
+        if (built) {
+            String image = FakeDockerDaemon.digestOf("fake/" + name + ":" + COMMIT.substring(0, 7));
+            ApplicationReleases.inScopeUnchecked(id, () -> {
+                Row release = Models.get(InstanceModel.class).createEmptyRow();
+                release.set(InstanceModel.NAME, name + "-built");
+                release.set(InstanceModel.KIND, ReleaseKind.ID.toString());
+                release.set(InstanceModel.HOST_ID, hostId);
+                release.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", image, "built_image_id",
+                    image, "commit_sha", COMMIT, "container_port", 8080, "source_fingerprint", fingerprint)));
+                release.set(InstanceModel.RUNTIME_ROLE, InstanceModel.ROLE_SERVING);
+                Models.get(InstanceModel.class).save(release);
+                new InstanceService().deploy(release.get(InstanceModel.ID));
+            });
+        }
+        return "built-app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
+            + addressed(id, name, hostnames, List.of());
+    }
+
+    /** Gives the app {@code id} the secret {@link #VARIABLE}, encrypted with this server's own keyring. */
+    private static void secret(int id, @NonNull String name) {
+        Row variable = Models.get(InstanceVariableModel.class).createEmptyRow();
+        variable.set(InstanceVariableModel.INSTANCE_ID, id);
+        variable.set(InstanceVariableModel.KEY, VARIABLE);
+        variable.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
+        variable.set(InstanceVariableModel.SECRET_VALUE, "token-of-" + name);
+        Models.get(InstanceVariableModel.class).save(variable);
+    }
+
+    /** Readies this server to take release-managed apps: "release-host" and the id of its Docker host of them. */
+    static @NonNull String releaseHost(@NonNull String hostName) {
+        return "release-host " + releaseHostId(hostName);
+    }
+
+    /** @return the Docker host of the fake Docker daemon here, able to keep folders under a quota as an app needs */
+    private static int releaseHostId(@NonNull String hostName) {
+        docker();
+        int hostId = dockerHost(hostName + "-docker");
+        HostFixtures.giveVolumeQuota(hostId);
+        return hostId;
+    }
+
+    /** @return "serving", then the commit and image of the live app of that name's serving release; or "none" */
+    static @NonNull String serving(@NonNull String name) {
+        Row app = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first();
+        Row release = app == null ? null : ApplicationReleases.ownedServing(app.get(InstanceModel.ID));
+        if (release == null) {
+            return "serving none";
+        }
+        Map<String, Object> settings = InstanceModel.settingsOf(release);
+        return "serving " + settings.get("commit_sha") + " " + settings.get("image");
+    }
+
+    /**
+     * @return "upstream", then whether the proxy forwards the live app of that name's address here ("served" or
+     *         "none"), the app's status and its serving release's; "upstream none" when no live app has the name
+     */
+    static @NonNull String upstream(@NonNull String name) {
+        Row app = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first();
+        if (app == null) {
+            return "upstream none";
+        }
+        int id = app.get(InstanceModel.ID);
+        Row release = ApplicationReleases.ownedServing(id);
+        return "upstream " + (ApplicationUpstreams.resolve(id).upstream() == null ? "none" : "served") + " "
+            + app.get(InstanceModel.STATUS) + " " + (release == null ? "none" : release.get(InstanceModel.STATUS));
+    }
+
+    /** @return "backup-now done", or "backup-now refused" and the words, of a backup of the live app of that name */
+    static @NonNull String backupNow(@NonNull String name) {
+        Row app = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first();
+        try {
+            new InstanceBackups().backupNow(app.get(InstanceModel.ID));
+            return "backup-now done";
+        } catch (Violations refused) {
+            return "backup-now refused " + english(refused.all().getFirst().message());
+        }
     }
 
     /** @return "git-key" and the sha256 of the key the connection the code names here clones with, or "none" */
