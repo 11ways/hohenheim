@@ -18,12 +18,12 @@ import be.elevenways.hohenheim.server.runtime.ExecSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.source.DeployStatuses;
 import be.elevenways.hohenheim.server.source.GitAccess;
+import be.elevenways.hohenheim.server.source.GitCheckout;
 import be.elevenways.hohenheim.server.source.GitProviderClient;
 import be.elevenways.hohenheim.server.source.GitProviders;
 import be.elevenways.hohenheim.server.source.GitRepository;
 import be.elevenways.hohenheim.source.GitRefNames;
 import be.elevenways.hohenheim.server.source.SiteSources;
-import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.holder.Subscription;
 import be.elevenways.protoblast.common.time.Now;
@@ -151,7 +151,8 @@ public final class WorkspaceBuilds {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("source_no_repository"));
         }
 
-        String branch = ref != null && !ref.isBlank() ? ref : GitSourceSchema.declaredBranch(settings);
+        String branch = ref != null && !ref.isBlank() ? ref
+            : GitCheckout.branchOf(InstanceModel.MODEL_ID, instanceId, settings);
         // The workspace's own secret values: a checkout or build that echoes one stores and streams the placeholder.
         BuildLog log = new BuildLog(BuildQuota.fromSettings().logBytes(), ConsoleRedaction.secretsOf(instanceId));
         long startedAt = Now.millis();

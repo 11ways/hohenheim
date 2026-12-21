@@ -132,6 +132,9 @@ public final class GitSourcePolls {
         String branch = GitSourceSchema.declaredBranch(settings);
         GitRepository.GitResult head;
         try {
+            if (branch == null) {
+                branch = GitCheckout.branchOf(InstanceModel.MODEL_ID, instanceId, settings);
+            }
             head = GitCheckout.repositoryFor(InstanceModel.MODEL_ID, instanceId, branch, settings).remoteHead();
         } catch (Violations refused) {
             return unreadable(now, HohenheimViolations.reasonOf(refused));

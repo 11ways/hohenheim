@@ -42,6 +42,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -309,8 +310,6 @@ public class GitWebhookHandler {
                                    @Nullable String event) {
         int applicationId = application.get(InstanceModel.ID);
 
-        // Branch selection: a push to another branch is not this application's source.
-        String configuredBranch = GitSourceSchema.declaredBranch(sourceSettings);
         String pushedRef = payload instanceof Map<?, ?> map ? trimmed(map.get("ref")) : "";
         // AIDEV-NOTE: a MISSING ref means this is not a push payload at all, and it must
         // never fall through to a production deploy. Every provider's push payload
@@ -325,6 +324,25 @@ public class GitWebhookHandler {
             WebhookDeliveries.stampAction(claimed, WebhookOutcome.IGNORED_NOT_A_PUSH);
             HookRequests.sendJson(exchange, 200, "{\"status\":\"ignored\",\"reason\":\"not a push\"}");
             return;
+        }
+
+        // Branch selection: a push to another branch is not this application's source. A source declaring no branch
+        // builds its repository's default: the one the forge's own push names, else the one the repository's HEAD
+        // names, asked of it now. Unknown, the delivery is neither deployed nor ignored: its claim is given up and the
+        // forge told to retry.
+        String configuredBranch = GitSourceSchema.declaredBranch(sourceSettings);
+        if (configuredBranch == null) {
+            configuredBranch = defaultBranchOf(payload);
+        }
+        if (configuredBranch == null) {
+            try {
+                configuredBranch = GitCheckout.branchOf(InstanceModel.MODEL_ID, applicationId, sourceSettings);
+            } catch (RuntimeException unknown) {
+                Blast.log("WEBHOOK: the branch app", applicationId, "builds is unknown -", unknown.getMessage());
+                WebhookDeliveries.release(claimed);
+                HookRequests.sendJson(exchange, 503, "{\"error\":\"branch unknown\"}");
+                return;
+            }
         }
 
         // AIDEV-NOTE: the DELETED discrimination comes BEFORE the branch comparison on
@@ -430,6 +448,24 @@ public class GitWebhookHandler {
     /** The head commit a push payload names under {@code after}, or null when it names none. */
     private static @Nullable String pushedShaOf(@Nullable Object payload) {
         return payload instanceof Map<?, ?> map ? Texts.trimmedOrNull(map.get("after")) : null;
+    }
+
+    /**
+     * The repository's default branch as a push payload names it (GitHub and Gitea under {@code repository}, GitLab
+     * under {@code project}), or null when it names none or one that is no valid ref.
+     */
+    private static @Nullable String defaultBranchOf(@Nullable Object payload) {
+        if (payload instanceof Map<?, ?> map) {
+            for (String holder : List.of("repository", "project")) {
+                if (map.get(holder) instanceof Map<?, ?> repository) {
+                    String named = Texts.trimmedOrNull(repository.get("default_branch"));
+                    if (named != null && GitRefNames.isValid(named)) {
+                        return named;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     /** All three providers zero out {@code after} on a ref delete; GitHub/Gitea also flag it. */

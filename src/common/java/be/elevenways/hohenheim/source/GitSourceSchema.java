@@ -82,9 +82,6 @@ public final class GitSourceSchema {
     public static final List<String> PREVIEWS = List.of(
         PREVIEWS_ENABLED, PREVIEW_BRANCHES, PREVIEW_ENVIRONMENT_VARIABLES);
 
-    /** The branch a source without a declared one builds. */
-    public static final String DEFAULT_BRANCH = "main";
-
     /**
      * What auto_deploy is until a source stores it: on, as the form's declared default and as every reader's answer.
      *
@@ -129,10 +126,13 @@ public final class GitSourceSchema {
         return seconds <= 0 ? 0 : Math.max(seconds, POLL_INTERVAL_FLOOR);
     }
 
-    /** @return the source's declared branch trimmed, {@link #DEFAULT_BRANCH} when it declares none */
-    public static @NonNull String declaredBranch(@NonNull Map<String, ?> settings) {
+    /**
+     * @return the source's declared branch trimmed, null when it declares none: then it builds whatever branch its
+     *         repository's HEAD names (GitCheckout.branchOf asks it), never a guessed name
+     */
+    public static @Nullable String declaredBranch(@NonNull Map<String, ?> settings) {
         String branch = RawValues.trimmed(settings.get(BRANCH));
-        return branch.isEmpty() ? DEFAULT_BRANCH : branch;
+        return branch.isEmpty() ? null : branch;
     }
 
     /**

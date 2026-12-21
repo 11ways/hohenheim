@@ -199,9 +199,10 @@ public final class ApplicationDeploys {
         }
 
         if (SiteSources.hasRepository(settings)) {
-            String branch = ref != null && !ref.isBlank() ? ref : GitSourceSchema.declaredBranch(settings);
             File checkout = GitCheckout.directoryFor(InstanceModel.MODEL_ID, applicationId);
             try {
+                String branch = ref != null && !ref.isBlank() ? ref
+                    : GitCheckout.branchOf(InstanceModel.MODEL_ID, applicationId, settings);
                 DeployStatuses.report(settings, pushedSha, GitProviderClient.StatusState.PENDING,
                     DeployStatuses.CONTEXT_DEPLOY, "Deploying", null);
                 commitSha = GitCheckout.materialize(InstanceModel.MODEL_ID, applicationId,
@@ -259,6 +260,7 @@ public final class ApplicationDeploys {
                                       @Nullable String ref, @NonNull String message) {
         BuildOperationModel model = Models.get(BuildOperationModel.class);
         Row row = model.createEmptyRow();
+        // No repository is asked for a refusal: an undeclared branch is recorded as the repository's default.
         String branch = ref != null && !ref.isBlank() ? ref : GitSourceSchema.declaredBranch(settings);
         Instant now = Now.instant();
         row.set(BuildOperationModel.BUILDER_KIND,
@@ -268,7 +270,8 @@ public final class ApplicationDeploys {
         row.set(BuildOperationModel.STATUS, BuildOperationModel.LIFECYCLE.stored(OperationStatus.REFUSED));
         row.set(BuildOperationModel.SOURCE_REF, branch);
         row.set(BuildOperationModel.FAILURE_REASON, message);
-        row.set(BuildOperationModel.LOG, "[hohenheim] deploying " + branch
+        row.set(BuildOperationModel.LOG, "[hohenheim] deploying "
+            + (branch != null ? branch : "the repository's default branch")
             + "\n[hohenheim] not deployed: " + message + "\n");
         row.set(BuildOperationModel.STARTED_AT, now);
         row.set(BuildOperationModel.FINISHED_AT, now);

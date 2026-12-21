@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.ServerMain;
@@ -15,6 +16,7 @@ import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.source.BuildHookHandler;
 import be.elevenways.hohenheim.server.source.BuildHooks;
+import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
@@ -52,6 +54,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -212,6 +215,30 @@ class BuildHookJourneyTest extends HohenheimHttpTestBase {
                 assertThat(refused.statusCode()).as("step 5: branch %s is refused", branch).isEqualTo(422);
             }
             assertThat(releasesOf(shop)).as("step 4-5: nothing deployed").isEqualTo(releases);
+            //    An application declaring no branch builds its repository's default: one whose repository does not
+            //    answer cannot say it, so a branch asked of its hook is unknown (503), neither refused nor deployed.
+            Row silent = Models.get(InstanceModel.class).findById(other);
+            Map<String, Object> before = new LinkedHashMap<>(RawValues.map((Object) silent.get(
+                InstanceModel.SETTINGS)));
+            Map<String, Object> unanswered = new LinkedHashMap<>(before);
+            unanswered.put(GitSourceSchema.REPOSITORY_URL, Path.of(System.getProperty("java.io.tmpdir"),
+                PREFIX + "absent-" + UUID.randomUUID()).toString());
+            silent.set(InstanceModel.SETTINGS, unanswered);
+            Models.get(InstanceModel.class).save(silent);
+            try {
+                // The operator's own local source is one the checkout may ask, so only its silence is left to answer.
+                assertThat(Models.get(InstanceModel.class).findById(other).get(InstanceModel.TARGET_TRUSTED))
+                    .as("step 5: the operator's source is trusted").isTrue();
+                HttpResponse<String> unknown = postHook(BuildHooks.mint(other, PREFIX + "silent").secret().reveal()
+                    + "?branch=main");
+                assertThat(unknown.statusCode()).as("step 5: the branch is unknown").isEqualTo(503);
+                assertThat(unknown.body()).as("step 5: in its words").contains("branch unknown");
+                assertThat(releasesOf(other)).as("step 5: nothing deployed").isZero();
+            } finally {
+                silent = Models.get(InstanceModel.class).findById(other);
+                silent.set(InstanceModel.SETTINGS, before);
+                Models.get(InstanceModel.class).save(silent);
+            }
 
             // 6. The hook's own budget: once it is spent the POST is refused with a Retry-After, deploying nothing;
             //    the client's budget refuses before any token is looked up.

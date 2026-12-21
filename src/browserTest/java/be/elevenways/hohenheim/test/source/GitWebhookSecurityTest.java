@@ -77,6 +77,7 @@ class GitWebhookSecurityTest extends HohenheimTestBase {
     private static final String SECRET_A = "hook-secret-a-777";
     private static final String SECRET_B = "hook-secret-b-888";
     private static final String SECRET_C = "hook-secret-c-999";
+    private static final String SECRET_D = "hook-secret-d-111";
 
     @BeforeAll
     static void initSitesAndProxy() throws Exception {
@@ -250,19 +251,56 @@ class GitWebhookSecurityTest extends HohenheimTestBase {
 
     @Test
     void aPushToAnotherBranchIsIgnored() throws Exception {
+        // 1. A push to a branch the source does not declare is acknowledged and ignored.
         int before = releaseOperationsOf(appBId).size();
         String body = pushPayload("acme/repo-b", "refs/heads/feature-x", "cafe4444");
         String deliveryId = UUID.randomUUID().toString();
         String response = post(hookUrl(appBId), body,
             "X-GitHub-Event: push", "X-GitHub-Delivery: " + deliveryId,
             "X-Hub-Signature-256: sha256=" + SecureTokens.hmacSha256Hex(SECRET_B, body));
-        assertThat(response).as("the off-branch push is acknowledged but ignored")
+        assertThat(response).as("step 1: the off-branch push is acknowledged but ignored")
             .startsWith("HTTP/1.1 200").contains("branch");
         assertThat(stampedAction(appBId, "gh:" + deliveryId))
-            .as("the claim records the ignore decision, which queues nothing")
+            .as("step 1: the claim records the ignore decision, which queues nothing")
             .isEqualTo("ignored_branch");
         assertThat(releaseOperationsOf(appBId))
-            .as("no deploy for a branch the application is not bound to").hasSize(before);
+            .as("step 1: no deploy for a branch the application is not bound to").hasSize(before);
+
+        // 2. A source declaring no branch builds the default branch the forge's own push names ("trunk"), before
+        //    the one the repository's HEAD names ("main"): a push to main is ignored as another branch.
+        Integer siteD = makeGitSite("Hook Site D", "hook-d", SECRET_D, "acme/repo-d", "hook-d.test");
+        Row site = Models.get(SiteModel.class).findById(siteD);
+        Map<String, Object> settings = new LinkedHashMap<>(TestSources.sourceSettingsOf(site));
+        settings.remove("branch");
+        TestSources.updateSourceSettings(site, settings);
+        Models.get(SiteModel.class).save(site);
+        Integer appD = applicationOf(siteD);
+        String named = "{\"ref\":\"refs/heads/main\",\"after\":\"cafe4545\",\"repository\":{\"full_name\":"
+            + "\"acme/repo-d\",\"default_branch\":\"trunk\"}}";
+        String namedId = UUID.randomUUID().toString();
+        assertThat(post(hookUrl(appD), named, "X-GitHub-Event: push", "X-GitHub-Delivery: " + namedId,
+            "X-Hub-Signature-256: sha256=" + SecureTokens.hmacSha256Hex(SECRET_D, named)))
+            .as("step 2: acknowledged").startsWith("HTTP/1.1 200");
+        assertThat(stampedAction(appD, "gh:" + namedId)).as("step 2: main is not the default the push names")
+            .isEqualTo("ignored_branch");
+        assertThat(releaseOperationsOf(appD)).as("step 2: nothing deployed").isEmpty();
+
+        // 3. Its repository silent and the push naming no default, the branch is unknown: nothing is deployed or
+        //    ignored, the forge is told to retry (503), and its retry of the same delivery is decided afresh.
+        site = Models.get(SiteModel.class).findById(siteD);
+        settings = new LinkedHashMap<>(TestSources.sourceSettingsOf(site));
+        settings.put("repository_url", upstreamRepo.resolveSibling("hook-absent-" + UUID.randomUUID()).toString());
+        TestSources.updateSourceSettings(site, settings);
+        Models.get(SiteModel.class).save(site);
+        String silent = pushPayload("acme/repo-d", "refs/heads/main", "cafe4646");
+        String silentId = UUID.randomUUID().toString();
+        for (String attempt : List.of("the delivery", "its retry")) {
+            assertThat(post(hookUrl(appD), silent, "X-GitHub-Event: push", "X-GitHub-Delivery: " + silentId,
+                "X-Hub-Signature-256: sha256=" + SecureTokens.hmacSha256Hex(SECRET_D, silent)))
+                .as("step 3: %s is answered as unknown", attempt).startsWith("HTTP/1.1 503").contains("branch unknown");
+            assertThat(deliveryRowsOf(appD, "gh:" + silentId)).as("step 3: %s holds no claim", attempt).isEmpty();
+        }
+        assertThat(releaseOperationsOf(appD)).as("step 3: nothing deployed").isEmpty();
     }
 
     @Test

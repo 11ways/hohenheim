@@ -203,6 +203,15 @@ class GitSourceReachTest extends HohenheimHttpTestBase {
         GitCheckout.materialize(InstanceModel.MODEL_ID, applicationId, "main", settings, checkout);
         assertThat(Files.readString(checkout.toPath().resolve("index.html")))
             .as("step 3: main is checked out again").isEqualTo("main");
+
+        // 4. A source declaring no branch builds the one the repository's HEAD names (change-the-title, checked out
+        //    last upstream), never a guessed main: the field's "repository default".
+        settings.remove("branch");
+        String branch = GitCheckout.branchOf(InstanceModel.MODEL_ID, applicationId, settings);
+        assertThat(branch).as("step 4: the repository's default branch").isEqualTo("change-the-title");
+        GitCheckout.materialize(InstanceModel.MODEL_ID, applicationId, branch, settings, checkout);
+        assertThat(Files.readString(checkout.toPath().resolve("index.html")))
+            .as("step 4: the default branch is checked out").isEqualTo("changed");
     }
 
     /**

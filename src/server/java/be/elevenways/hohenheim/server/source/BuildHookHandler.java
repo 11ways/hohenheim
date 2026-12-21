@@ -10,6 +10,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.http.RateLimitKeys;
 import be.elevenways.zenit.common.http.RateLimiter;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.routing.RateLimitPolicy;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
@@ -145,7 +146,15 @@ public final class BuildHookHandler {
             refuse(exchange);
             return;
         }
-        if (branch != null && !BuildHooks.allowsBranch(application, branch)) {
+        boolean allowed;
+        try {
+            allowed = branch == null || BuildHooks.allowsBranch(application, branch);
+        } catch (Violations | DomainRefusal unknown) {
+            // The branch an undeclared source builds could not be asked of its repository: unknown, never refused.
+            HookRequests.sendJson(exchange, 503, "{\"error\":\"branch unknown\"}");
+            return;
+        }
+        if (!allowed) {
             HookRequests.sendJson(exchange, 422, "{\"error\":\"branch not allowed\"}");
             return;
         }

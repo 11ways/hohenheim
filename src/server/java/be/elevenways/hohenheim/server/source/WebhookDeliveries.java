@@ -81,6 +81,19 @@ final class WebhookDeliveries {
         }
     }
 
+    /**
+     * Gives up a claim nothing was decided for, so the provider's retry of the delivery is decided afresh.
+     *
+     * AIDEV-NOTE: a release that fails leaves the claim, and the retry then reads as a replay: logged, never hidden.
+     */
+    static void release(@NonNull Row claimed) {
+        try {
+            Models.get(WebhookDeliveryModel.class).delete(claimed.get(WebhookDeliveryModel.ID));
+        } catch (RuntimeException e) {
+            Blast.log("GIT WEBHOOK: could not give up a delivery's claim -", e.getMessage());
+        }
+    }
+
     private static void prune(@NonNull WebhookDeliveryModel model, int instanceId) {
         try {
             List<Row> stale = model.find()

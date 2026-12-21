@@ -110,19 +110,55 @@ public final class GitCheckout {
     }
 
     /**
+     * The branch a source builds: the one it declares, else the one its repository's HEAD names, asked of the
+     * repository now with the bound provider's credentials.
+     *
+     * AIDEV-NOTE: a blank branch is the field's "repository default"; it was read as "main" once, so a repository
+     * whose default is master failed its first deploy with "Remote branch main not found".
+     *
+     * @throws Violations {@code source_checkout_failed} when the repository cannot be asked or names no branch, or as
+     *                    {@link #repositoryFor} refuses
+     * @throws DomainRefusal when git is not installed on the controller's machine
+     */
+    public static @NonNull String branchOf(@NonNull Identifier ownerModel, int ownerId,
+                                           @NonNull Map<String, Object> sourceSettings) {
+        String declared = GitSourceSchema.declaredBranch(sourceSettings);
+        if (declared != null) {
+            return declared;
+        }
+        String named;
+        try {
+            named = repositoryFor(ownerModel, ownerId, null, sourceSettings).remoteDefaultBranch();
+        } catch (IOException unasked) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("source_checkout_failed")
+                .withArg("reason", unasked.getMessage()));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("source_checkout_failed")
+                .withArg("reason", "interrupted"));
+        }
+        if (!GitRefNames.isValid(named)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("source_checkout_failed")
+                .withArg("reason", "the repository names no default branch"));
+        }
+        return named;
+    }
+
+    /**
      * THE repository a record's source names, at {@code ref}, judged before git runs and carrying the bound
      * provider's credentials: what a checkout clones and the scheduled check asks for the branch's head.
      *
+     * @param ref the branch it checks out; null for one asked only which branch its remote's HEAD names
      * @throws Violations when no repository is declared, or the URL or the ref may not be cloned
      * @throws DomainRefusal when git is not installed on the controller's machine, before anything is cloned
      */
     public static @NonNull GitRepository repositoryFor(@NonNull Identifier ownerModel, int ownerId,
-                                                       @NonNull String ref,
+                                                       @Nullable String ref,
                                                        @NonNull Map<String, Object> sourceSettings) {
         String repoUrl = GitProviders.requireCloneUrl(sourceSettings);
         ServerPrograms.requireOnController(ServerPrograms.GIT, HohenheimMicrocopy.HOST_PROGRAM.of("so_checkout"));
 
-        if (!GitRefNames.isValid(ref)) {
+        if (ref != null && !GitRefNames.isValid(ref)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("source_ref_invalid"));
         }
 

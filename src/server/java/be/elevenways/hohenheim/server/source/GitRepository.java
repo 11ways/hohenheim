@@ -70,7 +70,8 @@ public class GitRepository {
     private static final String REMOTE_PROTOCOLS = "https:http:ssh:git:ftps:ftp";
 
     private final String repositoryUrl;
-    private final String branch;
+    /** The branch it checks out; null for one built for {@link #remoteDefaultBranch} alone. */
+    private final @Nullable String branch;
     private final boolean shallow;
     private final boolean submodules;
     private final SystemUsers.@Nullable RunAsUser runAs;
@@ -93,18 +94,20 @@ public class GitRepository {
     }
 
     /**
+     * @param branch              the branch it checks out; null for a repository asked only which branch its remote's
+     *                            HEAD names ({@link #remoteDefaultBranch})
      * @param localSourcesAllowed whether the URL may name a controller path, which only an
      *                            operator-owned source may ({@link SourceOwnership})
      * @throws IllegalArgumentException for a credentialed or unusable URL, or an unsafe branch
      */
-    public GitRepository(String repositoryUrl, String branch, boolean shallow,
+    public GitRepository(String repositoryUrl, @Nullable String branch, boolean shallow,
                          boolean submodules, SystemUsers.@Nullable RunAsUser runAs,
                          boolean localSourcesAllowed) {
         this(repositoryUrl, branch, shallow, submodules, runAs, localSourcesAllowed,
             DEFAULT_TIMEOUT_MILLIS);
     }
 
-    GitRepository(String repositoryUrl, String branch, boolean shallow,
+    GitRepository(String repositoryUrl, @Nullable String branch, boolean shallow,
                   boolean submodules, SystemUsers.@Nullable RunAsUser runAs,
                   boolean localSourcesAllowed, long timeoutMillis) {
         rejectEmbeddedCredentials(repositoryUrl);
@@ -114,8 +117,8 @@ public class GitRepository {
                 "Repository URL is not a " + (localSourcesAllowed ? "" : "remote ")
                     + "source git may clone");
         }
-        String ref = branch != null && !branch.isEmpty() ? branch : "main";
-        if (!GitRefNames.isValid(ref)) {
+        String ref = branch != null && !branch.isEmpty() ? branch : null;
+        if (ref != null && !GitRefNames.isValid(ref)) {
             throw new IllegalArgumentException("Branch is not a valid git ref name");
         }
         this.repositoryUrl = repositoryUrl;
@@ -136,7 +139,7 @@ public class GitRepository {
      * Clone the repository into the given directory.
      */
     public GitResult clone(File directory) throws InterruptedException {
-        List<String> cmd = git("clone", "--branch", branch);
+        List<String> cmd = git("clone", "--branch", named());
         if (shallow) {
             cmd.add("--depth");
             cmd.add("1");
@@ -161,11 +164,12 @@ public class GitRepository {
      * branch left no {@code origin/<branch>} behind a bare {@code fetch origin <branch>}.
      */
     public GitResult fetchAndReset(File directory) throws InterruptedException {
+        String named = named();
         GitResult fetch = remote(git("fetch", "--", "origin",
-            "+refs/heads/" + branch + ":refs/remotes/origin/" + branch), directory);
+            "+refs/heads/" + named + ":refs/remotes/origin/" + named), directory);
         if (!fetch.success()) return fetch;
 
-        return execute(git("reset", "--hard", "origin/" + branch), directory, null);
+        return execute(git("reset", "--hard", "origin/" + named), directory, null);
     }
 
     /**
@@ -186,7 +190,7 @@ public class GitRepository {
      */
     public boolean hasNewCommits(File directory) {
         try {
-            GitResult lsRemote = remote(git("ls-remote", "--", "origin", branch), directory);
+            GitResult lsRemote = remote(git("ls-remote", "--", "origin", named()), directory);
             if (!lsRemote.success()) return false;
 
             String remoteOutput = lsRemote.output().trim();
@@ -209,12 +213,42 @@ public class GitRepository {
      * @return the result, its output the bare commit id when the branch exists and empty when it does not
      */
     public GitResult remoteHead() throws InterruptedException {
-        GitResult listed = remote(git("ls-remote", "--", repositoryUrl, "refs/heads/" + branch), null);
+        GitResult listed = remote(git("ls-remote", "--", repositoryUrl, "refs/heads/" + named()), null);
         if (!listed.success()) {
             return listed;
         }
         String output = listed.output().trim();
         return new GitResult(true, output.isEmpty() ? "" : output.split("\\s+")[0], 0);
+    }
+
+    /**
+     * The branch the remote's HEAD names, asked of the repository URL itself: what a clone naming no branch checks out.
+     *
+     * @return the branch name, empty when the remote names none (an empty repository)
+     * @throws IOException naming git's own words when the remote cannot be asked
+     */
+    public String remoteDefaultBranch() throws InterruptedException, IOException {
+        GitResult listed = remote(git("ls-remote", "--symref", "--", repositoryUrl, "HEAD"), null);
+        if (!listed.success()) {
+            throw new IOException(listed.output().trim());
+        }
+        String prefix = "ref: refs/heads/";
+        for (String line : listed.output().split("\n")) {
+            if (line.startsWith(prefix)) {
+                String rest = line.substring(prefix.length());
+                int tab = rest.indexOf('\t');
+                return (tab < 0 ? rest : rest.substring(0, tab)).trim();
+            }
+        }
+        return "";
+    }
+
+    /** @return the branch it checks out; a repository built without one is asked only {@link #remoteDefaultBranch} */
+    private String named() {
+        if (this.branch == null) {
+            throw new IllegalStateException("a repository built without a branch checks nothing out");
+        }
+        return this.branch;
     }
 
     /**

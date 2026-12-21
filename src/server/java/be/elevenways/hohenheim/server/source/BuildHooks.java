@@ -12,7 +12,6 @@ import be.elevenways.hohenheim.server.application.DeployStartGate;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.source.GitRefNames;
-import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.operation.SecretResult;
@@ -206,13 +205,17 @@ public final class BuildHooks {
     }
 
     /**
-     * Whether a hook may ask for this branch: the application's source declares exactly this branch. An application
-     * without a repository takes no branch at all.
+     * Whether a hook may ask for this branch: the application's source declares exactly this branch, or declares none
+     * and its repository's HEAD names it. An application without a repository takes no branch at all.
+     *
+     * @throws Violations when the branch an undeclared source builds cannot be asked of its repository
+     * @throws DomainRefusal when git is not installed on the controller's machine
      */
     public static boolean allowsBranch(@NonNull Row application, @NonNull String branch) {
         Map<String, Object> settings = ApplicationReleases.storedSettings(application);
         return SiteSources.hasRepository(settings) && GitRefNames.isValid(branch)
-            && branch.equals(GitSourceSchema.declaredBranch(settings));
+            && branch.equals(GitCheckout.branchOf(InstanceModel.MODEL_ID, application.get(InstanceModel.ID),
+                settings));
     }
 
     /** @return whether the record deploys through the release engine, the one lane a hook starts */
