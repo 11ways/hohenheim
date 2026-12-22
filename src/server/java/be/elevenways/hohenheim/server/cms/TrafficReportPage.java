@@ -95,14 +95,14 @@ public final class TrafficReportPage extends PanelPage {
         TrafficScreens.Links links = new TrafficScreens.Links() {
             @Override
             public @Nullable String site(@NonNull String source) {
-                Integer siteId = HohenheimTraffic.siteOf(source);
+                Integer siteId = read.removedSites().contains(source) ? null : HohenheimTraffic.siteOf(source);
                 return siteId == null ? null
                     : CmsRoutes.subpage(panel, HohenheimSlugs.SITES, siteId, HohenheimSlugs.Tab.TRAFFIC).toUrl();
             }
 
             @Override
             public @Nullable String path(@NonNull String source, @NonNull String path) {
-                Integer siteId = HohenheimTraffic.siteOf(source);
+                Integer siteId = read.removedSites().contains(source) ? null : HohenheimTraffic.siteOf(source);
                 return siteId == null ? null : SiteAccessLogPage.pathLines(panel, siteId, path);
             }
         };

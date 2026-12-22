@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.docker.GatewayRole;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.network.LocalNetworkListener;
@@ -32,7 +33,10 @@ import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.GuestCardRefused;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
@@ -66,6 +70,7 @@ import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.history.ActionModel;
@@ -82,6 +87,7 @@ import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.orm.command.Commands;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.test.support.DatasourceProbe;
+import org.assertj.core.api.ThrowableAssert;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -115,6 +121,7 @@ import static be.elevenways.hohenheim.test.FakeNetbird.object;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.assertj.core.api.Assertions.tuple;
 
 /**
@@ -1379,7 +1386,9 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
         FakeDockerDaemon daemon = new FakeDockerDaemon();
         daemon.install();
         daemon.installWayInKind();
-        OwnNetworks.overrideForTest(new StillNetworkMachine());
+        StillNetworkMachine machine = new StillNetworkMachine();
+        OwnNetworks.overrideForTest(machine);
+        HostFixtures.LocalHostState local = HostFixtures.captureLocal();
         Integer networkId = null;
         try (FakeNetbird vpn = FakeNetbird.start()) {
             VpnConnections.save(FakeNetbird.ADDRESS, Secret.of(FakeNetbird.TOKEN), null, true, null);
@@ -1423,6 +1432,27 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             assertThat(createsOf(daemon, handle)).as("step 2: THE ASSERTION, the container it was").isEqualTo(made2);
             assertThat(daemon.calls()).as("step 2: one identity").doesNotContain("volume-remove:" + state);
 
+            // 2b. The routes of a running app's cards are written inside its join's transaction, by a helper that has
+            //     not ended at the first look: the daemon tells its end, never a paced poll, which a transaction
+            //     refuses. One that never ends is refused as having given no answer.
+            DockerInstanceRuntime driver = daemon.sharedBridgeDriver();
+            NetworkCard card = OwnNetworks.cardsFor(app).getFirst();
+            List<NetworkCard> routed = List.of(new NetworkCard(card.bridge(), card.dockerNetwork(), card.address(),
+                card.gateway(), card.prefixLength(), card.domain(), card.names(), true, false, false,
+                List.of(new NetworkCard.Route("192.168.10.0/24", card.address()))));
+            String helper = handle + "-routes";
+            daemon.awaitNextOneShot(0, "");
+            assertThat(refusalInTransaction(() -> driver.settleRoutes(handle, routed)))
+                .as("step 2b: THE ASSERTION, written inside the transaction").isNull();
+            assertThat(daemon.calls()).as("step 2b: by the daemon's own wait, the helper gone")
+                .containsSubsequence("start:" + helper, "wait:" + helper, "destroy:" + helper);
+            Duration clock = Now.offset();
+            daemon.hangNextOneShot("");
+            Throwable silent = refusalInTransaction(() -> driver.settleRoutes(handle, routed));
+            Now.setOffset(clock);
+            assertThat(inEnglish(GuestCardRefused.reasonOf(Objects.requireNonNull(silent, "step 2b: refused"))))
+                .as("step 2b: a helper that never ends").contains("192.168.10.0/24").contains("no answer in 30 s");
+
             // 3. The range changes: made again, over the same volume, so it is the same device; on its way until the
             //    next round finds it connected.
             vpn.held("/networks/" + FakeNetbird.NETWORK + "/resources", FakeNetbird.RESOURCE)
@@ -1465,6 +1495,23 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             assertThat(said(networkId)).as("step 3b: enrolled, quiet again").isEmpty();
             Now.setOffset(Duration.ZERO);
 
+            // 3c. Its network cannot be written to its machine: a start is refused naming the network and why, and the
+            //     network says the same of the round that tries again. Written once more, it is on its way.
+            String unwritten = "its network vr3-lab could not be set up on its server: the ruleset is refused";
+            machine.refusal = "the ruleset is refused";
+            instances.stop(app);
+            Violations refused = catchThrowableOfType(() -> instances.start(app, DeployTrigger.SYSTEM),
+                Violations.class);
+            assertThat(inEnglish(refused.all().getFirst().message())).as("step 3c: THE ASSERTION, which and why")
+                .contains(unwritten);
+            VpnWayIns.keepAll();
+            assertThat(said(networkId)).as("step 3c: the network says why").containsExactly(
+                "net_vpn_reach_failed_why");
+            assertThat(troubleOf(networkId)).as("step 3c: in the deploy's words").contains(unwritten);
+            machine.refusal = null;
+            VpnWayIns.keepAll();
+            assertThat(said(networkId)).as("step 3c: on its way").containsExactly("net_vpn_reach_connecting");
+
             // 4. Its group deleted in the VPN: a device joins its groups when it enrols alone, so the app goes with
             //    its identity and another is made, in the new group.
             vpn.remove("/groups", networks.findById(networkId).get(NetworkModel.VPN_GROUP));
@@ -1479,8 +1526,24 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             reach(networkId, null);
             assertThat(VpnWayIns.wayInOf(networkId)).as("step 5: no app").isNull();
             assertThat(said(networkId)).as("step 5: nothing to say").isEmpty();
+
+            // 6. Chosen again while its server has no memory left to give: the network says so in that refusal's own
+            //    words, never that the server's log knows. With room again, the next round makes it.
+            HostFixtures.makeLocalPlaceable(InstanceCapacity.bookedMbOn(HostModel.localHostId()) + 1
+                + Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB));
+            reach(networkId, FakeNetbird.RESOURCE);
+            assertThat(VpnWayIns.wayInOf(networkId)).as("step 6: none made").isNull();
+            assertThat(troubleOf(networkId)).as("step 6: THE ASSERTION, why")
+                .contains("could not set up the NetBird app").contains("has too little of its memory budget free")
+                .doesNotContain("log says why");
+            local.restore();
+            HostFixtures.admitLocal();
+            VpnWayIns.keepAll();
+            assertThat(said(networkId)).as("step 6: made").containsExactly("net_vpn_reach_connecting");
+            reach(networkId, null);
         } finally {
             Now.setOffset(Duration.ZERO);
+            local.restore();
             forgetTheConnection();
             if (networkId != null) HardDeletes.byId(networks, networkId);
             OwnNetworks.overrideForTest(null);
@@ -1496,6 +1559,23 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
     private static List<String> said(int networkId) {
         return VpnReaches.troubleWords(Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId)))
             .stream().map(Microcopy::key).toList();
+    }
+
+    /** @return what a daemon call threw inside a transaction of its own, null when it went through */
+    private static Throwable refusalInTransaction(ThrowableAssert.ThrowingCallable call) {
+        AtomicReference<Throwable> refused = new AtomicReference<>();
+        Datasources.getDefault().withTransaction(tx -> refused.set(catchThrowable(call)));
+        return refused.get();
+    }
+
+    /** @return the one thing a network's page and read say of its ranges beside their names, as a reader reads it */
+    private static String troubleOf(int networkId) {
+        return inEnglish(VpnReaches.troubleWords(Objects.requireNonNull(Models.get(NetworkModel.class)
+            .findById(networkId))).getFirst());
+    }
+
+    private static String inEnglish(Microcopy words) {
+        return words.resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver());
     }
 
     /** Saves what a network's apps reach, as a person's choice, and waits for the round it asks. */

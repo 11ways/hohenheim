@@ -63,6 +63,7 @@ import java.io.OutputStream;
 import java.net.BindException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -303,7 +304,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     private final List<Stdin> stdins = Collections.synchronizedList(new ArrayList<>());
 
     /** A one-shot (a container created through the daemon API, not the runtime face): what its start answers. */
-    private record OneShotAnswer(int exitCode, @NonNull String output, boolean hangs) {
+    private record OneShotAnswer(int exitCode, @NonNull String output, boolean hangs, boolean awaited) {
     }
 
     /** Consumed by the next container the daemon API starts; unscripted, a one-shot exits 0 and prints nothing. */
@@ -323,6 +324,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     /** one-shots that never end by themselves; each inspect of one moves the clock past any time limit. */
     private final Set<String> hanging = new LinkedHashSet<>();
+
+    /** one-shot -> the exit code it ends with once its end is waited for; see {@link #awaitNextOneShot}. */
+    private final Map<String, Integer> awaited = new LinkedHashMap<>();
 
     /** handle -> what the workload printed, read back by a daemon keeping console logs ({@link #keepConsoleLogs}). */
     private final Map<String, String> consoleLogs = new ConcurrentHashMap<>();
@@ -431,7 +435,15 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     /** The NEXT one-shot the daemon API starts exits with this code after printing {@code output}. */
     public void answerNextOneShot(int exitCode, @NonNull String output) {
-        this.nextOneShot = new OneShotAnswer(exitCode, output, false);
+        this.nextOneShot = new OneShotAnswer(exitCode, output, false, false);
+    }
+
+    /**
+     * The NEXT one-shot the daemon API starts runs at every look and ends, with this code after printing {@code
+     * output}, only when its end is waited for through the daemon.
+     */
+    public void awaitNextOneShot(int exitCode, @NonNull String output) {
+        this.nextOneShot = new OneShotAnswer(exitCode, output, false, true);
     }
 
     /**
@@ -440,7 +452,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
      * wait. The caller restores the offset.
      */
     public void hangNextOneShot(@NonNull String output) {
-        this.nextOneShot = new OneShotAnswer(0, output, true);
+        this.nextOneShot = new OneShotAnswer(0, output, true, false);
     }
 
     /**
@@ -2557,18 +2569,39 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 this.calls.add("start:" + name);
                 return response(204, "", "application/json");
             }
-            OneShotAnswer answer = this.nextOneShot != null ? this.nextOneShot : new OneShotAnswer(0, "", false);
+            OneShotAnswer answer = this.nextOneShot != null ? this.nextOneShot : new OneShotAnswer(0, "", false,
+                false);
             this.nextOneShot = null;
             this.outputs.put(name, answer.output());
             if (answer.hangs()) {
                 workload.running = true;
                 this.hanging.add(name);
+            } else if (answer.awaited()) {
+                workload.running = true;
+                this.awaited.put(name, answer.exitCode());
             } else {
                 workload.running = false;
                 this.exitCodes.put(name, answer.exitCode());
             }
             this.calls.add("start:" + name);
             return response(204, "", "application/json");
+        }
+        if ("POST".equals(method) && path.startsWith("/containers/") && path.endsWith("/wait")) {
+            String name = path.substring("/containers/".length(), path.length() - "/wait".length());
+            Workload workload = this.workloads.get(name);
+            if (workload == null) {
+                return json(404, Map.of("message", "No such container: " + name));
+            }
+            this.calls.add("wait:" + name);
+            Integer ends = this.awaited.remove(name);
+            if (ends != null) {
+                workload.running = false;
+                this.exitCodes.put(name, ends);
+            } else if (workload.running) {
+                // The daemon answers nothing while it runs: its caller's read times out.
+                throw new SocketTimeoutException("FakeDockerDaemon: " + name + " still runs");
+            }
+            return json(200, Map.of("StatusCode", this.exitCodes.getOrDefault(name, 0)));
         }
         if ("GET".equals(method) && path.startsWith("/containers/") && path.endsWith("/logs")) {
             String name = path.substring("/containers/".length(), path.length() - "/logs".length());

@@ -379,7 +379,7 @@ public final class DockerInstanceRuntime
                 body.put("Cmd", List.of(CardRoutes.script(NetworkCard.routedOnce(cards), false)));
                 body.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "container:" + handle)));
                 outcome = this.runToCompletion(helper, body, ContainerHardening.NETWORK_ROUTES, ROUTES_TIMEOUT_MS, 20,
-                    ignored -> { }, "routes");
+                    ignored -> { }, "routes", this::endByDaemon);
             } catch (IOException | RuntimeException failed) {
                 if (this.ended(handle)) {
                     return;
@@ -3629,7 +3629,7 @@ public final class DockerInstanceRuntime
         containerSpec.put("HostConfig", hostConfig);
 
         PreDeploySupport.Outcome outcome = runToCompletion(handle, containerSpec, spec.hardening(), timeoutMs, 100,
-            ignored -> { }, "install");
+            ignored -> { }, "install", this::endByPoll);
         if (outcome.timedOut()) {
             throw new IOException("Install step for '" + spec.handle()
                 + "' exceeded its " + timeoutMs + "ms timeout and was removed");
@@ -3656,13 +3656,22 @@ public final class DockerInstanceRuntime
         String handle = OneShot.PRE_DEPLOY.beside(spec.handle());
         OwnerLabels.removeHelperIfOwnedBy(this.docker, handle, owner.model(), owner.id());
         return runToCompletion(handle, buildSpec(spec.asOneShot(argv, env), network, this.siblingImageVolumes(spec)),
-            spec.hardening(), timeoutMs, tailLines, beforeStart, "pre-deploy");
+            spec.hardening(), timeoutMs, tailLines, beforeStart, "pre-deploy", this::endByPoll);
+    }
+
+    /** How the end of a started one-shot is waited for: {@link #endByPoll} or {@link #endByDaemon}. */
+    @FunctionalInterface
+    private interface EndWait {
+
+        PreDeploySupport.@NonNull Outcome of(@NonNull String handle, long timeoutMs, int tailLines,
+                                             @NonNull String what) throws IOException;
     }
 
     /**
      * THE one create, start, wait, tail and remove of a one-shot sibling.
      *
      * @param what the one-shot's name in a refusal ("install", "pre-deploy")
+     * @param end  how its end is waited for
      * @return the outcome; timed out when the limit passed while it still ran, its tail read before the removal
      */
     private PreDeploySupport.@NonNull Outcome runToCompletion(@NonNull String handle,
@@ -3670,31 +3679,13 @@ public final class DockerInstanceRuntime
                                                              ContainerHardening.@NonNull Profile hardening,
                                                              long timeoutMs, int tailLines,
                                                              @NonNull BeforeStart beforeStart,
-                                                             @NonNull String what) throws IOException {
+                                                             @NonNull String what, @NonNull EndWait end)
+            throws IOException {
         this.docker.createContainer(handle, containerSpec, hardening);
         try {
             beforeStart.run(handle);
             this.docker.startContainer(handle);
-            Now.Deadline deadline = Now.deadline(Duration.ofMillis(timeoutMs));
-            while (true) {
-                Map<String, Object> inspect = this.docker.inspectContainer(handle);
-                Object state = inspect.get("State");
-                boolean running = state instanceof Map<?, ?> s
-                    && Boolean.TRUE.equals(s.get("Running"));
-                if (!running) {
-                    int exitCode = RawValues.intOr(RawValues.map(state).get("ExitCode"), -1);
-                    return new PreDeploySupport.Outcome(false, exitCode, tailOf(handle, tailLines, what));
-                }
-                if (deadline.passed()) {
-                    return new PreDeploySupport.Outcome(true, -1, tailOf(handle, tailLines, what));
-                }
-                try {
-                    Pace.sleep(Duration.ofMillis(ONE_SHOT_POLL_MS));
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException(what + " wait interrupted for '" + handle + "'");
-                }
-            }
+            return end.of(handle, timeoutMs, tailLines, what);
         } finally {
             try {
                 this.docker.removeHelperContainer(handle);
@@ -3703,6 +3694,59 @@ public final class DockerInstanceRuntime
                 // destroy; never mask the run's real outcome with cleanup noise.
             }
         }
+    }
+
+    /** Looks at the one-shot again and again: a person ends an install and a pre-deploy by interrupting the wait. */
+    private PreDeploySupport.@NonNull Outcome endByPoll(@NonNull String handle, long timeoutMs, int tailLines,
+                                                        @NonNull String what) throws IOException {
+        Now.Deadline deadline = Now.deadline(Duration.ofMillis(timeoutMs));
+        while (true) {
+            PreDeploySupport.Outcome ended = this.endedOneShot(handle, tailLines, what);
+            if (ended != null) {
+                return ended;
+            }
+            if (deadline.passed()) {
+                return new PreDeploySupport.Outcome(true, -1, tailOf(handle, tailLines, what));
+            }
+            try {
+                Pace.sleep(Duration.ofMillis(ONE_SHOT_POLL_MS));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException(what + " wait interrupted for '" + handle + "'");
+            }
+        }
+    }
+
+    /**
+     * Leaves the wait to the daemon, never a paced poll: a join writes its app's routes inside its transaction, where
+     * Pace refuses to wait (as BorgHelper.follow does for a helper nobody watches).
+     *
+     * @throws IOException when the daemon could not be asked while the one-shot still ran
+     */
+    private PreDeploySupport.@NonNull Outcome endByDaemon(@NonNull String handle, long timeoutMs, int tailLines,
+                                                          @NonNull String what) throws IOException {
+        Now.Deadline deadline = Now.deadline(Duration.ofMillis(timeoutMs));
+        try {
+            int exitCode = this.docker.waitContainer(handle, timeoutMs);
+            return new PreDeploySupport.Outcome(false, exitCode, tailOf(handle, tailLines, what));
+        } catch (IOException unwaited) {
+            PreDeploySupport.Outcome ended = this.endedOneShot(handle, tailLines, what);
+            if (ended != null) {
+                return ended;
+            }
+            if (deadline.passed()) {
+                return new PreDeploySupport.Outcome(true, -1, tailOf(handle, tailLines, what));
+            }
+            throw unwaited;
+        }
+    }
+
+    /** @return the outcome of a one-shot that ended, null while it runs */
+    private PreDeploySupport.@Nullable Outcome endedOneShot(@NonNull String handle, int tailLines,
+                                                            @NonNull String what) throws IOException {
+        Map<String, Object> state = RawValues.map(this.docker.inspectContainer(handle).get("State"));
+        return Boolean.TRUE.equals(state.get("Running")) ? null : new PreDeploySupport.Outcome(false,
+            RawValues.intOr(state.get("ExitCode"), -1), tailOf(handle, tailLines, what));
     }
 
     /** The one-shot's last output lines; a note in their place when the daemon cannot give them. */

@@ -164,7 +164,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "source hohenheim:instance_template_volume@admin", "source hohenheim:manage_build_hook@manage",
         "source hohenheim:manage_dns_record@manage", "source hohenheim:manage_dns_record@manage_picker",
         "source hohenheim:manage_instance_schedule_step@manage", "source hohenheim:network_member_candidate",
-        "source hohenheim:notification_channel@admin", "source hohenheim:reconcile_finding@admin",
+        "source hohenheim:reconcile_finding@admin",
         "source hohenheim:release_operation", "source hohenheim:release_operation@admin",
         "source hohenheim:release_operation@admin_picker", "source hohenheim:released_claim@admin",
         "source hohenheim:spamservice_system_users"};

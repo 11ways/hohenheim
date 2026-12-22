@@ -61,19 +61,20 @@ public final class VpnWayInKind implements InstanceKindHandler {
 
     public static final Schema SETTINGS_SCHEMA = new Schema();
 
-    /** The VPN's management address the client signs in at. */
+    /**
+     * The VPN's management address the client signs in at.
+     *
+     * AIDEV-NOTE: every setting of this kind is written by VpnWayIns alone, so each is in the app's read and in no form
+     * a person types in, as a release's recorded facts are (ReleaseKind).
+     */
     public static final StringField MANAGEMENT = SETTINGS_SCHEMA.addField(StringField.builder()
-        .name("management_url").build());
+        .name("management_url").visibleIn(EditView.DETAIL).build());
 
     /** The name the client gives itself in the VPN. */
-    public static final StringField HOSTNAME = SETTINGS_SCHEMA.addField(StringField.builder().name("hostname").build());
+    public static final StringField HOSTNAME = SETTINGS_SCHEMA.addField(StringField.builder().name("hostname")
+        .visibleIn(EditView.DETAIL).build());
 
-    /**
-     * The network's block, whose members' packets it carries; stored only beside {@link #REACHES}.
-     *
-     * AIDEV-NOTE: this, the ranges and the volumes are written by VpnWayIns alone, so they are in the app's read and in
-     * no form a person types in, as a release's recorded facts are (ReleaseKind).
-     */
+    /** The network's block, whose members' packets it carries; stored only beside {@link #REACHES}. */
     public static final StringField BLOCK = SETTINGS_SCHEMA.addField(StringField.builder().name("block")
         .visibleIn(EditView.DETAIL).build());
 

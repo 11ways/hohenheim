@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.network.PrivateNames;
 import be.elevenways.hohenheim.server.network.VpnRoutes;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
@@ -45,6 +46,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -115,8 +117,11 @@ public final class VpnWayIns {
     /** How long after that start the next one waits, while the VPN still holds no device of it. */
     private static final Duration STARTED_AGAIN_AFTER = Duration.ofMinutes(5);
 
-    /** The networks whose way in the last round could not keep, by id; why is in the server's log. */
-    private static final Set<Integer> FAILED = ConcurrentHashMap.newKeySet();
+    /**
+     * The networks whose way in the last round could not keep, by id, each with why in words, empty where the failure
+     * has none a person may read; the server's log has it then.
+     */
+    private static final Map<Integer, Optional<Microcopy>> FAILED = new ConcurrentHashMap<>();
 
     /** How many device names a page shows before "and N more". */
     public static final int NAMES_SHOWN = 2;
@@ -351,7 +356,9 @@ public final class VpnWayIns {
     private static void failedNetwork(@NonNull Row network, @NonNull TaskBatch batch,
                                       @NonNull RuntimeException failed) {
         String name = network.get(NetworkModel.NAME);
-        FAILED.add(network.get(NetworkModel.ID));
+        // A refusal of Hohenheim's own is words (no room in the server's memory budget, a deploy that failed).
+        FAILED.put(network.get(NetworkModel.ID), AsyncFailures.first(failed, Violations.class) == null
+            ? Optional.empty() : Optional.of(HohenheimViolations.wordsOf(failed)));
         // The server log names the cause (the NetBird token never travels in a message); the run reads the safe words.
         Blast.log("VPN: the way in of network", name, "was not kept -",
             ConsoleRedaction.withoutUrlCredentials(HohenheimViolations.reasonOf(failed)));
@@ -730,12 +737,16 @@ public final class VpnWayIns {
         if (runs && Boolean.TRUE.equals(connected)) {
             return null;
         }
+        Optional<Microcopy> failed = FAILED.get(networkId);
         String key;
         if (connection.get(VpnConnectionModel.REFUSED_SINCE) != null) {
             key = "net_vpn_reach_refused";
         } else if (connection.get(VpnConnectionModel.UNANSWERED_SINCE) != null) {
             key = "net_vpn_reach_unanswered";
-        } else if (FAILED.contains(networkId)) {
+        } else if (failed != null) {
+            if (failed.isPresent()) {
+                return HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_reach_failed_why").withArg("reason", failed.get());
+            }
             key = "net_vpn_reach_failed";
         } else if (wayIn == null || InstanceModel.STATUS_CREATED.equals(wayIn.get(InstanceModel.STATUS))) {
             key = "net_vpn_reach_coming";

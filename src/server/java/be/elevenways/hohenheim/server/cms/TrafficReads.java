@@ -57,6 +57,7 @@ import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -258,12 +259,13 @@ public final class TrafficReads {
      * @param top      the table a tool asked for, null for none
      * @param tables   every table asked ({@code top} and {@code also}), in their declared order; the sites' rankings
      *                 are no table and stand in {@code sitesByRequests} and {@code sitesBySent}
+     * @param removedSites the sources read whose site was removed since: named so, and leading nowhere
      */
     public record Read(@NonNull TrafficQuery query, @NonNull TrafficTotals totals, @NonNull TrafficTotals before,
                        @NonNull DataBuckets steps, @Nullable DataBuckets outcomes, @NonNull DataBuckets sent,
                        @NonNull DataBuckets times, @Nullable Top top, @NonNull Map<Top, DataTable> tables,
                        @Nullable DataBuckets sitesByRequests, @Nullable DataBuckets sitesBySent,
-                       @Nullable Microcopy tableWarning) {
+                       @Nullable Microcopy tableWarning, @NonNull Set<String> removedSites) {
 
         public Read {
             EnumMap<Top, DataTable> copied = new EnumMap<>(Top.class);
@@ -370,8 +372,11 @@ public final class TrafficReads {
         // A zone's steps are per exact outcome, which each period's statuses table holds.
         TrafficReader.Collected span = reader.collected(query,
             reach == Reach.ZONE || asked.stream().anyMatch(each -> each.table != null));
+        Set<String> removed = Set.of();
         if (reach == Reach.SERVER) {
-            span = span.naming(siteNames(span.sources(), caller)::get);
+            SiteNames named = siteNames(span.sources(), caller);
+            span = span.naming(named.names()::get);
+            removed = named.removed();
         }
         // Every label is a name the caller reads: a family's, a catch-all's in the caller's words, never a key.
         LocaleChain chain = caller != null ? caller.locales() : LocaleChain.empty();
@@ -412,15 +417,19 @@ public final class TrafficReads {
             span.series(TrafficMeasure.BYTES_SENT, chain, resolver),
             span.series(TrafficMeasure.RESPONSE_TIME, chain, resolver), top, tables,
             sites ? span.rank(TrafficMeasure.REQUESTS, TOP_ROWS, chain, resolver) : null,
-            sites ? span.rank(TrafficMeasure.BYTES_SENT, TOP_ROWS, chain, resolver) : null, evidence.warning());
+            sites ? span.rank(TrafficMeasure.BYTES_SENT, TOP_ROWS, chain, resolver) : null, evidence.warning(),
+            removed);
+    }
+
+    /** Each source's name, and which of them name a site removed since. */
+    private record SiteNames(@NonNull Map<String, String> names, @NonNull Set<String> removed) {
     }
 
     /**
      * @return each source's name: a site's own, the names nobody serves and a site removed since in the caller's
      *         words; one query for the sites among them
      */
-    private static @NonNull Map<String, String> siteNames(@NonNull Set<String> sources,
-                                                          @Nullable AccessContext caller) {
+    private static @NonNull SiteNames siteNames(@NonNull Set<String> sources, @Nullable AccessContext caller) {
         Map<String, String> names = new HashMap<>();
         List<Integer> ids = new ArrayList<>();
         for (String source : sources) {
@@ -436,11 +445,15 @@ public final class TrafficReads {
                 names.put(HohenheimTraffic.sourceOf(site.get(SiteModel.ID)), site.get(SiteModel.NAME));
             }
         }
-        String removed = words(caller, HohenheimMicrocopy.TRAFFIC_SCREEN.of("traffic_removed_site"));
+        String gone = words(caller, HohenheimMicrocopy.TRAFFIC_SCREEN.of("traffic_removed_site"));
+        Set<String> removed = new HashSet<>();
         for (Integer id : ids) {
-            names.putIfAbsent(HohenheimTraffic.sourceOf(id), removed);
+            String source = HohenheimTraffic.sourceOf(id);
+            if (names.putIfAbsent(source, gone) == null) {
+                removed.add(source);
+            }
         }
-        return names;
+        return new SiteNames(names, removed);
     }
 
     /** @return a zone's series per status class, each named by the DNS outcomes it holds */

@@ -28,6 +28,8 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusClients;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
@@ -579,7 +581,8 @@ public final class OwnNetworks {
      * The cards an app has on networks of one's own, each network written to its machine first, so a started app
      * finds its network as its rows declare it; a network's way in gets its card at the way-in address.
      *
-     * @throws IOException when a network cannot be written: the app does not start on a network that is not there
+     * @throws DeployFailure.Named when a network cannot be written, naming it: the app does not start on a network
+     *                             that is not there
      */
     public static @NonNull List<NetworkCard> cardsFor(int instanceId) throws IOException {
         List<NetworkCard> cards = new ArrayList<>();
@@ -589,7 +592,7 @@ public final class OwnNetworks {
                 continue;
             }
             OwnNetworkState state = stateOf(network);
-            applyTo(state, network);
+            applyForStart(state, network);
             for (OwnNetworkState.Member each : state.members()) {
                 if (each.instanceId() == instanceId) {
                     cards.add(state.cardOf(each));
@@ -600,10 +603,24 @@ public final class OwnNetworks {
         Row network = wayInOf == null ? null : Models.get(NetworkModel.class).findById(wayInOf);
         if (network != null) {
             OwnNetworkState state = stateOf(network);
-            applyTo(state, network);
+            applyForStart(state, network);
             cards.add(state.wayInCard());
         }
         return List.copyOf(cards);
+    }
+
+    /** Writes a network to its machine for an app that starts on it, a failure said with the network's name. */
+    private static void applyForStart(@NonNull OwnNetworkState state, @NonNull Row network) throws IOException {
+        try {
+            applyTo(state, network);
+        } catch (IOException failed) {
+            Microcopy reason = DeployFailure.of(failed) == DeployFailure.UNKNOWN
+                ? Microcopy.literal(ConsoleRedaction.withoutUrlCredentials(failed.getMessage()))
+                : DeployFailure.reasonOf(failed);
+            throw new DeployFailure.Named(DeployFailure.NETWORK_UNWRITTEN, "The network " + state.name()
+                + " could not be written to its machine: " + failed.getMessage(),
+                Map.of("network", state.name(), "reason", reason), failed);
+        }
     }
 
     /** Removes every member row of an app, as its teardown does; its place as a gateway goes with it. */

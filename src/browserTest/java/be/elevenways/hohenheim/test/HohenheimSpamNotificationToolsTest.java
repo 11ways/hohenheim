@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.text.InOrder;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -135,6 +136,9 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             channel = code.group();
             String read = admin.call("read", Map.of("codes", List.of(channel))).text();
             assertThat(read).as("step 5: read back").contains("ops " + tag).doesNotContain(hook);
+            assertThat(admin.call("list", Map.of("kind", "notification_channel", "search", tag)).text())
+                .as("step 5: THE ASSERTION, found again by its code, its address never listed").contains(channel)
+                .contains("ops " + tag).doesNotContain(hook);
             McpHttpSession.Answer changed = admin.call("notification_channel_set", Map.of("code", channel,
                 "name", "alerts " + tag, "events", List.of("deploy_failed", "backup_failed")));
             assertThat(changed.error()).as("step 5: " + changed.text()).isFalse();
@@ -161,6 +165,9 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
                 .as("step 7: no spam service choice").isTrue();
             assertThat(person.call("notification_channel_set", Map.of("code", channel, "name", "taken " + tag))
                 .error()).as("step 7: no channel change").isTrue();
+            assertThat(person.call("list", Map.of("kind", "notification_channel")).text())
+                .as("step 7: nor a list of them").doesNotContain(channel).doesNotContain("alerts " + tag);
+            assertThat(person.call("list", Map.of("kind", "mail_way")).error()).as("step 7: nor of the ways").isTrue();
 
             McpHttpSession.Answer deleted = admin.call("delete", Map.of("code", channel));
             assertThat(deleted.error()).as("step 6: " + deleted.text()).isFalse();
@@ -236,6 +243,10 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             String read = admin.call("read", Map.of("codes", List.of(first, second))).text();
             assertThat(read).as("step 3: read without a secret").contains("Herald " + tag).contains("Own server " + tag)
                 .doesNotContain(token);
+            String listed = admin.call("list", Map.of("kind", "mail_way")).text();
+            InOrder.assertThat(listed).as("step 3: THE ASSERTION, listed by their codes, the first tried first")
+                .contains(first, second);
+            assertThat(listed).as("step 3: by name, no secret").contains("Own server " + tag).doesNotContain(token);
             assertThat(settingsPage()).as("step 3: the settings page lists both by name and kind")
                 .contains("Herald " + tag).contains("Notification hub").contains("Own server " + tag)
                 .contains("Mail server").doesNotContain("warnings reach the panel only").doesNotContain(token);
@@ -265,6 +276,8 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             // 6. Moved up, the mail server is first; deleted, both are gone.
             assertThat(admin.call("mail_way_move", Map.of("code", second, "direction", "up")).error())
                 .as("step 6: moved").isFalse();
+            InOrder.assertThat(admin.call("list", Map.of("kind", "mail_way")).text())
+                .as("step 6: listed in its new order").contains(second, first);
             assertThat(sentBy("four-" + tag)).as("step 6: by the one now first").isEqualTo("Own server " + tag);
             // With no way answering a mail waits for its next try, it is not lost.
             assertThat(admin.call("delete", Map.of("code", second)).error()).as("step 6: deleted").isFalse();

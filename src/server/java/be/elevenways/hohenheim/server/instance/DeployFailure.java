@@ -176,6 +176,9 @@ public enum DeployFailure {
     /** A container publishing ports has a network of one's own as its connection, which nothing outside reaches. */
     OWN_NETWORK_PORTS("deploy_failed_own_network_ports", failure -> false),
 
+    /** A network of one's own the workload is on could not be set up on its server: the words name it and say why. */
+    NETWORK_UNWRITTEN("deploy_failed_network", failure -> false),
+
     /** The daemon found no device file the container is given on its server (a device row's, or a way out's tunnel). */
     DEVICE_MISSING("deploy_failed_device_missing", daemonSaid("error gathering device information")),
 
@@ -200,14 +203,20 @@ public enum DeployFailure {
     public static final class Named extends IOException {
 
         private final @NonNull DeployFailure kind;
-        private final @NonNull Map<String, String> words;
+        private final @NonNull Map<String, ?> words;
 
         /**
          * @param diagnostic what the log says of it
          * @param words      the arguments of the member's sentence, by name
          */
-        public Named(@NonNull DeployFailure kind, @NonNull String diagnostic, @NonNull Map<String, String> words) {
-            super(diagnostic);
+        public Named(@NonNull DeployFailure kind, @NonNull String diagnostic, @NonNull Map<String, ?> words) {
+            this(kind, diagnostic, words, null);
+        }
+
+        /** @param cause the failure this one says in words, kept for the log and for who asks what caused it */
+        public Named(@NonNull DeployFailure kind, @NonNull String diagnostic, @NonNull Map<String, ?> words,
+                     @Nullable Throwable cause) {
+            super(diagnostic, cause);
             this.kind = kind;
             this.words = Map.copyOf(words);
         }
@@ -356,11 +365,15 @@ public enum DeployFailure {
         return null;
     }
 
-    /** @return this member's words with these arguments by name, for a failure that never was a throwable */
-    public @NonNull Microcopy said(@NonNull Map<String, String> arguments) {
+    /**
+     * @param arguments the arguments by name, each a text or words of their own
+     * @return this member's words with them, for a failure that never was a throwable
+     */
+    public @NonNull Microcopy said(@NonNull Map<String, ?> arguments) {
         Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(this.key);
-        for (Map.Entry<String, String> word : arguments.entrySet()) {
-            words = words.withArg(word.getKey(), word.getValue());
+        for (Map.Entry<String, ?> word : arguments.entrySet()) {
+            words = word.getValue() instanceof Microcopy nested ? words.withArg(word.getKey(), nested)
+                : words.withArg(word.getKey(), String.valueOf(word.getValue()));
         }
         return words;
     }
@@ -439,7 +452,8 @@ public enum DeployFailure {
                  PUBLICATION_MISMATCH, IMPORT_NO_ROOM, IMPORT_UNPACK_FAILED, IMPORT_STORE_FULL, NAME_HELD,
                  VOLUME_CARRY_ROOM, VOLUME_CARRY_DIFFERS, DEPENDENCY_UNKNOWN, DEPENDENCY_UNCHECKED,
                  DEPENDENCY_UNHEALTHY, NOTHING_TO_ROLL_BACK, GUEST_GROUP_TOOLS, GUEST_GROUP_TAKEN,
-                 PINNED_BUILD_GONE, OWN_NETWORK_PORTS, DEVICE_MISSING, CATALOG_IMAGE_MISSING, SPAM_SERVICE_KEY_UNMOVED,
+                 PINNED_BUILD_GONE, OWN_NETWORK_PORTS, NETWORK_UNWRITTEN, DEVICE_MISSING, CATALOG_IMAGE_MISSING,
+                 SPAM_SERVICE_KEY_UNMOVED,
                  SPAM_SERVICE_KEY_LOST -> report.asFinalReport();
             case DAEMON_UNREACHABLE, ROOT_DISK_UNCOUNTED, VOLUME_CARRY_FAILED, DEPENDENCY_TIMED_OUT,
                  DEPENDENCY_WAIT_ENDED, INTERRUPTED, GUEST_GROUP_FAILED, UNKNOWN -> outcomeUnknown(report);

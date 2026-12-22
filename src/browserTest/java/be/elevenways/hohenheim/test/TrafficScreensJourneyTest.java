@@ -232,13 +232,22 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
             // 2. Its cost stays flat as sites and their traffic grow: the sites' names are one query.
             DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
             int quiet = probe.warmedRoundTrips(() -> adminFetched(report));
+            int gone = 0;
             for (String letter : List.of("c", "d", "e")) {
                 int grown = fixture.site(letter);
+                gone = grown;
                 fixture.request(grown, "/grown");
                 TrafficFixtures.counted(HohenheimTraffic.sourceOf(grown), 1, began);
             }
             assertThat(probe.warmedRoundTrips(() -> adminFetched(report))).as("step 2: more sites, one query set")
                 .isEqualTo(quiet);
+
+            // 2b. A site removed since keeps its figures under words of its own and leads nowhere: its pages are gone.
+            String served = "/sites/" + gone + "/";
+            assertThat(adminGet(report).body()).as("step 2b: a site that stands leads to its pages").contains(served);
+            HardDeletes.byId(Models.get(SiteModel.class), gone);
+            assertThat(adminGet(report).body()).as("step 2b: THE ASSERTION, removed, named so and no link")
+                .contains("A removed site").contains("/grown").doesNotContain(served);
 
             // 3. An hour that counted nothing says so in one line.
             HttpResponse<String> quietHour = adminGet(report + "?period=hour&until=2000-01-03T10:00");

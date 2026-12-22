@@ -42,6 +42,7 @@ import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleRunModel;
 import be.elevenways.zenit.delivery.server.DeliveryModel;
+import be.elevenways.zenit.delivery.server.ways.MailWayModel;
 import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.server.operation.OperationRunOperations;
 import be.elevenways.zenit.server.operation.OperationRuns;
@@ -108,7 +109,8 @@ public final class HohenheimMcpModule implements ZenitModule {
         ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID, SiteOutageModel.MODEL_ID, NetworkModel.MODEL_ID,
         NetworkMemberModel.MODEL_ID, SharedFolderModel.MODEL_ID, SharedFolderUseModel.MODEL_ID,
         SandboxModel.MODEL_ID, LocalNetworkModel.MODEL_ID, NetworkNameModel.MODEL_ID,
-        DynamicDnsNameModel.MODEL_ID, DiskPoolModel.MODEL_ID);
+        DynamicDnsNameModel.MODEL_ID, DiskPoolModel.MODEL_ID, NotificationChannelModel.MODEL_ID,
+        MailWayModel.MODEL_ID);
 
     @Override
     public @NonNull Set<String> initializesAfter() {
@@ -183,7 +185,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         for (Identifier model : LISTED) {
             // A source a role leaves out (backup targets without the instance role) is no tool there. A kind listed
             // by what a reader may use (the database servers) is listed by its reference policy.
-            RecordSource<?> source = RecordSourceRegistry.INSTANCE.declaredFor(model);
+            RecordSource<?> source = declaredForAssistants(model);
             if (source == null) source = RecordSourceRegistry.INSTANCE.referencePolicyFor(model);
             if (source == null) source = ownLists.get(model);
             if (source == null) continue;
@@ -360,6 +362,17 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(DiskPoolModel.MODEL_ID, RecordSource.of(DiskPoolModel.REF).project(DiskPoolModel.NAME,
             DiskPoolModel.TYPE, DiskPoolModel.STATE, DiskPoolModel.MOUNT_POINT, DiskPoolModel.SERVER_ID)
             .search(DiskPoolModel.NAME));
+        // Where alerts go, which notification_channel_set makes and changes by their codes; never a webhook's address,
+        // which is its secret.
+        made.put(NotificationChannelModel.MODEL_ID, RecordSource.of(NotificationChannelModel.REF).project(
+            NotificationChannelModel.NAME, NotificationChannelModel.KIND, NotificationChannelModel.FORMAT,
+            NotificationChannelModel.ADDRESS).search(NotificationChannelModel.NAME));
+        // The ways mail leaves by, in the order they are tried, which mail_way_set makes and mail_way_move moves by
+        // their codes; never what one signs in with. zenit-delivery's own source keeps them from assistants, as a host
+        // without these tools has no use for them.
+        made.put(MailWayModel.MODEL_ID, RecordSource.of(MailWayModel.REF).project(MailWayModel.NAME,
+            MailWayModel.KIND, MailWayModel.ADDRESS, MailWayModel.PORT).search(MailWayModel.NAME)
+            .orderedBy(MailWayModel.POSITION));
         made.forEach((model, builder) -> builder.permission(HohenheimSources.ADMIN_ACCESS));
         // The /manage Provisioning tab's own scope: an app's own variables, for whoever may view the app. A secret's
         // value is never projected (a source refuses it); its kind says it is one. A row Hohenheim wrote itself shows
@@ -379,7 +392,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         for (Map.Entry<Identifier, RecordSource.Builder<?>> kind : made.entrySet()) {
             Identifier model = kind.getKey();
             RecordSource.Builder<?> builder = kind.getValue();
-            if (RecordSourceRegistry.INSTANCE.declaredFor(model) != null) continue;
+            if (declaredForAssistants(model) != null) continue;
             Identifier id = HohenheimIds.id(model.getPath() + "_list");
             RecordSource<?> source = RecordSourceRegistry.INSTANCE.declaredFor(id);
             if (source == null) {
@@ -391,6 +404,12 @@ public final class HohenheimMcpModule implements ZenitModule {
         // What a read of a watched thing or an address says of its checks from outside, and its past outages' rows.
         OutsideReads.declare();
         return lists;
+    }
+
+    /** @return the source declared under the model's own id, null for none or one kept from assistants */
+    private static @Nullable RecordSource<?> declaredForAssistants(@NonNull Identifier model) {
+        RecordSource<?> declared = RecordSourceRegistry.INSTANCE.declaredFor(model);
+        return declared == null || declared.notForAssistants() != null ? null : declared;
     }
 
     /**
