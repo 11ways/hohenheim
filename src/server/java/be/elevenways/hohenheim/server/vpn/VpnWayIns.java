@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.network.VpnRoutes;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -35,6 +36,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -97,6 +99,21 @@ public final class VpnWayIns {
      * deploy until a round finds it connected, absent while no round read it.
      */
     private static final Map<Integer, Boolean> CONNECTED = new ConcurrentHashMap<>();
+
+    /**
+     * When a running way in the VPN holds no device of is started again, by network id; absent while it holds one.
+     *
+     * AIDEV-NOTE: the VPN deletes a device away for ten minutes (its key is ephemeral), and a client that runs on
+     * through that is refused for good: it asks for a sign-in and never enrols again, where one that starts does
+     * (measured on NetBird 0.84.1).
+     */
+    private static final Map<Integer, Instant> AGAIN_AT = new ConcurrentHashMap<>();
+
+    /** How long a way in that runs has to enrol before a round starts it again. */
+    private static final Duration ENROLS_WITHIN = Duration.ofSeconds(45);
+
+    /** How long after that start the next one waits, while the VPN still holds no device of it. */
+    private static final Duration STARTED_AGAIN_AFTER = Duration.ofMinutes(5);
 
     /** The networks whose way in the last round could not keep, by id; why is in the server's log. */
     private static final Set<Integer> FAILED = ConcurrentHashMap.newKeySet();
@@ -460,22 +477,46 @@ public final class VpnWayIns {
         VpnReaches.keep(api, lists, held, network, group, named);
         if (secret != null || wayIn == null || !deployed(wayIn) || !carries(wayIn, network)) {
             CONNECTED.put(networkId, false);
+            AGAIN_AT.remove(networkId);
             deployWayIn(network, state, docker, secret);
         } else {
-            CONNECTED.put(networkId, connected(lists, group, wayInHostname(state)));
+            List<Map<?, ?>> devices = devicesOf(lists, group, wayInHostname(state));
+            CONNECTED.put(networkId, devices.stream().anyMatch(each -> Boolean.TRUE.equals(each.get("connected"))));
+            if (lost(networkId, !devices.isEmpty())) {
+                Blast.log("VPN: the VPN holds no device of the way in of network", state.name() + ", which runs:"
+                    + " started again, so it enrols again");
+                deployWayIn(network, state, docker, null);
+            }
         }
         FAILED.remove(networkId);
     }
 
-    /** @return whether the VPN has a device of that name in the way in's group connected */
-    private static boolean connected(@NonNull Lists lists, @NonNull String group, @NonNull String named) {
+    /** @return the devices of that name the VPN holds in the way in's group */
+    private static @NonNull List<Map<?, ?>> devicesOf(@NonNull Lists lists, @NonNull String group,
+                                                      @NonNull String named) {
+        List<Map<?, ?>> devices = new ArrayList<>();
         for (String id : NetbirdApi.ids(lists.groups().getOrDefault(group, Map.of()).get("peers"))) {
             Map<?, ?> device = lists.peers().get(id);
-            if (device != null && named.equals(device.get("name")) && Boolean.TRUE.equals(device.get("connected"))) {
-                return true;
+            if (device != null && named.equals(device.get("name"))) {
+                devices.add(device);
             }
         }
-        return false;
+        return devices;
+    }
+
+    /** @return whether a running way in is to be started again now, as the VPN held no device of it for a while */
+    private static boolean lost(int networkId, boolean held) {
+        if (held) {
+            AGAIN_AT.remove(networkId);
+            return false;
+        }
+        Instant now = Now.instant();
+        Instant at = AGAIN_AT.putIfAbsent(networkId, now.plus(ENROLS_WITHIN));
+        if (at == null || now.isBefore(at)) {
+            return false;
+        }
+        AGAIN_AT.put(networkId, now.plus(STARTED_AGAIN_AFTER));
+        return true;
     }
 
     /**
@@ -803,6 +844,7 @@ public final class VpnWayIns {
     private static boolean destroyWayIn(@NonNull Row network) {
         int networkId = network.get(NetworkModel.ID);
         CONNECTED.remove(networkId);
+        AGAIN_AT.remove(networkId);
         FAILED.remove(networkId);
         Row wayIn = wayInRow(networkId);
         if (wayIn == null) {

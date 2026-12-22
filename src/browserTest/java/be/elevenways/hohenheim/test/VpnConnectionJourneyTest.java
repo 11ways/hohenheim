@@ -1435,6 +1435,36 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             VpnWayIns.keepAll();
             assertThat(said(networkId)).as("step 3: quiet again").isEmpty();
 
+            // 3b. Away for ten minutes, the VPN deleted its device and refuses the client that runs on. A round that
+            //     finds it gone waits for it to enrol; still gone after that, it is started again over the same
+            //     volume, and once more only five minutes later. A device that is merely not connected is left alone.
+            Map<String, Object> group = vpn.held("/groups", networks.findById(networkId).get(NetworkModel.VPN_GROUP));
+            Map<String, Object> away = vpn.held("/peers", device);
+            away.put("connected", false);
+            for (int minutes : List.of(0, 1, 2)) {
+                Now.setOffset(Duration.ofMinutes(minutes));
+                VpnWayIns.keepAll();
+            }
+            assertThat(createsOf(daemon, handle)).as("step 3b: not connected, left alone").isEqualTo(made2 + 1);
+            vpn.removePeer(device);
+            vpn.groupPeers(group, List.of());
+            Map<Integer, Long> starts = new LinkedHashMap<>();
+            for (int minutes : List.of(3, 4, 5, 8, 9)) {
+                Now.setOffset(Duration.ofMinutes(minutes));
+                VpnWayIns.keepAll();
+                starts.put(minutes, createsOf(daemon, handle) - made2 - 1);
+            }
+            assertThat(starts).as("step 3b: THE ASSERTION, started again a round after it was found gone, then every"
+                + " five minutes").containsExactly(Map.entry(3, 0L), Map.entry(4, 1L), Map.entry(5, 1L),
+                Map.entry(8, 1L), Map.entry(9, 2L));
+            assertThat(daemon.calls()).as("step 3b: the same volume").doesNotContain("volume-remove:" + state);
+            assertThat(said(networkId)).as("step 3b: on its way").containsExactly("net_vpn_reach_connecting");
+            vpn.addPeer(device, "way-in-" + OwnNetworks.stateOf(networks.findById(networkId)).label(), "100.92.0.10");
+            vpn.groupPeers(group, List.of(device));
+            VpnWayIns.keepAll();
+            assertThat(said(networkId)).as("step 3b: enrolled, quiet again").isEmpty();
+            Now.setOffset(Duration.ZERO);
+
             // 4. Its group deleted in the VPN: a device joins its groups when it enrols alone, so the app goes with
             //    its identity and another is made, in the new group.
             vpn.remove("/groups", networks.findById(networkId).get(NetworkModel.VPN_GROUP));
@@ -1450,6 +1480,7 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             assertThat(VpnWayIns.wayInOf(networkId)).as("step 5: no app").isNull();
             assertThat(said(networkId)).as("step 5: nothing to say").isEmpty();
         } finally {
+            Now.setOffset(Duration.ZERO);
             forgetTheConnection();
             if (networkId != null) HardDeletes.byId(networks, networkId);
             OwnNetworks.overrideForTest(null);
