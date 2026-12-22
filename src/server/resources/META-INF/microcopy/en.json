@@ -12129,7 +12129,7 @@
       "scope": "dns_zone"
     },
     {
-      "text": "Where alerts are sent: Slack, Discord or a webhook of your own.",
+      "text": "Where alerts are sent: Slack, Discord, a webhook of your own or an email address.",
       "scope": "notification_channel"
     },
     {
@@ -22001,6 +22001,17 @@
   "mcp_tool_spam_reputation_read": {"text": "Explains an IP address's reputation as this Hohenheim weighs it for automatic bans: the IP intelligence datasets that know it (hosting, VPN, Tor and the like, which never count towards a ban), its negative and positive security-event counts per category, the weighted score per category and the net score against the ban threshold. The spam service must be running. It changes nothing; banning is ban_set. Administrators only.", "scope": "hohenheim"},
   "mcp_tool_notification_channel_set": {"text": "Creates or changes a notification channel (NC2): a webhook (Slack, Discord or generic JSON) this Hohenheim posts its alerts to, or an email address it mails them to in a language you choose (kind=mail, address, locale), and which alerts it gets. A channel with no events gets every event, including ones a later version adds; one that takes backup_failed also gets a schedule whose backup step starts failing (schedule_failing). Every alert also reaches every administrator's inbox. A webhook URL goes in once and is never shown again. Send a test alert with test code=NC2; after delete its alerts silently stop. Administrators only. Answers the code.", "scope": "hohenheim"},
   "mcp_code_notification_channel_set": {"text": "The channel's code (NC2); leave out to create one.", "scope": "hohenheim"},
+  "mcp_tool_mail_way_set": {"text": "Creates or changes a way this Hohenheim's mail leaves by (MW1): kind=hub (a notification hub such as Herald: address, token) or kind=server (a mail server: address, port, encryption=starttls|ssl|none, username, password, sender; none only without a password). The ways are tried in order (mail_way_move), the next one when one does not answer. A way is tried before it is stored, without sending anything: a hub must accept the token, a mail server the sign-in. A new address takes its token or password again. Tokens and passwords are never shown. To send a test mail, call test with a mail channel's code.", "scope": "hohenheim"},
+  "mcp_code_mail_way_set": {"text": "The way's code (MW1); leave out to add one behind the others.", "scope": "hohenheim"},
+  "mail_way_thing": {"text": "a way mail leaves by", "scope": "hohenheim"},
+  "mcp_tool_mail_way_move": {"text": "Moves a way mail leaves by one place up or down; the first one is tried first for every mail.", "scope": "hohenheim"},
+  "mcp_code_mail_way_move": {"text": "The way to move, by its code (MW2).", "scope": "hohenheim"},
+  "create_mail_way": {"text": "Add a way mail leaves by", "scope": "hohenheim"},
+  "create_mail_way_description": {"text": "Tries a hub or mail server and adds it behind the other ways.", "scope": "hohenheim"},
+  "change_mail_way": {"text": "Change a way mail leaves by", "scope": "hohenheim"},
+  "change_mail_way_description": {"text": "Changes what the call names of a way; where it then reaches something else, it is tried first.", "scope": "hohenheim"},
+  "delete_mail_way": {"text": "Delete a way mail leaves by", "scope": "hohenheim"},
+  "delete_mail_way_description": {"text": "Deletes a way with its token or password; the other ways carry on.", "scope": "hohenheim"},
   "notification_channel_thing": {"text": "a notification channel", "scope": "hohenheim"},
   "mcp_tool_delivery_retry": {"text": "Sends a failed notification delivery again: it is queued with a fresh attempt budget and tried once at once. Only a delivery that failed for good can be retried; failed ones are listed with list kind=delivery. It needs the right to manage the delivery log. Answers whether this attempt delivered it; when not, the background sweep keeps trying until its attempts run out.", "scope": "hohenheim"},
   "mcp_code_delivery_retry": {"text": "The failed delivery's code (ND3), as list kind=delivery shows it.", "scope": "hohenheim"},

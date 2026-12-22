@@ -13,6 +13,7 @@ import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.setting.SettingGroup;
 import be.elevenways.zenit.delivery.DeliverySettings;
 import be.elevenways.zenit.delivery.server.cms.DeliverySettingsLabels;
+import be.elevenways.zenit.delivery.server.cms.MailWayResource;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -192,7 +193,7 @@ public enum HohenheimSettingsSections {
     public @NonNull List<String> records() {
         return switch (this) {
             case BACKUPS -> List.of(HohenheimSlugs.STORAGES);
-            case NOTIFICATIONS -> List.of(HohenheimSlugs.NOTIFICATIONS);
+            case NOTIFICATIONS -> List.of(HohenheimSlugs.NOTIFICATIONS, MailWayResource.SLUG);
             case GENERAL, HTTPS, DNS, BLOCKING, APPS, HOSTS, SIGNIN, ABUSE, BRAND, INSTALLATION -> List.of();
         };
     }

@@ -1,23 +1,31 @@
 package be.elevenways.hohenheim.test;
 
-import be.elevenways.zenit.test.support.SettingGroupIcons;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
-import be.elevenways.hohenheim.server.cms.HohenheimSettingsSections;
 import be.elevenways.hohenheim.server.HohenheimRetiredNames;
+import be.elevenways.hohenheim.server.cms.HohenheimSettingsSections;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolvers;
+import be.elevenways.protoblast.testsupport.text.InOrder;
 import be.elevenways.zenit.cms.common.panel.NavGroup;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelEntry;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.setting.SettingGroup;
 import be.elevenways.zenit.delivery.DeliverySettings;
+import be.elevenways.zenit.delivery.server.cms.DeliverySettingsLabels;
+import be.elevenways.zenit.delivery.server.cms.MailWayResource;
+import be.elevenways.zenit.delivery.server.ways.MailWayModel;
 import be.elevenways.zenit.server.setting.RetiredConfiguration;
+import be.elevenways.zenit.test.support.SettingGroupIcons;
+import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -34,6 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AdminSettingsMountsTest extends HohenheimTestBase {
 
     private static final String NAV = ".cms-settings-nav";
+    private static final String MAIL_WAYS = "[data-cms-settings-records='" + MailWayResource.SLUG + "']";
     private static final String DSN = "hub://zcm_test_token_never_shown@127.0.0.1:1?insecure=true";
 
     @Test
@@ -70,9 +79,9 @@ class AdminSettingsMountsTest extends HohenheimTestBase {
                 "shield-halved", "cubes", "server", "id-badge", "robot", "palette", "hard-drive");
         assertThat(mounts.get(2).records()).as("step 2b: Backups lists the storages")
             .containsExactly(HohenheimSlugs.STORAGES);
-        assertThat(mounts.get(3).records()).as("step 2b: Notifications lists the channels")
-            .containsExactly(HohenheimSlugs.NOTIFICATIONS);
-        for (String slug : List.of(HohenheimSlugs.STORAGES, HohenheimSlugs.NOTIFICATIONS)) {
+        assertThat(mounts.get(3).records()).as("step 2b: Notifications lists the channels and how their mail leaves")
+            .containsExactly(HohenheimSlugs.NOTIFICATIONS, MailWayResource.SLUG);
+        for (String slug : List.of(HohenheimSlugs.STORAGES, HohenheimSlugs.NOTIFICATIONS, MailWayResource.SLUG)) {
             assertThat(admin.entryBySlug(slug).standsUnder()).as("step 2b: " + slug + " stands under Settings")
                 .isEqualTo(SettingsPage.DEFAULT_SLUG);
         }
@@ -146,6 +155,8 @@ class AdminSettingsMountsTest extends HohenheimTestBase {
             assertThat(page.content())
                 .as("step 5: a stored transport DSN carries credentials and never renders in clear")
                 .doesNotContain("zcm_test_token_never_shown");
+            assertThat(page.locator(MAIL_WAYS).textContent()).as("step 5: what the server's own files set is said, and"
+                + " wins").contains("which wins over ways added here").doesNotContain("warnings reach the panel only");
             assertThat(page.locator("#setting-framework-network").isVisible())
                 .as("step 5: a requested framework group shows although the disclosure is folded").isTrue();
             assertThat(page.locator("[data-path='framework.network.request_body_size_limit']").count())
@@ -178,5 +189,42 @@ class AdminSettingsMountsTest extends HohenheimTestBase {
                 .as("step 7: the '" + expected[0] + "' tab reads as named (" + expected[1] + ")")
                 .isEqualTo(expected[2]);
         }
+
+        // 8. The notifications section lists the ways in the order they are tried, and a way's form shows its own
+        //    kind's fields alone, never its token.
+        List<Row> ways = List.of(way("Herald", "hub", "herald.example.test"),
+            way("Own server", "server", "mail.example.test"));
+        try {
+            navigateToApp("/admin/settings?section="
+                + SettingsPage.recordsAnchor(DeliverySettingsLabels.MOUNT_KEY, MailWayResource.SLUG));
+            waitForHydration();
+            // Step 8: in their order, by kind.
+            InOrder.assertThat(page.locator(MAIL_WAYS).innerText())
+                .contains("Herald", "Notification hub", "Own server", "Mail server");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/settings-mail-ways.png"))
+                .setFullPage(true));
+            navigateToApp("/admin/" + MailWayResource.SLUG + "/" + ways.getFirst().get(MailWayModel.ID));
+            waitForHydration();
+            assertThat(page.locator("[name='token']").count()).as("step 8: a hub asks a token").isPositive();
+            assertThat(page.locator("[name='encryption']:visible").count()).as("step 8: and no encryption").isZero();
+            assertThat(page.content()).as("step 8: its token is never shown").doesNotContain("kept_secret");
+            assertThat(page.getByText("Show value").count()).as("step 8: nor offered to be read back").isZero();
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/mail-way-form.png"))
+                .setFullPage(true));
+        } finally {
+            for (Row way : ways) Models.get(MailWayModel.class).delete(way);
+        }
+    }
+
+    /** @return a way stored as it is, its server never asked */
+    private static Row way(String name, String kind, String address) {
+        MailWayModel ways = Models.get(MailWayModel.class);
+        Row way = ways.createEmptyRow();
+        way.set(MailWayModel.NAME, name);
+        way.set(MailWayModel.KIND, kind);
+        way.set(MailWayModel.ADDRESS, address);
+        way.set(MailWayModel.TOKEN, "kept_secret");
+        ways.save(way);
+        return way;
     }
 }

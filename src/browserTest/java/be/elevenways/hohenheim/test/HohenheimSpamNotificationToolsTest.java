@@ -3,30 +3,48 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.wording.Reader;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.delivery.DeliveryChannel;
+import be.elevenways.zenit.delivery.envelope.MailEnvelope;
+import be.elevenways.zenit.delivery.server.Deliveries;
 import be.elevenways.zenit.delivery.server.DeliveryModel;
+import be.elevenways.zenit.delivery.server.DeliveryOutbox;
+import be.elevenways.zenit.delivery.server.DeliveryRequest;
 import be.elevenways.zenit.delivery.server.DeliveryStatus;
+import be.elevenways.zenit.delivery.server.cms.DeliverySettingsLabels;
+import be.elevenways.zenit.delivery.server.cms.MailWayResource;
+import be.elevenways.zenit.delivery.server.transport.TransportNames;
+import be.elevenways.zenit.delivery.server.ways.MailWayModel;
+import be.elevenways.zenit.delivery.test.support.SmtpCatcher;
 import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.notifications.server.NotificationInboxOwners;
+import be.elevenways.zenit.test.support.OutboundFixture;
+import be.elevenways.zenit.test.support.StubHost;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.UUID;
 
 import static be.elevenways.hohenheim.test.ApiSupport.user;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -152,6 +170,148 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
         } finally {
             if (channel != null) admin.call("delete", Map.of("code", channel));
         }
+    }
+
+    /**
+     * How this installation's mail leaves, set by tools alone: a hub refused with a wrong token and kept with its own,
+     * a mail server behind it, a mail through the hub, the next through the mail server while the hub is away and the
+     * one after through the hub again, all kept over a restart; no secret is ever answered, and none goes to an address
+     * it was not given for.
+     */
+    @Test
+    void mailLeavesByTheNextWayWhileTheFirstIsAway() throws Exception {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        String tag = McpCalls.letters();
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint,
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        DeliveryOutbox before = Deliveries.outbox();
+        String token = "zcm_right" + tag;
+        try (StubHost hub = StubHost.startSecure("hub-" + tag + ".example.test");
+             SmtpCatcher catcher = SmtpCatcher.start();
+             OutboundFixture mailRoute = OutboundFixture.route("mail-" + tag + ".example.test", catcher.port())) {
+            hub.serveBy("/zn/comms/hub/status", request -> request.headers().values().stream()
+                    .anyMatch(("Bearer " + token)::equals) ? refusing(400, "invalid_request")
+                : refusing(401, "invalid_token"));
+            hub.serve("/zn/comms/hub/send", StubHost.Answer.ok("application/json", "{\"transaction_id\":\"ctx_1\"}"));
+            Deliveries.install(DeliveryOutbox.fromSettings());
+
+            // 1. No way yet: the settings page says so, and no mail can leave.
+            assertThat(Deliveries.outbox().hasTransport(DeliveryChannel.MAIL)).as("step 1: no way").isFalse();
+            assertThat(settingsPage()).as("step 1: the settings page says so")
+                .contains("warnings reach the panel only");
+
+            // 2. A hub with a wrong token is refused in words and stored nowhere, then accepted with its own.
+            Map<String, Object> asked = Map.of("name", "Herald " + tag, "kind", "hub", "address", hub.host(),
+                "port", hub.port(), "token", "zcm_wrong");
+            McpHttpSession.Answer refused = admin.call("mail_way_set", asked);
+            assertThat(refused.error()).as("step 2: " + refused.text()).isTrue();
+            assertThat(refused.text()).as("step 2: why, never the token").contains("does not accept this token")
+                .doesNotContain("zcm_wrong");
+            HttpResponse<String> saved = adminPostForm("/admin/" + MailWayResource.SLUG + "/new", "name=Herald&kind=hub"
+                + "&address=" + hub.host() + "&port=" + hub.port() + "&token=zcm_wrong");
+            assertThat(rendered(saved.body())).as("step 2: the panel's own form refuses it alike")
+                .contains("does not accept this token").doesNotContain("zcm_wrong");
+            assertThat(Models.get(MailWayModel.class).find().count()).as("step 2: nothing stored").isZero();
+            Map<String, Object> right = new HashMap<>(asked);
+            right.put("token", token);
+            String first = code(admin.call("mail_way_set", right), "step 2");
+
+            // 3. A mail server that does not answer is refused; one that does stands behind the hub.
+            Map<String, Object> mailServer = Map.of("name", "Own server " + tag, "kind", "server", "address",
+                mailRoute.host(), "port", catcher.port(), "encryption", "none", "sender", "hh@example.test");
+            Map<String, Object> dead = new HashMap<>(mailServer);
+            dead.put("address", "nobody-" + tag + ".invalid");
+            McpHttpSession.Answer unreachable = admin.call("mail_way_set", dead);
+            assertThat(unreachable.error()).as("step 3: " + unreachable.text()).isTrue();
+            assertThat(unreachable.text()).as("step 3: says it was tried").contains("it was tried and does not work");
+            McpHttpSession.Answer inClear = admin.call("mail_way_set", Map.of("name", "Clear " + tag, "kind", "server",
+                "address", mailRoute.host(), "port", catcher.port(), "encryption", "none", "username", "hh",
+                "password", "never_in_clear", "sender", "hh@example.test"));
+            assertThat(inClear.text()).as("step 3: a password never leaves unencrypted")
+                .contains("never leaves without encryption").doesNotContain("never_in_clear");
+            String second = code(admin.call("mail_way_set", mailServer), "step 3");
+            assertThat(catcher.mails()).as("step 3: trying it sent nothing").isEmpty();
+            assertThat(hub.hits("/zn/comms/hub/send")).as("step 3: nor did trying the hub").isZero();
+            String read = admin.call("read", Map.of("codes", List.of(first, second))).text();
+            assertThat(read).as("step 3: read without a secret").contains("Herald " + tag).contains("Own server " + tag)
+                .doesNotContain(token);
+            assertThat(settingsPage()).as("step 3: the settings page lists both by name and kind")
+                .contains("Herald " + tag).contains("Notification hub").contains("Own server " + tag)
+                .contains("Mail server").doesNotContain("warnings reach the panel only").doesNotContain(token);
+
+            // 4. Its token goes to no other address, and a rename asks the hub nothing.
+            McpHttpSession.Answer elsewhere = admin.call("mail_way_set", Map.of("code", first, "address",
+                mailRoute.host()));
+            assertThat(elsewhere.error()).as("step 4: " + elsewhere.text()).isTrue();
+            assertThat(elsewhere.text()).as("step 4: says why")
+                .contains("only to the address and port it was given for");
+            int tried = hub.hits("/zn/comms/hub/status");
+            assertThat(admin.call("mail_way_set", Map.of("code", first, "name", "Hub " + tag)).error())
+                .as("step 4: renamed").isFalse();
+            assertThat(hub.hits("/zn/comms/hub/status")).as("step 4: not tried again").isEqualTo(tried);
+
+            // 5. A mail leaves by the hub; away, by the mail server, and says so; back, by the hub again. The ways are
+            //    read from what is stored, by an outbox made anew as a restart makes it.
+            assertThat(sentBy("one-" + tag)).as("step 5: by the first").isEqualTo("Hub " + tag);
+            hub.serve("/zn/comms/hub/send", StubHost.Answer.status(503, Map.of()));
+            Deliveries.install(DeliveryOutbox.fromSettings());
+            assertThat(sentBy("two-" + tag)).as("step 5: by the second while the first is away")
+                .isEqualTo("Own server " + tag);
+            assertThat(catcher.mails()).as("step 5: the mail server took one").hasSize(1);
+            hub.serve("/zn/comms/hub/send", StubHost.Answer.ok("application/json", "{\"transaction_id\":\"ctx_2\"}"));
+            assertThat(sentBy("three-" + tag)).as("step 5: the first is tried again").isEqualTo("Hub " + tag);
+
+            // 6. Moved up, the mail server is first; deleted, both are gone.
+            assertThat(admin.call("mail_way_move", Map.of("code", second, "direction", "up")).error())
+                .as("step 6: moved").isFalse();
+            assertThat(sentBy("four-" + tag)).as("step 6: by the one now first").isEqualTo("Own server " + tag);
+            // With no way answering a mail waits for its next try, it is not lost.
+            assertThat(admin.call("delete", Map.of("code", second)).error()).as("step 6: deleted").isFalse();
+            hub.serve("/zn/comms/hub/send", StubHost.Answer.status(503, Map.of()));
+            Row waiting = sent("five-" + tag);
+            assertThat((String) waiting.get(DeliveryModel.STATUS)).as("step 6: it waits")
+                .isEqualTo(DeliveryStatus.QUEUED.getDbValue());
+            assertThat(admin.call("delete", Map.of("code", first)).error()).as("step 6: deleted").isFalse();
+            assertThat(Deliveries.outbox().hasTransport(DeliveryChannel.MAIL)).as("step 6: none left").isFalse();
+        } finally {
+            Deliveries.install(before);
+            MailWayModel ways = Models.get(MailWayModel.class);
+            for (Row way : ways.find().all()) ways.delete(way);
+        }
+    }
+
+    /** @return a hub's refusal as its API words it */
+    private static StubHost.Answer refusing(int status, String code) {
+        return new StubHost.Answer(status, "application/json", ("{\"code\":\"" + code + "\"}").getBytes(UTF_8),
+            Map.of());
+    }
+
+    /** @return Settings, Notifications as the administrator is served it */
+    private String settingsPage() throws Exception {
+        return rendered(httpGet("/admin/settings?section=" + DeliverySettingsLabels.MOUNT_KEY, sessionToken).body());
+    }
+
+    private static String code(McpHttpSession.Answer made, String step) {
+        assertThat(made.error()).as(step + ": " + made.text()).isFalse();
+        Matcher code = Pattern.compile("MW\\d+").matcher(made.text());
+        assertThat(code.find()).as(step + ": answers the code: " + made.text()).isTrue();
+        return code.group();
+    }
+
+    /** Sends a mail and answers what the delivery log calls the way that took it. */
+    private static String sentBy(String key) {
+        String through = sent(key).get(DeliveryModel.TRANSPORT);
+        return TransportNames.of(through).resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver());
+    }
+
+    private static Row sent(String key) {
+        Integer id = Deliveries.send(DeliveryRequest.of("test", DeliveryChannel.MAIL, "ops@example.test",
+            new MailEnvelope().setSubject(key).setTextBody("A warning"),
+            Reader.of(LocaleChain.ofTags("en"), Zenit.getMessageResolver())));
+        assertThat(DeliveryOutbox.awaitKicksIdle(Duration.ofSeconds(10))).as(key + ": attempted").isTrue();
+        return Objects.requireNonNull(Models.get(DeliveryModel.class).find().noCache()
+            .where(DeliveryModel.ID.eq(id)).first(), key);
     }
 
     /**

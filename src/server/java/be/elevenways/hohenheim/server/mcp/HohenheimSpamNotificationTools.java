@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.mcp;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.cms.HohenheimPanel;
+import be.elevenways.hohenheim.server.cms.MailWayParts;
 import be.elevenways.hohenheim.server.cms.NotificationChannelParts;
 import be.elevenways.hohenheim.server.cms.SpamserviceClientKeysResource;
 import be.elevenways.hohenheim.server.cms.SpamserviceClientsResource;
@@ -16,6 +17,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpResponse;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolContext;
 import be.elevenways.zenit.common.operation.ResultStep;
+import be.elevenways.zenit.delivery.server.ways.MailWayModel;
 import be.elevenways.zenit.delivery.server.DeliveryCopy;
 import be.elevenways.zenit.delivery.server.cms.DeliveryAdmin;
 import be.elevenways.zenit.notifications.server.NotificationOperations;
@@ -72,6 +74,13 @@ final class HohenheimSpamNotificationTools {
                 NotificationChannelModel.NAME.getInputName()), HohenheimTools.words("notification_channel_thing"))
             .route(NotificationChannelParts.WRITES.change(), HohenheimMcpAnswers::changed)
             .build();
+        McpHostTool waySet = McpCodeTool.builder("mail_way_set", HohenheimTools.words("mcp_tool_mail_way_set"),
+                HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_mail_way_set"))
+            .creates(MailWayParts.WRITES.create(), null, List.of(MailWayModel.NAME.getInputName()),
+                HohenheimTools.words("mail_way_thing"))
+            .route(MailWayParts.WRITES.change(), HohenheimMcpAnswers::changed)
+            .build();
         // The delivery log's own installation, the one the panel mounts (whichever asks first installs it).
         DeliveryAdmin deliveries = HohenheimPanel.deliveryAdmin();
         McpHostTool retry = McpCodeTool.builder("delivery_retry", HohenheimTools.words("mcp_tool_delivery_retry"),
@@ -96,7 +105,7 @@ final class HohenheimSpamNotificationTools {
                 (context, none) -> McpResponse.create().line("marked read: every item of yours"))
             .build();
         return List.of(serviceSet, test, clientSet(), keySet(), sampleSet(), wordSet, reputation, channelSet,
-            retry, markRead);
+            waySet, retry, markRead);
     }
 
     /** @return whether the one item was marked read now or had been read already */

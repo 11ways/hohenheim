@@ -40,6 +40,7 @@ import be.elevenways.hohenheim.server.cms.InstanceTemplateParts;
 import be.elevenways.hohenheim.server.cms.NetworkParts;
 import be.elevenways.hohenheim.server.cms.SharedFolderParts;
 import be.elevenways.hohenheim.server.cms.SharedFolderUseParts;
+import be.elevenways.hohenheim.server.cms.MailWayParts;
 import be.elevenways.hohenheim.server.cms.NotificationChannelParts;
 import be.elevenways.hohenheim.server.cms.ProjectParts;
 import be.elevenways.hohenheim.server.cms.ProtectedPathParts;
@@ -195,6 +196,7 @@ public final class HohenheimTools extends McpToolCollection {
             .route(AuthProviderParts.DELETE, null)
             .route(InstanceTemplateParts.DELETE, null)
             .route(NotificationChannelParts.DELETE, null)
+            .route(MailWayParts.DELETE, null)
             .route(WatchedThingParts.DELETE, null)
             .route(NetworkParts.DELETE, null)
             .route(SharedFolderParts.DELETE, null)

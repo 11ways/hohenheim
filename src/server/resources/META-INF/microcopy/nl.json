@@ -12129,7 +12129,7 @@
       "scope": "dns_zone"
     },
     {
-      "text": "Waar meldingen naartoe gaan: Slack, Discord of een eigen webhook.",
+      "text": "Waar meldingen naartoe gaan: Slack, Discord, een eigen webhook of een e-mailadres.",
       "scope": "notification_channel"
     },
     {
@@ -22001,6 +22001,17 @@
   "mcp_tool_spam_reputation_read": {"text": "Verklaart de reputatie van een IP-adres zoals deze Hohenheim die weegt voor automatische bans: de IP-datasets die het kennen (hosting, VPN, Tor en dergelijke, die nooit meetellen voor een ban), het aantal negatieve en positieve beveiligingsgebeurtenissen per categorie, de gewogen score per categorie en de nettoscore tegenover de bandrempel. De spamdienst moet draaien. Het wijzigt niets; bannen doet ban_set. Alleen voor beheerders.", "scope": "hohenheim"},
   "mcp_tool_notification_channel_set": {"text": "Maakt of wijzigt een meldingskanaal (NC2): een webhook (Slack, Discord of algemene JSON) waar deze Hohenheim zijn meldingen naartoe stuurt, of een e-mailadres waarnaar hij ze mailt in een taal die u kiest (kind=mail, address, locale), en welke meldingen het krijgt. Een kanaal zonder gebeurtenissen krijgt elke gebeurtenis, ook die een latere versie toevoegt; een kanaal dat backup_failed neemt, krijgt ook een planning waarvan de back-upstap begint te mislukken (schedule_failing). Elke melding komt ook in de inbox van elke beheerder. Een webhook-URL gaat er eenmaal in en wordt nooit meer getoond. Stuur een testmelding met test code=NC2; na delete stoppen zijn meldingen stil. Alleen voor beheerders. Antwoordt de code.", "scope": "hohenheim"},
   "mcp_code_notification_channel_set": {"text": "De code van het kanaal (NC2); laat weg om er een te maken.", "scope": "hohenheim"},
+  "mcp_tool_mail_way_set": {"text": "Maakt of wijzigt een weg waarlangs de mail van deze Hohenheim vertrekt (MW1): kind=hub (een meldingenhub zoals Herald: address, token) of kind=server (een mailserver: address, port, encryption=starttls|ssl|none, username, password, sender; none alleen zonder wachtwoord). De wegen worden op volgorde geprobeerd (mail_way_move), de volgende wanneer er een niet antwoordt. Een weg wordt geprobeerd voor hij bewaard wordt, zonder iets te versturen: een hub moet het token aanvaarden, een mailserver de aanmelding. Een nieuw adres krijgt zijn token of wachtwoord opnieuw. Tokens en wachtwoorden worden nooit getoond. Roep test aan met de code van een mailkanaal om een testmail te versturen.", "scope": "hohenheim"},
+  "mcp_code_mail_way_set": {"text": "De code van de weg (MW1); laat weg om er een achter de andere toe te voegen.", "scope": "hohenheim"},
+  "mail_way_thing": {"text": "een weg waarlangs mail vertrekt", "scope": "hohenheim"},
+  "mcp_tool_mail_way_move": {"text": "Schuift een weg waarlangs mail vertrekt een plaats omhoog of omlaag; de eerste wordt voor elke mail eerst geprobeerd.", "scope": "hohenheim"},
+  "mcp_code_mail_way_move": {"text": "De weg om te verschuiven, met zijn code (MW2).", "scope": "hohenheim"},
+  "create_mail_way": {"text": "Een weg voor mail toevoegen", "scope": "hohenheim"},
+  "create_mail_way_description": {"text": "Probeert een hub of mailserver en voegt die achter de andere wegen toe.", "scope": "hohenheim"},
+  "change_mail_way": {"text": "Een weg voor mail wijzigen", "scope": "hohenheim"},
+  "change_mail_way_description": {"text": "Wijzigt wat de aanroep van een weg noemt; bereikt hij daarna iets anders, dan wordt hij eerst geprobeerd.", "scope": "hohenheim"},
+  "delete_mail_way": {"text": "Een weg voor mail verwijderen", "scope": "hohenheim"},
+  "delete_mail_way_description": {"text": "Verwijdert een weg met zijn token of wachtwoord; de andere wegen gaan door.", "scope": "hohenheim"},
   "notification_channel_thing": {"text": "een meldingskanaal", "scope": "hohenheim"},
   "mcp_tool_delivery_retry": {"text": "Verstuurt een mislukte meldingsbezorging opnieuw: ze wordt met een nieuw aantal pogingen in de wachtrij gezet en meteen eenmaal geprobeerd. Alleen een bezorging die definitief mislukte kan opnieuw; mislukte staan in list kind=delivery. Het vraagt het recht om het bezorglogboek te beheren. Antwoordt of deze poging haar afleverde; zo niet, dan blijft de achtergrondronde proberen tot haar pogingen op zijn.", "scope": "hohenheim"},
   "mcp_code_delivery_retry": {"text": "De code van de mislukte bezorging (ND3), zoals list kind=delivery ze toont.", "scope": "hohenheim"},

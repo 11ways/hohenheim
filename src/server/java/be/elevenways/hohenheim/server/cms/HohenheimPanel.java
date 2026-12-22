@@ -20,6 +20,7 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.Permission;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.delivery.server.cms.DeliveryAdmin;
+import be.elevenways.zenit.delivery.server.cms.MailWayResource;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -193,6 +194,8 @@ public final class HohenheimPanel extends Panel {
         addIf(peers, DnsPeerParts.admin(), Role.DNS);
         addIf(peers, DnsZonePeerParts.admin(), Role.DNS);
         peers.add(NotificationChannelParts.admin());
+        // How the mail those channels send leaves this installation; listed under them in Settings.
+        peers.add(MailWayResource.create());
         // zenit-notifications' delivery log: every alert the channels above sent, whether it arrived, and its retry.
         // Gated by that module's own permissions (other people's notification history), never the delegable panel
         // grant; an operator holding "*" sees it, a delegated admin only through an explicit notifications.deliveries.*

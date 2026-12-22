@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.mcp;
 
 import be.elevenways.hohenheim.server.cms.AccessRuleParts;
+import be.elevenways.zenit.delivery.server.cms.MailWayResource;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.cms.common.task.TaskOperations;
@@ -43,6 +44,13 @@ final class HohenheimMoveUndoTaskTools {
             .route(AccessRuleParts.ORDER.moveUp(), null, DIRECTION, UP)
             .route(AccessRuleParts.ORDER.moveDown(), null, DIRECTION, DOWN)
             .build();
+        McpHostTool wayMove = McpCodeTool.builder("mail_way_move",
+                HohenheimTools.words("mcp_tool_mail_way_move"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_mail_way_move"))
+            .choice(DIRECTION, HohenheimTools.words("mcp_move_direction"), List.of(UP, DOWN), null)
+            .route(MailWayResource.ORDER.moveUp(), null, DIRECTION, UP)
+            .route(MailWayResource.ORDER.moveDown(), null, DIRECTION, DOWN)
+            .build();
         McpHostTool undo = McpCodeTool.singleAs("undo", HohenheimTools.words("mcp_tool_undo"), HohenheimTools.writes(),
             HistoryOperations.undo(), HohenheimMcpAnswers::said, Map.of(HistoryOperations.COMMAND.getName(), CHANGE));
         McpHostTool end = McpCodeTool.builder("task_run_end", HohenheimTools.words("mcp_tool_task_run_end"),
@@ -57,6 +65,6 @@ final class HohenheimMoveUndoTaskTools {
             .route(TaskOperations.PAUSE, HohenheimMcpAnswers::said, PAUSED, "true")
             .route(TaskOperations.RESUME, HohenheimMcpAnswers::said, PAUSED, "false")
             .build();
-        return List.of(move, undo, end, pause);
+        return List.of(move, wayMove, undo, end, pause);
     }
 }
