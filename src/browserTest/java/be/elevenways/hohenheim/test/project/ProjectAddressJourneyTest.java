@@ -3396,15 +3396,17 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * Walks steps signed in with the session at a desk's 1440x900 and a phone's 390 wide, each width a page of its own
-     * laid out from the start at that width, as a phone would load it.
+     * Walks steps signed in with the session at a desk's 1440x900 and a phone's 390 wide, each width in a browser
+     * context of its own laid out from the start at that width, as a phone would load it.
      *
      * AIDEV-NOTE: the browser reaches the address through the hermetic proxy as its HTTP proxy, so the request carries
      * the address as its Host, as a real one would; the session is the address's own cookie. This class is served
-     * without the suite's browser, so it launches one of its own, once: each walk is a context of it, with its proxy
-     * and cookie (a launch per walk cost the class about half a second each, eleven times). A failed step leaves its
-     * context open for the failure capture ({@link FailureCaptureExtension#closeAfterTest}), which shot nothing while
-     * the walk's own close came first (run 556: "no open page"); a walk that passed closes it before the next one.
+     * without the suite's browser, so it launches one of its own, once: each width of a walk is a context of it, with
+     * its proxy and cookie (a launch per walk cost the class about half a second each, eleven times). A form keeps its
+     * reader's unsent typing in the browser it was typed in (zenit-forms' FormDrafts), so two widths sharing a context
+     * would open the second form as the first left it. A failed step leaves its context open for the failure capture
+     * ({@link FailureCaptureExtension#closeAfterTest}), which shot nothing while the walk's own close came first (run
+     * 556: "no open page"); a width that passed closes it before the next one.
      *
      * @param port the proxy's port, null for the main address itself
      */
@@ -3422,18 +3424,16 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             playwright = Playwright.create();
             browser = PlaywrightEngine.declared().launch(playwright);
         }
-        Browser.NewContextOptions options = new Browser.NewContextOptions().setViewportSize(1440, 900);
-        BrowserContext context = closeAfterTest(Objects.requireNonNull(browser).newContext(port == null ? options
-            : options.setProxy(new Proxy("http://127.0.0.1:" + port))));
-        context.addCookies(List.of(new Cookie(SessionCookies.name(), session).setDomain(port == null
-            ? URI.create(baseUrl()).getHost() : host).setPath("/")));
+        Browser.NewContextOptions options = new Browser.NewContextOptions();
+        if (port != null) options.setProxy(new Proxy("http://127.0.0.1:" + port));
         for (int width : widths) {
-            Page shown = context.newPage();
-            shown.setViewportSize(width, width == 390 ? 844 : 900);
-            steps.walk(shown, width);
-            shown.close();
+            BrowserContext context = closeAfterTest(Objects.requireNonNull(browser).newContext(
+                options.setViewportSize(width, width == 390 ? 844 : 900)));
+            context.addCookies(List.of(new Cookie(SessionCookies.name(), session).setDomain(port == null
+                ? URI.create(baseUrl()).getHost() : host).setPath("/")));
+            steps.walk(context.newPage(), width);
+            context.close();
         }
-        context.close();
     }
 
     /** @return the page's URL at the address, or on the main address itself without a proxy port */
