@@ -102,15 +102,17 @@ public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, 
     }
 
     /**
-     * Copies the positive numeric limits of an instance's settings into the settings of a workload derived from it.
+     * Copies the positive numeric limits of an instance's settings, and the size of its shared memory, into the
+     * settings of a workload derived from it.
      *
      * AIDEV-NOTE: a number only, never text {@link #fromSettings(Map)} would parse: a release and a preview carry the
      * limits exactly as the instance stores them.
      */
     public static void carry(@NonNull Map<String, Object> settings, @NonNull Map<String, Object> into) {
-        for (String memory : new String[] {InstanceKindFields.MEMORY_LIMIT_MB, InstanceKindFields.MEMORY_RESERVED_MB}) {
-            if (settings.get(memory) instanceof Number amount && amount.intValue() > 0) {
-                into.put(memory, amount.intValue());
+        for (String megabytes : new String[] {InstanceKindFields.MEMORY_LIMIT_MB, InstanceKindFields.MEMORY_RESERVED_MB,
+                InstanceKindFields.SHM_SIZE_MB}) {
+            if (settings.get(megabytes) instanceof Number amount && amount.intValue() > 0) {
+                into.put(megabytes, amount.intValue());
             }
         }
         if (settings.get(InstanceKindFields.CPU_LIMIT) instanceof Number cpu && cpu.doubleValue() > 0) {

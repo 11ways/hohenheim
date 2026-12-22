@@ -101,6 +101,7 @@ public final class InstanceDeclarations {
         collect(refused, () -> requireProgramsOnItsServer(row, stored));
         collect(refused, () -> requireSwapBesideMemory(RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
         collect(refused, () -> requireShmWithinMemory(row, stored));
+        collect(refused, () -> requireShmOnDocker(row, stored));
         collect(refused, () -> requirePortsApart(row, stored));
         collect(refused, () -> requireConfinement(row.get(InstanceModel.ID),
             RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
@@ -187,6 +188,32 @@ public final class InstanceDeclarations {
         if (cap > 0 && shm > cap) {
             throw Violations.ofField(field, shm, HohenheimMicrocopy.VIOLATIONS.of("shm_size_above_memory")
                 .withArg("shm", shm).withArg("memory", cap));
+        }
+    }
+
+    /**
+     * A shared memory size is a mount Docker makes, so a record on an Incus server (a workspace's other runtime) is
+     * refused it at the write, never at the deploy its driver would refuse. A record not placed yet is judged by its
+     * placement.
+     */
+    static void requireShmOnDocker(@NonNull Row row, @Nullable Row stored) {
+        Map<String, Object> settings = RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored));
+        Integer hostId = RawValues.parsedInt((Object) row.afterWrite(InstanceModel.HOST_ID, stored));
+        if (RawValues.parsedInt(settings.get(InstanceKindFields.SHM_SIZE_MB)) == null || hostId == null) {
+            return;
+        }
+        Row server = Models.get(HostModel.class).findById(hostId);
+        if (server != null && HostModel.isIncus(server)) {
+            requireNoShmOnIncus(String.valueOf((Object) server.get(HostModel.NAME)), settings);
+        }
+    }
+
+    /** @throws Violations {@code shm_size_not_docker} for settings that size the shared memory on this Incus server */
+    static void requireNoShmOnIncus(@NonNull String serverName, @NonNull Map<String, Object> settings) {
+        Integer shm = RawValues.parsedInt(settings.get(InstanceKindFields.SHM_SIZE_MB));
+        if (shm != null) {
+            throw Violations.ofField(InstanceModel.SETTINGS.getName() + "." + InstanceKindFields.SHM_SIZE_MB, shm,
+                HohenheimMicrocopy.VIOLATIONS.of("shm_size_not_docker").withArg("server", serverName));
         }
     }
 

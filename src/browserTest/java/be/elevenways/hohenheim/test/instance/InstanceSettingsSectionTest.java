@@ -130,7 +130,7 @@ class InstanceSettingsSectionTest {
             .as("step 2: the runtime fold carries the environment, every ceiling, the console shape and the"
                 + " storage pool of an Incus server")
             .containsExactly("home_quota_mb", "environment_variables", "memory_reserved_mb", "memory_limit_mb",
-                "cpu_limit", "console_kind", "storage_pool");
+                "shm_size_mb", "cpu_limit", "console_kind", "storage_pool");
         assertThat(sectionMembers(WorkspaceKind.SETTINGS_SCHEMA, HohenheimFormSections.DEPLOYMENT))
             .as("step 2: and the deployment fold owns the preview lane too")
             .containsExactly("auto_deploy", "poll_interval", "webhook_secret",
@@ -174,6 +174,10 @@ class InstanceSettingsSectionTest {
                 "sandbox_memory_allowed_mb", "computers_allowed", "computer_memory_allowed_mb",
                 "computer_disk_allowed_gb", "computer_disk_largest_gb", "computer_images_allowed",
                 "sandbox_networks_allowed", "folder_allowed_mb", "folder_largest_mb");
+        assertThat(sectionMembers(ApplicationKind.SETTINGS_SCHEMA, HohenheimFormSections.RUNTIME))
+            .as("step 3: the runtime fold holds its limits, its shared memory beside its memory as a container's")
+            .containsExactly("memory_reserved_mb", "memory_limit_mb", "shm_size_mb", "cpu_limit", "console_kind",
+                "command", "workdir", "runs_as_own_user");
 
         // 4. FALSIFICATION: a schema-declared section that does not survive derivation
         //    folds nothing, because the rendered form is built from the DERIVED spec.

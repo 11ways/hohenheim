@@ -67,6 +67,8 @@ public final class StaticSiteKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("not_found_page"))
             .help(HohenheimMicrocopy.HELP.of("not_found_page")).build());
 
+    // AIDEV-NOTE: no shared memory size: its container only serves files, which puts nothing in /dev/shm, and its build
+    // command runs in the build sandbox under the server's build limits.
     public static final IntegerField MEMORY_LIMIT_MB = SETTINGS_SCHEMA.addField(InstanceKindFields.memoryLimit());
 
     public static final IntegerField MEMORY_RESERVED_MB = SETTINGS_SCHEMA.addField(InstanceKindFields.memoryReserved());
@@ -90,7 +92,7 @@ public final class StaticSiteKind implements InstanceKindHandler {
         SETTINGS_SCHEMA.addSection(
             HohenheimFormSections.collapsed(HohenheimFormSections.DEPLOYMENT, GitSourceSchema.DELIVERY));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME,
-            HohenheimFormSections.limitsNote(), List.of(
+            HohenheimFormSections.releaseLimitsNote(), List.of(
             MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }

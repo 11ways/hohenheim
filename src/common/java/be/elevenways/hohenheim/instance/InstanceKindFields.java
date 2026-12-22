@@ -160,9 +160,14 @@ public final class InstanceKindFields {
 
     /** @return the size of a Docker container's shared memory, empty by default ({@link #SHM_SIZE_MB}) */
     public static @NonNull IntegerField shmSize() {
+        return shmSize(HohenheimMicrocopy.HELP.of(SHM_SIZE_MB));
+    }
+
+    /** @param help the kind's own words, where the shared ones (made anew as it is saved) are false for it */
+    public static @NonNull IntegerField shmSize(@NonNull Microcopy help) {
         return IntegerField.builder().name(SHM_SIZE_MB)
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(SHM_SIZE_MB))
-            .help(HohenheimMicrocopy.HELP.of(SHM_SIZE_MB)).byteSize(ByteUnit.MEGABYTE).build();
+            .help(help).byteSize(ByteUnit.MEGABYTE).build();
     }
 
     public static @NonNull DoubleField cpuLimit() {

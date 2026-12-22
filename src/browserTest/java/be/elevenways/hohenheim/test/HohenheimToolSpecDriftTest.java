@@ -1,7 +1,10 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
+import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -10,6 +13,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSetContract;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.operation.AssistantNoun;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -19,6 +23,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -189,6 +194,40 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
             .contains("reachable_over_vpn", "vpn_reaches");
         assertThat(networkSet.description(TenantConduits.operator())).as("step 4: said in its words")
             .contains("reachable_over_vpn", "vpn_reaches");
+
+        // 5. The size of an app's shared memory is an argument of each tool whose kind runs a Docker container that can
+        //    use it: never a static site's, which only serves files, nor a guest's with a system of its own.
+        assertThat(server.tools().stream().map(McpHostTool::name).filter(name -> name.startsWith("app_"))
+            .filter(name -> Objects.requireNonNull(server.tool(name)).inputSchema(TenantConduits.operator())
+                .get("properties") instanceof Map<?, ?> arguments && arguments.containsKey("shm_size_mb")))
+            .as("step 5: who takes it").containsExactlyInAnyOrder("app_application_set", "app_docker_container_set",
+                "app_workspace_set");
+
+        // 6. An application's is set through its tool: refused above its memory in words, else stored, the answer
+        //    saying the app gets it at its next deploy, as its memory.
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        app.set(InstanceModel.NAME, "tool-shm");
+        app.set(InstanceModel.KIND, ApplicationKind.ID.toString());
+        app.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        app.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1")));
+        Models.get(InstanceModel.class).save(app);
+        int appId = app.get(InstanceModel.ID);
+        try {
+            String code = McpCalls.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator());
+            McpHttpSession.Answer refused = admin().call("app_application_set", Map.of("code", code, "shm_size_mb",
+                1024));
+            assertThat(refused.error()).as("step 6: refused " + refused.text()).isTrue();
+            assertThat(refused.text()).as("step 6: naming both amounts").contains("shm_size_mb", "1024", "512");
+            McpHttpSession.Answer set = admin().call("app_application_set", Map.of("code", code, "memory_limit_mb",
+                2048, "shm_size_mb", 1024));
+            assertThat(set.error()).as("step 6: set " + set.text()).isFalse();
+            assertThat(set.text()).as("step 6: THE ASSERTION, when it arrives")
+                .contains("shm_size_mb", "The app gets the change at its next deploy.");
+            assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(appId)))
+                .as("step 6: stored").containsEntry("shm_size_mb", 1024).containsEntry("memory_limit_mb", 2048);
+        } finally {
+            HardDeletes.byId(Models.get(InstanceModel.class), appId);
+        }
     }
 
     @ParameterizedTest(name = "[{index}] {0} {1} -> {2}")

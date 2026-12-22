@@ -192,14 +192,19 @@ public final class ReleaseKind implements InstanceKindHandler {
 
     public static final DoubleField CPU_LIMIT = SETTINGS_SCHEMA.addField(InstanceKindFields.cpuLimit());
 
+    /** The size of its container's /dev/shm, copied per release from its application; the last field, as a container's. */
+    public static final IntegerField SHM_SIZE_MB = SETTINGS_SCHEMA.addField(
+        InstanceKindFields.shmSize(HohenheimMicrocopy.HELP.of("application_shm_size")));
+
     // A release is GENERATED per deploy: what a reader wants is what it runs, and the provenance
     // handles the release engine stamped (the file secret digests among them) are evidence, not
     // input. AIDEV-NOTE: each is visible in the read alone (EditView.DETAIL), the way a kind keeps a fact it records
     // out of every form a person types in (a template's settings offered them, 2026-12-18); the read heads them here.
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.LIMITS,
-            HohenheimFormSections.limitsNote(),
-            List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName())));
+            HohenheimFormSections.releaseLimitsNote(),
+            List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), SHM_SIZE_MB.getName(),
+                CPU_LIMIT.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.MANAGED,
             List.of(BUILT_IMAGE_ID.getName(), IMAGE_REF.getName(), SOURCE_FINGERPRINT.getName(),
                 FILE_SECRET_DIGESTS.getName(), RUN_USER.getName(), CONFIG_FILE_DIGESTS.getName(),

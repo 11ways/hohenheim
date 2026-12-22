@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
@@ -143,6 +144,13 @@ public final class WorkspaceKind implements InstanceKindHandler {
     /** The wait after it came up before the next app starts ({@link StartOrder}). */
     public static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
 
+    /**
+     * On a Docker server, the size of its /dev/shm inside its memory; a server of another runtime is refused
+     * ({@link InstanceDeclarations#requireNoShmOnIncus}). The last field, so the fields before it keep their places.
+     */
+    public static final IntegerField SHM_SIZE_MB = SETTINGS_SCHEMA.addField(
+        InstanceKindFields.shmSize(HohenheimMicrocopy.HELP.of("workspace_shm_size")));
+
     // What a person DECIDES when creating a workspace is where the code comes from, what
     // builds it, what starts it and which port it serves. Everything else has a working
     // default, so it folds -- in NAMED sections, because a fold whose header says "Build"
@@ -168,7 +176,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
             HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME,
                 HohenheimFormSections.limitsNote(), List.of(
                 HOME_QUOTA_MB.getName(), ENVIRONMENT_VARIABLES.getName(),
-                MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName(),
+                MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), SHM_SIZE_MB.getName(), CPU_LIMIT.getName(),
                 CONSOLE_KIND.getName(), STORAGE_POOL.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }
@@ -216,7 +224,8 @@ public final class WorkspaceKind implements InstanceKindHandler {
 
     /**
      * The volume root's quota, and on an Incus server its storage pool ({@link IncusSpecs#requirePoolPlaceable}); a
-     * pool named for a Docker server is refused, since a Docker server has none.
+     * pool named for a Docker server is refused, since a Docker server has none, and a shared memory size for an Incus
+     * server, whose driver mounts none.
      */
     @Override
     public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
@@ -224,6 +233,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
         InstanceKindHandler.super.requirePlaceableOn(serverName, settings, declaresVolumes);
         if (HostModel.RUNTIME_INCUS.equals(runtimeOf(serverName))) {
             IncusSpecs.requirePoolPlaceable(serverName, settings);
+            InstanceDeclarations.requireNoShmOnIncus(serverName, settings);
         } else if (GuestStoragePool.declaredIn(settings) != null) {
             throw Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestStoragePool.SETTING,
                 GuestStoragePool.declaredIn(settings),
@@ -304,7 +314,9 @@ public final class WorkspaceKind implements InstanceKindHandler {
             .publication(publicationOf(settings, image))
             .runUser(uid)
             .home(HOME_PATH)
-            .tty(ConsoleKind.requireDeclared(settings).interactive());
+            .tty(ConsoleKind.requireDeclared(settings).interactive())
+            // A write refuses it for an Incus server; one that got past is refused by name by its driver (SpecFeature).
+            .tmpfs(ResourceLimits.fromSettings(settings).sharedMemory());
 
         if (incus) {
             // The image lives in the HOST's own store (RuntimeImages converts it there),

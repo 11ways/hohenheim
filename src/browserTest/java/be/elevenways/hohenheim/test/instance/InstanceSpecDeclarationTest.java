@@ -3,16 +3,26 @@ package be.elevenways.hohenheim.test.instance;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
+import be.elevenways.hohenheim.server.instance.InstanceDeclarations;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
+import be.elevenways.hohenheim.server.instance.WorkspaceKind;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -137,5 +147,46 @@ class InstanceSpecDeclarationTest {
         assertThat(database.tmpfs().keySet()).as("step 5: its data directory and its shared memory are both mounted")
             .containsExactlyInAnyOrder(ManagedDatabase.Engine.POSTGRES.dataPath(
                 ManagedDatabase.Engine.POSTGRES.imageOf(null)), "/dev/shm");
+
+        // 6. A workspace sizes its shared memory on a Docker server; on an Incus server, whose driver mounts none, the
+        //    size is refused in words at the write.
+        Row image = Models.get(RuntimeImageModel.class).createEmptyRow();
+        image.set(RuntimeImageModel.NAME, "spec-image");
+        image.set(RuntimeImageModel.DOCKER_IMAGE, "hohenheim/spec:1");
+        image.set(RuntimeImageModel.BUILD_CONTEXT, "images/spec-image");
+        image.set(RuntimeImageModel.ENABLED, true);
+        Models.get(RuntimeImageModel.class).save(image);
+        Row workspace = record(WorkspaceKind.ID.toString(), Map.of("shm_size_mb", 256));
+        workspace.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
+        workspace.set(InstanceModel.HOST_ID, HostFixtures.admittedDockerHost("spec-docker", 16_384));
+        Models.get(InstanceModel.class).save(workspace);
+        assertThat(new WorkspaceKind().specFor(workspace.get(InstanceModel.ID), InstanceModel.settingsOf(workspace))
+            .tmpfs()).as("step 6: a workspace's shared memory").isEqualTo(Map.of("/dev/shm", 256L * 1024 * 1024));
+        workspace.set(InstanceModel.HOST_ID, HostFixtures.admittedIncusHost("spec-incus"));
+        assertThat(refusalsOf(workspace)).as("step 6: refused on Incus").containsExactly("shm_size_not_docker");
+
+        // 7. The size an application is given meets the refusals a container's does: at least 1 MB, and at most its
+        //    maximum memory, the 512 MB its releases are capped at where it sets none.
+        String application = ApplicationKind.ID.toString();
+        assertThat(refusalsOf(record(application, Map.of("image", "nginx", "shm_size_mb", 0))))
+            .as("step 7: nothing is no size").containsExactly("shm_size_below_one");
+        assertThat(refusalsOf(record(application, Map.of("image", "nginx", "shm_size_mb", 513))))
+            .as("step 7: above the memory of its kind").containsExactly("shm_size_above_memory");
+        assertThat(refusalsOf(record(application, Map.of("image", "nginx", "shm_size_mb", 513, "memory_limit_mb",
+            1024)))).as("step 7: within its own maximum").isEmpty();
+    }
+
+    /** @return an unsaved record of the kind with these settings */
+    private static Row record(String kind, Map<String, Object> settings) {
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, "spec-record");
+        row.set(InstanceModel.KIND, kind);
+        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(settings));
+        return row;
+    }
+
+    /** @return the refusals a create of the record would meet, by their word keys */
+    private static List<String> refusalsOf(Row row) {
+        return InstanceDeclarations.judge(row, null).all().stream().map(refusal -> refusal.message().key()).toList();
     }
 }

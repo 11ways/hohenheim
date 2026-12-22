@@ -1255,10 +1255,13 @@ class ExclusiveVolumeReleaseDrainTest {
                 assertThat(List.of(fourth != third, daemon.bindsOf(FakeDockerDaemon.handleOf(fourth)).keySet()))
                     .as("step 5: a new release binds data alone").containsExactly(true, Set.of(dataPath));
 
-                // 6. A new memory limit (AP26's 8192 MB) is a change of its settings: released with it.
+                // 6. A new memory limit (AP26's 8192 MB) and shared memory size are a change of its settings: released
+                //    with them, the release's container and its pre-deploy command's both holding that /dev/shm.
                 drained(applicationId, "step 6");
                 Map<String, Object> limited = new LinkedHashMap<>(ownUser);
                 limited.put("memory_limit_mb", 768);
+                limited.put("shm_size_mb", 256);
+                limited.put("pre_deploy_command", "migrate --up");
                 Row withLimit = Models.get(InstanceModel.class).findById(applicationId);
                 withLimit.set(InstanceModel.SETTINGS, limited);
                 Models.get(InstanceModel.class).save(withLimit);
@@ -1268,6 +1271,10 @@ class ExclusiveVolumeReleaseDrainTest {
                 assertThat(List.of(fifth != fourth, String.valueOf(ApplicationReleases.storedSettings(
                         Models.get(InstanceModel.class).findById(fifth)).get("memory_limit_mb"))))
                     .as("step 6: a new release carries the limit").containsExactly(true, "768");
+                assertThat(daemon.tmpfsOf(FakeDockerDaemon.handleOf(fifth)))
+                    .as("step 6: its container's shared memory").isEqualTo(Map.of("/dev/shm", 256L * 1024 * 1024));
+                assertThat(String.valueOf(daemon.createBodyOf(FakeDockerDaemon.handleOf(fifth) + "-predeploy")))
+                    .as("step 6: and its pre-deploy command's").contains("Target=/dev/shm", "SizeBytes=268435456");
 
                 // 7. A shared folder given while it runs: its container was made without it, so the next deploy
                 //    releases, its log naming the shared folders, and the new release binds it.

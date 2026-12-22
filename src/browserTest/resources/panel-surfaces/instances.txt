@@ -76,6 +76,7 @@ control CREATE%20settings[hohenheim:release]/settings.volume_mounts at=10 kind=z
 control CREATE%20settings[hohenheim:release]/settings.memory_limit_mb at=11 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:release]/settings.memory_reserved_mb at=12 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:release]/settings.cpu_limit at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:release]/settings.shm_size_mb at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:application]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:application]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:application]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -123,6 +124,7 @@ control CREATE%20settings[hohenheim:application]/settings.computer_images_allowe
 control CREATE%20settings[hohenheim:application]/settings.sandbox_networks_allowed at=44 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:application]/settings.folder_allowed_mb at=45 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:application]/settings.folder_largest_mb at=46 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:application]/settings.shm_size_mb at=47 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.tag at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.command at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -237,6 +239,7 @@ control CREATE%20settings[hohenheim:workspace]/settings.console_mode at=20 kind=
 control CREATE%20settings[hohenheim:workspace]/settings.storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.start_order at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.start_wait_seconds at=23 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:workspace]/settings.shm_size_mb at=24 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:stack_service]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:stack_service]/settings.command at=1 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
 control CREATE%20settings[hohenheim:stack_service]/settings.environment_variables at=2 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
@@ -345,6 +348,7 @@ control CREATE%20settings[hohenheim:release]/settings.volume_mounts at=10 kind=z
 control CREATE%20settings[hohenheim:release]/settings.memory_limit_mb at=11 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:release]/settings.memory_reserved_mb at=12 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:release]/settings.cpu_limit at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:release]/settings.shm_size_mb at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:application]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:application]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:application]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -392,6 +396,7 @@ control CREATE%20settings[hohenheim:application]/settings.computer_images_allowe
 control CREATE%20settings[hohenheim:application]/settings.sandbox_networks_allowed at=44 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:application]/settings.folder_allowed_mb at=45 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:application]/settings.folder_largest_mb at=46 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:application]/settings.shm_size_mb at=47 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.tag at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.command at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -506,6 +511,7 @@ control CREATE%20settings[hohenheim:workspace]/settings.console_mode at=20 kind=
 control CREATE%20settings[hohenheim:workspace]/settings.storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.start_order at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.start_wait_seconds at=23 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:workspace]/settings.shm_size_mb at=24 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:stack_service]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:stack_service]/settings.command at=1 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
 control CREATE%20settings[hohenheim:stack_service]/settings.environment_variables at=2 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
@@ -557,6 +563,7 @@ control EDIT%20settings[hohenheim:release]/settings.volume_mounts at=10 kind=zen
 control EDIT%20settings[hohenheim:release]/settings.memory_limit_mb at=11 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:release]/settings.memory_reserved_mb at=12 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:release]/settings.cpu_limit at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:release]/settings.shm_size_mb at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:application]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:application]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20settings[hohenheim:application]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -604,6 +611,7 @@ control EDIT%20settings[hohenheim:application]/settings.computer_images_allowed 
 control EDIT%20settings[hohenheim:application]/settings.sandbox_networks_allowed at=44 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:application]/settings.folder_allowed_mb at=45 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:application]/settings.folder_largest_mb at=46 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:application]/settings.shm_size_mb at=47 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.tag at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.command at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -718,6 +726,7 @@ control EDIT%20settings[hohenheim:workspace]/settings.console_mode at=20 kind=ze
 control EDIT%20settings[hohenheim:workspace]/settings.storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:workspace]/settings.start_order at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:workspace]/settings.start_wait_seconds at=23 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:workspace]/settings.shm_size_mb at=24 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:stack_service]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:stack_service]/settings.command at=1 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
 control EDIT%20settings[hohenheim:stack_service]/settings.environment_variables at=2 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=

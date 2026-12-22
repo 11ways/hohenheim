@@ -281,9 +281,9 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
      * TPM and its guest drivers, a system container's published ports, who may reach a machine (only_listed,
      * listed_ports), an app's task sandboxes with the operator's allowance, its computers and shared folders with
      * theirs, a system container's bounded command (process_limit, isolated_ids), an application run as its own user
-     * (runs_as_own_user; its release's run_user is a recorded fact, in no form) and a
-     * container's shared memory. The VPN's way in is a new kind with no stored sibling, so its controls are stored
-     * facts.
+     * (runs_as_own_user; its release's run_user is a recorded fact, in no form) and the shared memory of a container,
+     * an application, its release and a workspace. The VPN's way in is a new kind with no stored sibling, so its
+     * controls are stored facts.
      */
     private static final Map<String, List<String>> KIND_SETTINGS = Map.of(
         "hohenheim:application", List.of("runs_as_own_user at=22" + SWITCH, "start_order at=32" + NUMBER,
@@ -297,7 +297,8 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
                 + " options= binding=",
             "sandbox_networks_allowed at=44 kind=zenitforms:control/string input=text required=false readonly=false"
                 + " options= binding=",
-            "folder_allowed_mb at=45" + NUMBER, "folder_largest_mb at=46" + NUMBER),
+            "folder_allowed_mb at=45" + NUMBER, "folder_largest_mb at=46" + NUMBER, "shm_size_mb at=47" + NUMBER),
+        "hohenheim:release", List.of("shm_size_mb at=14" + NUMBER),
         "hohenheim:docker_container", List.of("swap_limit_mb at=18" + NUMBER, "start_order at=19" + NUMBER,
             "start_wait_seconds at=20" + DURATION, "capabilities at=21 kind=zenitforms:form/array input=text"
                 + " required=false readonly=false options=" + String.join(",", ContainerHardening.DECLARABLE.keySet())
@@ -340,7 +341,7 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
         "hohenheim:workspace", List.of(
             "storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
-            "start_order at=22" + NUMBER, "start_wait_seconds at=23" + DURATION));
+            "start_order at=22" + NUMBER, "start_wait_seconds at=23" + DURATION, "shm_size_mb at=24" + NUMBER));
 
     /**
      * Declares what the slice-three entries gained since the set was stored, each for what it is.

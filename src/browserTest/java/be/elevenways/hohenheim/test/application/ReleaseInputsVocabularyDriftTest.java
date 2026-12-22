@@ -46,6 +46,8 @@ class ReleaseInputsVocabularyDriftTest {
     private static final Map<String, String> PROMISES = Map.ofEntries(
         entry("help.memory_reserved", ReleaseInputs.SETTINGS.key()),
         entry("form_section.limits_description", ReleaseInputs.SETTINGS.key()),
+        entry("form_section.release_limits_description", ReleaseInputs.SETTINGS.key()),
+        entry("help.application_shm_size", ReleaseInputs.SETTINGS.key()),
         entry("hohenheim.mcp_tool_app_application_set", ReleaseInputs.SETTINGS.key()),
         entry("hohenheim.mcp_tool_app_static_site_set", ReleaseInputs.SETTINGS.key()),
         entry("environment_variable.delete_confirm", ReleaseInputs.VARIABLES.key()),

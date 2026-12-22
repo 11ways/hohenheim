@@ -333,6 +333,13 @@ public final class ApplicationKind implements InstanceKindHandler {
             .help(HohenheimMicrocopy.HELP.of("folder_largest_mb")).attribute(OPERATOR_ALLOWANCE, true).build());
 
     /**
+     * The size of /dev/shm in its releases', previews' and pre-deploy command's containers, carried onto each as its
+     * memory is ({@code ResourceLimits.carry}); the last field, so the fields before it keep their places.
+     */
+    public static final IntegerField SHM_SIZE_MB = SETTINGS_SCHEMA.addField(
+        InstanceKindFields.shmSize(HohenheimMicrocopy.HELP.of("application_shm_size")));
+
+    /**
      * The settings an operator alone writes, each declaring {@link #OPERATOR_ALLOWANCE}: the app's sandbox allowance.
      *
      * AIDEV-NOTE: a tenant's update cannot move them (TenantWrites freezes every settings member but the image's), a
@@ -404,9 +411,10 @@ public final class ApplicationKind implements InstanceKindHandler {
             PRE_DEPLOY_COMMAND.getName(), PRE_DEPLOY_TIMEOUT.getName(), DRAIN_SECONDS.getName(),
             KEEP_RELEASES.getName())));
         SETTINGS_SCHEMA.addSection(
-            HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME, HohenheimFormSections.limitsNote(), List.of(
-                MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName(),
-                CONSOLE_KIND.getName(), COMMAND.getName(), WORKDIR.getName(), RUNS_AS_OWN_USER.getName())));
+            HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME, HohenheimFormSections.releaseLimitsNote(),
+                List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), SHM_SIZE_MB.getName(),
+                    CPU_LIMIT.getName(), CONSOLE_KIND.getName(), COMMAND.getName(), WORKDIR.getName(),
+                    RUNS_AS_OWN_USER.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.SANDBOXES, List.of(
             SANDBOXES.getName(), SANDBOX_MEMORY_MB.getName(), SANDBOX_IMAGES.getName(), SANDBOXES_ALLOWED.getName(),

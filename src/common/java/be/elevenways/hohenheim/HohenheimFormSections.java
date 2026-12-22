@@ -132,6 +132,14 @@ public final class HohenheimFormSections {
     }
 
     /**
+     * @return {@link #limitsNote} for an app deployed as releases: nothing in the section reaches the running release,
+     *         the next deploy's release has it
+     */
+    public static @NonNull Microcopy releaseLimitsNote() {
+        return HohenheimMicrocopy.FORM_SECTION.of("release_limits_description");
+    }
+
+    /**
      * @return the line under a Ports section saying what saving changed published ports does to a running workload of
      *         this isolation, worded for it as its ports help is
      */
