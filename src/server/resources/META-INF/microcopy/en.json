@@ -26692,6 +26692,8 @@
   "deploy_failed_own_network_ports": {"text": "its connection is a network of one's own, which nothing outside it reaches, so it publishes no port of its own: take its published ports away and keep its container port, the app port it is reached on at {$address} on that network", "scope": "violations"},
   "deploy_failed_device_missing": {"text": "a device file it is given is not on its server, as the server's log names it. Check the app's devices; the way out of a network is given the server's tunnel device too", "scope": "violations"},
   "deploy_failed_catalog_image": {"text": "its image {$image} is not one {$server} offers. A system container from the catalog names an image of that server, such as debian/13", "scope": "violations"},
+  "deploy_failed_spam_key_unmoved": {"text": "its encryption key or its settings lie in the container it has now and could not be copied to its data folder: {$reason}. That container was not replaced; deploy it again once this is solved", "scope": "violations"},
+  "deploy_failed_spam_key_lost": {"text": "its data was written with encryption key {$key}, and neither its data folder nor its container holds that key. Before Hohenheim kept the key with the data, it was lost when its container was replaced. Without it the spam service cannot open its data: its clients, words, samples and reports. With a copy of that key, put it in its data folder as {$file} and deploy it again. Without one, delete this app and choose Hohenheim's own spam service again in Settings, Abuse protection: a new one starts empty", "scope": "violations"},
   "workload_place_closed": [
     {
       "text": "Stopped: its pool closed",

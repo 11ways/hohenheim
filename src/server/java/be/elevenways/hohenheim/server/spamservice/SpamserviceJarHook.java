@@ -8,7 +8,9 @@ import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.FileNotFoundException;
@@ -21,12 +23,14 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Lays the nested spamservice-server.jar into an app made from the "Spam service" template before each start, and at
- * its first start the database of the child process it replaces ({@link SpamserviceApp}).
+ * its first start the database of the child process it replaces ({@link SpamserviceApp}); its keyring and settings lie
+ * in the app's data folder ({@link SpamserviceKeyring}).
  *
  * AIDEV-NOTE: a template file carries text only and a new folder's first use carries what the image ships, so the
  * binary jar reaches the CREATED container here, the declared pre-start mechanism every tier owning a start uses.
@@ -51,6 +55,12 @@ public final class SpamserviceJarHook implements InstancePreStartHook {
 
     /** How long reading one file of the child's folder may take. */
     private static final Duration READ_WITHIN = Duration.ofMinutes(10);
+
+    /** The most a spam service's jar may hold. */
+    private static final long MOST_JAR_BYTES = 4L * 1024 * 1024 * 1024;
+
+    /** How much of two jars is compared at once. */
+    private static final int COMPARED_AT_ONCE = 1024 * 1024;
 
     /** How the files the child left are read; a test stands in for the host here. */
     public static final PlatformSeam<ChildFiles> CHILD_FILES = PlatformSeam.withDefault(ChildFiles.class,
@@ -83,6 +93,52 @@ public final class SpamserviceJarHook implements InstancePreStartHook {
     }
 
     @Override
+    public @NonNull Map<String, String> environment(@NonNull Row instance) {
+        return SpamserviceApp.madeFromTemplate(instance) ? SpamserviceKeyring.environment() : Map.of();
+    }
+
+    @Override
+    public void beforeReplace(InstanceService.@NonNull Resolved resolved, int instanceId) throws IOException {
+        if (SpamserviceApp.madeFromTemplate(resolved.row())) {
+            SpamserviceKeyring.moveToFolder(resolved);
+        }
+    }
+
+    /**
+     * Whether the app's container was started with another spam service than the one this Hohenheim carries.
+     *
+     * @return false too when it holds none or it cannot be told, so only a jar that was read and differs says yes
+     */
+    static boolean runsAnotherJar(InstanceService.@NonNull Resolved resolved) {
+        if (!(resolved.runtime() instanceof InstanceFileSupport files)) {
+            return false;
+        }
+        try {
+            return files.readFileThrough(resolved.spec().handle(), SpamserviceApp.JAR_PATH, MOST_JAR_BYTES, held -> {
+                try (InputStream nested = SpamserviceApp.openNestedJar()) {
+                    return !sameBytes(held, nested);
+                }
+            });
+        } catch (IOException | RuntimeException untold) {
+            Blast.log("SPAMSERVICE: which spam service", resolved.spec().handle(), "runs could not be read -",
+                untold.getMessage());
+            return false;
+        }
+    }
+
+    private static boolean sameBytes(@NonNull InputStream one, @NonNull InputStream other) throws IOException {
+        while (true) {
+            byte[] left = one.readNBytes(COMPARED_AT_ONCE);
+            if (!Arrays.equals(left, other.readNBytes(COMPARED_AT_ONCE))) {
+                return false;
+            }
+            if (left.length == 0) {
+                return true;
+            }
+        }
+    }
+
+    @Override
     public void beforeStart(InstanceService.@NonNull Resolved resolved, int instanceId) throws IOException {
         if (!SpamserviceApp.madeFromTemplate(resolved.row())) {
             return;
@@ -106,11 +162,12 @@ public final class SpamserviceJarHook implements InstancePreStartHook {
             Files.deleteIfExists(jar);
         }
         takeOverChildDatabase(files, handle, labels, instanceId);
+        SpamserviceKeyring.requireKey(resolved, files);
     }
 
     /**
-     * The child's database into the app's data folder, once: only while the app holds none of its own and the child
-     * ever ran here.
+     * The child's database and the keyring it was written with into the app's data folder, once: only while the app
+     * holds none of its own and the child ever ran here.
      *
      * @throws IOException naming the folder, when the child's data cannot be read: the app is then not started
      */
@@ -132,20 +189,17 @@ public final class SpamserviceJarHook implements InstancePreStartHook {
         try {
             List<String> taken = new ArrayList<>();
             for (String name : CHILD_DATABASE) {
-                boolean copied;
-                try {
-                    copied = CHILD_FILES.require().copy(child.resolve(name), copies.resolve(name));
-                } catch (IOException unreadable) {
-                    throw new IOException("The data the spam service kept before, in " + child + ", cannot be read: "
-                        + unreadable.getMessage() + ". The app is not started, so it never starts without that data.",
-                        unreadable);
-                }
+                boolean copied = copiedFromChild(child, child.resolve(name), copies.resolve(name));
                 if (!copied && name.equals(SpamserviceApp.DATABASE_FILE)) {
                     return;
                 }
                 if (copied) {
                     taken.add(name);
                 }
+            }
+            Path keyring = copies.resolve(SpamserviceKeyring.FILE);
+            if (copiedFromChild(child, child.resolveSibling("settings").resolve(SpamserviceKeyring.FILE), keyring)) {
+                files.writeFileFrom(handle, SpamserviceKeyring.PATH, keyring, "0600", labels);
             }
             // The main database last: its presence in the app is what says the takeover happened, so a write that
             // fails before it leaves the takeover to the next start, never a database without its journal.
@@ -155,10 +209,19 @@ public final class SpamserviceJarHook implements InstancePreStartHook {
             }
             Blast.log("SPAMSERVICE: app", instanceId, "took over the database of the child process at", child);
         } finally {
-            for (String name : CHILD_DATABASE) {
-                Files.deleteIfExists(copies.resolve(name));
-            }
-            Files.deleteIfExists(copies);
+            FileTrees.delete(copies);
+        }
+    }
+
+    /** @throws IOException naming the child's data folder, when it may hold the file and it cannot be read */
+    private static boolean copiedFromChild(@NonNull Path child, @NonNull Path file, @NonNull Path into)
+            throws IOException {
+        try {
+            return CHILD_FILES.require().copy(file, into);
+        } catch (IOException unreadable) {
+            throw new IOException("The data the spam service kept before, in " + child + ", cannot be read: "
+                + unreadable.getMessage() + ". The app is not started, so it never starts without that data.",
+                unreadable);
         }
     }
 

@@ -182,6 +182,12 @@ public enum DeployFailure {
     /** A system container's catalog image is not one the image server offers. */
     CATALOG_IMAGE_MISSING("deploy_failed_catalog_image", failure -> false),
 
+    /** The own spam service's keyring lies in the container it has and could not be copied to its data folder. */
+    SPAM_SERVICE_KEY_UNMOVED("deploy_failed_spam_key_unmoved", failure -> false),
+
+    /** The own spam service's database was written with a key that neither its folder nor its container holds. */
+    SPAM_SERVICE_KEY_LOST("deploy_failed_spam_key_lost", failure -> false),
+
     /** Nothing above: said to be unknown, with where the server log has it. */
     UNKNOWN("deploy_failed_unknown", failure -> false);
 
@@ -433,7 +439,8 @@ public enum DeployFailure {
                  PUBLICATION_MISMATCH, IMPORT_NO_ROOM, IMPORT_UNPACK_FAILED, IMPORT_STORE_FULL, NAME_HELD,
                  VOLUME_CARRY_ROOM, VOLUME_CARRY_DIFFERS, DEPENDENCY_UNKNOWN, DEPENDENCY_UNCHECKED,
                  DEPENDENCY_UNHEALTHY, NOTHING_TO_ROLL_BACK, GUEST_GROUP_TOOLS, GUEST_GROUP_TAKEN,
-                 PINNED_BUILD_GONE, OWN_NETWORK_PORTS, DEVICE_MISSING, CATALOG_IMAGE_MISSING -> report.asFinalReport();
+                 PINNED_BUILD_GONE, OWN_NETWORK_PORTS, DEVICE_MISSING, CATALOG_IMAGE_MISSING, SPAM_SERVICE_KEY_UNMOVED,
+                 SPAM_SERVICE_KEY_LOST -> report.asFinalReport();
             case DAEMON_UNREACHABLE, ROOT_DISK_UNCOUNTED, VOLUME_CARRY_FAILED, DEPENDENCY_TIMED_OUT,
                  DEPENDENCY_WAIT_ENDED, INTERRUPTED, GUEST_GROUP_FAILED, UNKNOWN -> outcomeUnknown(report);
         };

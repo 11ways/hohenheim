@@ -1,8 +1,12 @@
 package be.elevenways.hohenheim.server.spamservice;
 
+import be.elevenways.hohenheim.instance.ReadinessKind;
 import be.elevenways.hohenheim.instance.StarterTemplate;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.orm.seed.SeedContext;
 import be.elevenways.zenit.server.orm.seed.Seeder;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -27,6 +31,23 @@ public final class SpamserviceTemplateSeeder implements Seeder {
     @Override
     public void seed(@NonNull SeedContext ctx) {
         ctx.once(SpamserviceApp.LEDGER_KEY, SpamserviceTemplateSeeder::seedTemplate);
+        ctx.once(SpamserviceApp.LEDGER_KEY + ".ready-when-it-answers",
+            SpamserviceTemplateSeeder::readyWhenItAnswers);
+    }
+
+    /**
+     * An app of the template counts as started once its spam service answers. Only a template that still waits for its
+     * port, as it was seeded, changes: the daemon opens that port whether or not anything in the container listens.
+     */
+    private static void readyWhenItAnswers() {
+        Row template = SpamserviceApp.template();
+        if (template == null
+                || !ReadinessKind.PORT.token().equals(template.get(InstanceTemplateModel.READINESS_KIND))) {
+            return;
+        }
+        template.set(InstanceTemplateModel.READINESS_KIND, ReadinessKind.HTTP.token());
+        template.set(InstanceTemplateModel.READINESS_TARGET, SpamserviceApp.READY_PATH);
+        Models.get(InstanceTemplateModel.class).save(template);
     }
 
     private static void seedTemplate() {

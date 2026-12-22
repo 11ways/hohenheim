@@ -1104,6 +1104,8 @@ public final class InstanceService {
         // container find it: a crashed run's log is never lost to its redeploy (F52). Best effort: a write that fails
         // is logged there and never fails this deploy, whose run has no step to say it in from here (S2).
         InstanceConsoles.keepReplacedOutput(resolved, instanceId);
+        // What a tier still needs of the container this create replaces is taken before it is touched.
+        InstancePreStartHooks.beforeReplace(resolved, instanceId);
         String handle = resolved.runtime().create(spec, this.progress);
         // The workload is made with the app's uses as they are now: a folder taken away while the last one ran is
         // let go of here, as this one no longer mounts it (SharedFolders).
@@ -2724,7 +2726,9 @@ public final class InstanceService {
         // UNDER everything the operator authored (see applyToSettings) and rides
         // Resolved.variables(), so it substitutes into command, cloud_init and staged
         // config files exactly like a declared variable does.
-        Map<String, String> derived = DatabaseEnvInjection.envForInstance(instanceId, null);
+        // What the tier that owns the workload gives it (InstancePreStartHook.environment) lies under that family.
+        Map<String, String> derived = InstanceVariables.layered(InstancePreStartHooks.environment(row),
+            DatabaseEnvInjection.envForInstance(instanceId, null));
         Map<String, String> variables = InstanceVariables.layered(derived, declared);
         settings = instanceVariables.applyToSettings(settings, declared, derived);
         // A container that takes its image from an app runs what that app serves NOW: injected here, in the one place

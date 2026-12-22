@@ -9,6 +9,7 @@ import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -55,6 +56,9 @@ public final class SharedLifts {
     /** The lifted bans the spam service confirmed, by id. */
     private final Set<Integer> told = ConcurrentHashMap.newKeySet();
 
+    /** The connection {@link #told} and {@link #askFrom} are about: another one was told and asked nothing yet. */
+    private @Nullable SpamserviceClient about;
+
     /** From which moment on, by the spam service's clock, the next question asks what was taken back. */
     private volatile long askFrom;
 
@@ -77,12 +81,23 @@ public final class SharedLifts {
         if (client == null) {
             return;
         }
+        settleOn(client);
         tellMissed(client);
         endTakenBack(client);
     }
 
+    /** Forgets what was told and asked over an earlier connection, which may have been to another spam service. */
+    private synchronized void settleOn(@NonNull SpamserviceClient client) {
+        if (this.about != client) {
+            this.about = client;
+            this.told.clear();
+            this.askFrom = 0;
+        }
+    }
+
     /** @return whether a next lift may be told: false once the service did not answer, or knows no withdrawals */
     private boolean tell(@NonNull SpamserviceClient client, int banId, @NonNull String address, @NonNull Instant at) {
+        settleOn(client);
         try {
             client.withdrawReports(address, at.toEpochMilli());
         } catch (SpamserviceApiException unconfirmed) {

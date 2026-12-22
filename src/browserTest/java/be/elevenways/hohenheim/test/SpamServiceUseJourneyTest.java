@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -12,6 +13,7 @@ import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.server.cms.SpamserviceChoicePage;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceApp;
@@ -20,6 +22,7 @@ import be.elevenways.hohenheim.server.spamservice.SpamserviceJarHook;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceTemplateSeeder;
 import be.elevenways.hohenheim.server.task.SecuritySweep;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
@@ -33,11 +36,13 @@ import be.elevenways.zenit.cms.common.panel.PanelCluster;
 import be.elevenways.zenit.cms.common.panel.PanelEntry;
 import be.elevenways.zenit.cms.common.panel.PanelNav;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.orm.seed.Seeds;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
 import com.microsoft.playwright.Page;
@@ -46,6 +51,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestReporter;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.URI;
@@ -55,6 +61,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -68,8 +77,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 /**
  * The spam service a Hohenheim uses (board FO138), walked by an administrator through the screens and the tools: none
  * set, one at an address refused for a bad key and then accepted, the one that stopped answering, its own app put
- * online and used, each switch and stop with its line, and the takeover of the data the child process left; the key
- * in no answer, read or page.
+ * online and used, each switch and stop with its line, the takeover of the data the child process left, and what its
+ * own app keeps when its container is replaced; the key in no answer, read or page.
  *
  * AIDEV-NOTE: the own app runs on the hermetic FakeDockerDaemon with its folders on FakeHostVolumes; the spam service
  * itself is FakeSpamservice, which answers at its address and, standing in for the own app, at the app's loopback
@@ -497,6 +506,124 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
             }
             BanService.INSTANCE.refreshCache();
         }
+    }
+
+    /**
+     * What its own app keeps, whatever replaces its container: a deploy, an update of Hohenheim, and an app made
+     * before its key lay with its data.
+     */
+    @Test
+    void itsOwnAppKeepsItsKeyAndItsData(@TempDir Path scratch) throws Exception {
+        FakeSpamservice.forget();
+        // No child process ran here: the file the takeover's journey left would be taken over by this app too.
+        Files.deleteIfExists(childData().resolve("spamservice.db"));
+        McpHttpSession admin = McpCalls.presetSession(
+            Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)),
+            URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        Integer probeBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Releases.PROBE_TIMEOUT_SECONDS);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.PROBE_TIMEOUT_SECONDS, 1);
+        try (FakeSpamservice own = FakeSpamservice.serving(Map.of())) {
+            // 1. Made: its container is told to keep its keyring and its settings in its data folder, which stands in
+            //    no variable or setting an operator reads or can take away.
+            McpHttpSession.Answer set = admin.call("spam_service_set", Map.of("use", "own"));
+            assertThat(set.error()).as("step 1: " + set.text()).isFalse();
+            SpamserviceApp.startsSettled().join();
+            int appId = Objects.requireNonNull(installation().get(SpamserviceInstallationModel.INSTANCE_ID));
+            APPS.add(appId);
+            String handle = FakeDockerDaemon.handleOf(appId);
+            assertThat(daemon.isRunning(handle)).as("step 1: it runs").isTrue();
+            assertThat(daemon.envOf(handle)).as("step 1: its key and settings lie with its data")
+                .containsEntry("ZENIT__DATABASE__ENCRYPTION__KEY_FILE", "/data/field-encryption.keys")
+                .containsEntry("JDK_JAVA_OPTIONS", "-Dzenit.settings.root=/data");
+            assertThat(String.valueOf(new InstanceVariables().ownValuesFor(appId).keySet())
+                + InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(appId)))
+                .as("step 1: by no variable or setting of the app").doesNotContain("KEY_FILE")
+                .doesNotContain("JDK_JAVA_OPTIONS");
+            SpamserviceConnection.Target target = Objects.requireNonNull(SpamserviceConnection.get().target());
+            own.standsInFor(target.address(), target.key());
+
+            // 2. Hohenheim was updated: its boot deploys the app again with the spam service it carries now, once.
+            FakeContainerFiles files = daemon.filesOf(handle).directory("/data", "0:0");
+            int carried = files.bytesOf("/opt/spamservice-server.jar").length;
+            files.file("/opt/spamservice-server.jar", "the spam service of an earlier Hohenheim");
+            int made = daemon.callCount("create:" + handle);
+            SpamserviceApp.boot();
+            SpamserviceApp.startsSettled().join();
+            assertThat(daemon.callCount("create:" + handle) - made).as("step 2: deployed again").isEqualTo(1);
+            assertThat(files.bytesOf("/opt/spamservice-server.jar").length).as("step 2: with this Hohenheim's")
+                .isEqualTo(carried);
+            SpamserviceApp.boot();
+            SpamserviceApp.startsSettled().join();
+            assertThat(daemon.callCount("create:" + handle) - made).as("step 2: and left alone after that")
+                .isEqualTo(1);
+
+            // 3. Its container was made before, its key and settings in its own layer, and is the second one: its key
+            //    is not the one the database was written with, so a deploy says what is lost and what to do, moves
+            //    nothing and leaves that container running.
+            EncryptionKeyring right = EncryptionKeyring.loadOrCreate(scratch.resolve("right.keys"));
+            EncryptionKeyring.loadOrCreate(scratch.resolve("later.keys"));
+            files.file("/data/spamservice.db", databaseWrittenWith(right.activeKeyId(), scratch.resolve("own.db")));
+            files.directory("/settings").file("/settings/field-encryption.keys",
+                Files.readString(scratch.resolve("later.keys")));
+            files.file("/settings/local.dry", "{\"spamservice\":{\"scoring\":{\"bayes_enabled\":false}}}");
+            assertThat(said(catchThrowable(() -> new InstanceService().deploy(appId)))).as("step 3: said in words")
+                .contains("encryption key " + right.activeKeyId()).contains("a new one starts empty");
+            assertThat(files.exists("/data/field-encryption.keys")).as("step 3: no key moved").isFalse();
+            assertThat(files.exists("/data/settings/local.dry")).as("step 3: nor its settings").isFalse();
+            assertThat(daemon.callCount("create:" + handle) - made).as("step 3: never replaced").isEqualTo(1);
+            assertThat(daemon.isRunning(handle)).as("step 3: its container left as it was").isTrue();
+
+            // 4. With the right key in it, a copy that lands otherwise than it was sent stops the deploy with the
+            //    reason, its container running on; the next deploy takes key and settings along whole, for their owner
+            //    alone, and one after that, whose container holds neither, still has them. It answers with the key
+            //    Hohenheim holds for it.
+            files.file("/settings/field-encryption.keys", Files.readString(scratch.resolve("right.keys")));
+            files.alterNextPut();
+            assertThat(said(catchThrowable(() -> new InstanceService().deploy(appId)))).as("step 4: the reason")
+                .contains("could not be copied to its data folder");
+            assertThat(daemon.isRunning(handle)).as("step 4: its container left as it was").isTrue();
+            assertThat(daemon.callCount("create:" + handle) - made).as("step 4: never replaced").isEqualTo(1);
+            new InstanceService().deploy(appId);
+            files.emptied("/settings");
+            new InstanceService().deploy(appId);
+            assertThat(files.text("/data/field-encryption.keys")).as("step 4: its key kept")
+                .isEqualTo(Files.readString(scratch.resolve("right.keys")));
+            assertThat(files.text("/data/settings/local.dry")).as("step 4: its settings kept")
+                .contains("bayes_enabled");
+            assertThat(files.modeOf("/data/field-encryption.keys")).as("step 4: its owner's alone").isEqualTo(0600);
+            SpamserviceConnection.get().reconnect().join();
+            assertThat(SpamserviceConnection.get().client()).as("step 4: it answers Hohenheim").isNotNull();
+            assertThat(Objects.requireNonNull(SpamserviceConnection.get().target()).key())
+                .as("step 4: under the same key").isEqualTo(target.key());
+
+            // 5. A deploy whose spam service never answers is no success, though its port is open.
+            daemon.answerWithForNextWorkload(503);
+            assertThat(said(catchThrowable(() -> new InstanceService().deploy(appId)))).as("step 5: it must answer")
+                .contains("HTTP 503");
+            daemon.answerWithForNextWorkload(200);
+            new InstanceService().deploy(appId);
+
+            // 6. The container is gone, and the key with it: the start is refused in words, never on a new key.
+            files.takeUnder("/data/field-encryption.keys");
+            daemon.removeOutside(handle);
+            assertThat(said(catchThrowable(() -> new InstanceService().deploy(appId)))).as("step 6: said in words")
+                .contains("encryption key " + right.activeKeyId()).contains("a new one starts empty");
+            assertThat(daemon.isRunning(handle)).as("step 6: never started").isFalse();
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.PROBE_TIMEOUT_SECONDS, probeBefore);
+            FakeSpamservice.forget();
+        }
+    }
+
+    /** @return a database whose own marker says it was written with {@code key}, as a spam service leaves it */
+    private static byte[] databaseWrittenWith(String key, Path file) throws Exception {
+        try (Connection database = DriverManager.getConnection("jdbc:sqlite:" + file);
+                Statement statement = database.createStatement()) {
+            statement.execute("CREATE TABLE zenit_encryption_keyring (scope TEXT PRIMARY KEY, key_id TEXT)");
+            statement.execute("INSERT INTO zenit_encryption_keyring VALUES ('default', '" + key + "')");
+        }
+        return Files.readAllBytes(file);
     }
 
     private static void ban(String ip, BanScope scope, String eventType) {

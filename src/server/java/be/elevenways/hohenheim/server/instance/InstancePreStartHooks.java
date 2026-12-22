@@ -3,12 +3,15 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.registry.Registry;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The ordered, compile-time-discovered set of {@link InstancePreStartHook}s, and the ONE
@@ -53,6 +56,26 @@ public final class InstancePreStartHooks {
     public static @NonNull List<Identifier> run(InstanceService.@NonNull Resolved resolved,
                                                 int instanceId) throws IOException {
         return dispatch(all(), resolved, instanceId);
+    }
+
+    /** What every registered hook gives the workload's environment ({@link InstancePreStartHook#environment}). */
+    static @NonNull Map<String, String> environment(@NonNull Row instance) {
+        Map<String, String> given = new LinkedHashMap<>();
+        for (InstancePreStartHook hook : all()) {
+            given.putAll(hook.environment(instance));
+        }
+        return given;
+    }
+
+    /**
+     * Run every registered hook's work on the container a create is about to replace, in dispatch order.
+     *
+     * @throws IOException from the first hook whose work failed; the create must not begin
+     */
+    static void beforeReplace(InstanceService.@NonNull Resolved resolved, int instanceId) throws IOException {
+        for (InstancePreStartHook hook : all()) {
+            hook.beforeReplace(resolved, instanceId);
+        }
     }
 
     /**

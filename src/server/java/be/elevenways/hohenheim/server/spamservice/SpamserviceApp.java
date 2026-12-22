@@ -41,7 +41,8 @@ import java.util.concurrent.CompletableFuture;
  * file mechanism) that runs the migrations and then the server. The server itself is the spamservice-server.jar this
  * Hohenheim's build nests: a template file carries text only and a new folder's first use carries what the image
  * ships, so the jar is laid into the CREATED container before each start by {@link SpamserviceJarHook}, the declared
- * pre-start mechanism every tier owning a container's start uses. So the app always runs this Hohenheim's spam service.
+ * pre-start mechanism every tier owning a container's start uses. So the app always runs this Hohenheim's spam service:
+ * after an update of Hohenheim, whose restart leaves its apps running, {@link #boot} deploys it once more.
  *
  * AIDEV-NOTE: an install that ran the spam service as Hohenheim's child process before (only one ever existed) gets
  * this app at boot with that process's key ({@link #putOnline}) and, at the app's first start, the child's database
@@ -72,10 +73,13 @@ public final class SpamserviceApp {
     static final String JAR_PATH = "/opt/spamservice-server.jar";
     static final String LAUNCHER_PATH = "/opt/spamservice-run.sh";
 
-    /** The app's one volume: its database. */
+    /** The app's one volume: its database, its keyring and its settings ({@link SpamserviceKeyring}). */
     static final String DATA_VOLUME = "data";
     static final String DATA_PATH = "/data";
     static final String DATABASE_FILE = "spamservice.db";
+
+    /** What the spam service answers once it takes work (its datasource, migrations and API are up), asked with no key. */
+    static final String READY_PATH = "/v1/health/ready";
 
     /** The ledger key the starter template is seeded under. */
     static final String LEDGER_KEY = "hohenheim.spam-service-template";
@@ -130,9 +134,12 @@ public final class SpamserviceApp {
 
     /** @return whether the app was made from the "Spam service" starter, so it runs the nested spam service */
     static boolean madeFromTemplate(@NonNull Row app) {
+        // An app of no template is asked for on every start of every app: it costs no read.
+        if (!(app.get(InstanceModel.TEMPLATE_ID) instanceof Integer templateId)) {
+            return false;
+        }
         Row template = template();
-        return template != null && app.get(InstanceModel.TEMPLATE_ID) instanceof Integer templateId
-            && templateId.equals(template.get(InstanceTemplateModel.ID));
+        return template != null && templateId.equals(template.get(InstanceTemplateModel.ID));
     }
 
     /**
@@ -180,6 +187,32 @@ public final class SpamserviceApp {
         });
     }
 
+    /**
+     * Deploys the running app again in the background when its container runs another spam service than this
+     * Hohenheim carries, as after an update; one an operator stopped takes it at its next start.
+     */
+    private static void followThisHohenheim(int appId) {
+        STARTS.offer(() -> {
+            try {
+                boolean deployed = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SPAM_SERVICE,
+                    (AccessContext system) -> {
+                        InstanceService instances = new InstanceService();
+                        if (!SpamserviceJarHook.runsAnotherJar(instances.resolve(appId))) {
+                            return false;
+                        }
+                        Blast.log("SPAMSERVICE: its app", appId, "runs another build; deployed again with this one's");
+                        instances.deploy(appId, DeployTrigger.SYSTEM);
+                        return true;
+                    });
+                if (deployed) {
+                    SpamserviceConnection.get().reconnect();
+                }
+            } catch (RuntimeException refused) {
+                Blast.log("SPAMSERVICE: its app", appId, "was not deployed again -", refused.getMessage());
+            }
+        });
+    }
+
     /** @return completed once every start queued before this call has run and asked for its reconnect */
     public static @NonNull CompletableFuture<Void> startsSettled() {
         CompletableFuture<Void> settled = new CompletableFuture<>();
@@ -189,8 +222,9 @@ public final class SpamserviceApp {
 
     /**
      * The boot of the spam service: an installation that ran it as Hohenheim's child process is "own" with no app yet
-     * (M016); its app is put online now, with the child's key, so every reporter key derived from it stays valid. Then
-     * Hohenheim connects itself to the spam service in use. Nothing else is written.
+     * (M016); its app is put online now, with the child's key, so every reporter key derived from it stays valid. An
+     * app it has already follows this Hohenheim's build ({@link #followThisHohenheim}). Then Hohenheim connects itself
+     * to the spam service in use. Nothing else is written.
      */
     public static void boot() {
         Row row = SpamserviceConnection.installation();
@@ -208,6 +242,11 @@ public final class SpamserviceApp {
             } catch (RuntimeException refused) {
                 Blast.log("SPAMSERVICE: the app of the former child process could not be put online -",
                     refused.getMessage());
+            }
+        } else if (row != null && SpamserviceInstallationModel.useOf(row) == SpamserviceUse.OWN) {
+            Row app = appOf(row.get(SpamserviceInstallationModel.INSTANCE_ID));
+            if (app != null && running(app)) {
+                followThisHohenheim(app.get(InstanceModel.ID));
             }
         }
         SpamserviceConnection.get().boot();

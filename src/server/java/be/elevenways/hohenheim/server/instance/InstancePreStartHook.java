@@ -2,9 +2,11 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
+import java.util.Map;
 
 /**
  * Work a product tier must do BETWEEN container create and start, on every deploy.
@@ -48,4 +50,21 @@ public interface InstancePreStartHook {
      *                     than start a workload whose links were never established
      */
     void beforeStart(InstanceService.@NonNull Resolved resolved, int instanceId) throws IOException;
+
+    /**
+     * What the tier itself gives the workload's environment, under everything its operator sets; derived whenever the
+     * workload is resolved and stored nowhere, so nobody can lose it.
+     */
+    default @NonNull Map<String, String> environment(@NonNull Row instance) {
+        return Map.of();
+    }
+
+    /**
+     * Work that needs the container a create is about to replace: it still stands, running or not, or it is gone
+     * already.
+     *
+     * @throws IOException when the work failed; the create is not begun and that container stays as it is
+     */
+    default void beforeReplace(InstanceService.@NonNull Resolved resolved, int instanceId) throws IOException {
+    }
 }

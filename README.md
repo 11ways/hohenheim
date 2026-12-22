@@ -973,7 +973,10 @@ with `nftables_enabled` off (the default).
 **Operator setup.** Choose the spam service in Settings, Abuse protection: run
 one on this Hohenheim (Hohenheim puts it online as an app from its "Spam
 service" template, on this server's loopback, and holds its key itself; start,
-stop, logs, backups, memory and port are on that app's page) or use one at an
+stop, logs, backups, memory and port are on that app's page; its database, its
+encryption keyring and its settings lie in the app's data folder, so a deploy and
+a backup keep them; after an update of Hohenheim it is deployed again with the
+spam service that Hohenheim carries) or use one at an
 address with a key (Save tests it first and stores nothing unless it answers and
 accepts the key). Hohenheim's own events use an installation reporter derived
 from that key, which installs zenit's remote sink directly. Those events also
