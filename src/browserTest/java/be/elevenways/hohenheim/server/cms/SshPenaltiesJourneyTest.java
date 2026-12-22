@@ -5,8 +5,10 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.host.HostAlerts;
+import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.ServerRecords;
 import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.hohenheim.server.task.KeepSshPenalties;
@@ -20,6 +22,7 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.TrafficFixtures;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.AccessContext;
 import org.junit.jupiter.api.Test;
 
@@ -161,6 +164,17 @@ class SshPenaltiesJourneyTest extends HohenheimHttpTestBase {
             assertThat(sshLine(id, operator)).as("step 7: none").containsExactly("SSH: this server's sshd penalises"
                 + " no address (it is older than OpenSSH 9.8); Hohenheim writes nothing.");
             assertThat(lines(id)).as("step 7: no warning").isEmpty();
+
+            // 8. While the helper is asked, a check is stored and a person sets the server's address: the minute puts
+            //    what sshd answered beside both.
+            box.penalties = true;
+            box.during = () -> storedMeanwhile(id);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("31.70.71.228"));
+            minutes.readWith(id, look + 4, "");
+            assertThat(box.take()).as("step 8: asked").hasSize(1);
+            assertThat(sshLine(id, operator)).as("step 8: the answer kept").singleElement().asString()
+                .contains("31.70.71.228/32");
+            assertKeptMeanwhile(id, "step 8");
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();
@@ -243,6 +257,16 @@ class SshPenaltiesJourneyTest extends HohenheimHttpTestBase {
             assertThat(attention(name)).as("step 4: the row left").isEmpty();
             assertThat(HostAlerts.of(CoolingWorld.server(id)).judged(UsageTrouble.Rule.SSH_PENALTIES.subject("")))
                 .as("step 4: and the latch").isNotEqualTo("warning");
+
+            // 5. What others store while the helper is asked stays here too.
+            box.take();
+            box.during = () -> storedMeanwhile(id);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("31.70.71.228"));
+            KeepSshPenalties.sweep();
+            assertThat(box.take()).as("step 5: asked").hasSize(1);
+            assertThat(sshLine(id, operator)).as("step 5: the answer kept").singleElement().asString()
+                .contains("31.70.71.228/32");
+            assertKeptMeanwhile(id, "step 5");
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();
@@ -254,6 +278,23 @@ class SshPenaltiesJourneyTest extends HohenheimHttpTestBase {
     private static List<AttentionItem> attention(String name) {
         return AttentionCollector.hosts().stream().filter(item -> item.title().key().equals("server_ssh_penalties")
             && say(item.title()).contains(name)).toList();
+    }
+
+    /** Stores a check's answer and a person's address on the server's record, as others do at any moment. */
+    private static void storedMeanwhile(int serverId) {
+        HostPreflight.storeCheck(CoolingWorld.server(serverId), "daemon", new HostPreflight.Check("daemon",
+            HostPreflight.STATUS_WARN, true, "stored meanwhile"));
+        Row server = CoolingWorld.server(serverId);
+        server.set(HostModel.PUBLIC_IPV4, "203.0.113.9");
+        ServerRecords.saveSet(server);
+    }
+
+    private static void assertKeptMeanwhile(int serverId, String step) {
+        Row server = CoolingWorld.server(serverId);
+        assertThat(HostPreflight.storedCheckStatus(server, "daemon")).as(step + ": THE ASSERTION, the check stays")
+            .isEqualTo(HostPreflight.STATUS_WARN);
+        assertThat(server.get(HostModel.PUBLIC_IPV4)).as(step + ": THE ASSERTION, the address stays")
+            .isEqualTo("203.0.113.9");
     }
 
     /** @return the server's read lines of its sshd, as the record's read says them */
@@ -285,6 +326,8 @@ class SshPenaltiesJourneyTest extends HohenheimHttpTestBase {
         volatile String refusal;
         volatile String foreign;
         volatile boolean penalties = true;
+        /** What happens elsewhere while the helper works. */
+        volatile Runnable during = () -> { };
         private volatile String exempt = SshPenalties.NONE;
 
         /** @return the ranges of each write since the last take, and forgets them */
@@ -304,6 +347,7 @@ class SshPenaltiesJourneyTest extends HohenheimHttpTestBase {
                 return new Result(1, "not on this machine");
             }
             this.calls.add(call.group(1));
+            this.during.run();
             if (!this.penalties) {
                 return new Result(0, SshPenalties.NO_PENALTIES_LINE + "\n");
             }

@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.HostTrustSlot;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostProbe;
+import be.elevenways.hohenheim.server.host.ServerRecords;
 import be.elevenways.hohenheim.server.incus.IncusTrust;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -197,7 +198,7 @@ public final class HostEnrolment {
         if (server != null) {
             server.set(HostModel.LAST_ERROR_KIND, kind.token);
             server.set(HostModel.LAST_ERROR, HohenheimViolations.textOf(reason));
-            servers.save(server);
+            ServerRecords.saveSet(server);
         }
         Blast.slog("hohenheim.host.enrolment_incomplete",
             Map.of("server", name, "kind", kind.token));

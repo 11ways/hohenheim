@@ -673,9 +673,7 @@ public final class ServerCooling {
             }
         }
         Object id = through.get(HostModel.ID);
-        return () -> {
-            HostModel servers = Models.get(HostModel.class);
-            Row fresh = Objects.requireNonNull(servers.findById(id));
+        return () -> ServerRecords.change(id, fresh -> {
             Map<String, Object> stored = new TreeMap<>();
             chosenOf(fresh).forEach((number, cools) -> stored.put(String.valueOf(number), cools.token()));
             asked.forEach((number, cools) -> {
@@ -686,8 +684,7 @@ public final class ServerCooling {
                 }
             });
             HostPreflight.recordKeyed(fresh, Map.of(CHOSEN_KEY, stored), Now.instant());
-            servers.save(fresh);
-        };
+        });
     }
 
     // -- what is stored ------------------------------------------------------------------------------------------------

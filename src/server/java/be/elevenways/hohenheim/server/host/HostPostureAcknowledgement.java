@@ -11,7 +11,6 @@ import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolvers;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.Accountability;
 import be.elevenways.zenit.common.security.AccountabilityOrigin;
 import be.elevenways.zenit.common.validation.Violations;
@@ -72,7 +71,7 @@ public final class HostPostureAcknowledgement {
         server.set(HostModel.ACKNOWLEDGED_AT, Now.instant());
         HostModel.ACKNOWLEDGER.write(server, principal);
         server.set(HostModel.ACKNOWLEDGED_BY_LABEL, label);
-        Models.get(HostModel.class).save(server, Change.fact(HohenheimActivityAction.POSTURE_RISK_ACCEPTED, Map.of(
+        ServerRecords.saveSet(server, Change.fact(HohenheimActivityAction.POSTURE_RISK_ACCEPTED, Map.of(
             HohenheimActivityAction.POSTURE_KEY, String.valueOf(posture),
             HohenheimActivityAction.WARNING_VERSION_KEY, HostModel.POSTURE_WARNING_VERSION)));
         Blast.slog("hohenheim.host.posture_acknowledged", Map.of(

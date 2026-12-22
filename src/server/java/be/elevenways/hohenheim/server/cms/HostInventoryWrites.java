@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.host.ServerRecords;
 import be.elevenways.hohenheim.server.incus.IncusEndpoint;
 import be.elevenways.hohenheim.server.options.HostOptions;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -79,14 +80,14 @@ final class HostInventoryWrites {
                 serves(row, values);
                 if (values.get(HostModel.POSTURE.getName()) instanceof String posture) row.set(
                         HostModel.POSTURE, posture);
-                Models.get(HostModel.class).save(row);
+                ServerRecords.saveSet(row);
             });
         } else {
             validate(merged, row);
             String token = token(values, merged, row);
             Models.get(HostModel.class).getResolvedDatasource().withTransaction(tx -> {
                 assign(row, values, merged);
-                Models.get(HostModel.class).save(row);
+                ServerRecords.saveSet(row);
             });
             report(HostEnrolment.afterUpdate(row.get(HostModel.ID), token));
         }

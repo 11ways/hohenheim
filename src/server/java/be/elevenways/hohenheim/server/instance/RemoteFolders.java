@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.host.RemoteMounts;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.ServerRecords;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.notification.Alerts;
@@ -645,7 +646,7 @@ public final class RemoteFolders {
         String rpcbind = kerberos == null || facts == null ? null : facts.rpcbind();
         fresh.set(HostModel.KERBEROS_RPCBIND, rpcbind == null || rpcbind.length() <= RPCBIND_FACT_MAX ? rpcbind
             : rpcbind.substring(0, RPCBIND_FACT_MAX));
-        Models.get(HostModel.class).save(fresh);
+        ServerRecords.saveSet(fresh);
     }
 
     // -- an app that uses one --------------------------------------------------------------

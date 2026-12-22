@@ -475,8 +475,8 @@ public final class ProcessorBoost {
         if (before != null) {
             keyed.put(KEY, toMap(switched(through, asked, before, at)));
         }
-        HostPreflight.recordKeyed(through, keyed, at);
-        servers.save(through);
+        // The machine was asked meanwhile: what this switch says alone goes on the record as it stands now.
+        ServerRecords.change(through.get(HostModel.ID), stored -> HostPreflight.recordKeyed(stored, keyed, at));
     }
 
     // -- what is stored ----------------------------------------------------------------------------------------------

@@ -10,7 +10,6 @@ import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
-import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -81,7 +80,7 @@ public final class HostIdentities {
             String publicKey = trimPublic ? publicText.trim() : publicText;
             server.set(slot.clientPrivate(), privateKey);
             server.set(slot.clientPublic(), publicKey);
-            Models.get(HostModel.class).save(server, Change.fact(HohenheimActivityAction.HOST_IDENTITY_ROTATED,
+            ServerRecords.saveSet(server, Change.fact(HohenheimActivityAction.HOST_IDENTITY_ROTATED,
                 Map.of(HohenheimActivityAction.LANE_KEY, slot.name())));
             Blast.slog("hohenheim.host.identity_rotated", Map.of("server", name));
         } catch (IOException e) {

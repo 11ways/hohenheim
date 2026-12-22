@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The typed replacement for "swallow every exception to null": a probe either
@@ -198,40 +199,51 @@ public final class HostProbe {
     public static void recordSuccess(@NonNull String serverName, @Nullable Map<String, Object> info,
                                      @Nullable DiskSpace disk, @Nullable Integer freeNetworks,
                                      HostStorage.@Nullable Read storage) {
-        Row server = Models.get(HostModel.class).findByName(serverName);
-        if (server == null) {
+        Row known = Models.get(HostModel.class).findByName(serverName);
+        if (known == null) {
             return;
         }
         Instant now = Now.instant();
-        server.set(HostModel.LAST_SEEN_AT, now);
-        server.set(HostModel.LAST_ERROR_KIND, null);
-        server.set(HostModel.LAST_ERROR, null);
         // A quarantined host's answer proves nothing about which machine answered (its pin decides): no reading.
-        boolean reads = server.get(HostModel.QUARANTINED_AT) == null;
-        HostStorage.Reading storageBefore = reads && storage != null ? HostStorage.storedOf(server) : null;
-        List<StorageDevice> devices = reads && storage != null ? HostStorage.merged(storageBefore, storage) : null;
-        if (reads) {
+        boolean reads = known.get(HostModel.QUARANTINED_AT) == null;
+        AtomicReference<HostStorage.Reading> storedBefore = new AtomicReference<>();
+        AtomicReference<List<StorageDevice>> merged = new AtomicReference<>();
+        // A heartbeat is bookkeeping, never activity: HostModel captures none of the fields it writes.
+        Row server = ServerRecords.change(known.get(HostModel.ID), stored -> {
+            stored.set(HostModel.LAST_SEEN_AT, now);
+            stored.set(HostModel.LAST_ERROR_KIND, null);
+            stored.set(HostModel.LAST_ERROR, null);
+            if (!reads) {
+                return;
+            }
             if (info != null) {
-                HostPreflight.recordMemoryReading(server, info, now);
+                HostPreflight.recordMemoryReading(stored, info, now);
             }
             if (disk != null) {
-                HostDisk.record(server, disk, now);
+                HostDisk.record(stored, disk, now);
             }
             if (freeNetworks != null) {
-                HostPreflight.recordReadings(server, Map.of(HostFact.NETWORKS_FREE, freeNetworks), now);
+                HostPreflight.recordReadings(stored, Map.of(HostFact.NETWORKS_FREE, freeNetworks), now);
             }
-            if (devices != null) {
-                HostStorage.record(server, devices, now);
+            if (storage != null) {
+                storedBefore.set(HostStorage.storedOf(stored));
+                merged.set(HostStorage.merged(storedBefore.get(), storage));
+                if (merged.get() != null) {
+                    HostStorage.record(stored, merged.get(), now);
+                }
+                if (storage.programs() != null) {
+                    ServerProgramCheck.record(stored, storage.programs(), now);
+                }
+                if (storage.mirror() != null) {
+                    SystemMirror.record(stored, storage.mirror(), now);
+                }
             }
-            if (storage != null && storage.programs() != null) {
-                ServerProgramCheck.record(server, storage.programs(), now);
-            }
-            if (storage != null && storage.mirror() != null) {
-                SystemMirror.record(server, storage.mirror(), now);
-            }
+        });
+        if (server == null) {
+            return;
         }
-        // A heartbeat is bookkeeping, never activity: HostModel captures none of the fields it writes.
-        Models.get(HostModel.class).save(server);
+        HostStorage.Reading storageBefore = storedBefore.get();
+        List<StorageDevice> devices = merged.get();
         if (reads && storage != null) {
             HostDrives.record(server, storage, now);
             // A pool an operation left in its middle is finished or taken apart now that the server answers again,
@@ -317,10 +329,10 @@ public final class HostProbe {
                         Microcopy.literal(outcome.detail())), ConsoleRedaction.Secrets.NONE,
                     HohenheimMicrocopy.VIOLATIONS.of("probe_answered").withArg("reason",
                         DeployFailure.UNKNOWN.said(Map.of()))));
-            ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.HOST_PROBE, () -> Models.get(HostModel.class)
-                .save(server, Change.fact(HohenheimActivityAction.QUARANTINED, reason)));
+            ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.HOST_PROBE, () -> ServerRecords.saveSet(server,
+                Change.fact(HohenheimActivityAction.QUARANTINED, reason)));
         } else {
-            Models.get(HostModel.class).save(server);
+            ServerRecords.saveSet(server);
         }
         HostAlerts.of(server).judge(HostAlerts.REACH, Reach.UNREACHABLE, Reach::ofToken,
             Alerts.about(HostModel.MODEL_ID, server.get(HostModel.ID)),

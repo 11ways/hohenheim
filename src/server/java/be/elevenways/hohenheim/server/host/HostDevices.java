@@ -827,7 +827,8 @@ public final class HostDevices {
             node.groupName())));
         kept.put("nodes", nodes);
         HostPreflight.recordKeyed(server, Map.of(KEY, kept), now);
-        Models.get(HostModel.class).save(server);
+        ServerRecords.change(server.get(HostModel.ID),
+            row -> HostPreflight.recordKeyed(row, Map.of(KEY, kept), now));
     }
 
     /** @return the server's devices as its last read kept them, null when they were never read */

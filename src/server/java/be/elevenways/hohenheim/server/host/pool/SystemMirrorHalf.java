@@ -6,12 +6,12 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerProgram;
+import be.elevenways.hohenheim.server.host.ServerRecords;
 import be.elevenways.hohenheim.server.host.SystemMirror;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -92,9 +92,8 @@ public final class SystemMirrorHalf {
         HostShell.Result read = shell.run(SystemMirror.lines(), 30);
         SystemMirror.Layout layout = read.ok() ? SystemMirror.parse(read.text()) : null;
         if (layout != null && keep) {
-            Row fresh = Objects.requireNonNull(Models.get(HostModel.class).findById(server.get(HostModel.ID)));
-            SystemMirror.record(fresh, read.text(), Now.instant());
-            Models.get(HostModel.class).save(fresh);
+            ServerRecords.change(server.get(HostModel.ID),
+                stored -> SystemMirror.record(stored, read.text(), Now.instant()));
         }
         return layout;
     }

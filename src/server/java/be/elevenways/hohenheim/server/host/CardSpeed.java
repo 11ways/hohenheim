@@ -402,9 +402,8 @@ public final class CardSpeed {
         Instant at = Now.instant();
         String identity = state.card().identity();
         Chosen before = chosenOf(through).get(identity);
-        Map<String, Object> chosen = new TreeMap<>(HostPreflight.storedMap(through, CHOSEN_KEY));
-        chosen.put(identity, HeldSetting.chosen(asked.token(), at));
-        Map<String, Object> kept = new TreeMap<>(HostPreflight.storedMap(through, KEY));
+        State settled = null;
+        boolean forgets = state.gone() != null && asked.holds() == null;
         if (state.gone() == null) {
             HeldSetting.Held held = state.held();
             if (!Objects.equals(before == null ? null : before.choice().holds(), asked.holds())) {
@@ -418,12 +417,22 @@ public final class CardSpeed {
             }
             held = HeldSetting.settled(writer(through, card), card.offered(), card.level(), asked.holds(),
                 LEVELS::contains, held, at, true, "the speed of the card at " + card.address());
-            kept.put(identity, toMap(new State(card, held, at, null)));
-        } else if (asked.holds() == null) {
-            kept.remove(identity);
+            settled = new State(card, held, at, null);
         }
-        HostPreflight.recordKeyed(through, Map.of(CHOSEN_KEY, chosen, KEY, kept), at);
-        servers.save(through);
+        // The card was asked meanwhile: its own two entries alone go on the record as it stands now.
+        Map<String, Object> choice = HeldSetting.chosen(asked.token(), at);
+        Map<String, Object> after = settled == null ? null : toMap(settled);
+        ServerRecords.change(through.get(HostModel.ID), stored -> {
+            Map<String, Object> chosen = new TreeMap<>(HostPreflight.storedMap(stored, CHOSEN_KEY));
+            chosen.put(identity, choice);
+            Map<String, Object> kept = new TreeMap<>(HostPreflight.storedMap(stored, KEY));
+            if (after != null) {
+                kept.put(identity, after);
+            } else if (forgets) {
+                kept.remove(identity);
+            }
+            HostPreflight.recordKeyed(stored, Map.of(CHOSEN_KEY, chosen, KEY, kept), at);
+        });
     }
 
     // -- what is stored ------------------------------------------------------------------------------------------------

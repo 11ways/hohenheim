@@ -137,6 +137,8 @@ silently aborts used to make a run of nothing look green.
   engine, one per (host, engine kind). Server-side there is ONE resolution --
   `EngineHost.serving(row)` / `DatabaseInstances.handleOf(databaseId)` -- and no operation
   reads the placement itself. See `docs/shared-database-engines.md`.
+- A stored server record (`HostModel`) is never saved whole: several sweeps and people write it at once. A named column
+  goes through `ServerRecords.saveSet`, a key of its `capabilities` through `ServerRecords.change`, asking no machine inside it.
 - Handlers are long-lived: created when a site loads, updated on config change, destroyed on removal. Not per-request.
 - ClientMain registers nothing by hand: models self-register at class-load (the generated `BlastAutoLoadInit`) and record sources through the `HohenheimSources` module, which `ClientZenitRuntime` inits before hydration. The one explicit call is `HohenheimChannels.init()`, before `ClientZenitRuntime.main`, because the stats channel must exist before a Stats tag opens a link.
 

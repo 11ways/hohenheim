@@ -21,8 +21,8 @@ import java.util.List;
  * whose minute reading ({@link ObserveInstanceMemory}) does not run and so does not do it.
  *
  * AIDEV-NOTE: no role gates this, the firewall role neither: its never-ban list says whose addresses must not be locked
- * out whether bans are enforced here or not. It is retracted where the minute reading runs, which settles the sshd on
- * the row it writes anyway: two tasks of one minute writing one server's capabilities would lose each other's writes.
+ * out whether bans are enforced here or not. It is retracted where the minute reading runs, which settles the sshd too:
+ * a machine is asked by one task, never by two.
  *
  * @author Jelle De Loecker
  * @since  0.10.0

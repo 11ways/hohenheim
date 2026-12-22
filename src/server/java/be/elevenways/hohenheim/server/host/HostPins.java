@@ -7,7 +7,6 @@ import be.elevenways.hohenheim.model.HostTrustSlot;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -81,7 +80,6 @@ public final class HostPins {
                                                      @NonNull HostTrustSlot slot,
                                                      @NonNull String offeredMaterial,
                                                      @NonNull String offeredFingerprint) {
-        HostModel model = Models.get(HostModel.class);
         String pinned = server.get(slot.material());
         String name = String.valueOf((Object) server.get(HostModel.NAME));
 
@@ -91,7 +89,7 @@ public final class HostPins {
             server.set(slot.pinnedAt(), Now.instant());
             server.set(slot.verified(), false);
             server.set(slot.offered(), null);
-            model.save(server, Change.fact(HohenheimActivityAction.HOST_KEY_PINNED, Map.of(
+            ServerRecords.saveSet(server, Change.fact(HohenheimActivityAction.HOST_KEY_PINNED, Map.of(
                 HohenheimActivityAction.LANE_KEY, slot.name(),
                 HohenheimActivityAction.FINGERPRINT_KEY, offeredFingerprint)));
             Blast.slog("hohenheim.host.key_pinned", Map.of(
@@ -102,7 +100,7 @@ public final class HostPins {
         if (pinned.trim().equals(offeredMaterial.trim())) {
             if (!slot.offeredOf(server).isBlank()) {
                 server.set(slot.offered(), null);
-                model.save(server);
+                ServerRecords.saveSet(server);
             }
             return new HostKeys.ScanResult(HostKeys.ScanOutcome.UNCHANGED,
                 offeredFingerprint, null);
@@ -110,7 +108,7 @@ public final class HostPins {
 
         String previous = server.get(slot.fingerprint());
         server.set(slot.offered(), offeredMaterial);
-        model.save(server);
+        ServerRecords.saveSet(server);
         // The SAME funnel a failed connection uses: typed kind, quarantine, no re-pin.
         HostProbe.recordFailure(name, HostProbe.Outcome.failure(
             HostProbe.FailureKind.HOST_KEY_CHANGED,
@@ -130,7 +128,7 @@ public final class HostPins {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("host_key_not_pinned"));
         }
         server.set(slot.verified(), true);
-        Models.get(HostModel.class).save(server, Change.fact(HohenheimActivityAction.HOST_KEY_VERIFIED, Map.of(
+        ServerRecords.saveSet(server, Change.fact(HohenheimActivityAction.HOST_KEY_VERIFIED, Map.of(
             HohenheimActivityAction.LANE_KEY, slot.name(),
             HohenheimActivityAction.FINGERPRINT_KEY, String.valueOf((Object) server.get(slot.fingerprint())))));
         Blast.slog("hohenheim.host.key_verified", Map.of(
@@ -172,7 +170,7 @@ public final class HostPins {
         if (previous != null) {
             repinned.put(HohenheimActivityAction.PREVIOUS_KEY, previous);
         }
-        Models.get(HostModel.class).save(server, Change.fact(HohenheimActivityAction.HOST_KEY_REPINNED, repinned));
+        ServerRecords.saveSet(server, Change.fact(HohenheimActivityAction.HOST_KEY_REPINNED, repinned));
         Blast.slog("hohenheim.host.key_repinned", Map.of(
             "server", String.valueOf((Object) server.get(HostModel.NAME)),
             "lane", slot.name(),

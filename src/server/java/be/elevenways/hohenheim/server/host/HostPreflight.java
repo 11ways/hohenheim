@@ -796,27 +796,29 @@ public final class HostPreflight {
         if (server == null) {
             return;
         }
-        Map<String, Object> capabilities = new LinkedHashMap<>(storedMap(server, null));
-        Map<String, Object> checkMap = new LinkedHashMap<>(storedMap(server, CHECKS_KEY));
-        if (battery != null) {
-            checkMap.keySet().retainAll(battery);
-        }
-        Map<String, Object> factsAt = new LinkedHashMap<>(storedMap(server, FACTS_AT_KEY));
-        String at = report.at().toString();
-        for (Map.Entry<String, Object> fact : report.facts().entrySet()) {
-            capabilities.put(fact.getKey(), fact.getValue());
-            factsAt.put(fact.getKey(), at);
-        }
-        for (Check check : report.checks()) {
-            checkMap.put(check.name(), entryOf(check, at));
-        }
-        capabilities.put(CHECKS_KEY, checkMap);
-        capabilities.put(FACTS_AT_KEY, factsAt);
-        server.set(HostModel.CAPABILITIES, capabilities);
-        server.set(HostModel.PROBED_AT, report.at());
-        server.set(HostModel.PREFLIGHT_OK, report.passed());
-        server.set(HostModel.CONTROLLER_VERSION, controllerVersion());
-        Models.get(HostModel.class).save(server);
+        Map<String, Object> checkMap = new LinkedHashMap<>();
+        ServerRecords.change(server.get(HostModel.ID), stored -> {
+            Map<String, Object> capabilities = new LinkedHashMap<>(storedMap(stored, null));
+            checkMap.putAll(storedMap(stored, CHECKS_KEY));
+            if (battery != null) {
+                checkMap.keySet().retainAll(battery);
+            }
+            Map<String, Object> factsAt = new LinkedHashMap<>(storedMap(stored, FACTS_AT_KEY));
+            String at = report.at().toString();
+            for (Map.Entry<String, Object> fact : report.facts().entrySet()) {
+                capabilities.put(fact.getKey(), fact.getValue());
+                factsAt.put(fact.getKey(), at);
+            }
+            for (Check check : report.checks()) {
+                checkMap.put(check.name(), entryOf(check, at));
+            }
+            capabilities.put(CHECKS_KEY, checkMap);
+            capabilities.put(FACTS_AT_KEY, factsAt);
+            stored.set(HostModel.CAPABILITIES, capabilities);
+            stored.set(HostModel.PROBED_AT, report.at());
+            stored.set(HostModel.PREFLIGHT_OK, report.passed());
+            stored.set(HostModel.CONTROLLER_VERSION, controllerVersion());
+        });
         // Health goes through THE typed funnel, which also quarantines a host whose key
         // changed. Re-parsing the kind back out of the detail string was a second,
         // divergent classifier over text this class had just composed.
@@ -838,16 +840,20 @@ public final class HostPreflight {
      * @param check the answer, null to take the check's stored entry away (it was not asked of this host)
      */
     public static void storeCheck(@NonNull Row server, @NonNull String name, @Nullable Check check) {
-        Map<String, Object> capabilities = new LinkedHashMap<>(storedMap(server, null));
-        Map<String, Object> checkMap = new LinkedHashMap<>(storedMap(server, CHECKS_KEY));
-        if (check == null) {
-            checkMap.remove(name);
-        } else {
-            checkMap.put(name, entryOf(check, Now.instant().toString()));
+        Row saved = ServerRecords.change(server.get(HostModel.ID), stored -> {
+            Map<String, Object> capabilities = new LinkedHashMap<>(storedMap(stored, null));
+            Map<String, Object> checkMap = new LinkedHashMap<>(storedMap(stored, CHECKS_KEY));
+            if (check == null) {
+                checkMap.remove(name);
+            } else {
+                checkMap.put(name, entryOf(check, Now.instant().toString()));
+            }
+            capabilities.put(CHECKS_KEY, checkMap);
+            stored.set(HostModel.CAPABILITIES, capabilities);
+        });
+        if (saved != null) {
+            server.set(HostModel.CAPABILITIES, saved.get(HostModel.CAPABILITIES));
         }
-        capabilities.put(CHECKS_KEY, checkMap);
-        server.set(HostModel.CAPABILITIES, capabilities);
-        Models.get(HostModel.class).save(server);
     }
 
     /** @return one check as the host record stores it */

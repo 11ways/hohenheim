@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.host.ServerRecords;
 import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageDevice;
@@ -28,7 +29,6 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.server.LevelTotals;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
@@ -54,6 +54,7 @@ import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -329,19 +330,20 @@ public final class UsageTrouble {
      * Keeps the server's minute reading (UsageCounting), records it on the server as stored now, judges it, records the
      * judgement, saves the row and moves its latches, alerting once each way.
      *
-     * AIDEV-NOTE: the row is read again here, after the reading's shell call, because its capabilities column is
-     * written whole: a row loaded before the read would write back what a heartbeat or a check stored meanwhile.
+     * AIDEV-NOTE: settling asks the machine again (its drives, fans, boost, cards and sshd), seconds to a minute in
+     * all, so it settles on a copy of its own and only what it found goes on the record as it stands afterwards
+     * (ServerRecords.Pass): a check or a setting stored during those asks stays.
      *
      * @return the reading as kept, null when the server went meanwhile
      */
     public static HostReadings.@Nullable Usage settle(int serverId, HostReadings.@NonNull Reading reading,
                                                       @NonNull Instant at) {
         HostReadings.Usage usage = UsageCounting.observe(serverId, reading, at);
-        HostModel hosts = Models.get(HostModel.class);
-        Row server = hosts.find().noCache().where(HostModel.ID.eq(serverId)).first();
-        if (server == null) {
+        ServerRecords.Pass pass = ServerRecords.Pass.over(serverId);
+        if (pass == null) {
             return null;
         }
+        Row server = pass.copy();
         // The drives out of use: asked whether they sleep, which wakes none, and stopped where they spin. One server's
         // look that fails never stops its minute.
         try {
@@ -358,13 +360,20 @@ public final class UsageTrouble {
         } catch (RuntimeException untold) {
             Blast.log("SSH PENALTIES: could not settle the sshd of", server.get(HostModel.NAME), "-", untold);
         }
-        Judgement judgement = judge(server, usage);
-        List<Finding> before = storedOf(server);
-        HostReadings.record(server, reading.memory(), at);
-        HostReadings.record(server, usage);
-        record(server, judgement.found(), at);
-        hosts.save(server);
-        alert(server, judgement, usage, before);
+        AtomicReference<Judgement> judged = new AtomicReference<>();
+        List<Finding> before = new ArrayList<>();
+        Row saved = ServerRecords.change(serverId, stored -> {
+            pass.putOn(stored, at);
+            judged.set(judge(stored, usage));
+            before.addAll(storedOf(stored));
+            HostReadings.record(stored, reading.memory(), at);
+            HostReadings.record(stored, usage);
+            record(stored, judged.get().found(), at);
+        });
+        if (saved == null) {
+            return null;
+        }
+        alert(saved, judged.get(), usage, before);
         return usage;
     }
 
@@ -372,30 +381,32 @@ public final class UsageTrouble {
      * The sshd's share of {@link #settle} alone, for a Hohenheim that reads no server every minute (KeepSshPenalties):
      * told where due, its answer recorded, judged and alerted; every other finding stays as stored.
      *
-     * AIDEV-NOTE: the row is read again after the ask, a shell call of up to a minute: its capabilities column is
-     * written whole, so the row the ask started from would write back what a heartbeat or a check stored meanwhile.
+     * AIDEV-NOTE: the ask is a shell call of up to a minute, so its answer goes on the record as it stands after it.
      */
     public static void settleSsh(int serverId, @NonNull Instant at) {
-        HostModel hosts = Models.get(HostModel.class);
-        Row asked = hosts.find().noCache().where(HostModel.ID.eq(serverId)).first();
-        SshPenalties.State told = asked == null ? null : SshPenalties.told(asked, at);
-        Row server = told == null ? null : hosts.find().noCache().where(HostModel.ID.eq(serverId)).first();
-        if (server == null) {
+        ServerRecords.Pass pass = ServerRecords.Pass.over(serverId);
+        SshPenalties.State told = pass == null ? null : SshPenalties.told(pass.copy(), at);
+        if (told == null) {
             return;
         }
-        SshPenalties.keep(server, told, at);
-        List<Finding> before = storedOf(server);
-        List<Finding> found = new ArrayList<>();
-        judgeSsh(server, found);
-        Finding ssh = found.isEmpty() ? null : found.getFirst();
-        for (Finding other : before) {
-            if (other.rule() != Rule.SSH_PENALTIES) {
-                found.add(other);
+        List<Finding> before = new ArrayList<>();
+        AtomicReference<Finding> ssh = new AtomicReference<>();
+        Row saved = ServerRecords.change(serverId, stored -> {
+            SshPenalties.keep(stored, told, at);
+            before.addAll(storedOf(stored));
+            List<Finding> found = new ArrayList<>();
+            judgeSsh(stored, found);
+            ssh.set(found.isEmpty() ? null : found.getFirst());
+            for (Finding other : before) {
+                if (other.rule() != Rule.SSH_PENALTIES) {
+                    found.add(other);
+                }
             }
+            record(stored, found, at);
+        });
+        if (saved != null) {
+            moveLatch(HostAlerts.of(saved), Rule.SSH_PENALTIES, ssh.get(), before, saved, at);
         }
-        record(server, found, at);
-        hosts.save(server);
-        moveLatch(HostAlerts.of(server), Rule.SSH_PENALTIES, ssh, before, server, at);
     }
 
     /** @return what the server is in trouble by now, judged from its reading, its kept levels and its last judgement */

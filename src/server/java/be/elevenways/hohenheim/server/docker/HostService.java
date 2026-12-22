@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostProbe;
+import be.elevenways.hohenheim.server.host.ServerRecords;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.util.DatasourceScoped;
@@ -184,13 +185,18 @@ public class HostService extends DatasourceScoped {
         exec(() -> {
             HostModel model = model();
             Row row = model.findByName(name);
-            if (row == null) {
+            boolean made = row == null;
+            if (made) {
                 row = model.createEmptyRow();
                 row.set(HostModel.NAME, name);
             }
             row.set(HostModel.MODE, HostMode.SSH.token());
             row.set(HostModel.SSH_TARGET, sshTarget);
-            model.save(row);
+            if (made) {
+                model.save(row);
+            } else {
+                ServerRecords.saveSet(row);
+            }
         });
     }
 

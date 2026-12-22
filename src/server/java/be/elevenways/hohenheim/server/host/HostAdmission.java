@@ -508,7 +508,7 @@ public final class HostAdmission {
     public static void setAdmission(@NonNull Row row, @NonNull String admission,
                                     @NonNull HohenheimActivityAction act) {
         row.set(HostModel.ADMISSION, admission);
-        Models.get(HostModel.class).save(row, Change.fact(act));
+        ServerRecords.saveSet(row, Change.fact(act));
     }
 
     /**

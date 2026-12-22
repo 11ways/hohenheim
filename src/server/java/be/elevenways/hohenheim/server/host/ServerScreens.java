@@ -588,7 +588,6 @@ public final class ServerScreens {
 
     private static @NonNull Row storeSelection(@NonNull Row server, @NonNull Machine machine,
                                                @NonNull ScreenProgramme programme, @Nullable UUID by) {
-        HostModel servers = Models.get(HostModel.class);
         boolean readable = programme.rows().isEmpty() || programme.rows().stream()
             .anyMatch(ScreenProgramme.Row::readable);
         // A list of nothing this build reads keeps the old single choice it showed (programmeOn).
@@ -599,9 +598,6 @@ public final class ServerScreens {
             if (!keeps && record.get(HostModel.SCREEN) == null && stored(record, PROGRAMME_KEY) == null) {
                 continue;
             }
-            Row fresh = Objects.requireNonNull(servers.findById(record.get(HostModel.ID)),
-                "a server chosen for is stored");
-            fresh.set(HostModel.SCREEN, keeps ? spelled : null);
             Map<String, Object> keyed = new LinkedHashMap<>();
             keyed.put(ASK_KEY, null);
             keyed.put(PROGRAMME_KEY, keeps && !ScreenProgramme.NONE.equals(programme)
@@ -612,11 +608,13 @@ public final class ServerScreens {
                 keyed.put(CHOSEN_KEY, kept);
             }
             Instant at = Now.instant();
-            Instant previous = HostPreflight.factMeasuredAt(fresh, CHOSEN_KEY);
-            // Even two choices in one clock tick must have distinct versions.
-            HostPreflight.recordKeyed(fresh, keyed, previous != null && !at.isAfter(previous)
-                ? previous.plusNanos(1) : at);
-            servers.save(fresh);
+            Row fresh = Objects.requireNonNull(ServerRecords.change(record.get(HostModel.ID), stored -> {
+                stored.set(HostModel.SCREEN, keeps ? spelled : null);
+                Instant previous = HostPreflight.factMeasuredAt(stored, CHOSEN_KEY);
+                // Even two choices in one clock tick must have distinct versions.
+                HostPreflight.recordKeyed(stored, keyed, previous != null && !at.isAfter(previous)
+                    ? previous.plusNanos(1) : at);
+            }), "a server chosen for is stored");
             if (Objects.equals(record.get(HostModel.ID), server.get(HostModel.ID))) {
                 server.set(HostModel.SCREEN, fresh.get(HostModel.SCREEN));
                 server.set(HostModel.CAPABILITIES, fresh.get(HostModel.CAPABILITIES));
@@ -627,16 +625,14 @@ public final class ServerScreens {
 
     /** A brightness edit owns neither the rollback column nor the account and time of the content choice. */
     public static @NonNull Row storeBrightness(@NonNull Machine machine, @NonNull ScreenProgramme programme) {
-        HostModel servers = Models.get(HostModel.class);
-        Row keeper = Objects.requireNonNull(servers.findById(machine.keeper().get(HostModel.ID)));
-        ScreenProgramme updated = new ScreenProgramme(programmeOn(keeper).rows(), programme.brightness(),
-            programme.brightnessHours());
-        Map<String, Object> keyed = new LinkedHashMap<>();
-        keyed.put(PROGRAMME_KEY, ScreenProgramme.NONE.equals(updated) ? null
-            : updated.document(keeper.get(HostModel.SCREEN)));
-        HostPreflight.recordKeyed(keeper, keyed, Now.instant());
-        servers.save(keeper);
-        return keeper;
+        return Objects.requireNonNull(ServerRecords.change(machine.keeper().get(HostModel.ID), keeper -> {
+            ScreenProgramme updated = new ScreenProgramme(programmeOn(keeper).rows(), programme.brightness(),
+                programme.brightnessHours());
+            Map<String, Object> keyed = new LinkedHashMap<>();
+            keyed.put(PROGRAMME_KEY, ScreenProgramme.NONE.equals(updated) ? null
+                : updated.document(keeper.get(HostModel.SCREEN)));
+            HostPreflight.recordKeyed(keeper, keyed, Now.instant());
+        }));
     }
 
     /** @return the account that chose what the screen of the server's machine shows, null when none was kept */
@@ -677,10 +673,9 @@ public final class ServerScreens {
                 return;
             }
             Read read = readFrom(result.text(), Now.instant());
-            Row fresh = read == null ? null : Models.get(HostModel.class).findById(keeper.get(HostModel.ID));
-            if (fresh != null) {
-                HostPreflight.recordKeyed(fresh, Map.of(READ_KEY, toMap(read)), Objects.requireNonNull(read.readAt()));
-                Models.get(HostModel.class).save(fresh);
+            if (read != null) {
+                ServerRecords.change(keeper.get(HostModel.ID), stored -> HostPreflight.recordKeyed(stored,
+                    Map.of(READ_KEY, toMap(read)), Objects.requireNonNull(read.readAt())));
             }
         } catch (RuntimeException unread) {
             Blast.log("SCREEN:", keeper.get(HostModel.NAME), "not read -", unread.getMessage());
@@ -914,13 +909,12 @@ public final class ServerScreens {
     }
 
     private static void keepApplied(@NonNull Row server, @Nullable String refused, @Nullable Unmade unmade) {
-        Row fresh = Models.get(HostModel.class).findById(server.get(HostModel.ID));
+        Map<String, Object> kept = new LinkedHashMap<>();
+        kept.put("refused", refused);
+        kept.put("unmade", unmade == null ? null : unmade.token());
+        Row fresh = ServerRecords.change(server.get(HostModel.ID),
+            stored -> HostPreflight.recordKeyed(stored, Map.of(APPLY_KEY, kept), Now.instant()));
         if (fresh != null) {
-            Map<String, Object> kept = new LinkedHashMap<>();
-            kept.put("refused", refused);
-            kept.put("unmade", unmade == null ? null : unmade.token());
-            HostPreflight.recordKeyed(fresh, Map.of(APPLY_KEY, kept), Now.instant());
-            Models.get(HostModel.class).save(fresh);
             server.set(HostModel.CAPABILITIES, fresh.get(HostModel.CAPABILITIES));
         }
     }
@@ -1069,14 +1063,13 @@ public final class ServerScreens {
         if (said != null && SAID.add("bright:" + keeper.get(HostModel.ID) + ":" + said)) {
             Blast.log("SCREEN:", machine.name(), "brightness not set -", said);
         }
-        Row fresh = Models.get(HostModel.class).findById(keeper.get(HostModel.ID));
+        Map<String, Object> bright = new LinkedHashMap<>();
+        bright.put("percent", said == null ? wanted : null);
+        bright.put("boot", read.boot());
+        bright.put("refused", said);
+        Row fresh = ServerRecords.change(keeper.get(HostModel.ID),
+            stored -> HostPreflight.recordKeyed(stored, Map.of(BRIGHT_KEY, bright), Now.instant()));
         if (fresh != null) {
-            Map<String, Object> bright = new LinkedHashMap<>();
-            bright.put("percent", said == null ? wanted : null);
-            bright.put("boot", read.boot());
-            bright.put("refused", said);
-            HostPreflight.recordKeyed(fresh, Map.of(BRIGHT_KEY, bright), Now.instant());
-            Models.get(HostModel.class).save(fresh);
             keeper.set(HostModel.CAPABILITIES, fresh.get(HostModel.CAPABILITIES));
         }
         return said == null ? new BrightnessWrite(wanted, null)
@@ -1169,9 +1162,11 @@ public final class ServerScreens {
             kept.put("answer", answer.name());
             Instant answered = answer.answered() ? now : before.answeredAt();
             kept.put("answered_at", answered == null ? null : answered.toString());
-            HostPreflight.recordKeyed(fresh, Map.of(ASK_KEY, kept), now);
-            Models.get(HostModel.class).save(fresh);
-            keeper.set(HostModel.CAPABILITIES, fresh.get(HostModel.CAPABILITIES));
+            Row saved = ServerRecords.change(fresh.get(HostModel.ID),
+                stored -> HostPreflight.recordKeyed(stored, Map.of(ASK_KEY, kept), now));
+            if (saved != null) {
+                keeper.set(HostModel.CAPABILITIES, saved.get(HostModel.CAPABILITIES));
+            }
             // A browser that left for the address itself (a screen that takes no turns) is started on the screen's
             // page anew; one taking turns shows the address in a tab of its own, which the page closes itself.
             if (before.answer() == Answer.PAGE && answer != Answer.PAGE
