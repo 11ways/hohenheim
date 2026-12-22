@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.devtunnel.DevNamespaces;
 import be.elevenways.hohenheim.server.dns.DynamicDnsClient;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.hohenheim.site.SiteOperations;
+import be.elevenways.hohenheim.server.notification.InboxRecordReaders;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -185,7 +186,10 @@ public final class HohenheimMcpModule implements ZenitModule {
             RecordSource<?> source = RecordSourceRegistry.INSTANCE.declaredFor(model);
             if (source == null) source = RecordSourceRegistry.INSTANCE.referencePolicyFor(model);
             if (source == null) source = ownLists.get(model);
-            if (source != null) sources.add(source);
+            if (source == null) continue;
+            sources.add(source);
+            // An inbox item about a record of this kind is shown to, and marked read by, whoever may read the record.
+            InboxRecordReaders.declare(model, source);
         }
         // The caller's own runs (list kind=run), the runs its tools started; read one with run_read.
         sources.add(OperationRuns.started());

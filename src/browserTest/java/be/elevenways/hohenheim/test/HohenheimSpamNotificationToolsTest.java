@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
@@ -234,6 +235,13 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             assertThat(aboutRead.error()).as("step 3c: " + aboutRead.text()).isFalse();
             assertThat(aboutRead.text()).as("step 3c: both items about it").contains("marked read: 2 items");
 
+            // A server he reads, no item about it: none to mark, and no word that he may not read it.
+            McpHttpSession.Answer server3c = admin.call("notification_mark_read", Map.of("about",
+                McpCalls.code(HostModel.MODEL_ID, Models.get(HostModel.class).find().first().get(HostModel.ID),
+                    operator)));
+            assertThat(server3c.error()).as("step 3c: a server: " + server3c.text()).isFalse();
+            assertThat(server3c.text()).as("step 3c: nothing about it").contains("marked read: none");
+
             // 3d. Both record arguments, or the kind the code already says, are refused by name; the kind is offered
             //     nowhere.
             McpHttpSession.Answer both = admin.call("notification_mark_read", Map.of("code", oneCode,
@@ -264,6 +272,8 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
                 user("mcp-delivery-" + tag + "@surface.test", "Mcp Delivery"), "Mcp Delivery");
             assertThat(person.call("delivery_retry", Map.of("code", failedCode)).error())
                 .as("step 4: no retry").isTrue();
+            assertThat(person.call("notification_mark_read", Map.of("about", failedCode)).error())
+                .as("step 4: no mark by a record he may not read").isTrue();
             assertThat(person.call("read", Map.of("codes", List.of(aboutCode))).text())
                 .as("step 4: not his item").doesNotContain("mcp about " + tag);
             Row unread = item(owner, "mcp one " + tag, null);

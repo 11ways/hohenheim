@@ -85,6 +85,9 @@ final class HohenheimSpamNotificationTools {
                 HohenheimTools.words("mcp_tool_notification_mark_read"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_notification_mark_read"))
             .leavesOut(NotificationOperations.MODEL_ENTRY)
+            // The tab and kind an inbox screen narrows its Mark all read to: an assistant has no such screen.
+            .leavesOut("tab")
+            .leavesOut("kind")
             .route(NotificationOperations.MARK_READ, HohenheimSpamNotificationTools::markedOne)
             .routeWithoutRecordBy(ABOUT, HohenheimTools.words("mcp_notification_mark_read_about"),
                 NotificationOperations.MARK_SUBJECT_READ, NotificationOperations.RECORD_ENTRY,
