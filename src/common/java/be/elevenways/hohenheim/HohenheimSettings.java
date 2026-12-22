@@ -1022,8 +1022,8 @@ public class HohenheimSettings {
         // 30 at once and 400 a minute would have refused 23, most of them crawlers at Merlina's Mastodon; 1,179 other
         // Mastodon servers never passed 4 at once or 331 a minute. A verified crawler reached 79 at once and 160 a
         // minute there. They count only while a spam service says what a visitor's address is. Since a request over the
-        // number at once waits, that number refuses nobody by itself: it is kept as much below the ordinary one as 30
-        // was below 50.
+        // number at once waits, that number refuses nobody by itself: a crawler gets no more at once than a person, as
+        // the app bears no more of it, and a watched visitor is kept as much below that as 30 was below 50.
         public static final SettingDefinition<Integer> WATCHED_LIMIT_AT_ONCE =
                 GROUP.buildSetting("watched_limit_at_once", Integer.class)
             .defaultValue(20)
@@ -1042,7 +1042,7 @@ public class HohenheimSettings {
 
         public static final SettingDefinition<Integer> CRAWLER_LIMIT_AT_ONCE =
                 GROUP.buildSetting("crawler_limit_at_once", Integer.class)
-            .defaultValue(50)
+            .defaultValue(30)
             .description("Requests in flight at one address of a crawler verified by its operator's own addresses "
                 + "or network, more waiting its turn; "
                 + "0 or less sets no limit")

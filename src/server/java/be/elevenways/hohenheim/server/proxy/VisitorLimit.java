@@ -54,8 +54,11 @@ public final class VisitorLimit {
      *
      * AIDEV-NOTE: 150 waiting beside whatever limit is in force, so a page of 150 files never meets a refusal, not even
      * where an address allows one at once, and a scan of 200 at once meets some at the settings' own limits.
+     * AIDEV-NOTE: ten seconds without one of his places coming free, not ten in all: a place is held until the visitor
+     * took its answer in, so on a slow line a page's first files may take longer than that together.
      */
-    static final InFlightLimiter.Patience PATIENCE = new InFlightLimiter.Patience(150, Duration.ofSeconds(10));
+    static final InFlightLimiter.Patience PATIENCE =
+        new InFlightLimiter.Patience(150, Duration.ofSeconds(10), Duration.ofSeconds(60));
 
     /**
      * Requests that wait over all visitors together, which bounds the memory they take: 13 visitors asking all they

@@ -365,7 +365,7 @@ that wrapper):
         "visitor_limit_per_minute":   400, // requests one visitor may start at one address in a minute; 0 = no limit
         "watched_limit_at_once":      20,  // the same for visitors from hosting, VPN, Tor, proxy and abused networks;
         "watched_limit_per_minute":   400, //   0 = the ordinary limit
-        "crawler_limit_at_once":      50,  // the same for a verified search engine or other crawler; 0 = no limit
+        "crawler_limit_at_once":      30,  // the same for a verified search engine or other crawler; 0 = no limit
         "crawler_limit_per_minute":   200,
         "bans_enabled":               true,
         "never_ban":                  [],  // one operator IP, CIDR or hostname per item
@@ -822,9 +822,10 @@ and an access rule on `/xmlrpc.php` is the way to close it.
 at most 30 requests in flight and starts at most 400 a minute at one address,
 whatever serves it. More a minute is answered 429 with a `Retry-After`; more at
 once waits its turn, in the order it came, because a browser asks a whole page in
-one go and never asks a refused picture again. A request that waited 10 seconds,
-or finds 150 of its visitor's (2,000 of everybody's) waiting already, is answered
-429 as well. All of it happens before any password work, access list or app is
+one go and never asks a refused picture again. A request that waited 10 seconds
+while none of its visitor's ended, or 60 in all, or finds 150 of its visitor's
+(2,000 of everybody's) waiting already, is answered 429 as well. All of it
+happens before any password work, access list or app is
 reached, so an app never has more of one visitor than the limit. What costs none
 of those (a redirect, a preflight) is not counted. A visitor who leaves gives his
 turn up within a second; one who still sends over HTTP/1.1 (an upload) keeps it until
