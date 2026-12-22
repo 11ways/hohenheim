@@ -2589,6 +2589,17 @@ public final class InstanceService {
         return true;
     }
 
+    /** @return whether that apply reaches the running workload without a restart, as its runtime says */
+    public boolean bringsInPlace(int instanceId, InstanceResize.@NonNull Apply apply) {
+        return switch (apply) {
+            case NONE, RESTART -> false;
+            case REACH -> true;
+            case CEILINGS -> !releaseManaged(instanceId) && resolve(instanceId).runtime().updatesCeilingsInPlace();
+            case PORTS -> bringsInPlace(instanceId, InstanceResize.Apply.CEILINGS)
+                && resolve(instanceId).runtime().updatesPublicationsInPlace();
+        };
+    }
+
     /**
      * Bring a live workload's saved memory and cpu ceilings to its daemon: in place where its runtime updates them so
      * ({@link InstanceRuntime#updatesCeilingsInPlace}), nothing restarting, else by a deploy that makes it anew.

@@ -851,9 +851,16 @@ public final class InstanceOperationHandlers {
         Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
         for (Row app : apps) {
             Integer id = app.get(InstanceModel.ID);
-            lines.computeIfAbsent(String.valueOf(id), nothing -> new ArrayList<>()).add(new RecordReadLines.Line(
-                InstanceModel.STATUS.getName(), statusSaid(runtimes.getOrDefault(id, app),
-                    servers.get((Integer) app.get(InstanceModel.HOST_ID)), access, admin)));
+            Row runtime = runtimes.getOrDefault(id, app);
+            List<RecordReadLines.Line> own = lines.computeIfAbsent(String.valueOf(id), nothing -> new ArrayList<>());
+            own.add(new RecordReadLines.Line(InstanceModel.STATUS.getName(), statusSaid(runtime,
+                servers.get((Integer) app.get(InstanceModel.HOST_ID)), access, admin)));
+            SavedChanges.Said waits = InstanceResize.isLive(runtime.get(InstanceModel.STATUS))
+                ? SavedChanges.saidOf(id, runtime.get(InstanceModel.STARTED_AT)) : null;
+            if (waits != null) {
+                own.add(new RecordReadLines.Line("settings_not_live", access.text(waits.worded())
+                    + (admin && waits.technical() != null ? " " + access.text(waits.technical()) : "")));
+            }
         }
         AppLinks.readLines(keys, access).forEach((key, more) ->
             lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));

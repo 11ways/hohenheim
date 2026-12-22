@@ -1164,6 +1164,8 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                         instances.findById(id))), transactionOpen.isEmpty(), transactionOpen.contains(true)))
                     .as("step 9: THE ASSERTION, raised before the write, with no transaction open")
                     .containsExactly("5GiB", 5, false, false);
+                assertThat(told.text()).as("step 9: and the answer says the save applied it")
+                    .contains("This took effect as it was saved, without a restart.").doesNotContain("next deploy");
 
                 // 10. (review of F2) TWO OVERLAPPING SAVES of one app through the resource, both drawn from the
                 //     record at 5 GB: A raises it to 10 GB, B to 20 GB, B arriving while the daemon is being asked

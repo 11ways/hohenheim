@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -19,12 +20,31 @@ import java.util.List;
  *                       which is NOT the same answer as healthy
  * @param publishedKnown false when the workload runs but what it publishes could not be read: its empty
  *                       {@code publishedPorts} then says nothing, never "nothing published"
+ * @param ceilings       the ceilings the daemon holds for the running workload beside the declared ones, null when
+ *                       they were not read, or its driver changes none while it runs
  */
 public record InstanceStatus(@NonNull ContainerState state,
                              @NonNull List<PublishedPort> publishedPorts,
                              @NonNull WorkloadLiveness liveness,
                              @NonNull HealthState health,
-                             boolean publishedKnown) {
+                             boolean publishedKnown,
+                             @Nullable Ceilings ceilings) {
+
+    /**
+     * What caps a running workload whose driver changes that in place
+     * ({@link InstanceRuntime#updatesCeilingsInPlace}), read in the same answer as its state.
+     *
+     * @param declared what its settings said as the daemon was asked
+     * @param held     what the daemon holds, spelled as {@code declared} where both mean the same
+     */
+    public record Ceilings(@NonNull ResourceLimits declared, @NonNull ResourceLimits held) {
+    }
+
+    /** A status whose ceilings were not read. */
+    public InstanceStatus(@NonNull ContainerState state, @NonNull List<PublishedPort> publishedPorts,
+                          @NonNull WorkloadLiveness liveness, @NonNull HealthState health, boolean publishedKnown) {
+        this(state, publishedPorts, liveness, health, publishedKnown, null);
+    }
 
     /** A status whose published ports were read. */
     public InstanceStatus(@NonNull ContainerState state, @NonNull List<PublishedPort> publishedPorts,

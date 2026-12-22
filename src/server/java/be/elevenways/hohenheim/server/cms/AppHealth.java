@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
+import be.elevenways.hohenheim.server.instance.SavedChanges;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
 import be.elevenways.hohenheim.server.proxy.RoutingProblem;
@@ -569,9 +570,9 @@ final class AppHealth {
         // cause its dashboard item folds under. An application's is its serving release's (ApplicationReleases).
         AttentionSubject root = status == InstanceStatus.ERROR ? WorkloadErrors.rootOf(runtime) : null;
         RecordHealth health = switch (status) {
-            case RUNNING -> nextStartRefused(changesNotLiveOr(instance, facts, runningVerdict(facts.sitesByInstance
-                .get(instance.get(InstanceModel.ID)), facts.sites, () -> facts.deployedAt(instance), delegated,
-                viewer)), refusal);
+            case RUNNING -> nextStartRefused(savedChangeWaitsOr(instance, runtime, delegated, changesNotLiveOr(instance,
+                facts, runningVerdict(facts.sitesByInstance.get(instance.get(InstanceModel.ID)), facts.sites,
+                    () -> facts.deployedAt(instance), delegated, viewer))), refusal);
             // What stopped it, as its recorded cause says (the dashboard item's detail too), the failure's own message
             // as the band's technical line; a tenant reads the sentence without the daemon's own message.
             case ERROR -> {
@@ -646,6 +647,24 @@ final class AppHealth {
     private static boolean firstStartUnderWay(@NonNull Row instance, @Nullable AccessContext viewer) {
         return viewer != null && OperationRuns.anyOpenOn(InstanceOperations.INSTANCE,
             String.valueOf((Object) instance.get(InstanceModel.ID)));
+    }
+
+    /**
+     * @return the running verdict, or, where that finds nothing wrong, the notice that a saved change of its limits,
+     *         ports or connection is not on the running workload (SavedChanges), and why to an administrator
+     */
+    private static @NonNull RecordHealth savedChangeWaitsOr(@NonNull Row instance, @NonNull Row runtime,
+                                                            boolean delegated, @NonNull RecordHealth running) {
+        SavedChanges.Said said = running.tone() != HealthTone.OK ? null
+            : SavedChanges.saidOf(instance.get(InstanceModel.ID), runtime.get(InstanceModel.STARTED_AT));
+        return said == null ? running : RecordHealth.attention(Headline.SAVED_CHANGE_WAITS.copy())
+            .detail(said.worded()).technical(delegated ? null : technically(said))
+            .fixedBy(InstanceOperations.RESTART.id());
+    }
+
+    private static @Nullable Microcopy technically(SavedChanges.@NonNull Said said) {
+        return said.technical() == null ? null
+            : HohenheimMicrocopy.ATTENTION_DETAIL.of("technically").withArg("detail", said.technical());
     }
 
     /**
@@ -1177,6 +1196,7 @@ final class AppHealth {
         NOT_RUNNING("not_running"),
         CHANGES_NOT_LIVE("changes_not_live"),
         CREDENTIALS_NOT_LIVE("credentials_not_live"),
+        SAVED_CHANGE_WAITS("saved_change_waits"),
         SHARED_FOLDERS_WAIT("shared_folders_wait"),
         DEVICES_WAIT("devices_wait"),
         SHARED_FOLDER_UNMOUNTED("shared_folder_unmounted"),

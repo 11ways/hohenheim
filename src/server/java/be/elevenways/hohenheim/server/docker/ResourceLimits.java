@@ -118,6 +118,23 @@ public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, 
         }
     }
 
+    /** @return whether both cap a workload alike; the reservation and the shared memory are no ceiling it runs under */
+    public boolean capsLike(@NonNull ResourceLimits other) {
+        return Objects.equals(this.memoryMb, other.memoryMb) && Objects.equals(this.cpus, other.cpus)
+            && Objects.equals(this.swapMb, other.swapMb) && Objects.equals(this.processes, other.processes);
+    }
+
+    /** @return whether these only raise what a running workload holds: no ceiling lower, none it holds taken away */
+    public boolean onlyRaise(@NonNull ResourceLimits held) {
+        return atLeast(this.memoryMb, held.memoryMb) && atLeast(this.cpus, held.cpus)
+            && atLeast(this.processes, held.processes)
+            && (this.swapMb == null ? 0 : this.swapMb) >= (held.swapMb == null ? 0 : held.swapMb);
+    }
+
+    private static boolean atLeast(@Nullable Number ceiling, @Nullable Number held) {
+        return ceiling == null ? held == null : held != null && ceiling.doubleValue() >= held.doubleValue();
+    }
+
     /** The memory this configuration is booked at (MB): its reservation, its cap when it reserves none below it. */
     public int bookedMemoryMb() {
         int cap = this.maximumMemoryMb();

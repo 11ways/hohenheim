@@ -3,9 +3,13 @@ package be.elevenways.hohenheim.test.instance;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.HohenheimFormSections;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.zenit.cms.server.panel.PartsWrites;
 import be.elevenways.hohenheim.server.cms.InstanceParts;
+import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.api.ApiConduits;
+import be.elevenways.hohenheim.server.cms.CmsSupport;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
@@ -22,19 +26,31 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceResize.Apply;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.MicrocopyText;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.cms.common.panel.Panel;
+import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.server.page.ResourceWrites;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -50,10 +66,15 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -426,7 +447,157 @@ class InstanceResizeTest {
             .contains("a process limit and a range of user numbers of its own are a system container's settings");
     }
 
+    /**
+     * A ceiling saved on a running container is on its daemon after the save, whichever lane wrote it: the panel's
+     * writer, and the assistant's tool, whose command holds the app's claim until its receipt is written.
+     */
+    @Test
+    void aSavedCeilingReachesTheRunningContainerThroughEveryLane() throws Exception {
+        try (FakeIncusSocket socket = FakeIncusSocket.start()) {
+            Db.run(datasource, () -> {
+                int server = HostFixtures.admittedIncusHost(PREFIX + "daemon");
+                Models.get(HostModel.class).find().where(HostModel.ID.eq(server))
+                    .assign(HostModel.INCUS_URL, socket.url()).updateAll();
+                int app = save(workload("ceilings", SYSTEM_KIND, server, limits(1024, 2.0),
+                    InstanceModel.STATUS_RUNNING));
+                InstanceService.Resolved resolved = new InstanceService().resolve(app);
+                String handle = created(resolved);
+                socket.daemon.instanceStatus = "Running";
+                // What a daemon's own definition answer carries and the fake's does not: the status the sweep judges.
+                socket.daemon.instances.get(handle).put("status", "Running");
+                AccessContext operator = TenantConduits.operator();
+
+                // 1. The panel's writer: its command holds no claim of the app, so the apply takes it at once.
+                Panel panel = ApiConduits.adminPanel();
+                PanelResource<Row> resource = Objects.requireNonNull(CmsSupport.declaredRowEntry(panel,
+                    HohenheimSlugs.INSTANCES));
+                Row drawn = Models.get(InstanceModel.class).findById(app);
+                ResourceWrites.update(panel, resource, app, drawn, Map.of(InstanceModel.SETTINGS.getName(),
+                    with(InstanceModel.settingsOf(drawn), InstanceKindFields.MEMORY_LIMIT_MB, 2048)), operator);
+                settled();
+                assertThat(configOf(socket.daemon, handle)).as("step 1: the panel's save is on the daemon")
+                    .containsEntry("limits.memory", "2048MiB");
+
+                // 2. The assistant's tool: its command still holds the app's claim when the write inside it commits.
+                McpHttpSession admin = McpCalls.presetSession(
+                    Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)),
+                    URI.create("http://localhost:" + APP.port() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+                    TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+                String code = McpCalls.code(InstanceModel.MODEL_ID, app, operator);
+                McpHttpSession.Answer told = admin.call("app_system_container_set", Map.of("code", code,
+                    InstanceKindFields.MEMORY_LIMIT_MB, 3072, InstanceKindFields.CPU_LIMIT, 3));
+                assertThat(told.error()).as("step 2: saved: " + told.text()).isFalse();
+                settled();
+                assertThat(memoryOf(app)).as("step 2: stored").isEqualTo(3072);
+                assertThat(configOf(socket.daemon, handle)).as("step 2: THE ASSERTION, and on the daemon")
+                    .containsEntry("limits.memory", "3072MiB").containsEntry("limits.cpu", "3");
+                assertThat(told.text()).as("step 2: and the answer says it applies now")
+                    .contains("The running app gets this now, without a restart.").doesNotContain("next deploy");
+                assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 2: nothing waits any more")
+                    .doesNotContain("settings_not_live");
+
+                // 3. The daemon refuses the change: the save stands, the app's page and its read say it is not on the
+                //    running app and why, and the sweep leaves it until it is due, then brings it.
+                socket.daemon.refusedInstanceEdits.add("Failed to write memory.max");
+                assertThat(admin.call("app_system_container_set", Map.of("code", code,
+                    InstanceKindFields.MEMORY_LIMIT_MB, 2048)).error()).as("step 3: saved").isFalse();
+                settled();
+                assertThat(configOf(socket.daemon, handle)).as("step 3: refused").containsEntry("limits.memory",
+                    "3072MiB");
+                assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 3: the read says so")
+                    .contains("settings_not_live", "A saved change could not be brought to the running app.", "the server log has the details");
+                assertThat(verdictOf(resource, app, operator)).as("step 3: and the page").isEqualTo("saved_change_waits");
+                InstanceStatusReconciler sweep = new InstanceStatusReconciler();
+                assertThat(sweep.reconcile(app).verdict()).as("step 3: the sweep finds it running")
+                    .isEqualTo(InstanceStatusReconciler.Verdict.CONFIRMED);
+                settled();
+                assertThat(configOf(socket.daemon, handle)).as("step 3: not due yet").containsEntry("limits.memory",
+                    "3072MiB");
+                Duration before = Now.offset();
+                try {
+                    Now.setOffset(before.plus(Duration.ofMinutes(3)));
+                    assertThat(sweep.reconcile(app).verdict()).as("step 3: and again, three minutes on")
+                        .isEqualTo(InstanceStatusReconciler.Verdict.CONFIRMED);
+                    settled();
+                } finally {
+                    Now.setOffset(before);
+                }
+                assertThat(configOf(socket.daemon, handle)).as("step 3: THE ASSERTION, tried again by the sweep")
+                    .containsEntry("limits.memory", "2048MiB");
+                assertThat(verdictOf(resource, app, operator)).as("step 3: nothing waits any more")
+                    .isNotEqualTo("saved_change_waits");
+
+                // 4. A ceiling the daemon holds that nobody saved: the same amount spelled by hand is no difference,
+                //    a lower one is raised to the settings, and a higher one is said and never lowered by the sweep.
+                configOf(socket.daemon, handle).put("limits.memory", "2GiB");
+                sweep.reconcile(app);
+                settled();
+                assertThat(configOf(socket.daemon, handle)).as("step 4: 2GiB is 2048 MB").containsEntry(
+                    "limits.memory", "2GiB");
+                configOf(socket.daemon, handle).put("limits.memory", "1GiB");
+                sweep.reconcile(app);
+                settled();
+                assertThat(configOf(socket.daemon, handle)).as("step 4: raised").containsEntry("limits.memory",
+                    "2048MiB");
+                configOf(socket.daemon, handle).put("limits.memory", "4GiB");
+                sweep.reconcile(app);
+                settled();
+                assertThat(configOf(socket.daemon, handle)).as("step 4: never lowered unasked").containsEntry(
+                    "limits.memory", "4GiB");
+                assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 4: said")
+                    .contains("The app runs with other limits than its settings say.");
+                configOf(socket.daemon, handle).put("limits.memory", "2048MiB");
+                configOf(socket.daemon, handle).put("limits.processes", "1024");
+                sweep.reconcile(app);
+                settled();
+                assertThat(configOf(socket.daemon, handle)).as("step 4: one the settings do not name is not taken away")
+                    .containsEntry("limits.processes", "1024");
+                configOf(socket.daemon, handle).remove("limits.processes");
+                sweep.reconcile(app);
+                assertThat(verdictOf(resource, app, operator)).as("step 4: over once they agree")
+                    .isNotEqualTo("saved_change_waits");
+
+                // 5. Another operation holds the app: neither of two saves waits for it, and the last one saved is on
+                //    the daemon once the app is let go.
+                List<Object> edits = new CopyOnWriteArrayList<>();
+                InstanceOperationLock.production().exclusive(app, InstanceOperationLock.Contention.REFUSE, () -> {
+                    for (int memory : new int[] {2560, 2816}) {
+                        Row held = Models.get(InstanceModel.class).findById(app);
+                        ResourceWrites.update(panel, resource, app, held, Map.of(InstanceModel.SETTINGS.getName(),
+                            with(InstanceModel.settingsOf(held), InstanceKindFields.MEMORY_LIMIT_MB, memory)), operator);
+                        edits.add(configOf(socket.daemon, handle).get("limits.memory"));
+                    }
+                });
+                settled();
+                assertThat(edits).as("step 5: both saves returned while the app was held").containsExactly("2048MiB",
+                    "2048MiB");
+                assertThat(configOf(socket.daemon, handle)).as("step 5: THE ASSERTION, the last save is on the daemon")
+                    .containsEntry("limits.memory", "2816MiB");
+            });
+        }
+    }
+
+    /** @return the key of the app's verdict headline, as its page shows it */
+    private static String verdictOf(PanelResource<Row> resource, int app, AccessContext reader) {
+        return Objects.requireNonNull(resource.health()).read(Models.get(InstanceModel.class).findById(app), reader)
+            .headline().key();
+    }
+
     // -- helpers --------------------------------------------------------------
+
+    /** Waits until no apply a save handed to the background is under way or waiting. */
+    private static void settled() {
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(20))).as("the applies end").isTrue();
+    }
+
+    /** Makes the workload on its daemon, answering its handle there. */
+    private static String created(InstanceService.Resolved resolved) {
+        try {
+            return resolved.runtime().create(resolved.spec());
+        } catch (IOException refused) {
+            throw new UncheckedIOException(refused);
+        }
+    }
 
     private static Map<String, Object> limits(Integer memoryMb, Double cpus) {
         Map<String, Object> settings = new LinkedHashMap<>();

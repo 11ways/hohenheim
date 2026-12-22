@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.runtime;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
@@ -19,6 +20,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The instance DEFINITION half of {@link IncusInstanceRuntime}: which config keys and devices
@@ -376,6 +380,63 @@ public final class IncusDefinitions {
         if (limits.processes() != null && limits.processes() > 0) {
             config.put(PROCESS_LIMIT_KEY, String.valueOf(limits.processes()));
         }
+    }
+
+    private static final Pattern SIZE = Pattern.compile("(\\d{1,15})(B)?|(\\d{1,6})(kB|MB|GB|TB|KiB|MiB|GiB|TiB)");
+    private static final Pattern QUOTA = Pattern.compile("(\\d{1,9})ms/([1-9]\\d{0,8})ms");
+    private static final Map<String, Long> UNITS = Map.of("kB", 1_000L, "MB", 1_000_000L,
+        "GB", 1_000_000_000L, "TB", 1_000_000_000_000L, "KiB", 1L << 10, "MiB", 1L << 20, "GiB", 1L << 30,
+        "TiB", 1L << 40);
+
+    /**
+     * The ceilings a definition holds, the reading of {@link #applyLimits}: spelled as {@code declared} where both
+     * mean the same ("32GiB" written by hand is 32768 MB, and no swap key is the "false" of no swap).
+     *
+     * @return null when one is written in a way that says no such ceiling (a percentage, a pinned core set), so
+     *         nothing is claimed about it
+     */
+    static @Nullable ResourceLimits heldCeilings(@NonNull Map<?, ?> config, @NonNull ResourceLimits declared) {
+        Map<String, Object> wanted = new LinkedHashMap<>();
+        applyLimits(declared, wanted);
+        Object memory = config.get(MEMORY_LIMIT_KEY);
+        Object swap = config.get(SWAP_LIMIT_KEY);
+        Object processes = config.get(PROCESS_LIMIT_KEY);
+        Object cores = config.get(CPU_LIMIT_KEY);
+        Object quota = config.get(CPU_ALLOWANCE_KEY);
+        Matcher spelled = quota == null ? null : QUOTA.matcher(String.valueOf(quota));
+        boolean noSwap = swap == null || "false".equals(swap) || "true".equals(swap);
+        if (memory != null && megabytes(memory) == null || !noSwap && megabytes(swap) == null
+                || processes != null && RawValues.positiveInt(processes) == null
+                || cores != null && RawValues.positiveInt(cores) == null || spelled != null && !spelled.matches()
+                || cores != null && spelled != null) {
+            return null;
+        }
+        Double cpus = cores != null ? Double.valueOf(String.valueOf(cores))
+            : spelled != null ? (Double) (Double.parseDouble(spelled.group(1)) / Double.parseDouble(spelled.group(2)))
+            : null;
+        boolean asDeclared = Objects.equals(wanted.get(CPU_LIMIT_KEY), cores)
+            && Objects.equals(wanted.get(CPU_ALLOWANCE_KEY), quota);
+        return new ResourceLimits(memory == null ? uncapped(declared.memoryMb()) : megabytes(memory),
+            asDeclared ? declared.cpus() : cpus, declared.reservedMb(),
+            !noSwap ? megabytes(swap) : declared.swapMb() == null || declared.swapMb() == 0 ? declared.swapMb()
+                : (Integer) 0,
+            processes == null ? uncapped(declared.processes()) : RawValues.positiveInt(processes),
+            declared.shmMb());
+    }
+
+    /** @return no ceiling, spelled as declared where that caps nothing either */
+    private static @Nullable Integer uncapped(@Nullable Integer declared) {
+        return declared != null && declared <= 0 ? declared : null;
+    }
+
+    private static @Nullable Integer megabytes(@NonNull Object size) {
+        Matcher spelled = SIZE.matcher(String.valueOf(size));
+        if (!spelled.matches()) {
+            return null;
+        }
+        long bytes = spelled.group(1) != null ? Long.parseLong(spelled.group(1))
+            : Long.parseLong(spelled.group(3)) * UNITS.get(spelled.group(4));
+        return (int) Math.min(bytes >> 20, Integer.MAX_VALUE);
     }
 
     /** The name of the TPM device this driver gives a VM that declares one. */

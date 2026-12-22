@@ -4,14 +4,10 @@ import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.ports.ListedPort;
 import be.elevenways.hohenheim.ports.PublishedPort;
-import be.elevenways.hohenheim.server.HandlerSupport;
-import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
-import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.security.ExecutionIdentity;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -82,7 +78,19 @@ public final class InstanceResize {
         RESTART,
 
         /** Only who may reach it moved: the kernel's rules, applied without touching the workload (PortReach). */
-        REACH
+        REACH;
+
+        /** @return the one apply that brings what both ask */
+        @NonNull Apply with(@NonNull Apply other) {
+            if (this == other || other == NONE) {
+                return this;
+            }
+            if (this == NONE) {
+                return other;
+            }
+            // A restart brings everything, and the ports apply brings the ceilings and who may reach it.
+            return this == RESTART || other == RESTART ? RESTART : PORTS;
+        }
     }
 
     /**
@@ -98,11 +106,15 @@ public final class InstanceResize {
 
     /**
      * THE apply lane, as a seam so a hermetic test can observe the decision without a
-     * daemon; production always holds {@link #applyNow}.
+     * daemon; production always holds {@link #queued}.
      */
-    private static volatile ObjIntConsumer<Apply> applier = InstanceResize::applyNow;
+    private static volatile ObjIntConsumer<Apply> applier = InstanceResize::queued;
 
     private InstanceResize() {
+    }
+
+    private static void queued(@NonNull Apply apply, int instanceId) {
+        SavedChanges.ask(instanceId, apply);
     }
 
     /**
@@ -171,10 +183,10 @@ public final class InstanceResize {
      * AIDEV-NOTE: afterCommit, for the reason ProvisionedRecords#resize records: the
      * deploy reads the row on its own connection, so one scheduled from inside the CMS
      * mutation transaction would apply the OLD definition it was fired to replace. The work
-     * itself then rides a virtual thread because it is live daemon work and the operator's
-     * form submit must not hold on it -- a failed deploy or restart stamps the record
-     * {@code error} with its named refusal, which is what the list badge, the detail page
-     * and AttentionCollector already read.
+     * itself then waits its turn on a background thread ({@link SavedChanges}) because it is live
+     * daemon work and the operator's form submit must not hold on it -- a failed deploy or restart
+     * stamps the record {@code error} with its named refusal, which is what the list badge, the
+     * detail page and AttentionCollector already read, and any other failure is said and retried there.
      *
      * @param kind the record's kind, whose restart-bound settings are asked
      */
@@ -216,30 +228,15 @@ public final class InstanceResize {
         return new LinkedHashMap<>(InstanceModel.settingsOf(row));
     }
 
-    private static void applyNow(@NonNull Apply apply, int instanceId) {
-        // SYSTEM work (the trigger says so): the write that asked for it was the gate, and the
-        // apply stays that writer's action (runAsSystem keeps its attribution).
-        HandlerSupport.inBackground(() -> ExecutionIdentity.runAsSystem(
-            HohenheimSystemPurposes.INSTANCE_RESIZE, () -> {
-            try {
-                // AIDEV-NOTE: an app in a move waits both out (MoveWork.waitsOut) and nothing retries them, which is
-                // right: the move stopped the app, and each end of it starts it by a deploy that reads the stored
-                // settings (the landing's first start there, the take-back's start here), applying the saved change.
-                InstanceService service = new InstanceService();
-                switch (apply) {
-                    case NONE -> { }
-                    case CEILINGS -> service.applyCeilings(instanceId);
-                    case PORTS -> service.applyPublications(instanceId);
-                    case RESTART -> service.restart(instanceId, DeployTrigger.SYSTEM);
-                    case REACH -> service.applyReach(instanceId);
-                }
-            } catch (RuntimeException refused) {
-                // The service already stamped the record and named the refusal; this line
-                // ties the failure to the SAVE that asked for it.
-                Blast.log("INSTANCE: applying a saved", apply, "change of instance",
-                    instanceId, "failed -", refused.getMessage());
-            }
-        }));
+    /** Brings the stored settings to the workload, for {@link SavedChanges}, which holds the record's claim. */
+    static void bring(@NonNull InstanceService service, int instanceId, @NonNull Apply apply) {
+        switch (apply) {
+            case NONE -> { }
+            case CEILINGS -> service.applyCeilings(instanceId);
+            case PORTS -> service.applyPublications(instanceId);
+            case RESTART -> service.restart(instanceId, DeployTrigger.SYSTEM);
+            case REACH -> service.applyReach(instanceId);
+        }
     }
 
     /** Replace the apply lane; tests only, and they must restore it. */
@@ -249,6 +246,6 @@ public final class InstanceResize {
 
     /** Restore the production apply lane. */
     public static void resetApplierForTesting() {
-        applier = InstanceResize::applyNow;
+        applier = InstanceResize::queued;
     }
 }

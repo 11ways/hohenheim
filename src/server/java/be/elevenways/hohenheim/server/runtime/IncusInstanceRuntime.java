@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.ControllerScope;
@@ -1617,7 +1618,16 @@ public final class IncusInstanceRuntime
         return new InstanceStatus(running ? ContainerState.RUNNING : ContainerState.STOPPED,
             published == null ? List.of() : published,
             running && probe ? liveness(handle) : WorkloadLiveness.UNKNOWN, InstanceStatus.HealthState.NONE,
-            published != null);
+            published != null, running && expected != null && this.updatesCeilingsInPlace()
+                ? this.ceilingsOf(state, expected.limits()) : null);
+    }
+
+    /** @return the ceilings the definition holds beside the declared ones, null when it spells one in no known way */
+    private InstanceStatus.@Nullable Ceilings ceilingsOf(@NonNull Map<String, Object> definition,
+                                                         @NonNull ResourceLimits declared) {
+        ResourceLimits held = definition.get("config") instanceof Map<?, ?> config
+            ? IncusDefinitions.heldCeilings(config, declared) : null;
+        return held == null ? null : new InstanceStatus.Ceilings(declared, held);
     }
 
     /** The cgroup-v2 file that carries the kill counter, as the instance itself sees it. */

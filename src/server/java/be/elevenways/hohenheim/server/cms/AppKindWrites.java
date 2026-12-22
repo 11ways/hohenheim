@@ -15,6 +15,8 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.ports.ListedPort;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.api.ApiConduits;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.KindSettingsWrites.Kind;
@@ -23,6 +25,9 @@ import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstanceResize;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.RootDisk;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.instance.StaticSiteKind;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
@@ -54,6 +59,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -258,17 +264,17 @@ public final class AppKindWrites {
      * this kind declares, the panel's kind change judging whether its host and state allow it. A project the call names
      * puts the app into it, or null out of its project ({@link ProjectMoves}).
      *
-     * AIDEV-NOTE: a kind setting reaches the workload only at its next deploy (a running container keeps the ports,
-     * image and limits it was started with), so its answer says so in the words a variable write answers with
-     * (R6: "changed: published_ports" read as done while the server still published the old port).
+     * AIDEV-NOTE: a kind setting reaches the workload at its next deploy, but for what InstanceResize brings a running
+     * one now (its limits, its ports, a restart-bound setting), and the answer says which ({@link #reach}; R6:
+     * "changed: published_ports" read as done while the server still published the old port).
      *
-     * @return the names of the settings written, and that the app gets them at its next deploy when a kind setting is
-     *         among them
+     * @return the names of the settings written, and when the app gets them when a kind setting is among them
      * @throws Violations for a setting only an administrator changes
      */
     private static @NonNull String changed(@NonNull Kind kind, @NonNull Row app, OperationInput.@NonNull Values input,
                                            @NonNull Set<String> sent, boolean turned,
                                            @NonNull AccessContext caller) {
+        Map<String, Object> before = InstanceResize.settingsOf(app);
         Map<String, Object> raw = new LinkedHashMap<>();
         List<String> written = new ArrayList<>();
         for (Field<?, ?> field : APPS.commonFields()) {
@@ -320,14 +326,62 @@ public final class AppKindWrites {
         if (moving && !entering) ProjectMoves.judged(caller, InstanceModel.MODEL_ID, id, null).run();
         if (moving) written.add(PROJECT);
         String names = String.join(", ", written);
-        // An environment's variables, as a kind setting, reach the workload at its next deploy; nothing restarts.
+        Row stored = Models.get(InstanceModel.class).findById(id);
         String said = settingsSent || sent.contains(ENVIRONMENT)
-            ? names + "\n" + caller.text(HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_at_deploy")) : names;
+            ? names + "\n" + reach(before, app, stored, written, caller) : names;
         if (moving) said += "\n" + caller.text(ProjectMoves.said(InstanceModel.MODEL_ID, id));
         // What the app's kind warns of who may reach it as it now stands (a KDC open beyond the local network).
-        Row stored = Models.get(InstanceModel.class).findById(id);
         Microcopy caution = stored == null ? null : AppReach.caution(stored);
         return caution == null ? said : said + "\n" + caller.text(caution);
+    }
+
+    /** What of a kind's settings a runtime brings to a running workload in place. */
+    private static final Set<String> IN_PLACE = Set.of(InstanceKindFields.MEMORY_LIMIT_MB,
+        InstanceKindFields.CPU_LIMIT, InstanceKindFields.SWAP_LIMIT_MB, InstanceKindFields.PROCESS_LIMIT,
+        PublishedPort.FIELD, ListedPort.FIELD, ListedPort.ONLY_LISTED);
+
+    /** What of a made system container its save itself brings (RootDiskChanges), or books on its server. */
+    private static final Set<String> BY_SAVE = Set.of(RootDisk.SETTING, InstanceKindFields.MEMORY_RESERVED_MB);
+
+    /** What an app's record holds and its workload does not. */
+    private static final Set<String> NOT_CARRIED = Set.of(InstanceModel.NAME.getInputName(),
+        InstanceModel.DESCRIPTION.getInputName(), InstanceModel.CRASH_POLICY.getInputName(),
+        InstanceModel.BACKUP_NOT_NEEDED.getInputName(), BACKUP_TARGET, PROJECT);
+
+    /**
+     * When the app gets what was written: now, without a restart or by one, since the save itself, or at its next
+     * deploy, which an environment's variables wait for too; in two sentences where some of it waits.
+     */
+    private static @NonNull String reach(@NonNull Map<String, Object> before, @NonNull Row app, @Nullable Row stored,
+                                         @NonNull List<String> written, @NonNull AccessContext caller) {
+        String status = app.get(InstanceModel.STATUS);
+        InstanceKindHandler handler = stored == null ? null : InstanceKinds.handlerOf(stored);
+        InstanceResize.Apply apply = stored == null ? InstanceResize.Apply.NONE
+            : InstanceResize.applyOf(before, InstanceModel.settingsOf(stored), status, handler);
+        boolean inPlace;
+        try {
+            inPlace = new InstanceService().bringsInPlace(app.get(InstanceModel.ID), apply);
+        } catch (RuntimeException unresolved) {
+            // The save stands. How a server that cannot be addressed takes it is not known; a deploy always brings it.
+            return caller.text(HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_at_deploy"));
+        }
+        if (apply != InstanceResize.Apply.NONE && !inPlace) {
+            return caller.text(HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_by_restart"));
+        }
+        Set<String> waits = new HashSet<>(written);
+        waits.removeAll(NOT_CARRIED);
+        if (inPlace) {
+            waits.removeAll(IN_PLACE);
+        }
+        boolean bySave = handler instanceof SystemContainerKind
+            && (InstanceResize.isLive(status) || InstanceModel.STATUS_STOPPED.equals(status))
+            && waits.removeAll(BY_SAVE);
+        if (!inPlace && !bySave) {
+            return caller.text(HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_at_deploy"));
+        }
+        String said = caller.text(HohenheimMicrocopy.INSTANCE_VARIABLE.of(inPlace ? "reaches_now" : "reaches_by_save"));
+        return waits.isEmpty() ? said
+            : said + "\n" + caller.text(HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_rest_at_deploy"));
     }
 
     /** @return the panel's instance resource, the one whose form the panel posts */

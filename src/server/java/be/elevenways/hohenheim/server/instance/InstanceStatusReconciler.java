@@ -192,6 +192,7 @@ public final class InstanceStatusReconciler {
             RUNNING_AFTER_ERROR.remove(handle);
             InstanceConsoles.forgetCrashes(handle);
             RefusedRestarts.forget(id);
+            SavedChanges.forget(id);
         }));
     }
 
@@ -506,6 +507,7 @@ public final class InstanceStatusReconciler {
             // The row is in hand; an error observation never reaches this branch.
             if (InstanceModel.STATUS_RUNNING.equals(stored)) {
                 AppImageFollowers.followFromSweep(fresh);
+                SavedChanges.swept(fresh, live);
             }
             return new Outcome(instanceId, Verdict.CONFIRMED, stored, state);
         }
