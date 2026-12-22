@@ -54,7 +54,6 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.orm.query.SortOrder;
-import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -2059,8 +2058,7 @@ public class DatabaseService extends DatasourceScoped {
             .where(DatabaseModel.STATUS.eq(DatabaseModel.STATUS_ACTIVE))
             // A copy an earlier move left is retired before another move stamps the record.
             .where(DatabaseModel.MOVE_SERVER_ID.isNull())
-            .where(Criteria.or(DatabaseModel.PLACEMENT.isNull(),
-                DatabaseModel.PLACEMENT.ne(DatabaseModel.PLACEMENT_SHARED)))
+            .where(DatabaseModel.PLACEMENT.ne(DatabaseModel.PLACEMENT_SHARED))
             .assign(DatabaseModel.STATUS, DatabaseModel.STATUS_PROVISIONING)
             .assign(DatabaseModel.FAILURE_REASON, null)
             .updateAll());

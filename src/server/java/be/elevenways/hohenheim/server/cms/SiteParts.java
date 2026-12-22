@@ -750,8 +750,7 @@ public final class SiteParts {
                 ungated.add(id.toString());
             }
         }
-        return ungated.isEmpty() ? null : Criteria.or(SiteModel.UPSTREAM_KIND.isNull(),
-            SiteModel.UPSTREAM_KIND.notIn(ungated));
+        return ungated.isEmpty() ? null : SiteModel.UPSTREAM_KIND.notIn(ungated);
     }
 
     /** @return a site's kind, null for a kind this build does not know */

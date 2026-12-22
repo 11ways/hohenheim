@@ -5,8 +5,6 @@ import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.orm.query.criteria.CompositeCriteria;
-import be.elevenways.zenit.common.orm.query.criteria.CompositeOperator;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -48,9 +46,7 @@ public final class CertificateCoverage {
      */
     public static @NonNull List<Row> candidates() {
         return Models.get(CertificateModel.class).find()
-            .where(new CompositeCriteria(CompositeOperator.OR,
-                CertificateModel.PROVIDER.isNull(),
-                CertificateModel.PROVIDER.ne(CertificateModel.PROVIDER_ACME_ACCOUNT)))
+            .where(CertificateModel.PROVIDER.ne(CertificateModel.PROVIDER_ACME_ACCOUNT))
             .where(CertificateModel.KEY_HOLDER.eq(CertificateModel.KEY_HOLDER_HOHENHEIM))
             .all();
     }

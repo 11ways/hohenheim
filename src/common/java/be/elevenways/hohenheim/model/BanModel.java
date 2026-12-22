@@ -130,13 +130,13 @@ public class BanModel extends Model {
     }
 
     /**
-     * {@link #blockedNow(Row, Instant)} as a query: two-valued, so its negation keeps the rows with a null column.
+     * {@link #blockedNow(Row, Instant)} as a query; its negation finds the bans with an empty column too.
      *
      * @param now the instant asked about, read through {@code Now} by every caller
      */
     public static @NonNull Criteria blockedNow(@NonNull Instant now) {
-        return Criteria.and(ACTIVE.isNotNull(), ACTIVE.eq(true), LIFTED_AT.isNull(),
-            Criteria.or(EXPIRES_AT.isNull(), Criteria.and(EXPIRES_AT.isNotNull(), EXPIRES_AT.gt(now))));
+        return Criteria.and(ACTIVE.eq(true), LIFTED_AT.isNull(),
+            Criteria.or(EXPIRES_AT.isNull(), EXPIRES_AT.gt(now)));
     }
 
     /** @return the {@link #BLOCKED_NOW} rule variable, compiled against the clock at query time */

@@ -406,8 +406,7 @@ public final class DatabaseBackups {
                 repositories.add(storage.get(BackupTargetModel.ID));
             }
         }
-        return repositories.isEmpty() ? null : Criteria.or(DatabaseDumpModel.TARGET_ID.isNull(),
-            DatabaseDumpModel.TARGET_ID.notIn(repositories));
+        return repositories.isEmpty() ? null : DatabaseDumpModel.TARGET_ID.notIn(repositories);
     }
 
     /**

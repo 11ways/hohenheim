@@ -100,7 +100,6 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.peer.HeldRow;
-import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
@@ -3990,8 +3989,8 @@ public final class InstanceBackups {
                 repositories.add(storage.get(BackupTargetModel.ID));
             }
         }
-        RETENTION.sweep(instanceId, null, repositories.isEmpty() ? null : Criteria.or(
-                InstanceBackupModel.TARGET_ID.isNull(), InstanceBackupModel.TARGET_ID.notIn(repositories)),
+        RETENTION.sweep(instanceId, null,
+            repositories.isEmpty() ? null : InstanceBackupModel.TARGET_ID.notIn(repositories),
             old -> LEDGER.delete(old, currentTargetId, currentTarget));
     }
 

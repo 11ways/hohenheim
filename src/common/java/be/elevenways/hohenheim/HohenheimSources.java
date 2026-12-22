@@ -15,6 +15,7 @@ import be.elevenways.zenit.common.data.RecordSourceRegistry;
 import be.elevenways.zenit.common.operation.OperationGate;
 import be.elevenways.zenit.common.orm.query.criteria.CompositeCriteria;
 import be.elevenways.zenit.common.orm.query.criteria.CompositeOperator;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.security.Permission;
 
 /**
@@ -182,9 +183,7 @@ public final class HohenheimSources implements ZenitModule {
      * Everything except the internal ACME account row (whose provider marks it); public so
      * the server-side scoped override reuses this exclusion instead of restating it.
      */
-    public static CompositeCriteria notTheAcmeAccountRow() {
-        return new CompositeCriteria(CompositeOperator.OR,
-            CertificateModel.PROVIDER.isNull(),
-            CertificateModel.PROVIDER.ne(CertificateModel.PROVIDER_ACME_ACCOUNT));
+    public static Criteria notTheAcmeAccountRow() {
+        return CertificateModel.PROVIDER.ne(CertificateModel.PROVIDER_ACME_ACCOUNT);
     }
 }
