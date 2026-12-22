@@ -35,6 +35,7 @@ import be.elevenways.zenit.server.storage.Storages;
 import com.microsoft.playwright.Dialog;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.Route;
 import com.microsoft.playwright.options.WaitForSelectorState;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
@@ -414,10 +415,14 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
             assertThat(page.locator(keep + " [data-key-value-rest]").textContent())
                 .as("step 2: the quiet last row").contains("Everything else").contains("Decide by itself");
 
-            // 3. A path typed is suggested from the site's own files; its choice reads in words before the save.
+            // 3. A path typed is suggested from the site's own files, a list whose search failed saying so instead of
+            //    offering nothing; its choice reads in words before the save.
             page.click(keep + " pl-button[data-key-value-add]");
             String path = keep + " pl-select[name$='.key']";
+            page.route("**/files/suggestions**", Route::abort);
             page.locator(path + " .pl-select-field").last().click();
+            page.waitForSelector("he-bottom .pl-select-popup[data-open] [data-select-notice]");
+            page.unroute("**/files/suggestions**");
             page.locator("he-bottom .pl-select-popup[data-open] .pl-select-search input").fill("/beta/la");
             String suggested = "he-bottom .pl-select-popup[data-open] div[role='option']"
                 + "[data-value='/beta/latest.json']";

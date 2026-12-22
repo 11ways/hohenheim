@@ -33,12 +33,8 @@ public record VpnReachChoices() implements DataProvider {
         if (query.text() != null && !query.text().isBlank()) {
             params.put(HohenheimEndpoints.PROVIDER_TEXT, query.text().strip());
         }
-        try {
-            DataPage page = HohenheimEndpoints.VPN_REACH_CHOICES.call(null, params);
-            return page != null ? page : DataPage.empty();
-        } catch (RuntimeException failure) {
-            return DataPage.failed(failure, null);
-        }
+        DataPage page = HohenheimEndpoints.VPN_REACH_CHOICES.call(null, params);
+        return page != null ? page : DataPage.empty();
     }
 
     @Override

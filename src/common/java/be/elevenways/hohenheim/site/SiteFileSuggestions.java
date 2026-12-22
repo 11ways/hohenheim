@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.site;
 
 import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
 import be.elevenways.hohenheim.HohenheimEndpoints;
-import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.data.DataItem;
 import be.elevenways.zenit.common.data.DataPage;
 import be.elevenways.zenit.common.data.DataProvider;
@@ -36,13 +35,8 @@ public record SiteFileSuggestions(int siteId) implements DataProvider {
         if (query.text() != null && !query.text().isBlank()) {
             params.put(HohenheimEndpoints.PROVIDER_TEXT, query.text().strip());
         }
-        try {
-            DataPage page = HohenheimEndpoints.SITE_FILE_SUGGESTIONS.call(null, params);
-            return page != null ? page : DataPage.empty();
-        } catch (RuntimeException failure) {
-            Blast.log("hohenheim.site_files.suggestions_failed", this.siteId, String.valueOf(failure));
-            return DataPage.empty();
-        }
+        DataPage page = HohenheimEndpoints.SITE_FILE_SUGGESTIONS.call(null, params);
+        return page != null ? page : DataPage.empty();
     }
 
     @Override

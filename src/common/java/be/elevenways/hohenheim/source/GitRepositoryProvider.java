@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.source;
 
 import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
 import be.elevenways.hohenheim.HohenheimEndpoints;
-import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.data.DataItem;
 import be.elevenways.zenit.common.data.DataPage;
 import be.elevenways.zenit.common.data.DataProvider;
@@ -22,15 +21,9 @@ public record GitRepositoryProvider(int providerId) implements DataProvider {
 
     @Override
     public @NonNull DataPage load(@NonNull DataQuery query) {
-        try {
-            DataPage page = HohenheimEndpoints.GIT_PROVIDER_REPOSITORIES.call(null,
-                GitProviderParams.of(this.providerId, query.text(), null));
-            return page != null ? page : DataPage.empty();
-        } catch (RuntimeException failure) {
-            Blast.log("hohenheim.git.repositories_load_failed", this.providerId,
-                String.valueOf(failure));
-            return DataPage.empty();
-        }
+        DataPage page = HohenheimEndpoints.GIT_PROVIDER_REPOSITORIES.call(null,
+            GitProviderParams.of(this.providerId, query.text(), null));
+        return page != null ? page : DataPage.empty();
     }
 
     @Override
