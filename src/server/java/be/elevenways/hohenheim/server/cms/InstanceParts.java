@@ -1211,13 +1211,13 @@ public final class InstanceParts {
     }
 
     /**
-     * Which instances the operator's Instances list and its record source hold: every one but release rows, whose
-     * application's Deploys tab is their surface. The installation's own app count reads the same rows.
+     * Which instances the operator's Instances list and its record source hold: every one of a known kind but release
+     * rows, whose application's Deploys tab is their surface. The installation's own app count reads the same rows.
      * AIDEV-NOTE: the list's base is named ("operator_instances"), so a linked server tells its master which of its
      * apps it holds (core's SharedRows) and the master lists a held app by that, never by a copy of this rule.
      */
     static @NonNull Criteria listedByOperator() {
-        return InstanceModel.KIND.ne(ReleaseKind.ID.toString());
+        return Criteria.and(InstanceModel.KIND.isNotNull(), InstanceModel.KIND.ne(ReleaseKind.ID.toString()));
     }
 
     /**
