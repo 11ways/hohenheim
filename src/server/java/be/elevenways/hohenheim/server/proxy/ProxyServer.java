@@ -137,6 +137,8 @@ public class ProxyServer {
                 .addEncodingHandler("gzip", new GzipEncodingProvider(), 100)
                 .addEncodingHandler("deflate", new DeflateEncodingProvider(), 50));
         this.handler = exchange -> {
+            // First, so its response wrapper is the innermost and reads the stream itself.
+            BrokenStreams.watch(exchange);
             connectionIdentities.restore(exchange);
             String contentType = exchange.getRequestHeaders().getFirst(Headers.CONTENT_TYPE);
             if (contentType != null && contentType.startsWith("application/grpc")) {

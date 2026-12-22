@@ -124,9 +124,9 @@ final class UpstreamProxyClient implements ProxyClient {
                 .set(UndertowOptions.ENDPOINT_IDENTIFICATION_ALGORITHM, "").getMap()
             : plan.options();
 
-        // A cut exchange (ExchangeIdleTimeout) was already answered: ProxyHandler's retry after the cut closed the
-        // upstream must not dial for nobody.
-        if (ExchangeIdleTimeout.refusesDial(exchange)) {
+        // A cut exchange (ExchangeIdleTimeout) was already answered, and a complete one has nobody left to answer:
+        // ProxyHandler's retry after its upstream closed must not dial for nobody.
+        if (ExchangeIdleTimeout.refusesDial(exchange) || exchange.isComplete()) {
             return;
         }
         DialOutcome outcome = exchange.getAttachment(DIAL_OUTCOME);
@@ -166,11 +166,12 @@ final class UpstreamProxyClient implements ProxyClient {
                 if (outcome != null) {
                     outcome.record(true);
                 }
-                if (!ExchangeIdleTimeout.upstreamOpened(exchange, connection)) {
-                    // Cut while this dial was in flight: the exchange is answered, so the connection only closes.
+                if (!ExchangeIdleTimeout.upstreamOpened(exchange, connection) || exchange.isComplete()) {
+                    // Cut or left while this dial was in flight: nobody waits for an answer, so the connection closes.
                     IoUtils.safeClose(connection);
                     return;
                 }
+                BrokenStreams.upstreamOpened(exchange, connection);
                 ServerConnection serverConn = exchange.getConnection();
                 serverConn.addCloseListener(sc -> IoUtils.safeClose(connection));
 
