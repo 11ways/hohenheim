@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
+import be.elevenways.protoblast.common.cache.Cache;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -116,14 +117,9 @@ public final class IncusMachineImport {
 
     /**
      * The archives measured already, by server, path and the file's identity (size, inode, modification and change
-     * time), most recently used last.
+     * time), the most recently used ones.
      */
-    private static final Map<String, Measured> MEASURED = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Measured> eldest) {
-            return this.size() > MEASURED_KEPT;
-        }
-    };
+    private static final Cache<String, Measured> MEASURED = new Cache<>(MEASURED_KEPT, 0);
 
     private final @NonNull Row server;
     private final @NonNull IncusClient incus;
@@ -555,11 +551,9 @@ public final class IncusMachineImport {
      */
     private @NonNull Measured measure(@NonNull Format format, @NonNull String real, @NonNull String serverName,
                                       @NonNull String key) {
-        synchronized (MEASURED) {
-            Measured known = MEASURED.get(key);
-            if (known != null) {
-                return known;
-            }
+        Measured known = MEASURED.get(key);
+        if (known != null) {
+            return known;
         }
         String script = "LC_ALL=C; export LC_ALL\n{ " + format.reader + " " + HostShell.quote(real)
             + " 2>/dev/null | tar -t --totals -f - | wc -l; } 2>&1\n";
@@ -587,9 +581,7 @@ public final class IncusMachineImport {
         Measured measured = new Measured(bytes, entries);
         Blast.log("INCUS IMPORT:", real, "holds", bytes, "bytes in", entries, "entries, read in",
             Duration.between(started, Now.instant()).toMillis(), "ms");
-        synchronized (MEASURED) {
-            MEASURED.put(key, measured);
-        }
+        MEASURED.set(key, measured);
         return measured;
     }
 

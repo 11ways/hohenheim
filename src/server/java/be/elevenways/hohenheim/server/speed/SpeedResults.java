@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.speed;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.SpeedRunModel;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.cache.Cache;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.protoblast.common.time.Now;
@@ -81,9 +82,9 @@ public final class SpeedResults {
     public static final PlatformSeam<Reference> REFERENCE = PlatformSeam.withDefault(Reference.class,
         ReferenceTable::shipped);
 
-    private static final Map<RunKey, RunSummary> SUMMARIES = kept();
+    private static final Cache<RunKey, RunSummary> SUMMARIES = new Cache<>(KEPT, 0);
 
-    private static final Map<RunKey, Map<String, Object>> FACTS = kept();
+    private static final Cache<RunKey, Map<String, Object>> FACTS = new Cache<>(KEPT, 0);
 
     /** A stored run as the bounded caches know it: its id and its start. */
     private record RunKey(int id, @NonNull Instant startedAt) {
@@ -566,7 +567,7 @@ public final class SpeedResults {
         try {
             Map<String, Object> facts = Collections.unmodifiableMap(new LinkedHashMap<>(
                 ResultFile.fromJson(stored).facts()));
-            FACTS.put(new RunKey(run.id(), run.startedAt()), facts);
+            FACTS.set(new RunKey(run.id(), run.startedAt()), facts);
             return facts;
         } catch (RuntimeException unreadable) {
             Blast.log("SPEED: the stored result of run", run.id(), "does not read");
@@ -590,16 +591,8 @@ public final class SpeedResults {
         if (stored == null) {
             return null;
         }
-        RunSummary known = SUMMARIES.get(key);
-        if (known != null) {
-            return known;
-        }
         try {
-            RunSummary summary = RunSummary.parse(stored);
-            if (summary != null) {
-                SUMMARIES.put(key, summary);
-            }
-            return summary;
+            return SUMMARIES.getOrCompute(key, any -> RunSummary.parse(stored));
         } catch (RuntimeException unreadable) {
             // A stored summary this build cannot read: the run keeps its outcome, its numbers stay empty.
             Blast.log("SPEED: the stored summary of run", key.id(), "does not read");
@@ -616,14 +609,5 @@ public final class SpeedResults {
         } catch (RuntimeException unreadable) {
             return null;
         }
-    }
-
-    private static <V> @NonNull Map<RunKey, V> kept() {
-        return Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<RunKey, V> eldest) {
-                return this.size() > KEPT;
-            }
-        });
     }
 }
