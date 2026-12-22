@@ -50,8 +50,9 @@ final class ProxyTraffic {
                         received, AccessLog.tookNanos(completed) / 1000, clientIp, userAgent, referrer));
                 } catch (RuntimeException ignored) {
                     // Counting traffic never breaks a request.
+                } finally {
+                    next.proceed();
                 }
-                next.proceed();
             });
         } catch (RuntimeException ignored) {
             // Counting traffic never breaks a request.

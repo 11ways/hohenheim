@@ -379,14 +379,17 @@ public class SiteDispatcher implements HttpHandler {
             if (generationReleased.compareAndSet(false, true)) releaseRoutes(generation);
         };
         exchange.addExchangeCompleteListener((completed, next) -> {
-            if (completed.isUpgrade()) {
-                var connection = completed.getConnection();
-                connection.addCloseListener(closed -> releaseGeneration.run());
-                if (!connection.isOpen()) releaseGeneration.run();
-            } else {
-                releaseGeneration.run();
+            try {
+                if (completed.isUpgrade()) {
+                    var connection = completed.getConnection();
+                    connection.addCloseListener(closed -> releaseGeneration.run());
+                    if (!connection.isOpen()) releaseGeneration.run();
+                } else {
+                    releaseGeneration.run();
+                }
+            } finally {
+                next.proceed();
             }
-            next.proceed();
         });
         RouteResolution resolution = RouteResolver.resolve(exchange, hostname, path.canonical(),
             generation);
