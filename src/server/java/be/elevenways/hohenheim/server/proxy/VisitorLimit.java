@@ -1,17 +1,17 @@
 package be.elevenways.hohenheim.server.proxy;
 
+import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthThrottle;
 import be.elevenways.hohenheim.server.security.VisitorFacts;
 import be.elevenways.hohenheim.server.upstream.kinds.SiteVisitorLimits;
-import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.http.InFlightLimiter;
 import be.elevenways.zenit.common.http.RateLimitKeys;
 import be.elevenways.zenit.common.http.RateLimiter;
 import be.elevenways.zenit.common.routing.RateLimitPolicy;
+import be.elevenways.zenit.server.http.ExchangeInFlightLimits;
 import be.elevenways.zenit.server.http.ExchangeRateLimits;
 import be.elevenways.zenit.server.http.RateLimitRefusals;
+import io.undertow.server.HttpHandler;
 import io.undertow.server.HttpServerExchange;
-import io.undertow.util.Headers;
-import io.undertow.util.StatusCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -23,15 +23,18 @@ import java.util.function.IntSupplier;
 /**
  * What one visitor (an IPv4 address or an IPv6 /64) may ask of one route's address: so many requests at once and so
  * many a minute. Every request counts that reaches the address's sign-in gate, access list or app; what is answered
- * before those costs no work (a redirect, a preflight, a path nothing serves) and is not counted.
+ * before those costs no work (a redirect, a preflight, a path nothing serves) and is not counted. Past the minute's
+ * number a request is refused; past the number at once it waits its turn, in the order they came.
+ *
+ * AIDEV-NOTE: waiting, because a browser asks a whole page over one HTTP/2 connection in one go and never asks a
+ * refused stylesheet or picture again: a reader's page of 83 files lost two to a limit of 50 at once (Merlina,
+ * 2026-12-22). What reaches the app stays at the limit, which is what protects a small site.
  *
  * AIDEV-NOTE: a refusal weighs nothing for bans (ThreatScorer, keyed by {@link #POLICY}): loading a heavy page is no
- * hostility. A place in flight is given back when the exchange completes, which every way an exchange can end leads
- * to (BrokenStreams for HTTP/2). A visitor who leaves while the app is silent holds his place until the address's
- * silence bound ends the exchange, for ever at an address that set request_timeout to 0 and no idle_timeout: the app
- * still holds that request. A WebSocket and an event stream give theirs back when their answer starts, because
- * they are held open on purpose. That is read off the ANSWER, never off what the request accepts: a visitor who says
- * he accepts an event stream would otherwise hold a page's work for nothing.
+ * hostility. When a place is given back, and to whom it never belongs, is ExchangeInFlightLimits' rule; BrokenStreams
+ * completes the HTTP/2 exchanges Undertow leaves open. A visitor who leaves while the app is silent holds his place
+ * until the address's silence bound ends the exchange, for ever at an address that set request_timeout to 0 and no
+ * idle_timeout: the app still holds that request.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -46,7 +49,21 @@ public final class VisitorLimit {
     /** A visitor at his limit may ask again as soon as one of his requests ends. */
     private static final long AT_ONCE_RETRY_SECONDS = 1;
 
-    private static final InFlightLimiter IN_FLIGHT = new InFlightLimiter();
+    /**
+     * How far one visitor's requests wait at one address.
+     *
+     * AIDEV-NOTE: 150 waiting beside whatever limit is in force, so a page of 150 files never meets a refusal, not even
+     * where an address allows one at once, and a scan of 200 at once meets some at the settings' own limits.
+     */
+    static final InFlightLimiter.Patience PATIENCE = new InFlightLimiter.Patience(150, Duration.ofSeconds(10));
+
+    /**
+     * Requests that wait over all visitors together, which bounds the memory they take: 13 visitors asking all they
+     * may fill it. Past it a request over its limit is refused, as each was before any waited.
+     */
+    private static final int MOST_WAITING = 2_000;
+
+    private static final InFlightLimiter IN_FLIGHT = new InFlightLimiter(MOST_WAITING);
 
     private final String scope;
     private final Allowance ordinary;
@@ -91,66 +108,56 @@ public final class VisitorLimit {
     }
 
     /**
-     * Counts a request that goes on to the address, and holds its place until it ends: against the crawler limit of a
-     * verified crawler, the stricter one of a watched network or of a country the address names, else the ordinary one.
-     * Never asked for this installation's own visitors (ProtectedVisitors), who have no limit.
+     * Counts a request that goes on to the address, and goes on with it while it holds one of its visitor's places:
+     * against the crawler limit of a verified crawler, the stricter one of a watched network or of a country the
+     * address names, else the ordinary one. Never asked for this installation's own visitors (ProtectedVisitors), who
+     * have no limit.
      *
-     * @return null when the request may go on; otherwise the seconds until it may
+     * @param admitted goes on with the request, in this call or, once it waited, on its own IO thread
      */
-    @Nullable Long refusalOf(@NonNull HttpServerExchange exchange, @NonNull String clientIp) {
+    void admit(@NonNull HttpServerExchange exchange, @NonNull String clientIp, @NonNull HttpHandler admitted)
+            throws Exception {
         Allowance allowance = this.allowanceOf(VisitorFacts.INSTANCE.of(clientIp));
-        int atOnce = allowance.atOnce().getAsInt();
-        if (atOnce > 0 && !enters(exchange, clientIp, atOnce)) {
-            return AT_ONCE_RETRY_SECONDS;
-        }
         int perMinute = allowance.perMinute().getAsInt();
         if (perMinute > 0) {
+            // Before the place: a request the minute refuses never waits for one.
             RateLimiter.Decision decision = ExchangeRateLimits.tryAcquire(exchange,
                 RateLimitPolicy.of(perMinute, MINUTE).keyBy(RateLimitPolicy.KeyBy.IP).named(POLICY),
                 allowance.bucket());
             if (!decision.allowed()) {
-                return decision.retryAfterSeconds();
+                refuse(exchange, decision.retryAfterSeconds());
+                return;
             }
         }
-        return null;
-    }
-
-    private boolean enters(@NonNull HttpServerExchange exchange, @NonNull String clientIp, int limit) {
+        int atOnce = allowance.atOnce().getAsInt();
+        if (atOnce <= 0) {
+            admitted.handleRequest(exchange);
+            return;
+        }
         String family = POLICY + ":" + this.scope;
-        InFlightLimiter.Place place = IN_FLIGHT.tryEnter(
-            RateLimitKeys.of(family, RateLimitKeys.clientSubject(clientIp)), limit);
-        if (place == null) {
-            RateLimitRefusals.report(clientIp, Map.of("bucket", family, "lane", "at_once"), POLICY, false);
-            return false;
-        }
-        try {
-            exchange.addExchangeCompleteListener((completed, next) -> {
-                place.release();
-                next.proceed();
+        ExchangeInFlightLimits.admit(exchange, IN_FLIGHT,
+            RateLimitKeys.of(family, RateLimitKeys.clientSubject(clientIp)), atOnce, PATIENCE, admitted, refused -> {
+                RateLimitRefusals.report(clientIp, Map.of("bucket", family, "lane", "at_once"), POLICY, false);
+                refuse(refused, AT_ONCE_RETRY_SECONDS);
             });
-            exchange.addResponseCommitListener(answered -> {
-                if (staysOpen(answered)) {
-                    place.release();
-                }
-            });
-        } catch (RuntimeException refused) {
-            place.release();
-            throw refused;
-        }
-        return true;
     }
 
-    /** Whether the answer now starting is held open on purpose: a WebSocket's upgrade or an event stream. */
-    private static boolean staysOpen(@NonNull HttpServerExchange answered) {
-        if (answered.getStatusCode() == StatusCodes.SWITCHING_PROTOCOLS) {
-            return true;
-        }
-        String type = answered.getResponseHeaders().getFirst(Headers.CONTENT_TYPE);
-        return type != null && BlastString.lower(type).startsWith("text/event-stream");
+    private static void refuse(@NonNull HttpServerExchange exchange, long retryAfterSeconds) {
+        SiteDispatcher.applySiteAuthDecision(exchange, ProxyAuthThrottle.refusal(exchange, retryAfterSeconds));
+    }
+
+    /** Refuses every request that waits, for a proxy that stops. */
+    static void refuseWaiting() {
+        IN_FLIGHT.refuseWaiting();
     }
 
     /** @return how many visitors hold a place at any address now, so a test can prove that none stays behind */
     public static int visitorsInFlight() {
         return IN_FLIGHT.keys();
+    }
+
+    /** @return how many requests wait at any address now, so a test can prove that none stays behind */
+    public static int requestsWaiting() {
+        return IN_FLIGHT.waiting();
     }
 }

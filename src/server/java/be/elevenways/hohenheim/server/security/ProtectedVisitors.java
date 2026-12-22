@@ -187,13 +187,9 @@ public final class ProtectedVisitors {
 
     /** @return the range a ban of an address in {@code range} would veto: an IPv6 range at most as narrow as /64 */
     private static IpRanges.@NonNull Range vetoed(IpRanges.@NonNull Range range) {
-        byte[] network = range.network().clone();
-        int bits = network.length == 16 ? Math.min(range.prefixLength(), IpLiterals.V6_SUBNET_PREFIX)
+        int bits = range.network().length == 16 ? Math.min(range.prefixLength(), IpLiterals.V6_SUBNET_PREFIX)
             : range.prefixLength();
-        for (int bit = bits; bit < network.length * 8; bit++) {
-            network[bit / 8] &= (byte) ~(0x80 >>> (bit % 8));
-        }
-        return new IpRanges.Range(network, bits);
+        return new IpRanges.Range(new IpRanges.Range(range.network(), bits).first(), bits);
     }
 
     private static @NonNull List<String> neverBan() {

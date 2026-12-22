@@ -13,6 +13,8 @@ import org.xnio.conduits.StreamSinkConduit;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -27,6 +29,10 @@ import java.util.concurrent.TimeUnit;
  * it is asked once a second. It reads as closed only once its last byte left or it broke, never while a slow visitor
  * still takes the answer in; of a finished one the empty write changes nothing.
  *
+ * AIDEV-NOTE: a stopping listener takes the threads that ask along, and Undertow asks an app again whose connection
+ * the stop closed, which fails on those same threads: every HTTP/2 request at an app then stayed held for good. So
+ * whoever stops a listener ends what it left ({@link #endLeftBehind}).
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -35,6 +41,9 @@ final class BrokenStreams {
     private static final AttachmentKey<Watch> WATCH = AttachmentKey.create(Watch.class);
 
     private static final long CHECK_MILLIS = 1000;
+
+    /** The HTTP/2 exchanges not completed yet. */
+    private static final Set<Watch> OPEN = ConcurrentHashMap.newKeySet();
 
     private BrokenStreams() {
     }
@@ -57,7 +66,17 @@ final class BrokenStreams {
             return stream;
         });
         exchange.addExchangeCompleteListener(watch);
+        OPEN.add(watch);
         watch.arm();
+    }
+
+    /** Ends the exchanges of every listener that stopped, whose own threads are gone. */
+    static void endLeftBehind() {
+        for (Watch watch : OPEN) {
+            if (watch.exchange.getConnection().getWorker().isTerminated()) {
+                watch.endWhenGone();
+            }
+        }
     }
 
     /** Remembers the upstream connection of an exchange, so it closes with a stream that broke. */
@@ -88,12 +107,16 @@ final class BrokenStreams {
         }
 
         private void check() {
+            endWhenGone();
+            arm();
+        }
+
+        private void endWhenGone() {
             StreamSinkConduit answer = this.stream;
             boolean gone = answer != null ? answer.isWriteShutdown() : !this.exchange.getConnection().isOpen();
             if (gone && !this.exchange.isComplete()) {
                 end(answer);
             }
-            arm();
         }
 
         private void end(@Nullable StreamSinkConduit answer) {
@@ -114,6 +137,7 @@ final class BrokenStreams {
 
         @Override
         public void exchangeEvent(HttpServerExchange completed, NextListener next) {
+            OPEN.remove(this);
             XnioExecutor.Key armed;
             synchronized (this) {
                 this.over = true;

@@ -995,14 +995,19 @@ public class HohenheimSettings {
             .description("Score forgiven for each good answer a site gives to an ordinary request")
             .build();
 
-        // AIDEV-NOTE: the defaults come from a week of Robbedoes' access log (2026-12-15 to 12-21), counted per visitor
-        // per address per day: of 13,237 such days no person passed 34 requests at once or 341 a minute; a scan
-        // reached 174 at once.
+        // AIDEV-NOTE: the minute's default comes from a week of Robbedoes' access log (2026-12-15 to 12-21), counted per
+        // visitor per address per day: of 13,237 such days no person passed 341 requests a minute or 34 at once.
+        // The number at once comes from what a small app bears, since a request over it waits and costs its visitor no
+        // file (VisitorLimit). Measured on 2026-12-22 with the image of the WordPress templates, without plugins: in
+        // 256 MB it answered all of 180 pages asked 30 at a time and lost 10 of 240 to the kernel's memory killer at 40
+        // at a time; in 512 MB, the templates' own, 50 at a time held and 100 did not. 50 at a time gave no more pages
+        // a second than 20.
         public static final SettingDefinition<Integer> VISITOR_LIMIT_AT_ONCE =
                 GROUP.buildSetting("visitor_limit_at_once", Integer.class)
-            .defaultValue(50)
+            .defaultValue(30)
             .description("Requests one visitor (an IPv4 address or an IPv6 /64) may have in flight at one address; "
-                + "more is answered 429. 0 or less sets no limit")
+                + "more waits its turn, and is answered 429 when it waits too long or too much waits already. "
+                + "0 or less sets no limit")
             .build();
 
         public static final SettingDefinition<Integer> VISITOR_LIMIT_PER_MINUTE =
@@ -1016,12 +1021,14 @@ public class HohenheimSettings {
         // (2026-12-15 to 12-21). Of 35,386 visitors from hosting networks that asked for no file a scanner asks for,
         // 30 at once and 400 a minute would have refused 23, most of them crawlers at Merlina's Mastodon; 1,179 other
         // Mastodon servers never passed 4 at once or 331 a minute. A verified crawler reached 79 at once and 160 a
-        // minute there. They count only while a spam service says what a visitor's address is.
+        // minute there. They count only while a spam service says what a visitor's address is. Since a request over the
+        // number at once waits, that number refuses nobody by itself: it is kept as much below the ordinary one as 30
+        // was below 50.
         public static final SettingDefinition<Integer> WATCHED_LIMIT_AT_ONCE =
                 GROUP.buildSetting("watched_limit_at_once", Integer.class)
-            .defaultValue(30)
+            .defaultValue(20)
             .description("Requests in flight at one address of a visitor from a network known for hosting, VPN, Tor, "
-                + "proxies or abuse; "
+                + "proxies or abuse, more waiting its turn; "
                 + "0 or less gives them the ordinary limit")
             .build();
 
@@ -1037,7 +1044,7 @@ public class HohenheimSettings {
                 GROUP.buildSetting("crawler_limit_at_once", Integer.class)
             .defaultValue(50)
             .description("Requests in flight at one address of a crawler verified by its operator's own addresses "
-                + "or network; "
+                + "or network, more waiting its turn; "
                 + "0 or less sets no limit")
             .build();
 

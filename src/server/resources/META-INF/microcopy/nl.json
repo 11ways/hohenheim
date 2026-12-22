@@ -16048,7 +16048,7 @@
   "settings.hohenheim.security.container_pids_limit.label": "Proceslimiet per container",
   "settings.hohenheim.security.container_pids_limit.help": "Maximaal aantal processen dat een beheerde container mag draaien, zodat een forkbom zijn eigen cgroup uitput in plaats van de procestabel van de host; 0 of minder gebruikt de standaardwaarde.",
   "settings.hohenheim.security.crawler_limit_at_once.label": "Verzoeken tegelijk per geverifieerde zoekmachine",
-  "settings.hohenheim.security.crawler_limit_at_once.help": "Een zoekmachine of andere crawler, herkend aan de adressen die de beheerder publiceert of aan diens eigen netwerk; hoe een verzoek zichzelf noemt, telt nooit. Per adres apart geteld. Meer krijgt antwoord 429, waardoor ze vertraagt. 0 schakelt het uit. Vereist de spamservice.",
+  "settings.hohenheim.security.crawler_limit_at_once.help": "Een zoekmachine of andere crawler, herkend aan de adressen die de beheerder publiceert of aan diens eigen netwerk; hoe een verzoek zichzelf noemt, telt nooit. Per adres apart geteld. Meer wacht op zijn beurt; wat te lang wacht, krijgt antwoord 429, waardoor ze vertraagt. 0 schakelt het uit. Vereist de spamservice.",
   "settings.hohenheim.security.crawler_limit_per_minute.label": "Verzoeken per minuut per geverifieerde zoekmachine",
   "settings.hohenheim.security.crawler_limit_per_minute.help": "Een zoekmachine of andere crawler, herkend aan de adressen die de beheerder publiceert of aan diens eigen netwerk; hoe een verzoek zichzelf noemt, telt nooit. Per adres apart geteld. Meer krijgt antwoord 429, waardoor ze vertraagt. 0 schakelt het uit. Vereist de spamservice.",
   "settings.hohenheim.security.default_event_weight.label": "Standaardgewicht per gebeurtenis",
@@ -16082,11 +16082,11 @@
   "settings.hohenheim.security.ssh_watch_enabled.label": "SSH-bewaking",
   "settings.hohenheim.security.ssh_watch_enabled.help": "Volgt het lokale sshd-journaal op brute-forcepatronen en geeft ze door aan de dreigingsscore die ook hostnaamscanners verbant, waarvoor de servicegebruiker in de groep systemd-journal moet zitten.",
   "settings.hohenheim.security.visitor_limit_at_once.label": "Verzoeken tegelijk per bezoeker",
-  "settings.hohenheim.security.visitor_limit_at_once.help": "Een bezoeker is een IPv4-adres of een IPv6-/64, per adres apart geteld. Meer krijgt antwoord 429. 0 schakelt het uit. De eigen adressen van deze server, de lijst van nooit te blokkeren adressen en gekoppelde servers hebben geen limiet.",
+  "settings.hohenheim.security.visitor_limit_at_once.help": "Een bezoeker is een IPv4-adres of een IPv6-/64, per adres apart geteld. Meer wacht op zijn beurt, in volgorde van aankomst; wat te lang wacht, of komt terwijl er al heel veel wachten, krijgt antwoord 429. 0 schakelt het uit. De eigen adressen van deze server, de lijst van nooit te blokkeren adressen en gekoppelde servers hebben geen limiet.",
   "settings.hohenheim.security.visitor_limit_per_minute.label": "Verzoeken per minuut per bezoeker",
   "settings.hohenheim.security.visitor_limit_per_minute.help": "Een bezoeker is een IPv4-adres of een IPv6-/64, per adres apart geteld. Meer krijgt antwoord 429. 0 schakelt het uit.",
   "settings.hohenheim.security.watched_limit_at_once.label": "Verzoeken tegelijk vanaf hosting-, VPN- en Tor-netwerken",
-  "settings.hohenheim.security.watched_limit_at_once.help": "Een bezoeker wiens netwerk bekendstaat om hosting, VPN, Tor, proxy's of misbruik, per adres apart geteld. Meer krijgt antwoord 429; het is nooit een reden om te blokkeren. 0 geeft hun de gewone limiet. Vereist de spamservice.",
+  "settings.hohenheim.security.watched_limit_at_once.help": "Een bezoeker wiens netwerk bekendstaat om hosting, VPN, Tor, proxy's of misbruik, per adres apart geteld. Meer wacht op zijn beurt en krijgt antwoord 429 als dat te lang duurt; het is nooit een reden om te blokkeren. 0 geeft hun de gewone limiet. Vereist de spamservice.",
   "settings.hohenheim.security.watched_limit_per_minute.label": "Verzoeken per minuut vanaf hosting-, VPN- en Tor-netwerken",
   "settings.hohenheim.security.watched_limit_per_minute.help": "Een bezoeker wiens netwerk bekendstaat om hosting, VPN, Tor, proxy's of misbruik, per adres apart geteld. Meer krijgt antwoord 429; het is nooit een reden om te blokkeren. 0 geeft hun de gewone limiet. Vereist de spamservice.",
   "settings.hohenheim.ssl.acme_directory_url.label": "ACME-directory-URL",
@@ -22459,10 +22459,10 @@
   "sharing": {"text": "Delen en downloads", "scope": "form_section"},
   "sharing_description": {"text": "Hohenheim vertelt het de browsers zelf, en alleen bij antwoorden die gelukt zijn.", "scope": "form_section"},
   "visitor_limits": {"text": "Limieten per bezoeker", "scope": "form_section"},
-  "visitor_limits_description": {"text": "Hoeveel één bezoeker, een IPv4-adres of een IPv6-/64, aan dit adres mag vragen. Meer krijgt antwoord 429.", "scope": "form_section"},
+  "visitor_limits_description": {"text": "Hoeveel één bezoeker, een IPv4-adres of een IPv6-/64, aan dit adres mag vragen. Meer tegelijk wacht op zijn beurt; meer per minuut krijgt antwoord 429.", "scope": "form_section"},
   "limit_at_once": [
     {"text": "Tegelijk", "scope": "hohenheim_field"},
-    {"text": "Verzoeken van één bezoeker die tegelijk lopen. Een WebSocket en een eventstream tellen tot hun antwoord begint. Leeg volgt de instelling onder Blokkeren en firewall; 0 stelt geen limiet.", "scope": "help"}
+    {"text": "Verzoeken van één bezoeker die tegelijk lopen; meer wacht op zijn beurt. Een WebSocket en een eventstream tellen tot hun antwoord begint. Leeg volgt de instelling onder Blokkeren en firewall; 0 stelt geen limiet.", "scope": "help"}
   ],
   "limit_per_minute": [
     {"text": "Per minuut", "scope": "hohenheim_field"},
@@ -22470,7 +22470,7 @@
   ],
   "crawler_limit_at_once": [
     {"text": "Zoekmachines: tegelijk", "scope": "hohenheim_field"},
-    {"text": "Verzoeken van één geverifieerde zoekmachine die tegelijk lopen. Leeg volgt de instelling onder Blokkeren en firewall; 0 stelt geen limiet. Vereist de spamservice.", "scope": "help"}
+    {"text": "Verzoeken van één geverifieerde zoekmachine die tegelijk lopen; meer wacht op zijn beurt. Leeg volgt de instelling onder Blokkeren en firewall; 0 stelt geen limiet. Vereist de spamservice.", "scope": "help"}
   ],
   "crawler_limit_per_minute": [
     {"text": "Zoekmachines: per minuut", "scope": "hohenheim_field"},

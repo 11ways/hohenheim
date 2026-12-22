@@ -4,7 +4,6 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.auth.SiteAuthDecision;
 import be.elevenways.hohenheim.net.Hostnames;
 import be.elevenways.hohenheim.server.auth.SiteAuthGate;
-import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthThrottle;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.security.KnownPeople;
@@ -494,13 +493,20 @@ public class SiteDispatcher implements HttpHandler {
         }
 
         // --- How much one visitor may ask of one site (VisitorLimit): before the gate's password work, the access
-        //     list and the app, so a visitor past it costs none of them. An unknown name answered by one of the
-        //     operator's sites is counted at that site: it is that site's app that does the work. ---
-        Long retryAfter = ours ? null : entry.visitorLimit.refusalOf(exchange, clientIp);
-        if (retryAfter != null) {
-            applySiteAuthDecision(exchange, ProxyAuthThrottle.refusal(exchange, retryAfter));
+        //     list and the app, so a visitor past it costs none of them while he waits his turn or is refused. An
+        //     unknown name answered by one of the operator's sites is counted at that site: it is that site's app that
+        //     does the work. ---
+        if (ours) {
+            passGate(entry, exchange, hostname, clientIp);
             return;
         }
+        RouteEntry limited = entry;
+        entry.visitorLimit.admit(exchange, clientIp,
+            admitted -> passGate(limited, admitted, hostname, clientIp));
+    }
+
+    /** The request pipeline from the auth gate on, on the exchange's IO thread. */
+    private void passGate(RouteEntry entry, HttpServerExchange exchange, String hostname, String clientIp) {
 
         // --- Per-site auth provider gate (identity-level; coexists with the IP/basic access list,
         //     which still runs afterwards). The gate may block (Argon2 verify, Proteus HTTP), so
@@ -508,21 +514,18 @@ public class SiteDispatcher implements HttpHandler {
         //     thread. Sites with no provider keep the zero-overhead inline path. ---
         SiteAuthGate gate = entry.authGate;
         if (gate != null) {
-            final RouteEntry gatedEntry = entry;
-            final String gatedHostname = hostname;
-            final String gatedClientIp = clientIp;
             exchange.dispatch(() -> {
                 try {
                     SiteAuthDecision decision = gate.evaluate(exchange);
                     if (decision != null) {
                         applySiteAuthDecision(exchange, decision);
                     } else {
-                        KnownPeople.INSTANCE.signedInAtSite(gatedClientIp);
-                        continueAfterAuth(gatedEntry, exchange, gatedHostname, gatedClientIp);
+                        KnownPeople.INSTANCE.signedInAtSite(clientIp);
+                        continueAfterAuth(entry, exchange, hostname, clientIp);
                     }
                 } catch (Exception e) {
                     // A gate must never leave the exchange hanging: fail closed.
-                    Blast.log("SiteDispatcher: auth gate error for site", gatedEntry.siteName,
+                    Blast.log("SiteDispatcher: auth gate error for site", entry.siteName,
                         "-", e.getMessage());
                     if (!exchange.isResponseStarted()) {
                         applySiteAuthDecision(exchange, SiteAuthDecision.deny(502, "Authentication error"));

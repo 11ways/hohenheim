@@ -549,6 +549,8 @@ public class ProxyServer {
     public synchronized void stop() {
         stopped = true;
         acmeService.stop();
+        // Answered while a listener still can; whoever comes to wait after this waits no longer than anybody.
+        VisitorLimit.refuseWaiting();
         stopHttpResources();
         stopHttpsResources();
         dispatcher.shutdown();
@@ -774,7 +776,7 @@ public class ProxyServer {
             }
         } else if (!wantsTermination && httpsServer != null) {
             httpsTerminationAddress = null;
-            httpsServer.stop();
+            stop(httpsServer);
             httpsServer = null;
             dispatcher.setHttpsAvailable(false);
             recordHttpsFailure(null, null);
@@ -814,6 +816,12 @@ public class ProxyServer {
         return publicHttpAddress;
     }
 
+    /** Stops a listener that served, and ends the exchanges it left open. */
+    private static void stop(Undertow server) {
+        server.stop();
+        BrokenStreams.endLeftBehind();
+    }
+
     private void stopHttpResources() {
         // Withdrawn before anything else: a stopped socket front must not leave the
         // per-request refusal armed for a plain TCP listener that replaces it.
@@ -829,7 +837,7 @@ public class ProxyServer {
             httpSocketBridge = null;
         }
         if (httpServer != null) {
-            httpServer.stop();
+            stop(httpServer);
             httpServer = null;
         }
     }
@@ -842,7 +850,7 @@ public class ProxyServer {
         publicHttpsAddress = null;
         httpsTerminationAddress = null;
         if (httpsServer != null) {
-            httpsServer.stop();
+            stop(httpsServer);
             httpsServer = null;
         }
     }

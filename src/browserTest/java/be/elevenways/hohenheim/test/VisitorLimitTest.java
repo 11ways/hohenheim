@@ -31,6 +31,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.xnio.ChannelListeners;
 import org.xnio.IoUtils;
 import org.xnio.OptionMap;
 import org.xnio.Options;
@@ -40,10 +41,12 @@ import org.xnio.XnioWorker;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -65,8 +68,9 @@ import static be.elevenways.hohenheim.test.ProxyTestSupport.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * How much one visitor may ask of one address, through the real proxy: what is past the numbers an operator set is
- * answered 429 before the app hears of it, and a request that ended, however it did, holds nothing any more.
+ * How much one visitor may ask of one address, through the real proxy: what is past the number at once waits its turn
+ * and what is past a minute's number is answered 429, before the app hears of either; and a request that ended, however
+ * it did, holds nothing any more.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -148,15 +152,24 @@ class VisitorLimitTest extends HohenheimTestBase {
     private static List<CompletableFuture<String>> together(int times, String host, String... headers) {
         List<CompletableFuture<String>> answers = new ArrayList<>();
         for (int i = 0; i < times; i++) {
-            answers.add(CompletableFuture.supplyAsync(() -> {
-                try {
-                    return rawRequest(httpPort(proxy), host, "/held", headers);
-                } catch (Exception failed) {
-                    throw new IllegalStateException(failed);
-                }
-            }, visitors));
+            answers.add(asking(proxy, host, "/held", headers));
         }
         return answers;
+    }
+
+    private static CompletableFuture<String> asking(ProxyServer asked, String host, String path, String... headers) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return rawRequest(httpPort(asked), host, path, headers);
+            } catch (Exception failed) {
+                throw new IllegalStateException(failed);
+            }
+        }, visitors);
+    }
+
+    /** Whether so many requests are at the app and so many wait their turn. */
+    private static boolean atTheAppAndWaiting(int held, int waiting) {
+        return app.holds() == held && VisitorLimit.requestsWaiting() == waiting;
     }
 
     private static void until(String what, BooleanSupplier condition) {
@@ -167,11 +180,23 @@ class VisitorLimitTest extends HohenheimTestBase {
         return asked.stream().filter(CompletableFuture::isDone).map(CompletableFuture::join).toList();
     }
 
-    /** Lets the app answer everything it holds and waits until no visitor holds a place anywhere. */
+    /**
+     * Lets the app answer everything it holds and everything that gets its turn by that, and waits until no visitor
+     * holds a place anywhere: each request was served, whether it waited or not.
+     */
     private static void settle(List<CompletableFuture<String>> asked) {
-        app.answerAll();
-        until("every request is answered", () -> answered(asked).size() == asked.size());
-        until("no visitor holds a place", () -> VisitorLimit.visitorsInFlight() == 0);
+        until("every request is answered", () -> {
+            app.answerAll();
+            return answered(asked).size() == asked.size();
+        });
+        assertThat(answered(asked)).as("every request is served").allMatch(answer -> answer.startsWith("HTTP/1.1 200"));
+        untilNobodyHoldsOrWaits();
+        asked.clear();
+    }
+
+    private static void untilNobodyHoldsOrWaits() {
+        until("no visitor holds a place or waits for one",
+            () -> VisitorLimit.visitorsInFlight() == 0 && VisitorLimit.requestsWaiting() == 0);
     }
 
     @Test
@@ -183,53 +208,39 @@ class VisitorLimitTest extends HohenheimTestBase {
             asked.addAll(together(60, OPEN, from(visitor)));
             until("step 1: the app holds all 60", () -> app.holds() == 60);
             settle(asked);
-            asked.clear();
 
-            // 2. An address that follows the settings: 50 of the 60 reach its app, ten are answered 429 at once.
+            // 2. An address that follows the settings: 30 of the 60 reach its app, the others wait and none is refused.
             asked.addAll(together(60, PLAIN, from(visitor)));
-            until("step 2: the app holds 50 and the other ten are answered",
-                () -> app.holds() == 50 && answered(asked).size() == 10);
-            for (String refused : answered(asked)) {
-                assertThat(refused).as("step 2: refused").startsWith("HTTP/1.1 429").endsWith("Too Many Requests");
-                assertThat(headerValue(refused, "Retry-After")).as("step 2: may ask again in a second").isEqualTo("1");
-            }
-            assertThat(HohenheimSecurity.scorer().scoreOf(visitor)).as("step 2: a refusal weighs nothing for bans")
-                .isZero();
+            until("step 2: the app holds 30 and 30 wait", () -> atTheAppAndWaiting(30, 30));
+            assertThat(answered(asked)).as("step 2: nobody is refused").isEmpty();
 
             // 3. Another visitor is served meanwhile, and so is this one at another address.
             assertThat(page("203.0.113.11", PLAIN)).as("step 3: another visitor").startsWith("HTTP/1.1 200");
             assertThat(page(visitor, OPEN)).as("step 3: another address").startsWith("HTTP/1.1 200");
             assertThat(page(visitor, STRICT)).as("step 3: another address with a limit").startsWith("HTTP/1.1 200");
-            assertThat(page(visitor, PLAIN)).as("step 3: still refused here").startsWith("HTTP/1.1 429");
 
-            // 4. One of the 50 ends: the visitor's next request is served.
+            // 4. One of the 30 ends: one that waited takes its place at once.
             app.answerOne();
-            until("step 4: one of the 50 is answered", () -> answered(asked).size() == 11);
-            until("step 4: its place is free", () -> pageQuietly(visitor, PLAIN).startsWith("HTTP/1.1 200"));
+            until("step 4: one is answered, one more waits no longer",
+                () -> answered(asked).size() == 1 && atTheAppAndWaiting(30, 29));
 
-            // 5. Nothing is held once everything ended.
+            // 5. Everything ends: all 60 were served, and nothing is held.
             settle(asked);
-            asked.clear();
 
             // 6. An IPv6 /64 is one visitor, whatever address of it asks; the next /64 is another.
-            asked.addAll(together(25, PLAIN, from("2001:db8:5:5::1")));
-            asked.addAll(together(25, PLAIN, from("2001:db8:5:5:ffff::2")));
-            until("step 6: the app holds 50 of one /64", () -> app.holds() == 50);
-            assertThat(page("2001:db8:5:5::3", PLAIN)).as("step 6: a third address of it").startsWith("HTTP/1.1 429");
+            asked.addAll(together(15, PLAIN, from("2001:db8:5:5::1")));
+            asked.addAll(together(16, PLAIN, from("2001:db8:5:5:ffff::2")));
+            until("step 6: the app holds 30 of one /64", () -> atTheAppAndWaiting(30, 1));
             assertThat(page("2001:db8:5:6::1", PLAIN)).as("step 6: the next /64").startsWith("HTTP/1.1 200");
             settle(asked);
-            asked.clear();
 
             // 7. An address's own number wins over the setting, and a changed setting counts from the next request.
-            asked.addAll(together(2, STRICT, from(visitor)));
-            until("step 7: the app holds two", () -> app.holds() == 2);
-            assertThat(page(visitor, STRICT)).as("step 7: the address allows two").startsWith("HTTP/1.1 429");
+            asked.addAll(together(3, STRICT, from(visitor)));
+            until("step 7: the address allows two", () -> atTheAppAndWaiting(2, 1));
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 3);
-            asked.addAll(together(3, PLAIN, from(visitor)));
-            until("step 7: the app holds three more", () -> app.holds() == 5);
-            assertThat(page(visitor, PLAIN)).as("step 7: the setting allows three now").startsWith("HTTP/1.1 429");
+            asked.addAll(together(4, PLAIN, from(visitor)));
+            until("step 7: the setting allows three now", () -> atTheAppAndWaiting(5, 2));
             settle(asked);
-            asked.clear();
 
             // 8. This installation's own visitors have no limit: a request from this machine, a never-ban address.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("203.0.113.200"));
@@ -238,8 +249,131 @@ class VisitorLimitTest extends HohenheimTestBase {
             until("step 8: the app holds all 20 past a limit of three", () -> app.holds() == 20);
             assertThat(VisitorLimit.visitorsInFlight()).as("step 8: and none is counted").isZero();
         } finally {
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 50);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 30);
             settle(asked);
+        }
+    }
+
+    /**
+     * What a browser asks in one go is served whole, however many files the page has; what no page asks meets refusals,
+     * and so does what waits too long.
+     */
+    @Test
+    void aPageOfManyFilesIsServedWholeAndAScanIsNot() throws Exception {
+        List<Asked> files = new ArrayList<>();
+        List<Asked> scan = new ArrayList<>();
+        try (ClientConnection reader = Asked.connect(proxy); ClientConnection scanner = Asked.connect(proxy)) {
+            // 1. A page of 150 files over one HTTP/2 connection: 30 reach the app, the others wait.
+            app.forgetMost();
+            for (int i = 0; i < 150; i++) {
+                files.add(Asked.on(reader, PLAIN, "203.0.113.70", "/held").reading());
+            }
+            until("step 1: 30 are at the app, 120 wait", () -> atTheAppAndWaiting(30, 120));
+
+            // 2. The app answers in its own time: every file arrives, and it never had more than 30 of them.
+            until("step 2: the whole page is answered", () -> {
+                app.answerAll();
+                return files.stream().allMatch(Asked::isAnswered);
+            });
+            for (Asked file : files) {
+                assertThat(file.status()).as("step 2: a file of the page").isEqualTo(200);
+            }
+            assertThat(app.most()).as("step 2: at the app at once").isEqualTo(30);
+            untilNobodyHoldsOrWaits();
+
+            // 3. 400 at once: 30 reach the app and 150 wait, the others are answered 429 at once.
+            for (int i = 0; i < 400; i++) {
+                scan.add(Asked.on(scanner, PLAIN, "203.0.113.71", "/held").reading());
+            }
+            until("step 3: 220 are refused", () -> atTheAppAndWaiting(30, 150)
+                && scan.stream().filter(Asked::isAnswered).count() == 220);
+            for (Asked refused : scan.stream().filter(Asked::isAnswered).toList()) {
+                assertThat(refused.status()).as("step 3: refused").isEqualTo(429);
+                assertThat(refused.header(Headers.RETRY_AFTER)).as("step 3: may ask again in a second").isEqualTo("1");
+            }
+            assertThat(page("203.0.113.72", PLAIN)).as("step 3: another visitor").startsWith("HTTP/1.1 200");
+
+            // 4. The app stays silent: whoever waited ten seconds is refused, and what is at the app goes on.
+            Now.setOffset(Duration.ofSeconds(10));
+            until("step 4: nobody waits any more", () -> atTheAppAndWaiting(30, 0)
+                && scan.stream().filter(Asked::isAnswered).count() == 370);
+            app.answerAll();
+            until("step 4: the app answered the others", () -> scan.stream().allMatch(Asked::isAnswered));
+            assertThat(scan.stream().filter(asked -> asked.status() == 200).count()).as("step 4: served").isEqualTo(30);
+            assertThat(HohenheimSecurity.scorer().scoreOf("203.0.113.71"))
+                .as("step 4: a refusal weighs nothing for bans").isZero();
+            untilNobodyHoldsOrWaits();
+        } finally {
+            Now.setOffset(Duration.ZERO);
+            app.answerAll();
+        }
+    }
+
+    /** Every way a visitor leaves while his request waits for the one place of {@link #SINGLE}. */
+    private enum Leaving {
+        HANGING_UP,
+        /** The turn comes before anybody asked whether he is still there. */
+        HANGING_UP_AS_HIS_TURN_COMES,
+        CLOSING_AN_HTTP2_CONNECTION,
+        RESETTING_AN_HTTP2_UPLOAD
+    }
+
+    @ParameterizedTest
+    @EnumSource(Leaving.class)
+    void whoLeavesWhileHeWaitsGivesHisTurnUp(Leaving leaving) throws Exception {
+        String visitor = "203.0.113." + (80 + leaving.ordinal());
+        int before = app.arrived();
+        List<CompletableFuture<String>> asked = new ArrayList<>(together(1, SINGLE, from(visitor)));
+        try {
+            until("step 1: the app has the first", () -> app.arrived() == before + 1);
+            Asked left = switch (leaving) {
+                case HANGING_UP, HANGING_UP_AS_HIS_TURN_COMES -> new Asked(SINGLE, visitor, "/held", "");
+                case CLOSING_AN_HTTP2_CONNECTION -> Asked.overHttp2(SINGLE, visitor, "/held");
+                case RESETTING_AN_HTTP2_UPLOAD -> Asked.overHttp2(SINGLE, visitor, "/upload");
+            };
+            until("step 1: the second waits", () -> VisitorLimit.requestsWaiting() == 1);
+
+            // 2. He leaves: nobody waits any more, while the first is still at the app.
+            if (leaving == Leaving.RESETTING_AN_HTTP2_UPLOAD) {
+                left.resetRequest();
+            } else {
+                left.close();
+            }
+            if (leaving != Leaving.HANGING_UP_AS_HIS_TURN_COMES) {
+                until("step 2: his turn is given up", () -> VisitorLimit.requestsWaiting() == 0);
+                assertThat(app.holds()).as("step 2: the first is still there").isEqualTo(1);
+            }
+
+            // 3. The first ends: nothing is held, and the app never heard of the one who left.
+            settle(asked);
+            assertThat(app.arrived()).as("step 3: the app was asked once").isEqualTo(before + 1);
+            assertThat(page(visitor, SINGLE)).as("step 3: the visitor is served again").startsWith("HTTP/1.1 200");
+            left.close();
+        } finally {
+            app.answerAll();
+        }
+    }
+
+    /** A proxy that stops takes nobody's place or turn with it, over either protocol. */
+    @Test
+    void aProxyThatStopsLetsGoOfWhoWaits() throws Exception {
+        String over1 = "203.0.113.90";
+        String over2 = "203.0.113.91";
+        ProxyServer other = startProxy();
+        try (ClientConnection connection = Asked.connect(other)) {
+            // 1. Each visitor has one request at the app and one that waits.
+            List<CompletableFuture<String>> asked = List.of(asking(other, SINGLE, "/held", from(over1)),
+                asking(other, SINGLE, "/held", from(over1)));
+            Asked.on(connection, SINGLE, over2, "/held");
+            Asked.on(connection, SINGLE, over2, "/held");
+            until("step 1: two at the app, two wait", () -> atTheAppAndWaiting(2, 2));
+
+            // 2. It stops: every request ends, and nobody holds or waits.
+            other.stop();
+            until("step 2: every request ended", () -> asked.stream().allMatch(CompletableFuture::isDone));
+            untilNobodyHoldsOrWaits();
+        } finally {
+            app.answerAll();
         }
     }
 
@@ -261,68 +395,55 @@ class VisitorLimitTest extends HohenheimTestBase {
             KnownVisitors.living(abroad, "CN");
             KnownVisitors.hostingToldByAnOldService(unknown);
 
-            // 1. From a hosting network 30 of 35 at once reach the app; an address with a limit of its own is stricter
+            // 1. From a hosting network 20 of 35 at once reach the app; an address with a limit of its own is stricter
             //    by as much (two at once leave one), and one without a limit stays without.
-            requireServed("step 1: from a hosting network", rented, PLAIN, 30, asked);
+            requireServed("step 1: from a hosting network", rented, PLAIN, 20, asked);
             requireServed("step 1: where a visitor may ask two", rented, STRICT, 1, asked);
             requireServed("step 1: where nobody has a limit", rented, OPEN, 35, asked);
-            assertThat(HohenheimSecurity.scorer().scoreOf(rented)).as("step 1: a refusal weighs nothing for bans")
-                .isZero();
 
             // 2. A country is ordinary, but at the address that is stricter for it.
-            requireServed("step 2: from China", abroad, PLAIN, 35, asked);
-            requireServed("step 2: from China, where that is stricter", abroad, CHOOSY, 30, asked);
+            requireServed("step 2: from China", abroad, PLAIN, 30, asked);
+            requireServed("step 2: from China, where that is stricter", abroad, CHOOSY, 20, asked);
 
             // 3. A verified crawler has a limit of its own, at once and a minute, hosting network or not; whoever only
             //    calls itself one is an ordinary visitor.
-            requireServed("step 3: a verified crawler", crawler, CHOOSY, 3, asked);
-            assertThat(page(crawler, CHOOSY)).as("step 3: its fourth of the minute").startsWith("HTTP/1.1 200");
-            assertThat(page(crawler, CHOOSY)).as("step 3: its fifth").startsWith("HTTP/1.1 429");
+            asked.addAll(together(4, CHOOSY, from(crawler)));
+            until("step 3: three of a verified crawler", () -> atTheAppAndWaiting(3, 1));
+            assertThat(page(crawler, CHOOSY)).as("step 3: its fifth of the minute").startsWith("HTTP/1.1 429");
+            settle(asked);
             asked.addAll(together(35, CHOOSY, from(pretender)[0], from(pretender)[1],
                 "User-Agent: Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"));
-            until("step 3: a name is never read", () -> app.holds() == 35);
+            until("step 3: a name is never read", () -> atTheAppAndWaiting(30, 5));
             settle(asked);
-            asked.clear();
 
             // 4. A spam service that verifies no crawlers says nothing of a network either.
-            requireServed("step 4: known of by an older spam service", unknown, PLAIN, 35, asked);
+            requireServed("step 4: known of by an older spam service", unknown, PLAIN, 30, asked);
 
             // 5. The settings: a hosting network is never allowed more than anybody, and zero gives it as much.
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 20);
-            requireServed("step 5: a lower ordinary limit", rented, PLAIN, 20, asked);
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 50);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 10);
+            requireServed("step 5: a lower ordinary limit", rented, PLAIN, 10, asked);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 30);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.WATCHED_LIMIT_AT_ONCE, 0);
-            requireServed("step 5: no stricter limit", rented, PLAIN, 35, asked);
+            requireServed("step 5: no stricter limit", rented, PLAIN, 30, asked);
         } finally {
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 50);
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.WATCHED_LIMIT_AT_ONCE, 30);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 30);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.WATCHED_LIMIT_AT_ONCE, 20);
             KnownVisitors.forget();
             settle(asked);
         }
     }
 
-    /** Asks 35 requests together and requires that so many reach the app, the others being answered 429. */
+    /** Asks 35 requests together and requires that so many reach the app, the others waiting their turn. */
     private static void requireServed(String what, String visitor, String host, int served,
                                       List<CompletableFuture<String>> asked) {
         asked.addAll(together(35, host, from(visitor)));
-        until(what + ": " + served + " reach the app", () -> app.holds() == served
-            && answered(asked).size() == 35 - served);
-        assertThat(answered(asked)).as(what).allMatch(refused -> refused.startsWith("HTTP/1.1 429"));
+        until(what + ": " + served + " reach the app", () -> atTheAppAndWaiting(served, 35 - served));
         settle(asked);
-        asked.clear();
-    }
-
-    private static String pageQuietly(String visitor, String host) {
-        try {
-            return page(visitor, host);
-        } catch (Exception failed) {
-            return "failed: " + failed;
-        }
     }
 
     /**
      * What an operator with several tabs, live streams and uploads and an assistant's tools hold open: 60 event
-     * streams and WebSockets hold no place, 45 uploads hold one each, and a page is served beside them.
+     * streams and WebSockets hold no place, 25 uploads hold one each, and a page is served beside them.
      */
     @Test
     void whatIsHeldOpenOnPurposeLeavesRoomForAPanelInFullUse() throws Exception {
@@ -336,10 +457,10 @@ class VisitorLimitTest extends HohenheimTestBase {
                 assertThat(stream.status()).as("step 1: stream %d opens", i).isEqualTo(i % 2 == 0 ? 200 : 101);
             }
             until("step 1: no stream holds a place", () -> VisitorLimit.visitorsInFlight() == 0);
-            for (int i = 0; i < 45; i++) {
+            for (int i = 0; i < 25; i++) {
                 open.add(new Asked(PLAIN, operator, "/upload", "x"));
             }
-            until("step 2: 45 uploads are under way", () -> app.arrived() == before + 60 + 45);
+            until("step 2: 25 uploads are under way", () -> app.arrived() == before + 60 + 25);
             assertThat(page(operator, PLAIN)).as("step 2: a page is served beside them").startsWith("HTTP/1.1 200");
         } finally {
             open.forEach(Asked::close);
@@ -379,8 +500,8 @@ class VisitorLimitTest extends HohenheimTestBase {
             assertThat(page(other, PLAIN)).as("step 4: second of two").startsWith("HTTP/1.1 200");
             assertThat(page(other, PLAIN)).as("step 4: the third").startsWith("HTTP/1.1 429");
 
-            // 5. A refusal for the minute gave its place in flight back.
-            until("step 5: nothing stays held", () -> VisitorLimit.visitorsInFlight() == 0);
+            // 5. A request refused for the minute took no place.
+            untilNobodyHoldsOrWaits();
         } finally {
             Now.setOffset(Duration.ZERO);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_PER_MINUTE, 400);
@@ -468,14 +589,15 @@ class VisitorLimitTest extends HohenheimTestBase {
         String visitor = "203.0.113." + (100 + ending.ordinal());
         int before = app.arrived();
         try (Asked asked = ending.ask(visitor)) {
-            // 1. While the request is under way its visitor has no place left.
+            // 1. While the request is under way its visitor has no place left, and his next one waits.
             until("step 1: the app has the request", () -> app.arrived() == before + 1);
-            assertThat(page(visitor, ending.host)).as("step 1: the place is taken").startsWith("HTTP/1.1 429");
+            CompletableFuture<String> next = asking(proxy, ending.host, "/page", from(visitor));
+            until("step 1: the next one waits", () -> VisitorLimit.requestsWaiting() == 1);
 
-            // 2. It ends: nobody holds a place, and the visitor is served.
+            // 2. It ends: the one that waited takes its place and is served, and nothing stays held.
             ending.end(asked);
-            until("step 2: the place comes back", () -> VisitorLimit.visitorsInFlight() == 0);
-            assertThat(page(visitor, ending.host)).as("step 2: served again").startsWith("HTTP/1.1 200");
+            assertThat(next.get(8, TimeUnit.SECONDS)).as("step 2: served in its turn").startsWith("HTTP/1.1 200");
+            untilNobodyHoldsOrWaits();
         } finally {
             app.answerAll();
         }
@@ -590,11 +712,12 @@ class VisitorLimitTest extends HohenheimTestBase {
         return (Map<String, Object>) Models.get(SiteModel.class).findById(siteId).get(SiteModel.SETTINGS);
     }
 
-    /** One request a visitor started and still has open, over HTTP/1.1 or as the one stream of an HTTP/2 connection. */
+    /** One request a visitor started and still has open, over HTTP/1.1 or as a stream of an HTTP/2 connection. */
     private static final class Asked implements AutoCloseable {
 
         private final Socket socket;
         private final ClientConnection connection;
+        private final CompletableFuture<ClientExchange> sent = new CompletableFuture<>();
         private final CompletableFuture<ClientExchange> answer = new CompletableFuture<>();
         private final int arrivedBefore = app.arrived();
 
@@ -620,11 +743,22 @@ class VisitorLimitTest extends HohenheimTestBase {
             this.connection = connection;
         }
 
+        static ClientConnection connect(ProxyServer to) throws IOException {
+            return UndertowClient.getInstance().connect(URI.create("h2c-prior://127.0.0.1:" + httpPort(to)),
+                worker, pool, OptionMap.EMPTY).get();
+        }
+
         static Asked overHttp2(String host, String visitor, String path) throws Exception {
-            Asked asked = new Asked(UndertowClient.getInstance().connect(
-                URI.create("h2c-prior://127.0.0.1:" + httpPort(proxy)), worker, pool, OptionMap.EMPTY).get());
-            ClientRequest request = new ClientRequest().setMethod(Methods.GET).setPath(path);
+            return on(connect(proxy), host, visitor, path);
+        }
+
+        /** Asks over an HTTP/2 connection already open; an "/upload" sends the first byte of a body of 1000. */
+        static Asked on(ClientConnection connection, String host, String visitor, String path) {
+            Asked asked = new Asked(connection);
+            boolean upload = path.equals("/upload");
+            ClientRequest request = new ClientRequest().setMethod(upload ? Methods.POST : Methods.GET).setPath(path);
             request.getRequestHeaders().put(Headers.HOST, host);
+            if (upload) request.getRequestHeaders().put(Headers.CONTENT_LENGTH, "1000");
             for (String line : from(visitor)) {
                 String[] header = line.split(": ", 2);
                 request.getRequestHeaders().put(new HttpString(header[0]), header[1]);
@@ -632,6 +766,8 @@ class VisitorLimitTest extends HohenheimTestBase {
             asked.connection.getIoThread().execute(() -> asked.connection.sendRequest(request, new ClientCallback<>() {
                 @Override
                 public void completed(ClientExchange sent) {
+                    asked.sent.complete(sent);
+                    if (upload) sendOneByte(sent);
                     sent.setResponseListener(new ClientCallback<>() {
                         @Override
                         public void completed(ClientExchange answered) {
@@ -653,14 +789,60 @@ class VisitorLimitTest extends HohenheimTestBase {
             return asked;
         }
 
-        /** @return the status of an HTTP/1.1 answer as soon as it begins */
-        int status() throws IOException {
+        private static void sendOneByte(ClientExchange sent) {
+            try {
+                sent.getRequestChannel().write(ByteBuffer.wrap(new byte[] {'x'}));
+                sent.getRequestChannel().flush();
+            } catch (IOException failed) {
+                throw new UncheckedIOException(failed);
+            }
+        }
+
+        /** Takes the body of its HTTP/2 answer in as it comes, so the connection goes on to the next stream. */
+        Asked reading() {
+            this.answer.thenAccept(answered -> {
+                answered.getResponseChannel().getReadSetter()
+                    .set(ChannelListeners.drainListener(Long.MAX_VALUE, null, null));
+                answered.getResponseChannel().resumeReads();
+            });
+            return this;
+        }
+
+        /** @return whether its HTTP/2 answer began */
+        boolean isAnswered() {
+            return this.answer.isDone();
+        }
+
+        /** @return a header of its HTTP/2 answer */
+        String header(HttpString name) {
+            return this.answer.join().getResponse().getResponseHeaders().getFirst(name);
+        }
+
+        /** @return the status of its answer as soon as it begins */
+        int status() {
+            if (this.socket == null) {
+                return this.answer.join().getResponse().getResponseCode();
+            }
+            try {
+                return this.statusLine();
+            } catch (IOException failed) {
+                throw new UncheckedIOException(failed);
+            }
+        }
+
+        private int statusLine() throws IOException {
             StringBuilder line = new StringBuilder();
             for (int read = this.socket.getInputStream().read(); read >= 0 && read != '\n';
                     read = this.socket.getInputStream().read()) {
                 line.append((char) read);
             }
             return Integer.parseInt(line.toString().split(" ")[1]);
+        }
+
+        /** Resets the stream before any answer, its body half sent, leaving its connection open. */
+        void resetRequest() throws Exception {
+            ClientExchange exchange = this.sent.get(5, TimeUnit.SECONDS);
+            this.connection.getIoThread().execute(() -> IoUtils.safeClose(exchange.getRequestChannel()));
         }
 
         /** Resets the stream once its answer began, leaving its connection open. */
@@ -686,6 +868,7 @@ class VisitorLimitTest extends HohenheimTestBase {
         private final ServerSocket listener = new ServerSocket(0, 512, InetAddress.getByName("127.0.0.1"));
         private final Queue<CountDownLatch> held = new ConcurrentLinkedQueue<>();
         private final AtomicInteger arrived = new AtomicInteger();
+        private final AtomicInteger most = new AtomicInteger();
 
         HeldApp() throws IOException {
             Thread.ofVirtual().start(() -> {
@@ -714,6 +897,15 @@ class VisitorLimitTest extends HohenheimTestBase {
             return this.arrived.get();
         }
 
+        /** @return the most requests it held at once since {@link #forgetMost} */
+        int most() {
+            return this.most.get();
+        }
+
+        void forgetMost() {
+            this.most.set(0);
+        }
+
         /** Lets one of the requests held go, the oldest first. */
         void answerOne() {
             CountDownLatch oldest = this.held.poll();
@@ -728,6 +920,7 @@ class VisitorLimitTest extends HohenheimTestBase {
         private void hold() throws InterruptedException {
             CountDownLatch word = new CountDownLatch(1);
             this.held.add(word);
+            this.most.accumulateAndGet(this.held.size(), Math::max);
             this.arrived.incrementAndGet();
             word.await();
         }

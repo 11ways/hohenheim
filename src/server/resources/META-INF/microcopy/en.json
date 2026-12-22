@@ -16048,7 +16048,7 @@
   "settings.hohenheim.security.container_pids_limit.label": "Container process limit",
   "settings.hohenheim.security.container_pids_limit.help": "Maximum number of processes one managed container may run, so a fork bomb exhausts its own cgroup instead of the host's process table; 0 or less uses the default.",
   "settings.hohenheim.security.crawler_limit_at_once.label": "Requests at once per verified search engine",
-  "settings.hohenheim.security.crawler_limit_at_once.help": "A search engine or other crawler known by the addresses its operator publishes or by its operator's own network; what a request calls itself is never read. Counted at each address apart. More is answered 429, which makes it slow down. 0 switches it off. Needs the spam service.",
+  "settings.hohenheim.security.crawler_limit_at_once.help": "A search engine or other crawler known by the addresses its operator publishes or by its operator's own network; what a request calls itself is never read. Counted at each address apart. More waits its turn; what waits too long is answered 429, which makes it slow down. 0 switches it off. Needs the spam service.",
   "settings.hohenheim.security.crawler_limit_per_minute.label": "Requests per minute per verified search engine",
   "settings.hohenheim.security.crawler_limit_per_minute.help": "A search engine or other crawler known by the addresses its operator publishes or by its operator's own network; what a request calls itself is never read. Counted at each address apart. More is answered 429, which makes it slow down. 0 switches it off. Needs the spam service.",
   "settings.hohenheim.security.default_event_weight.label": "Default event weight",
@@ -16082,11 +16082,11 @@
   "settings.hohenheim.security.ssh_watch_enabled.label": "SSH watch",
   "settings.hohenheim.security.ssh_watch_enabled.help": "Watches the local sshd journal for brute-force patterns and feeds them to the threat scorer that also bans hostname scanners, which requires the service user to be in the systemd-journal group.",
   "settings.hohenheim.security.visitor_limit_at_once.label": "Requests at once per visitor",
-  "settings.hohenheim.security.visitor_limit_at_once.help": "A visitor is one IPv4 address or one IPv6 /64, counted at each address apart. More is answered 429. 0 switches it off. This server's own addresses, the never-ban list and linked servers have no limit.",
+  "settings.hohenheim.security.visitor_limit_at_once.help": "A visitor is one IPv4 address or one IPv6 /64, counted at each address apart. More waits its turn, in the order it came; what waits too long, or comes while very many already wait, is answered 429. 0 switches it off. This server's own addresses, the never-ban list and linked servers have no limit.",
   "settings.hohenheim.security.visitor_limit_per_minute.label": "Requests per minute per visitor",
   "settings.hohenheim.security.visitor_limit_per_minute.help": "A visitor is one IPv4 address or one IPv6 /64, counted at each address apart. More is answered 429. 0 switches it off.",
   "settings.hohenheim.security.watched_limit_at_once.label": "Requests at once from hosting, VPN and Tor networks",
-  "settings.hohenheim.security.watched_limit_at_once.help": "A visitor whose network is known for hosting, VPN, Tor, proxies or abuse, counted at each address apart. More is answered 429; it is never a reason to block. 0 gives them the ordinary limit. Needs the spam service.",
+  "settings.hohenheim.security.watched_limit_at_once.help": "A visitor whose network is known for hosting, VPN, Tor, proxies or abuse, counted at each address apart. More waits its turn, and is answered 429 when it waits too long; it is never a reason to block. 0 gives them the ordinary limit. Needs the spam service.",
   "settings.hohenheim.security.watched_limit_per_minute.label": "Requests per minute from hosting, VPN and Tor networks",
   "settings.hohenheim.security.watched_limit_per_minute.help": "A visitor whose network is known for hosting, VPN, Tor, proxies or abuse, counted at each address apart. More is answered 429; it is never a reason to block. 0 gives them the ordinary limit. Needs the spam service.",
   "settings.hohenheim.ssl.acme_directory_url.label": "ACME directory URL",
@@ -22459,10 +22459,10 @@
   "sharing": {"text": "Sharing and downloads", "scope": "form_section"},
   "sharing_description": {"text": "Hohenheim tells browsers itself, and only on answers that succeeded.", "scope": "form_section"},
   "visitor_limits": {"text": "Visitor limits", "scope": "form_section"},
-  "visitor_limits_description": {"text": "How much one visitor, an IPv4 address or an IPv6 /64, may ask of this address. More is answered 429.", "scope": "form_section"},
+  "visitor_limits_description": {"text": "How much one visitor, an IPv4 address or an IPv6 /64, may ask of this address. More at once waits its turn; more a minute is answered 429.", "scope": "form_section"},
   "limit_at_once": [
     {"text": "At once", "scope": "hohenheim_field"},
-    {"text": "Requests of one visitor in progress at the same time. A WebSocket and an event stream count until their answer starts. Empty follows the setting under Blocking and firewall; 0 sets no limit.", "scope": "help"}
+    {"text": "Requests of one visitor in progress at the same time; more waits its turn. A WebSocket and an event stream count until their answer starts. Empty follows the setting under Blocking and firewall; 0 sets no limit.", "scope": "help"}
   ],
   "limit_per_minute": [
     {"text": "Per minute", "scope": "hohenheim_field"},
@@ -22470,7 +22470,7 @@
   ],
   "crawler_limit_at_once": [
     {"text": "Search engines: at once", "scope": "hohenheim_field"},
-    {"text": "Requests of one verified search engine in progress at the same time. Empty follows the setting under Blocking and firewall; 0 sets no limit. Needs the spam service.", "scope": "help"}
+    {"text": "Requests of one verified search engine in progress at the same time; more waits its turn. Empty follows the setting under Blocking and firewall; 0 sets no limit. Needs the spam service.", "scope": "help"}
   ],
   "crawler_limit_per_minute": [
     {"text": "Search engines: per minute", "scope": "hohenheim_field"},
