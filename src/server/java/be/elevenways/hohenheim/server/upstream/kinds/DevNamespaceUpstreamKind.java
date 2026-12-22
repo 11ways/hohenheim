@@ -44,6 +44,10 @@ public class DevNamespaceUpstreamKind implements UpstreamKindHandler {
             .help(HohenheimMicrocopy.HELP.of("registration_token"))
             .build());
 
+    static {
+        SiteVisitorLimits.addTo(SETTINGS_SCHEMA);
+    }
+
     @Override
     public Identifier typeId() { return ID; }
 

@@ -995,6 +995,23 @@ public class HohenheimSettings {
             .description("Score forgiven for each good answer a site gives to an ordinary request")
             .build();
 
+        // AIDEV-NOTE: the defaults come from a week of Robbedoes' access log (2026-12-15 to 12-21), counted per visitor
+        // per address per day: of 13,237 such days no person passed 34 requests at once or 341 a minute; a scan
+        // reached 174 at once.
+        public static final SettingDefinition<Integer> VISITOR_LIMIT_AT_ONCE =
+                GROUP.buildSetting("visitor_limit_at_once", Integer.class)
+            .defaultValue(50)
+            .description("Requests one visitor (an IPv4 address or an IPv6 /64) may have in flight at one address; "
+                + "more is answered 429. 0 or less sets no limit")
+            .build();
+
+        public static final SettingDefinition<Integer> VISITOR_LIMIT_PER_MINUTE =
+                GROUP.buildSetting("visitor_limit_per_minute", Integer.class)
+            .defaultValue(400)
+            .description("Requests one visitor (an IPv4 address or an IPv6 /64) may start at one address in a minute; "
+                + "more is answered 429. 0 or less sets no limit")
+            .build();
+
         public static final SettingDefinition<Boolean> BANS_ENABLED = GROUP.buildSetting("bans_enabled", Boolean.class)
             .defaultValue(true)
             .description("Enforce IP bans in the proxy (HTTP refusal and TLS handshake refusal) "

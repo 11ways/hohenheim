@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.auth.SiteAuthDecision;
 import be.elevenways.hohenheim.net.Hostnames;
 import be.elevenways.hohenheim.server.auth.SiteAuthGate;
+import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthThrottle;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
@@ -342,7 +343,7 @@ public class SiteDispatcher implements HttpHandler {
         }
 
         // --- Whether the visitor is this installation's own: asked once, and from here on it is never looked up,
-        //     scored or judged. ---
+        //     scored, judged or limited. ---
         boolean ours = ProtectedVisitors.protects(clientIp);
 
         // Not banned: let the reputation policy consider a (throttled, async)
@@ -485,6 +486,15 @@ public class SiteDispatcher implements HttpHandler {
         // --- A browser's advance question for a read another website makes: answered here, before any gate, since a
         //     browser asks it without credentials; a site sharing nothing leaves it to the site (SharingAnswers). ---
         if (entry.sharing.answerPreflight(exchange)) {
+            return;
+        }
+
+        // --- How much one visitor may ask of one site (VisitorLimit): before the gate's password work, the access
+        //     list and the app, so a visitor past it costs none of them. An unknown name answered by one of the
+        //     operator's sites is counted at that site: it is that site's app that does the work. ---
+        Long retryAfter = ours ? null : entry.visitorLimit.refusalOf(exchange, clientIp);
+        if (retryAfter != null) {
+            applySiteAuthDecision(exchange, ProxyAuthThrottle.refusal(exchange, retryAfter));
             return;
         }
 

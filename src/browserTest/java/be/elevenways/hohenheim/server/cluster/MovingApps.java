@@ -48,6 +48,7 @@ import be.elevenways.hohenheim.server.source.SourceOwnership;
 import be.elevenways.hohenheim.server.source.SshProviderKind;
 import be.elevenways.hohenheim.server.tls.CertificateStore;
 import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
+import be.elevenways.hohenheim.server.upstream.kinds.SiteVisitorLimits;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.hohenheim.test.ApiSupport;
@@ -716,7 +717,8 @@ final class MovingApps {
         site.set(SiteModel.STATUS, SiteModel.STATUS_ACTIVE);
         site.set(SiteModel.UPSTREAM_KIND, StaticUpstreamKind.ID.toString());
         site.set(SiteModel.SETTINGS, new LinkedHashMap<>(Map.of(StaticUpstreamKind.OWN_FILES.getName(), true,
-            StaticUpstreamKind.OWN_FILES_LIMIT_MB.getName(), limitMb)));
+            StaticUpstreamKind.OWN_FILES_LIMIT_MB.getName(), limitMb,
+            SiteVisitorLimits.AT_ONCE.key(), 12, SiteVisitorLimits.PER_MINUTE.key(), 90)));
         site.set(SiteModel.ENABLED, true);
         Models.get(SiteModel.class).save(site);
         int id = site.get(SiteModel.ID);

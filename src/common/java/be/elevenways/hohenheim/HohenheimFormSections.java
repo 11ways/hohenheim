@@ -59,6 +59,9 @@ public final class HohenheimFormSections {
     /** What a site shares with browsers: the websites that may read it and how long its files may be kept. */
     public static final String SHARING = "sharing";
 
+    /** How much one visitor may ask of a site: requests at once and per minute. */
+    public static final String VISITOR_LIMITS = "visitor_limits";
+
     /** The values a workload reads from its environment, per lane (running, building, previews). */
     public static final String VARIABLES = "variables";
 

@@ -75,6 +75,7 @@ public final class InstanceUpstreamKind implements UpstreamKindHandler {
 
     static {
         SiteSharing.addTo(SETTINGS_SCHEMA);
+        SiteVisitorLimits.addTo(SETTINGS_SCHEMA);
     }
 
     @Override public Identifier typeId() { return ID; }

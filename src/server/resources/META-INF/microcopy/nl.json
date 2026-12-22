@@ -16037,6 +16037,10 @@
   "settings.hohenheim.security.reputation_ttl_seconds.help": "Hoe lang een reputatieantwoord van spamservice in het proces gecachet wordt, minimaal 1 seconde.",
   "settings.hohenheim.security.ssh_watch_enabled.label": "SSH-bewaking",
   "settings.hohenheim.security.ssh_watch_enabled.help": "Volgt het lokale sshd-journaal op brute-forcepatronen en geeft ze door aan de dreigingsscore die ook hostnaamscanners verbant, waarvoor de servicegebruiker in de groep systemd-journal moet zitten.",
+  "settings.hohenheim.security.visitor_limit_at_once.label": "Verzoeken tegelijk per bezoeker",
+  "settings.hohenheim.security.visitor_limit_at_once.help": "Een bezoeker is een IPv4-adres of een IPv6-/64, per adres apart geteld. Meer krijgt antwoord 429. 0 schakelt het uit. De eigen adressen van deze server, de lijst van nooit te blokkeren adressen en gekoppelde servers hebben geen limiet.",
+  "settings.hohenheim.security.visitor_limit_per_minute.label": "Verzoeken per minuut per bezoeker",
+  "settings.hohenheim.security.visitor_limit_per_minute.help": "Een bezoeker is een IPv4-adres of een IPv6-/64, per adres apart geteld. Meer krijgt antwoord 429. 0 schakelt het uit.",
   "settings.hohenheim.ssl.acme_directory_url.label": "ACME-directory-URL",
   "settings.hohenheim.ssl.acme_directory_url.help": "ACME-directory-URL van de certificaatautoriteit; leeg gebruikt Let's Encrypt, productie of staging volgens de stagingschakelaar.",
   "settings.hohenheim.ssl.dns_hook_command.label": "DNS-hookcommando",
@@ -22397,6 +22401,16 @@
   "site_files_remove_failed": {"text": "De eigen bestanden van deze site konden niet uit de opslag {$storage} worden verwijderd, dus blijft ze met haar bestanden in de prullenbak; probeer opnieuw zodra die opslag antwoordt", "scope": "violations"},
   "sharing": {"text": "Delen en downloads", "scope": "form_section"},
   "sharing_description": {"text": "Hohenheim vertelt het de browsers zelf, en alleen bij antwoorden die gelukt zijn.", "scope": "form_section"},
+  "visitor_limits": {"text": "Limieten per bezoeker", "scope": "form_section"},
+  "visitor_limits_description": {"text": "Hoeveel één bezoeker, een IPv4-adres of een IPv6-/64, aan dit adres mag vragen. Meer krijgt antwoord 429.", "scope": "form_section"},
+  "limit_at_once": [
+    {"text": "Tegelijk", "scope": "hohenheim_field"},
+    {"text": "Verzoeken van één bezoeker die tegelijk lopen. Een WebSocket en een eventstream tellen tot hun antwoord begint. Leeg volgt de instelling onder Blokkeren en firewall; 0 stelt geen limiet.", "scope": "help"}
+  ],
+  "limit_per_minute": [
+    {"text": "Per minuut", "scope": "hohenheim_field"},
+    {"text": "Verzoeken die één bezoeker per minuut mag beginnen. Leeg volgt de instelling onder Blokkeren en firewall; 0 stelt geen limiet.", "scope": "help"}
+  ],
   "readable_by_websites": [
     {"text": "Andere websites die dit mogen lezen", "scope": "hohenheim_field"},
     {"text": "Welke andere websites de browser van een bezoeker de antwoorden van deze site laat lezen, zoals een pagina die hier een bestand ophaalt; standaard niemand.", "scope": "help"}

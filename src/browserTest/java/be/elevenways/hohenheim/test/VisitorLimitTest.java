@@ -1,0 +1,695 @@
+package be.elevenways.hohenheim.test;
+
+import be.elevenways.hohenheim.HohenheimFormSections;
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.proxy.VisitorLimit;
+import be.elevenways.hohenheim.server.security.HohenheimSecurity;
+import be.elevenways.hohenheim.server.upstream.kinds.SiteVisitorLimits;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.operation.RecordCodes;
+import io.undertow.client.ClientCallback;
+import io.undertow.client.ClientConnection;
+import io.undertow.client.ClientExchange;
+import io.undertow.client.ClientRequest;
+import io.undertow.client.UndertowClient;
+import io.undertow.server.DefaultByteBufferPool;
+import io.undertow.util.Headers;
+import io.undertow.util.HttpString;
+import io.undertow.util.Methods;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.xnio.IoUtils;
+import org.xnio.OptionMap;
+import org.xnio.Options;
+import org.xnio.Xnio;
+import org.xnio.XnioWorker;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+
+import static be.elevenways.hohenheim.test.ProxyTestSupport.*;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * How much one visitor may ask of one address, through the real proxy: what is past the numbers an operator set is
+ * answered 429 before the app hears of it, and a request that ended, however it did, holds nothing any more.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+class VisitorLimitTest extends HohenheimTestBase {
+
+    private static final String KEY = "visitor-limit-front-key";
+
+    /** An address that follows the settings. */
+    private static final String PLAIN = "plain.limit.test";
+    /** An address allowing one visitor two requests at once. */
+    private static final String STRICT = "strict.limit.test";
+    /** An address that switched both limits off for itself. */
+    private static final String OPEN = "open.limit.test";
+    /** An address allowing one visitor five requests a minute. */
+    private static final String SLOW = "slow.limit.test";
+    /** An address allowing one request at once, which shows at once whether a place is held. */
+    private static final String SINGLE = "single.limit.test";
+    /** As {@link #SINGLE}, cutting an exchange on which nothing moved for two seconds. */
+    private static final String IMPATIENT = "impatient.limit.test";
+    /** As {@link #SINGLE}, its app not running. */
+    private static final String DEAD = "dead.limit.test";
+
+    private static HeldApp app;
+    private static ProxyServer proxy;
+    private static ExecutorService visitors;
+    private static XnioWorker worker;
+    private static DefaultByteBufferPool pool;
+
+    @BeforeAll
+    static void serve() throws Exception {
+        HohenheimSecurity.boot();
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.TRUSTED_PROXY_KEYS, List.of(KEY));
+        app = new HeldApp();
+        visitors = Executors.newVirtualThreadPerTaskExecutor();
+        worker = Xnio.getInstance().createWorker(OptionMap.create(Options.WORKER_IO_THREADS, 2));
+        pool = new DefaultByteBufferPool(true, 8192);
+        address(PLAIN, app.port(), Map.of());
+        address(STRICT, app.port(), Map.of("limit_at_once", 2));
+        address(OPEN, app.port(), Map.of("limit_at_once", 0, "limit_per_minute", 0));
+        address(SLOW, app.port(), Map.of("limit_per_minute", 5));
+        address(SINGLE, app.port(), Map.of("limit_at_once", 1));
+        address(IMPATIENT, app.port(), Map.of("limit_at_once", 1, "request_timeout", 0, "idle_timeout", 2));
+        address(DEAD, 1, Map.of("limit_at_once", 1));
+        proxy = startProxy();
+    }
+
+    @AfterAll
+    static void stop() throws Exception {
+        if (proxy != null) proxy.stop();
+        if (app != null) app.close();
+        if (visitors != null) visitors.shutdownNow();
+        if (worker != null) worker.shutdownNow();
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.TRUSTED_PROXY_KEYS, List.of());
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of());
+    }
+
+    private static void address(String host, int port, Map<String, Object> own) {
+        Map<String, Object> settings = new LinkedHashMap<>(Map.of("forward_host", "127.0.0.1", "forward_port", port,
+            "websocket_upgrade", true));
+        settings.putAll(own);
+        setupSiteWithDomain("hohenheim:address", host, "exact", settings);
+    }
+
+    /** The lines of a trusted front saying which visitor asks. */
+    private static String[] from(String visitor) {
+        return new String[] {"X-Hohenheim-Key: " + KEY, "X-Real-IP: " + visitor};
+    }
+
+    private static String page(String visitor, String host) throws Exception {
+        return rawRequest(httpPort(proxy), host, "/page", from(visitor));
+    }
+
+    /** Asks {@code times} requests together, each on a connection of its own, that the app holds. */
+    private static List<CompletableFuture<String>> together(int times, String host, String... headers) {
+        List<CompletableFuture<String>> answers = new ArrayList<>();
+        for (int i = 0; i < times; i++) {
+            answers.add(CompletableFuture.supplyAsync(() -> {
+                try {
+                    return rawRequest(httpPort(proxy), host, "/held", headers);
+                } catch (Exception failed) {
+                    throw new IllegalStateException(failed);
+                }
+            }, visitors));
+        }
+        return answers;
+    }
+
+    private static void until(String what, BooleanSupplier condition) {
+        Poll.until(what, Duration.ofSeconds(8), Duration.ofMillis(10), condition);
+    }
+
+    private static List<String> answered(List<CompletableFuture<String>> asked) {
+        return asked.stream().filter(CompletableFuture::isDone).map(CompletableFuture::join).toList();
+    }
+
+    /** Lets the app answer everything it holds and waits until no visitor holds a place anywhere. */
+    private static void settle(List<CompletableFuture<String>> asked) {
+        app.answerAll();
+        until("every request is answered", () -> answered(asked).size() == asked.size());
+        until("no visitor holds a place", () -> VisitorLimit.visitorsInFlight() == 0);
+    }
+
+    @Test
+    void aVisitorHasSoManyRequestsAtOnceAtOneAddress() throws Exception {
+        String visitor = "203.0.113.10";
+        List<CompletableFuture<String>> asked = new ArrayList<>();
+        try {
+            // 1. An address without a limit, as every address was: all 60 at once from one visitor reach its app.
+            asked.addAll(together(60, OPEN, from(visitor)));
+            until("step 1: the app holds all 60", () -> app.holds() == 60);
+            settle(asked);
+            asked.clear();
+
+            // 2. An address that follows the settings: 50 of the 60 reach its app, ten are answered 429 at once.
+            asked.addAll(together(60, PLAIN, from(visitor)));
+            until("step 2: the app holds 50 and the other ten are answered",
+                () -> app.holds() == 50 && answered(asked).size() == 10);
+            for (String refused : answered(asked)) {
+                assertThat(refused).as("step 2: refused").startsWith("HTTP/1.1 429").endsWith("Too Many Requests");
+                assertThat(headerValue(refused, "Retry-After")).as("step 2: may ask again in a second").isEqualTo("1");
+            }
+            assertThat(HohenheimSecurity.scorer().scoreOf(visitor)).as("step 2: a refusal weighs nothing for bans")
+                .isZero();
+
+            // 3. Another visitor is served meanwhile, and so is this one at another address.
+            assertThat(page("203.0.113.11", PLAIN)).as("step 3: another visitor").startsWith("HTTP/1.1 200");
+            assertThat(page(visitor, OPEN)).as("step 3: another address").startsWith("HTTP/1.1 200");
+            assertThat(page(visitor, STRICT)).as("step 3: another address with a limit").startsWith("HTTP/1.1 200");
+            assertThat(page(visitor, PLAIN)).as("step 3: still refused here").startsWith("HTTP/1.1 429");
+
+            // 4. One of the 50 ends: the visitor's next request is served.
+            app.answerOne();
+            until("step 4: one of the 50 is answered", () -> answered(asked).size() == 11);
+            until("step 4: its place is free", () -> pageQuietly(visitor, PLAIN).startsWith("HTTP/1.1 200"));
+
+            // 5. Nothing is held once everything ended.
+            settle(asked);
+            asked.clear();
+
+            // 6. An IPv6 /64 is one visitor, whatever address of it asks; the next /64 is another.
+            asked.addAll(together(25, PLAIN, from("2001:db8:5:5::1")));
+            asked.addAll(together(25, PLAIN, from("2001:db8:5:5:ffff::2")));
+            until("step 6: the app holds 50 of one /64", () -> app.holds() == 50);
+            assertThat(page("2001:db8:5:5::3", PLAIN)).as("step 6: a third address of it").startsWith("HTTP/1.1 429");
+            assertThat(page("2001:db8:5:6::1", PLAIN)).as("step 6: the next /64").startsWith("HTTP/1.1 200");
+            settle(asked);
+            asked.clear();
+
+            // 7. An address's own number wins over the setting, and a changed setting counts from the next request.
+            asked.addAll(together(2, STRICT, from(visitor)));
+            until("step 7: the app holds two", () -> app.holds() == 2);
+            assertThat(page(visitor, STRICT)).as("step 7: the address allows two").startsWith("HTTP/1.1 429");
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 3);
+            asked.addAll(together(3, PLAIN, from(visitor)));
+            until("step 7: the app holds three more", () -> app.holds() == 5);
+            assertThat(page(visitor, PLAIN)).as("step 7: the setting allows three now").startsWith("HTTP/1.1 429");
+            settle(asked);
+            asked.clear();
+
+            // 8. This installation's own visitors have no limit: a request from this machine, a never-ban address.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("203.0.113.200"));
+            asked.addAll(together(10, PLAIN));
+            asked.addAll(together(10, PLAIN, from("203.0.113.200")));
+            until("step 8: the app holds all 20 past a limit of three", () -> app.holds() == 20);
+            assertThat(VisitorLimit.visitorsInFlight()).as("step 8: and none is counted").isZero();
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 50);
+            settle(asked);
+        }
+    }
+
+    private static String pageQuietly(String visitor, String host) {
+        try {
+            return page(visitor, host);
+        } catch (Exception failed) {
+            return "failed: " + failed;
+        }
+    }
+
+    /**
+     * What an operator with several tabs, live streams and uploads and an assistant's tools hold open: 60 event
+     * streams and WebSockets hold no place, 45 uploads hold one each, and a page is served beside them.
+     */
+    @Test
+    void whatIsHeldOpenOnPurposeLeavesRoomForAPanelInFullUse() throws Exception {
+        String operator = "203.0.113.30";
+        List<Asked> open = new ArrayList<>();
+        int before = app.arrived();
+        try {
+            for (int i = 1; i <= 60; i++) {
+                Asked stream = new Asked(PLAIN, operator, i % 2 == 0 ? "/events" : "/socket", "");
+                open.add(stream);
+                assertThat(stream.status()).as("step 1: stream %d opens", i).isEqualTo(i % 2 == 0 ? 200 : 101);
+            }
+            until("step 1: no stream holds a place", () -> VisitorLimit.visitorsInFlight() == 0);
+            for (int i = 0; i < 45; i++) {
+                open.add(new Asked(PLAIN, operator, "/upload", "x"));
+            }
+            until("step 2: 45 uploads are under way", () -> app.arrived() == before + 60 + 45);
+            assertThat(page(operator, PLAIN)).as("step 2: a page is served beside them").startsWith("HTTP/1.1 200");
+        } finally {
+            open.forEach(Asked::close);
+            app.answerAll();
+        }
+        until("step 3: nothing stays held", () -> VisitorLimit.visitorsInFlight() == 0);
+    }
+
+    @Test
+    void aVisitorHasSoManyRequestsAMinuteAtOneAddress() throws Exception {
+        String visitor = "203.0.113.20";
+        try {
+            // 1. Five are served, the sixth is refused with the wait until one more is due: a fifth of a minute.
+            for (int i = 1; i <= 5; i++) {
+                assertThat(page(visitor, SLOW)).as("step 1: request %d", i).startsWith("HTTP/1.1 200");
+            }
+            String refused = page(visitor, SLOW);
+            assertThat(refused).as("step 1: the sixth").startsWith("HTTP/1.1 429").endsWith("Too Many Requests");
+            assertThat(Integer.parseInt(Objects.requireNonNull(headerValue(refused, "Retry-After"))))
+                .as("step 1: its wait").isBetween(1, 12);
+            assertThat(HohenheimSecurity.scorer().scoreOf(visitor)).as("step 1: a refusal weighs nothing for bans")
+                .isZero();
+
+            // 2. Another visitor and another address are not held up.
+            assertThat(page("203.0.113.21", SLOW)).as("step 2: another visitor").startsWith("HTTP/1.1 200");
+            assertThat(page(visitor, PLAIN)).as("step 2: another address").startsWith("HTTP/1.1 200");
+
+            // 3. The wait over, one more is served and the next is refused.
+            Now.setOffset(Duration.ofSeconds(13));
+            assertThat(page(visitor, SLOW)).as("step 3: after the wait").startsWith("HTTP/1.1 200");
+            assertThat(page(visitor, SLOW)).as("step 3: one more only").startsWith("HTTP/1.1 429");
+
+            // 4. The setting counts for an address without a number of its own.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_PER_MINUTE, 2);
+            String other = "203.0.113.22";
+            assertThat(page(other, PLAIN)).as("step 4: first of two").startsWith("HTTP/1.1 200");
+            assertThat(page(other, PLAIN)).as("step 4: second of two").startsWith("HTTP/1.1 200");
+            assertThat(page(other, PLAIN)).as("step 4: the third").startsWith("HTTP/1.1 429");
+
+            // 5. A refusal for the minute gave its place in flight back.
+            until("step 5: nothing stays held", () -> VisitorLimit.visitorsInFlight() == 0);
+        } finally {
+            Now.setOffset(Duration.ZERO);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_PER_MINUTE, 400);
+        }
+    }
+
+    /** Every way a request ends, each at an address allowing its visitor one request at once. */
+    private enum Ending {
+        ANSWERED("/held") {
+            @Override void end(Asked asked) { app.answerOne(); }
+        },
+        /** The proxy asks a GET again when the app hangs up on it, so the app hangs up on every ask. */
+        NOT_ANSWERED_BY_THE_APP("/gone") {
+            @Override void end(Asked asked) {
+                until("the proxy gives up asking", () -> {
+                    app.answerAll();
+                    return VisitorLimit.visitorsInFlight() == 0;
+                });
+                assertThat(app.arrived()).as("the proxy asked more than once").isGreaterThan(asked.arrivedBefore + 1);
+            }
+        },
+        LEFT_HALFWAY_BY_THE_APP("/half-gone") {
+            @Override void end(Asked asked) { app.answerOne(); }
+        },
+        LEFT_BEFORE_A_LATE_ANSWER("/held") {
+            @Override void end(Asked asked) { asked.close(); app.answerOne(); }
+        },
+        LEFT_HALFWAY_A_LATE_END("/half") {
+            @Override void end(Asked asked) { asked.close(); app.answerOne(); }
+        },
+        LEFT_WHILE_THE_APP_IS_SILENT("/held", IMPATIENT) {
+            @Override void end(Asked asked) { asked.close(); }
+        },
+        NEVER_ANSWERED("/held", IMPATIENT) {
+            @Override void end(Asked asked) { }
+        },
+        SILENT_HALFWAY("/half", IMPATIENT) {
+            @Override void end(Asked asked) { }
+        },
+        AN_UPLOAD_BROKEN_OFF("/upload") {
+            @Override void end(Asked asked) { asked.close(); }
+        },
+        OVER_HTTP2_ANSWERED("/held") {
+            @Override void end(Asked asked) { app.answerOne(); }
+        },
+        OVER_HTTP2_LEFT_HALFWAY_BY_THE_APP("/half-gone") {
+            @Override void end(Asked asked) { app.answerOne(); }
+        },
+        OVER_HTTP2_STREAM_RESET_HALFWAY("/half") {
+            @Override void end(Asked asked) throws Exception { asked.resetStream(); }
+        },
+        OVER_HTTP2_CONNECTION_CLOSED_HALFWAY("/half") {
+            @Override void end(Asked asked) { asked.close(); }
+        },
+        OVER_HTTP2_CONNECTION_CLOSED_BEFORE_THE_ANSWER("/held") {
+            @Override void end(Asked asked) { asked.close(); }
+        },
+        OVER_HTTP2_SILENT_HALFWAY("/half", IMPATIENT) {
+            @Override void end(Asked asked) { }
+        };
+
+        private final String path;
+        private final String host;
+
+        Ending(String path) {
+            this(path, SINGLE);
+        }
+
+        Ending(String path, String host) {
+            this.path = path;
+            this.host = host;
+        }
+
+        abstract void end(Asked asked) throws Exception;
+
+        Asked ask(String visitor) throws Exception {
+            return name().startsWith("OVER_HTTP2") ? Asked.overHttp2(this.host, visitor, this.path)
+                : new Asked(this.host, visitor, this.path, this == AN_UPLOAD_BROKEN_OFF ? "x" : "");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Ending.class)
+    void aPlaceComesBackHoweverTheRequestEnds(Ending ending) throws Exception {
+        String visitor = "203.0.113." + (100 + ending.ordinal());
+        int before = app.arrived();
+        try (Asked asked = ending.ask(visitor)) {
+            // 1. While the request is under way its visitor has no place left.
+            until("step 1: the app has the request", () -> app.arrived() == before + 1);
+            assertThat(page(visitor, ending.host)).as("step 1: the place is taken").startsWith("HTTP/1.1 429");
+
+            // 2. It ends: nobody holds a place, and the visitor is served.
+            ending.end(asked);
+            until("step 2: the place comes back", () -> VisitorLimit.visitorsInFlight() == 0);
+            assertThat(page(visitor, ending.host)).as("step 2: served again").startsWith("HTTP/1.1 200");
+        } finally {
+            app.answerAll();
+        }
+    }
+
+    @Test
+    void anAppThatIsNotRunningKeepsNobodysPlace() throws Exception {
+        for (int i = 1; i <= 3; i++) {
+            assertThat(page("203.0.113.40", DEAD)).as("request %d is answered for the app, never refused", i)
+                .startsWith("HTTP/1.1 50");
+            until("its place comes back", () -> VisitorLimit.visitorsInFlight() == 0);
+        }
+    }
+
+    /**
+     * An operator sets the numbers: an address's own by its tool, cleared by null, a negative one refused by name; the
+     * settings by the Blocking tool; and in the address's form, where an empty field shows the setting in force.
+     */
+    @Test
+    void anOperatorSetsTheNumbersByToolAndInTheAddressForm() throws Exception {
+        String tag = McpCalls.letters();
+        McpHttpSession admin = McpCalls.presetSession(
+            Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)),
+            URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        String atOnce = SiteVisitorLimits.AT_ONCE.key();
+        String perMinute = SiteVisitorLimits.PER_MINUTE.key();
+        Row site = setupSite("hohenheim:address", "Limited " + tag, "limited-" + tag,
+            new LinkedHashMap<>(Map.of("forward_host", "127.0.0.1", "forward_port", app.port())));
+        int siteId = site.get(SiteModel.ID);
+        String code = Objects.requireNonNull(RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(siteId)));
+        try {
+            // 1. By tool: both numbers stored and read, one cleared by null, a negative one refused by its name.
+            McpHttpSession.Answer set = admin.call("address_proxy_set", Map.of("code", code, atOnce, 7, perMinute, 90));
+            assertThat(set.error()).as("step 1: " + set.text()).isFalse();
+            assertThat(storedOf(siteId)).as("step 1: stored").containsEntry(atOnce, 7).containsEntry(perMinute, 90);
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 1: read")
+                .contains(atOnce).contains(perMinute);
+            Map<String, Object> cleared = new LinkedHashMap<>();
+            cleared.put("code", code);
+            cleared.put(perMinute, null);
+            McpHttpSession.Answer clear = admin.call("address_proxy_set", cleared);
+            assertThat(clear.error()).as("step 1: " + clear.text()).isFalse();
+            assertThat(storedOf(siteId).get(perMinute)).as("step 1: left to the setting").isNull();
+            McpHttpSession.Answer negative = admin.call("address_proxy_set", Map.of("code", code, atOnce, -1));
+            assertThat(negative.error()).as("step 1: " + negative.text()).isTrue();
+            assertThat(negative.text()).as("step 1: refused by its name").contains(atOnce);
+
+            // 2. The settings, by the Blocking tool.
+            McpHttpSession.Answer blocking = admin.call("settings_blocking_set", Map.of("visitor_limit_at_once", 60,
+                "visitor_limit_per_minute", 450));
+            assertThat(blocking.error()).as("step 2: " + blocking.text()).isFalse();
+            assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE))
+                .as("step 2: in force").isEqualTo(60);
+
+            // 3. The address's form: a folded section, its own number filled, the empty one showing the setting.
+            navigateToApp("/admin/sites/" + siteId);
+            waitForHydration();
+            String section = "pl-card.zf-form-section[data-section$='" + HohenheimFormSections.VISITOR_LIMITS + "']";
+            assertThat(page.locator(section).getAttribute("data-collapsed")).as("step 3: folded").isEqualTo("true");
+            page.click(section + " pl-collapsible-trigger button");
+            String own = section + " [data-path='settings." + atOnce + "'] input:not([type='hidden'])";
+            String left = section + " [data-path='settings." + perMinute + "'] input:not([type='hidden'])";
+            page.waitForSelector(own);
+            assertThat(page.locator(section).textContent()).as("step 3: in words").contains("Visitor limits")
+                .contains("At once").contains("Per minute");
+            assertThat(page.locator(own).inputValue()).as("step 3: its own number").isEqualTo("7");
+            assertThat(page.locator(left).inputValue()).as("step 3: none of its own").isEmpty();
+            assertThat(page.locator(left).getAttribute("placeholder")).as("step 3: the setting in force")
+                .isEqualTo("450");
+
+            // 4. Emptied and saved, the address follows the setting again and shows its number.
+            page.locator(own).fill("");
+            page.click(".cms-form-actions pl-button[type='submit']");
+            page.waitForSelector("text=have been saved");
+            assertThat(storedOf(siteId).get(atOnce)).as("step 4: left to the setting").isNull();
+            navigateToApp("/admin/sites/" + siteId);
+            waitForHydration();
+            assertThat(page.locator(own).getAttribute("placeholder")).as("step 4: the setting in force")
+                .isEqualTo("60");
+        } finally {
+            Map<String, Object> defaults = new LinkedHashMap<>();
+            defaults.put("visitor_limit_at_once", null);
+            defaults.put("visitor_limit_per_minute", null);
+            admin.call("settings_blocking_set", defaults);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> storedOf(int siteId) {
+        return (Map<String, Object>) Models.get(SiteModel.class).findById(siteId).get(SiteModel.SETTINGS);
+    }
+
+    /** One request a visitor started and still has open, over HTTP/1.1 or as the one stream of an HTTP/2 connection. */
+    private static final class Asked implements AutoCloseable {
+
+        private final Socket socket;
+        private final ClientConnection connection;
+        private final CompletableFuture<ClientExchange> answer = new CompletableFuture<>();
+        private final int arrivedBefore = app.arrived();
+
+        /** Asks over HTTP/1.1; {@code sent} is the first part of a body of 1000 bytes, "" for no body. */
+        Asked(String host, String visitor, String path, String sent) throws IOException {
+            this.connection = null;
+            this.socket = new Socket("127.0.0.1", httpPort(proxy));
+            this.socket.setSoTimeout(8_000);
+            String extra = switch (path) {
+                case "/socket" -> "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                    + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+                case "/upload" -> "Content-Length: 1000\r\n";
+                default -> "";
+            };
+            this.socket.getOutputStream().write(((sent.isEmpty() ? "GET " : "POST ") + path + " HTTP/1.1\r\nHost: "
+                + host + "\r\n" + String.join("\r\n", from(visitor)) + "\r\n" + extra + "\r\n" + sent)
+                .getBytes(StandardCharsets.ISO_8859_1));
+            this.socket.getOutputStream().flush();
+        }
+
+        private Asked(ClientConnection connection) {
+            this.socket = null;
+            this.connection = connection;
+        }
+
+        static Asked overHttp2(String host, String visitor, String path) throws Exception {
+            Asked asked = new Asked(UndertowClient.getInstance().connect(
+                URI.create("h2c-prior://127.0.0.1:" + httpPort(proxy)), worker, pool, OptionMap.EMPTY).get());
+            ClientRequest request = new ClientRequest().setMethod(Methods.GET).setPath(path);
+            request.getRequestHeaders().put(Headers.HOST, host);
+            for (String line : from(visitor)) {
+                String[] header = line.split(": ", 2);
+                request.getRequestHeaders().put(new HttpString(header[0]), header[1]);
+            }
+            asked.connection.getIoThread().execute(() -> asked.connection.sendRequest(request, new ClientCallback<>() {
+                @Override
+                public void completed(ClientExchange sent) {
+                    sent.setResponseListener(new ClientCallback<>() {
+                        @Override
+                        public void completed(ClientExchange answered) {
+                            asked.answer.complete(answered);
+                        }
+
+                        @Override
+                        public void failed(IOException e) {
+                            asked.answer.completeExceptionally(e);
+                        }
+                    });
+                }
+
+                @Override
+                public void failed(IOException e) {
+                    asked.answer.completeExceptionally(e);
+                }
+            }));
+            return asked;
+        }
+
+        /** @return the status of an HTTP/1.1 answer as soon as it begins */
+        int status() throws IOException {
+            StringBuilder line = new StringBuilder();
+            for (int read = this.socket.getInputStream().read(); read >= 0 && read != '\n';
+                    read = this.socket.getInputStream().read()) {
+                line.append((char) read);
+            }
+            return Integer.parseInt(line.toString().split(" ")[1]);
+        }
+
+        /** Resets the stream once its answer began, leaving its connection open. */
+        void resetStream() throws Exception {
+            ClientExchange began = this.answer.get(5, TimeUnit.SECONDS);
+            this.connection.getIoThread().execute(() -> IoUtils.safeClose(began.getResponseChannel()));
+        }
+
+        @Override
+        public void close() {
+            IoUtils.safeClose(this.socket);
+            IoUtils.safeClose(this.connection);
+        }
+    }
+
+    /**
+     * An app that holds what it is asked until the test lets it go. /page answers at once; /held answers late, /gone
+     * hangs up instead; /half begins an answer and ends it late, /half-gone hangs up halfway; /events and /socket
+     * open a stream; /upload answers once the whole body arrived.
+     */
+    private static final class HeldApp implements AutoCloseable {
+
+        private final ServerSocket listener = new ServerSocket(0, 512, InetAddress.getByName("127.0.0.1"));
+        private final Queue<CountDownLatch> held = new ConcurrentLinkedQueue<>();
+        private final AtomicInteger arrived = new AtomicInteger();
+
+        HeldApp() throws IOException {
+            Thread.ofVirtual().start(() -> {
+                while (!this.listener.isClosed()) {
+                    try {
+                        Socket asked = this.listener.accept();
+                        Thread.ofVirtual().start(() -> serve(asked));
+                    } catch (IOException closed) {
+                        return;
+                    }
+                }
+            });
+        }
+
+        int port() {
+            return this.listener.getLocalPort();
+        }
+
+        /** @return how many requests wait for the test's word */
+        int holds() {
+            return this.held.size();
+        }
+
+        /** @return how many requests ever arrived that it did not answer at once */
+        int arrived() {
+            return this.arrived.get();
+        }
+
+        /** Lets one of the requests held go, the oldest first. */
+        void answerOne() {
+            CountDownLatch oldest = this.held.poll();
+            if (oldest != null) oldest.countDown();
+        }
+
+        /** Lets every request held go. */
+        void answerAll() {
+            while (!this.held.isEmpty()) answerOne();
+        }
+
+        private void hold() throws InterruptedException {
+            CountDownLatch word = new CountDownLatch(1);
+            this.held.add(word);
+            this.arrived.incrementAndGet();
+            word.await();
+        }
+
+        private void serve(Socket asked) {
+            try (asked) {
+                InputStream in = asked.getInputStream();
+                OutputStream out = asked.getOutputStream();
+                StringBuilder head = new StringBuilder();
+                while (head.indexOf("\r\n\r\n") < 0) {
+                    int read = in.read();
+                    if (read < 0) return;
+                    head.append((char) read);
+                }
+                switch (head.toString().split(" ")[1]) {
+                    case "/page" -> say(out, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\npage");
+                    case "/held" -> {
+                        hold();
+                        say(out, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nheld");
+                    }
+                    case "/gone" -> hold();
+                    case "/half", "/half-gone" -> {
+                        say(out, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\npart\r\n");
+                        hold();
+                        if (!head.toString().contains("/half-gone")) say(out, "4\r\nrest\r\n0\r\n\r\n");
+                    }
+                    case "/events" -> {
+                        say(out, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                            + "Transfer-Encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n");
+                        hold();
+                    }
+                    case "/socket" -> {
+                        say(out, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                            + "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n");
+                        hold();
+                    }
+                    case "/upload" -> {
+                        this.arrived.incrementAndGet();
+                        in.readNBytes(1000);
+                    }
+                    default -> say(out, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                }
+            } catch (IOException | InterruptedException gone) {
+                // The proxy hung up, or the test is over.
+            }
+        }
+
+        private static void say(OutputStream out, String text) throws IOException {
+            out.write(text.getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+        }
+
+        @Override
+        public void close() throws IOException {
+            this.listener.close();
+            answerAll();
+        }
+    }
+}

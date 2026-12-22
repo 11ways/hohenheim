@@ -84,6 +84,9 @@ final class RouteEntry {
     /** What the route tells browsers: which websites may read its answers, how long its files may be kept. */
     final SharingAnswers sharing;
 
+    /** How much one visitor may ask of the route's site. */
+    final VisitorLimit visitorLimit;
+
     /** When this route stops answering, null for never: the end of a moved app's forward (MovedAppForward). */
     final @Nullable Instant until;
 
@@ -153,6 +156,8 @@ final class RouteEntry {
         this.listenOnAddresses = ListenerAddressMatcher.parse(
             domain != null ? domain.get(SiteDomainModel.LISTEN_ON) : null);
         this.sharing = SharingAnswers.of(until == null ? siteSettings : null);
+        // A moved app's forward keeps the address's own limits: they shape no request, and this server passes it on.
+        this.visitorLimit = new VisitorLimit(this.siteId, siteSettings);
 
         // AIDEV-NOTE: a NULL/blank satisfy column must never disable the list.
         // hasAccessList() used to be "satisfy != null", so one nullable column

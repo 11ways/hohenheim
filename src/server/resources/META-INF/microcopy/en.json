@@ -16037,6 +16037,10 @@
   "settings.hohenheim.security.reputation_ttl_seconds.help": "How long a spamservice reputation answer is cached in-process, at least 1 second.",
   "settings.hohenheim.security.ssh_watch_enabled.label": "SSH watch",
   "settings.hohenheim.security.ssh_watch_enabled.help": "Watches the local sshd journal for brute-force patterns and feeds them to the threat scorer that also bans hostname scanners, which requires the service user to be in the systemd-journal group.",
+  "settings.hohenheim.security.visitor_limit_at_once.label": "Requests at once per visitor",
+  "settings.hohenheim.security.visitor_limit_at_once.help": "A visitor is one IPv4 address or one IPv6 /64, counted at each address apart. More is answered 429. 0 switches it off. This server's own addresses, the never-ban list and linked servers have no limit.",
+  "settings.hohenheim.security.visitor_limit_per_minute.label": "Requests per minute per visitor",
+  "settings.hohenheim.security.visitor_limit_per_minute.help": "A visitor is one IPv4 address or one IPv6 /64, counted at each address apart. More is answered 429. 0 switches it off.",
   "settings.hohenheim.ssl.acme_directory_url.label": "ACME directory URL",
   "settings.hohenheim.ssl.acme_directory_url.help": "ACME directory URL of the certificate authority; empty uses Let's Encrypt, production or staging per the staging switch.",
   "settings.hohenheim.ssl.dns_hook_command.label": "DNS hook command",
@@ -22397,6 +22401,16 @@
   "site_files_remove_failed": {"text": "This site's own files could not be removed from the storage {$storage}, so it stays in the trash with them; try again once that storage answers", "scope": "violations"},
   "sharing": {"text": "Sharing and downloads", "scope": "form_section"},
   "sharing_description": {"text": "Hohenheim tells browsers itself, and only on answers that succeeded.", "scope": "form_section"},
+  "visitor_limits": {"text": "Visitor limits", "scope": "form_section"},
+  "visitor_limits_description": {"text": "How much one visitor, an IPv4 address or an IPv6 /64, may ask of this address. More is answered 429.", "scope": "form_section"},
+  "limit_at_once": [
+    {"text": "At once", "scope": "hohenheim_field"},
+    {"text": "Requests of one visitor in progress at the same time. A WebSocket and an event stream count until their answer starts. Empty follows the setting under Blocking and firewall; 0 sets no limit.", "scope": "help"}
+  ],
+  "limit_per_minute": [
+    {"text": "Per minute", "scope": "hohenheim_field"},
+    {"text": "Requests one visitor may start in a minute. Empty follows the setting under Blocking and firewall; 0 sets no limit.", "scope": "help"}
+  ],
   "readable_by_websites": [
     {"text": "Other websites that may read this", "scope": "hohenheim_field"},
     {"text": "Which other websites a visitor's browser lets read this site's answers, such as a page fetching a file from here; nobody by default.", "scope": "help"}

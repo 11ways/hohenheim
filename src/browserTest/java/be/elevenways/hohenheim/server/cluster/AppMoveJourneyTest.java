@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cluster;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.cluster.LinkCallError;
 import be.elevenways.hohenheim.cluster.LinkFailure;
@@ -46,6 +47,7 @@ import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.source.GitProviders;
+import be.elevenways.hohenheim.server.upstream.kinds.SiteVisitorLimits;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.hohenheim.source.GitConnectionPicks;
 import be.elevenways.hohenheim.source.GitProviderRefField;
@@ -903,9 +905,14 @@ class AppMoveJourneyTest {
             assertThat(place(ROBBEDOES).ask("site-codes " + name)).as("step 3: its codes").isEqualTo(codes);
             assertThat(place(ROBBEDOES).ask("serves " + hostname)).as("step 3: served there")
                 .isEqualTo("serves " + name + " " + certificate);
-            assertThat(MovingApps.routed(Integer.parseInt(after("site-holds ", place(ROBBEDOES).ask("site-holds "
-                + name)).split(" ")[0]))).as("step 3: in the route table the master's proxy builds")
+            int landed = Integer.parseInt(after("site-holds ", place(ROBBEDOES).ask("site-holds " + name))
+                .split(" ")[0]);
+            assertThat(MovingApps.routed(landed)).as("step 3: in the route table the master's proxy builds")
                 .isEqualTo("routed");
+            assertThat(RawValues.map(Models.get(SiteModel.class).findById(landed).get(SiteModel.SETTINGS)))
+                .as("step 3: how much one visitor may ask of it came along")
+                .containsEntry(SiteVisitorLimits.AT_ONCE.key(), 12)
+                .containsEntry(SiteVisitorLimits.PER_MINUTE.key(), 90);
 
             // 4. Kuifje serves it no more, forwards its name, holds none of its files and refuses to restore it.
             assertThat(kuifje.ask("site-holds " + name)).as("step 4: no live address on Kuifje")

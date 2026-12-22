@@ -120,6 +120,7 @@ public class StaticUpstreamKind implements UpstreamKindHandler {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.FORWARDING,
             List.of(DELAY.getName())));
         SiteSharing.addTo(SETTINGS_SCHEMA);
+        SiteVisitorLimits.addTo(SETTINGS_SCHEMA);
     }
 
     @Override

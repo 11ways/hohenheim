@@ -361,6 +361,8 @@ that wrapper):
         "domain_miss_window_seconds": 300,
         "domain_miss_ban_threshold":  25,
         "domain_miss_decay_per_hit":  2,
+        "visitor_limit_at_once":      50,  // requests of one visitor in flight at one address; 0 = no limit
+        "visitor_limit_per_minute":   400, // requests one visitor may start at one address in a minute; 0 = no limit
         "bans_enabled":               true,
         "never_ban":                  [],  // one operator IP, CIDR or hostname per item
         "nftables_enabled":           false,
@@ -810,6 +812,20 @@ fails (5xx) or redirects makes nobody a scanner. A GET of `/xmlrpc.php` counts
 for nothing: crawlers follow a page's link to it. Limits known today: a guesser
 sending twelve or fewer xmlrpc posts per window is not told from a phone app,
 and an access rule on `/xmlrpc.php` is the way to close it.
+
+**How much one visitor may ask.** A visitor (an IPv4 address or an IPv6 /64) has
+at most 50 requests in flight and starts at most 400 a minute at one address,
+whatever serves it; more is answered 429 with a `Retry-After`, before any
+password work, access list or app is reached. What costs none of those (a
+redirect, a preflight) is not counted. Each address counts apart. The
+numbers are `visitor_limit_at_once` and `visitor_limit_per_minute`; an address
+may hold its own (`limit_at_once`, `limit_per_minute` among its settings), empty
+follows the setting and 0 sets no limit. The minute refills continuously: a
+visitor who asked nothing for a while may start 400 together, then about 7 a
+second. A request holds its place until it ends, an upload and a long download
+included; a WebSocket and an event stream give theirs back when their answer
+starts, since they are held open on purpose. A refusal never counts towards a
+ban. This installation's own visitors (`ProtectedVisitors`, below) have no limit.
 
 **Ban granularity.** IPv4 actors are banned by exact address. IPv6 actors are
 banned by their **/64 network**: a single v6 actor typically controls the
