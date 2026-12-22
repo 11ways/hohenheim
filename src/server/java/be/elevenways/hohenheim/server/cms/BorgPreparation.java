@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
@@ -31,9 +32,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Prepares Borg on a server: the one run that builds Hohenheim's Borg image there (BorgImage, through the server's
@@ -67,7 +66,7 @@ public final class BorgPreparation {
         .register();
 
     /** One lock per server between looking for an open run and starting one. */
-    private static final Map<String, Object> STARTING = new ConcurrentHashMap<>();
+    private static final KeyedLocks<String> STARTING = new KeyedLocks<>();
 
     static {
         OperationHandlers.attach(PREPARE).handle(call -> {
@@ -107,7 +106,7 @@ public final class BorgPreparation {
         if (presentOrUnknown(serverName)) {
             return null;
         }
-        synchronized (STARTING.computeIfAbsent(serverName, name -> new Object())) {
+        try (KeyedLocks.Held held = STARTING.hold(serverName)) {
             if (presentOrUnknown(serverName)) {
                 return null;
             }

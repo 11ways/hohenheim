@@ -1,14 +1,13 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -49,8 +48,7 @@ final class NftChains {
      * ({@code WorkloadNetworkPolicy.forHost}) and two instances aimed at one host must still
      * exclude each other. It serializes this JVM only; two controllers never share a table.
      */
-    private static final ConcurrentHashMap<String, ReentrantLock> TABLE_LOCKS =
-        new ConcurrentHashMap<>();
+    private static final KeyedLocks<String> TABLE_LOCKS = new KeyedLocks<>();
 
     /** One mutation of the table, run under its lock. */
     interface TableMutation<T> {
@@ -91,13 +89,9 @@ final class NftChains {
      * kernel can interleave with it; reentrant, so a mutation may nest the ones below.
      */
     <T> T exclusively(@NonNull TableMutation<T> mutation) throws IOException {
-        ReentrantLock lock = TABLE_LOCKS.computeIfAbsent(
-            this.runner.kernel() + ' ' + this.family + ' ' + this.table.get(), ignored -> new ReentrantLock());
-        lock.lock();
-        try {
+        try (KeyedLocks.Held held = TABLE_LOCKS.hold(
+                this.runner.kernel() + ' ' + this.family + ' ' + this.table.get())) {
             return mutation.run();
-        } finally {
-            lock.unlock();
         }
     }
 

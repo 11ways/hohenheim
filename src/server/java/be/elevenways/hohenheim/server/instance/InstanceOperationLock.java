@@ -3,7 +3,6 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
-import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.host.HostLeases;
@@ -53,7 +52,7 @@ import java.util.function.UnaryOperator;
  * databases in one JVM never share a record's claim: every lease and every hold is per datasource.
  *
  * Lock ORDER, where two are held: an application's key before any of its releases' keys,
- * and a preview's ConvergenceLocks monitor before its preview instance's key. Nothing takes
+ * and a preview's ConvergenceLocks lock before its preview instance's key. Nothing takes
  * an application key while holding a release or preview key.
  *
  * @author Jelle De Loecker

@@ -20,9 +20,11 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.text.SlugText;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.task.TaskBatch;
@@ -41,7 +43,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -111,7 +112,7 @@ public final class VpnLanRoute {
     static final Backoff RETRY = Backoff.exponential(Duration.ofMinutes(1), 2, Duration.ofHours(1));
 
     /** One lock per server for the work done on it; the helper's own flock guards the machine itself too. */
-    private static final Map<Integer, Object> SERVER_LOCKS = new ConcurrentHashMap<>();
+    private static final KeyedLocks<Integer> SERVER_LOCKS = new KeyedLocks<>();
 
     private VpnLanRoute() {
     }
@@ -241,12 +242,7 @@ public final class VpnLanRoute {
 
         /** @return the member stored as {@code token}, null for none or one no longer declared */
         static @Nullable Trouble ofToken(@Nullable String token) {
-            for (Trouble trouble : values()) {
-                if (trouble.token().equals(token)) {
-                    return trouble;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), Trouble::token, token, "route trouble", "the VPN connection");
         }
 
         /** @return the trouble a failed call through the helper says, {@code otherwise} when no phrase matches */
@@ -1107,7 +1103,7 @@ public final class VpnLanRoute {
 
     /** @return what work on one server answered, under that server's lock */
     private static <R> R onServer(@NonNull Row server, @NonNull Supplier<R> work) {
-        synchronized (SERVER_LOCKS.computeIfAbsent(server.get(HostModel.ID), id -> new Object())) {
+        try (KeyedLocks.Held held = SERVER_LOCKS.hold(server.get(HostModel.ID))) {
             return work.get();
         }
     }

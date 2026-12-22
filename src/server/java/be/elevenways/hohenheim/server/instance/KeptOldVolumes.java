@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
@@ -21,7 +22,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The old anonymous volumes a removal of a Docker container kept rather than remove unread: on the app whose row its
@@ -43,8 +43,8 @@ public final class KeptOldVolumes {
     /** The label the daemon puts on every anonymous volume it makes. */
     private static final String ANONYMOUS_LABEL = "com.docker.volume.anonymous";
 
-    /** One monitor per server row, so two notes on one server's list never write over each other. */
-    private static final Map<Integer, Object> SERVER_LOCKS = new ConcurrentHashMap<>();
+    /** One lock per server row, so two notes on one server's list never write over each other. */
+    private static final KeyedLocks<Integer> SERVER_LOCKS = new KeyedLocks<>();
 
     private KeptOldVolumes() {
     }
@@ -183,7 +183,7 @@ public final class KeptOldVolumes {
             return;
         }
         Row host = serverRow(server);
-        synchronized (serverLock(host)) {
+        try (KeyedLocks.Held turn = SERVER_LOCKS.hold(host.get(HostModel.ID))) {
             Row fresh = Models.get(HostModel.class).findById(host.get(HostModel.ID));
             List<OnServer> kept = new ArrayList<>(onServer(fresh == null ? host : fresh));
             if (kept.removeIf(each -> volumes.contains(each.volume()))) {
@@ -242,7 +242,7 @@ public final class KeptOldVolumes {
      */
     public static int removeOnServer(@NonNull Row server) {
         int serverId = server.get(HostModel.ID);
-        synchronized (serverLock(server)) {
+        try (KeyedLocks.Held turn = SERVER_LOCKS.hold(serverId)) {
             Row fresh = Models.get(HostModel.class).findById(serverId);
             List<OnServer> left = new ArrayList<>(onServer(fresh == null ? server : fresh));
             if (left.isEmpty()) {
@@ -290,14 +290,14 @@ public final class KeptOldVolumes {
         }
     }
 
-    /** Notes the volumes on the server's own list, under its monitor; @return the names noted now */
+    /** Notes the volumes on the server's own list, under its lock; @return the names noted now */
     private static @NonNull List<String> keepOnServer(@Nullable String server, @NonNull String container,
                                                       OwnerLabels.@Nullable Owner owner,
                                                       @NonNull Map<String, String> pathByName) {
         Row host = serverRow(server);
         String held = owner == null ? "" : owner.model() + " #" + owner.id();
         List<String> noted = new ArrayList<>();
-        synchronized (serverLock(host)) {
+        try (KeyedLocks.Held turn = SERVER_LOCKS.hold(host.get(HostModel.ID))) {
             Row fresh = Models.get(HostModel.class).findById(host.get(HostModel.ID));
             List<OnServer> kept = new ArrayList<>(onServer(fresh == null ? host : fresh));
             pathByName.forEach((volume, path) -> {
@@ -405,10 +405,6 @@ public final class KeptOldVolumes {
             throw new IllegalStateException("No server row for '" + server + "' to keep its old volumes on");
         }
         return host;
-    }
-
-    private static @NonNull Object serverLock(@NonNull Row server) {
-        return SERVER_LOCKS.computeIfAbsent(server.get(HostModel.ID), id -> new Object());
     }
 
     private static void write(int instanceId, @NonNull List<Kept> kept) {

@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
@@ -32,7 +33,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -76,7 +76,11 @@ public final class RuntimeImageBuilds {
     private static final int TAG_DIGITS = 16;
 
     /** One build of a runtime image at a time per server and recipe: two releases needing it wait for one build. */
-    private static final ConcurrentHashMap<String, Object> BUILDING = new ConcurrentHashMap<>();
+    private static final KeyedLocks<BuildKey> BUILDING = new KeyedLocks<>();
+
+    /** One server's build of one recipe. */
+    private record BuildKey(@NonNull String serverName, @NonNull String reference) {
+    }
 
     private RuntimeImageBuilds() {
     }
@@ -122,7 +126,7 @@ public final class RuntimeImageBuilds {
         if (held != null) {
             return new Built(reference, held, null);
         }
-        synchronized (lockOf(serverName, reference)) {
+        try (KeyedLocks.Held turn = BUILDING.hold(new BuildKey(serverName, reference))) {
             held = imageIdOf(docker, reference);
             return held != null ? new Built(reference, held, null) : buildNow(image, serverName, reference, docker);
         }
@@ -137,7 +141,7 @@ public final class RuntimeImageBuilds {
      */
     public static @NonNull Built build(@NonNull Row image, @NonNull String serverName, @NonNull DockerClient docker) {
         String reference = reference(image);
-        synchronized (lockOf(serverName, reference)) {
+        try (KeyedLocks.Held turn = BUILDING.hold(new BuildKey(serverName, reference))) {
             return buildNow(image, serverName, reference, docker);
         }
     }
@@ -147,11 +151,6 @@ public final class RuntimeImageBuilds {
                                            @NonNull DockerClient docker) {
         SandboxedBuilds.Result built = RuntimeImages.buildDockerImage(image, serverName, reference, docker);
         return new Built(reference, Objects.requireNonNull(built.imageId()), built.buildId());
-    }
-
-    /** @return the one lock of a server's build of one recipe: a handful per server, one per recipe it built */
-    private static @NonNull Object lockOf(@NonNull String serverName, @NonNull String reference) {
-        return BUILDING.computeIfAbsent(serverName + "\n" + reference, key -> new Object());
     }
 
     /**

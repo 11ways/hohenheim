@@ -47,6 +47,7 @@ import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.text.SlugText;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
 import be.elevenways.zenit.common.Zenit;
@@ -166,7 +167,7 @@ public final class PreviewDeployments {
                                      @Nullable Integer prNumber,
                                      @NonNull DeployTrigger trigger) throws Exception {
         Row preview;
-        synchronized (lockFor(applicationId, ref)) {
+        try (KeyedLocks.Held held = ConvergenceLocks.holdPreview(applicationId, ref)) {
             preview = claimLocked(applicationId, ref, prNumber);
         }
         String pinnedSha = sha;
@@ -201,7 +202,7 @@ public final class PreviewDeployments {
     public static @NonNull Row deploy(int applicationId, @NonNull String ref, @Nullable String sha,
                                       @Nullable Integer prNumber,
                                       @NonNull DeployTrigger trigger) throws Exception {
-        synchronized (lockFor(applicationId, ref)) {
+        try (KeyedLocks.Held held = ConvergenceLocks.holdPreview(applicationId, ref)) {
             return deployLocked(applicationId, ref, sha, prNumber, trigger);
         }
     }
@@ -218,7 +219,7 @@ public final class PreviewDeployments {
         if (keyed == null) return null;
         int applicationId = keyed.get(PreviewDeploymentModel.APPLICATION_ID);
         String ref = keyed.get(PreviewDeploymentModel.GIT_REF);
-        synchronized (lockFor(applicationId, ref)) {
+        try (KeyedLocks.Held held = ConvergenceLocks.holdPreview(applicationId, ref)) {
             // AIDEV-NOTE: queue already charged and armed this exact claim. Reclaiming by ref here resurrected it.
             Row preview = model.findById(previewId);
             return preview == null ? null : deployClaimedLocked(applicationId, ref, sha, trigger, preview);
@@ -420,7 +421,8 @@ public final class PreviewDeployments {
             return;
         }
         int applicationId = RawValues.intOr(keyed.get(PreviewDeploymentModel.APPLICATION_ID), -1);
-        synchronized (lockFor(applicationId, trimmed(keyed.get(PreviewDeploymentModel.GIT_REF)))) {
+        try (KeyedLocks.Held held = ConvergenceLocks.holdPreview(applicationId,
+                trimmed(keyed.get(PreviewDeploymentModel.GIT_REF)))) {
             // AIDEV-NOTE: the row the teardown acts on is read UNDER the lock. It used to be
             // the one read above, before the lock: a PR closed while its first build ran
             // waited here holding a row with no instance_id, then -- once the build had
@@ -846,15 +848,6 @@ public final class PreviewDeployments {
     private static void inScope(int previewId, @NonNull ScopedWork work) throws Exception {
         GeneratedRows.as(new GeneratedRows.Attribution(PreviewDomains.SOURCE,
             PreviewDeploymentModel.MODEL_ID.toString(), previewId), work::run);
-    }
-
-    /**
-     * Per-(application, ref) serialization so a webhook burst cannot race itself; the
-     * monitor comes from the shared registry the release lane locks on, in its own key
-     * space -- a preview build must never block a production deploy.
-     */
-    private static @NonNull Object lockFor(int applicationId, @NonNull String ref) {
-        return ConvergenceLocks.forPreview(applicationId, ref);
     }
 
 }

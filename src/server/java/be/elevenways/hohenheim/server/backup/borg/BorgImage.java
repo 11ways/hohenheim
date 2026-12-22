@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.instance.RuntimeImages;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -22,7 +23,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
@@ -54,7 +54,7 @@ public final class BorgImage {
     public static final Duration BUILD_TAKES = Duration.ofMinutes(2);
 
     /** One lock per server, so two helpers starting at once build the image once. */
-    private static final Map<String, Object> BUILDING = new ConcurrentHashMap<>();
+    private static final KeyedLocks<String> BUILDING = new KeyedLocks<>();
 
     /** The reference a test put in place of the packaged one, null for none. */
     private static volatile @Nullable String replaced;
@@ -151,7 +151,7 @@ public final class BorgImage {
             throw new IOException("Borg is not prepared on " + serverName + " yet, and its image is never built"
                 + " inside a write transaction");
         }
-        synchronized (BUILDING.computeIfAbsent(serverName, name -> new Object())) {
+        try (KeyedLocks.Held held = BUILDING.hold(serverName)) {
             if (present(docker, reference)) {
                 return reference;
             }

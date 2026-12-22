@@ -20,6 +20,7 @@ import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.PermissionBits;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.io.FileOwner;
@@ -60,7 +61,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.Set;
 import java.util.function.LongConsumer;
@@ -297,7 +297,7 @@ public final class DockerInstanceRuntime
         }
         // A files sibling a stopped app's file verbs started would sleep on beside the app for up to an hour, on the
         // same volumes: the app's own start ends it, as the app's own handle serves the file verbs from now on.
-        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(OneShot.FILES.beside(handle), name -> new Object())) {
+        try (KeyedLocks.Held held = FILES_SIBLING_LOCKS.hold(OneShot.FILES.beside(handle))) {
             removeBeside(handle, OneShot.FILES);
         }
         this.docker.startContainer(handle);
@@ -367,7 +367,7 @@ public final class DockerInstanceRuntime
         String helper = OneShot.ROUTES.beside(handle);
         String ranges = String.join(", ", cards.stream().flatMap(card -> card.ranges().stream()).distinct().toList());
         PreDeploySupport.Outcome outcome;
-        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(helper, name -> new Object())) {
+        try (KeyedLocks.Held held = FILES_SIBLING_LOCKS.hold(helper)) {
             try {
                 // The image of the network's way in, which runs on this same machine; its shell runs as root.
                 this.docker.ensureImage(VpnWayInKind.IMAGE, null);
@@ -2219,7 +2219,7 @@ public final class DockerInstanceRuntime
         body.put("Entrypoint", List.of("sleep"));
         body.put("Cmd", List.of("0"));
         body.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "none", "Mounts", mounts)));
-        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(reader, name -> new Object())) {
+        try (KeyedLocks.Held held = FILES_SIBLING_LOCKS.hold(reader)) {
             OwnerLabels.removeHelperIfOwnedBy(this.docker, reader, owner.model(), owner.id());
             try {
                 this.docker.createContainer(reader, body, ContainerHardening.STRICT);
@@ -2502,7 +2502,7 @@ public final class DockerInstanceRuntime
         if (!handle.endsWith("-" + OneShot.FILES.suffix)) {
             return;
         }
-        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(handle, name -> new Object())) {
+        try (KeyedLocks.Held held = FILES_SIBLING_LOCKS.hold(handle)) {
             try {
                 OwnerLabels.Owner owner = OwnerLabels.parse(RawValues.map(RawValues.map(
                     this.docker.inspectContainer(handle).get("Config")).get("Labels")));
@@ -3241,7 +3241,7 @@ public final class DockerInstanceRuntime
     static final long FILES_SIBLING_MEMORY_BYTES = 256L * 1024 * 1024;
 
     /** One lock per files sibling name, so its check-then-start is never raced by a second request. */
-    private static final Map<String, Object> FILES_SIBLING_LOCKS = new ConcurrentHashMap<>();
+    private static final KeyedLocks<String> FILES_SIBLING_LOCKS = new KeyedLocks<>();
 
     /**
      * The workload's own handle while it runs with every folder and volume its spec mounts; otherwise its files
@@ -3275,7 +3275,7 @@ public final class DockerInstanceRuntime
         }
         String sibling = OneShot.FILES.beside(spec.handle());
         // Two requests of one session may both find none: one of them starts it, the other reuses it.
-        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(sibling, name -> new Object())) {
+        try (KeyedLocks.Held held = FILES_SIBLING_LOCKS.hold(sibling)) {
             return this.filesSibling(spec, owner, sibling);
         }
     }
@@ -3474,7 +3474,7 @@ public final class DockerInstanceRuntime
         }
         String sibling = OneShot.FILES.beside(spec.handle());
         String seed = OneShot.SEED.beside(spec.handle());
-        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(sibling, name -> new Object())) {
+        try (KeyedLocks.Held held = FILES_SIBLING_LOCKS.hold(sibling)) {
             List<String> begun = new ArrayList<>();
             Set<String> filled = new LinkedHashSet<>();
             String started = null;
