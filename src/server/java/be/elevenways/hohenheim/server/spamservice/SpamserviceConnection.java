@@ -3,8 +3,8 @@ package be.elevenways.hohenheim.server.spamservice;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.hohenheim.model.SpamserviceUse;
-import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.hohenheim.server.security.SecurityReportEnv;
+import be.elevenways.hohenheim.server.security.SharedReports;
 import be.elevenways.protoblast.common.http.HttpMethod;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.protoblast.common.thread.JobRunner;
@@ -410,7 +410,8 @@ public final class SpamserviceConnection {
 
     /**
      * Asks a spam service whether it answers and accepts a key: its management status (the manager right) and the
-     * installation's own client (the provisioner right), within {@link #ANSWER_WITHIN}. Changes nothing here.
+     * installation's own client (the provisioner right), which takes the name of {@link SharedReports#clientName} there,
+     * within {@link #ANSWER_WITHIN}. Changes nothing here.
      */
     public @NonNull Answer test(@NonNull Target target) {
         SpamserviceClient asked = clientOf(target);
@@ -420,7 +421,7 @@ public final class SpamserviceConnection {
             if (speaks < NEEDED_MANAGEMENT_API) {
                 return new Answer(Answer.Kind.TOO_OLD, speaks, null);
             }
-            asked.ensureClient(INSTALLATION_EXTERNAL_ID, "Hohenheim installation", true,
+            asked.ensureClient(INSTALLATION_EXTERNAL_ID, SharedReports.clientName(), true,
                 installationReportingKey(target.key()));
             return Answer.accepts();
         } catch (SpamserviceApiException refused) {
@@ -499,8 +500,7 @@ public final class SpamserviceConnection {
             this.lastFailure = null;
             this.attempts = 0;
             if (this.sink == null) {
-                this.sink = SecurityEventSinks.installManagedRemote(target.address() + EVENTS_PATH, reporting,
-                    ProtectedVisitors::isReported);
+                this.sink = SecurityEventSinks.installManagedRemote(target.address() + EVENTS_PATH, reporting);
             } else {
                 this.sink.replace(target.address() + EVENTS_PATH, reporting);
             }

@@ -95,8 +95,15 @@ public final class SharedLifts {
         }
     }
 
-    /** @return whether a next lift may be told: false once the service did not answer, or knows no withdrawals */
+    /**
+     * Tells of a lift, unless nothing may be said of its address ({@link SharedReports#keepsHome}).
+     *
+     * @return whether a next lift may be told: false once the service did not answer, or knows no withdrawals
+     */
     private boolean tell(@NonNull SpamserviceClient client, int banId, @NonNull String address, @NonNull Instant at) {
+        if (SharedReports.keepsHome(address)) {
+            return true;
+        }
         settleOn(client);
         try {
             client.withdrawReports(address, at.toEpochMilli());

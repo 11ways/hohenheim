@@ -464,7 +464,7 @@ public final class BanService {
         if (suspect == BanLadder.Suspect.PROGRAM && scope == BanScope.WEB && eventType != null
                 && !REPUTATION.equals(eventType)) {
             SecurityEvents.report(SecurityEventTypes.ATTACKER_BANNED, addressOf(normalized),
-                Map.of("evidence", eventType));
+                Map.of(SharedReports.EVIDENCE_DETAIL, eventType));
         }
     }
 

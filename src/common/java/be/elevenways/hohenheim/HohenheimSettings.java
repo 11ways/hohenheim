@@ -1199,6 +1199,15 @@ public class HohenheimSettings {
             .restartRequired()
             .build();
 
+        public static final SettingDefinition<Boolean> REPORTS_NAME_THIS_SERVER =
+                GROUP.buildSetting("reports_name_this_server", Boolean.class)
+            .defaultValue(true)
+            .description("Whether what this server reports to the spam service it uses, read by everybody who may "
+                + "open that spam service, names this server, its sites and the paths asked there. Off, a report "
+                + "says only the address, the kind of attack, how often and when, and nothing is reported about this "
+                + "server's own addresses or those people signed in from; what was sent before stays there")
+            .build();
+
         /**
          * Explicit operator opt-in for a spam service at an address on a private network (another Hohenheim on the
          * LAN): without it the address an administrator gives reaches the public internet only. Its own app is on

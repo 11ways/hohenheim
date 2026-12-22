@@ -14,6 +14,7 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.InetSocketAddress;
@@ -63,6 +64,10 @@ public final class FakeSpamservice implements AutoCloseable {
     private final Map<String, Map<String, Object>> samples = new ConcurrentHashMap<>();
     /** The external ids Hohenheim ensured a client for, with the key it gave each. */
     private final Map<String, String> ensured = new ConcurrentHashMap<>();
+    /** The name Hohenheim last gave each of those clients, by external id. */
+    private final Map<String, String> names = new ConcurrentHashMap<>();
+    /** Everything it was sent, in order: each request's method, address, headers and body. */
+    private final List<String> received = new CopyOnWriteArrayList<>();
     /** Per sample, the score a rescore gives it. */
     private final Map<String, Integer> rescores = new ConcurrentHashMap<>();
     /** Every report this Hohenheim took back, in order: the address and up to when. */
@@ -97,6 +102,8 @@ public final class FakeSpamservice implements AutoCloseable {
         handlers.put("/v1/clients/ensure", exchange -> {
             String body = body(exchange);
             this.ensured.put(String.valueOf(field(body, "external_id")), String.valueOf(field(body, "key")));
+            this.names.put(String.valueOf(field(body, "external_id")), String.valueOf(field(body, "name")));
+            this.accepted.add(String.valueOf(field(body, "key")));
             answer(exchange, 200, Map.of("client_id", UUID.randomUUID().toString(),
                 "external_id", String.valueOf(field(body, "external_id")), "created", true, "key_added", true));
         });
@@ -125,6 +132,7 @@ public final class FakeSpamservice implements AutoCloseable {
                 answer(exchange, 200, Map.of("withdrawn", true));
             }
         });
+        handlers.put("/v1/events", exchange -> answer(exchange, 200, Map.of("accepted", 1)));
         // Its own settings, one per group the settings page words, read as the spam service's settings API answers.
         handlers.put("/v1/manage/settings", exchange -> answer(exchange, 200, Map.of("revision", "r1",
             "settings", List.of(setting("scoring.spam_threshold", "Spam threshold", 50)))));
@@ -140,6 +148,10 @@ public final class FakeSpamservice implements AutoCloseable {
         });
         handlers.putAll(own);
         handlers.forEach((path, handler) -> this.server.createContext(path, exchange -> {
+            byte[] sent = exchange.getRequestBody().readAllBytes();
+            this.received.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
+                + exchange.getRequestHeaders().entrySet() + " " + new String(sent, StandardCharsets.UTF_8));
+            exchange.setStreams(new ByteArrayInputStream(sent), null);
             String given = exchange.getRequestHeaders().getFirst("Authorization");
             if (given == null || !given.startsWith("Bearer ") || !this.accepted.contains(given.substring(7))) {
                 answer(exchange, 401, Map.of("error", Map.of("code", "unauthorized", "message", "Unknown key")));
@@ -285,6 +297,16 @@ public final class FakeSpamservice implements AutoCloseable {
                 + SpamserviceConnection.get().snapshot().lastFailure());
         }
         ReputationLookups.forget();
+    }
+
+    /** @return the names its clients made by Hohenheim have by now, by external id */
+    public Map<String, String> names() {
+        return this.names;
+    }
+
+    /** @return everything it was sent, whole: each request's method, address, headers and body */
+    public List<String> received() {
+        return this.received;
     }
 
     /** @return the dictionary as the service holds it: per entry id, its word, score, language and leet */

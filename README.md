@@ -387,7 +387,8 @@ that wrapper):
         "reputation_ban_event_categories": "spam,auth,proxy",
         "reputation_ban_threshold":   25,
         "reputation_positive_event_weight": 10, // same-category negatives offset per positive
-        "reputation_ttl_seconds":     300
+        "reputation_ttl_seconds":     300,
+        "reports_name_this_server":   true // false: the spam service hears no server, site, path or person of the house
     },
 
     // Access & stats logging

@@ -4,7 +4,9 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.protoblast.common.i18n.MicrocopyFilter;
 import be.elevenways.protoblast.common.Blast;
@@ -14,6 +16,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.KnownSecurityEvents;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.server.security.SecurityEvent;
+import be.elevenways.zenit.server.security.SecurityEventSinks;
 import be.elevenways.zenit.server.security.SecurityEvents;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -70,9 +73,15 @@ public final class HohenheimSecurity {
     public static synchronized void boot() {
         if (!booted) {
             booted = true;
+            SecurityEventSinks.disclose(SharedReports.INSTANCE);
             SecurityEvents.addSink(HohenheimSecurity::acceptLocalEvent);
             HohenheimSettings.Security.NEVER_BAN.addChangeListener((context, next, previous) ->
                 PROTECTED_REFRESH.offer(NeverBanHostnames.INSTANCE::refresh));
+            // The spam service knows this server's client by its id: a connect gives it the name it has by now.
+            HohenheimSettings.Security.REPORTS_NAME_THIS_SERVER.addChangeListener((context, next, previous) ->
+                SpamserviceConnection.get().reconnect());
+            HohenheimSettings.Cluster.NAME.addChangeListener((context, next, previous) ->
+                SpamserviceConnection.get().reconnect());
             LinkedServerModel.SCHEMA.addAfterSaveHook(context -> linkedServersChanged());
             LinkedServerModel.SCHEMA.addAfterRemoveHook(context -> linkedServersChanged());
             describeEventTypes();
@@ -276,6 +285,18 @@ public final class HohenheimSecurity {
                 && IpLiterals.isLiteral(event.remoteIp())) {
             scoreVisitor(scorer, event.remoteIp(), event.type(), event.detail());
         }
+    }
+
+    /**
+     * What sshd told of a visitor that failed to sign in: scored, and its shared reputation looked up as a web
+     * visitor's is.
+     *
+     * AIDEV-NOTE: a ban over that reputation refuses the address at the sites ({@link BanScope#WEB}); its SSH is
+     * refused by the score of what it does there alone.
+     */
+    public static void failedAtSsh(@NonNull String type, @NonNull String ip) {
+        ReputationBanPolicy.INSTANCE.noteVisitor(ip);
+        scoreVisitor(SCORER, ip, type, null);
     }
 
     /**

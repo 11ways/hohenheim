@@ -84,7 +84,8 @@ public final class SecurityReportEnv {
     public static @NonNull Map<String, String> forSite(int siteId) {
         try {
             String base = baseUrlSource.get();
-            if (base == null) {
+            // What an app reports itself names its own paths and hosts, which no list here can hold back.
+            if (base == null || !SharedReports.named()) {
                 return Map.of();
             }
 
@@ -130,8 +131,11 @@ public final class SecurityReportEnv {
         return trimmed + EVENTS_PATH;
     }
 
-    /** The spamservice client name for a site: stable, slug-based. */
+    /** The spamservice client name for a site: stable, slug-based; naming no site while reports name none. */
     static @NonNull String clientName(@NonNull Row site, int siteId) {
+        if (!SharedReports.named()) {
+            return SharedReports.NAMELESS_CLIENT;
+        }
         String slug = site.get(SiteModel.SLUG);
         if (slug != null && !slug.isBlank()) {
             return "site:" + slug;

@@ -16075,6 +16075,8 @@
   "settings.hohenheim.security.nftables_ssh_ports.help": "Comma-separated TCP ports of the second nftables ban rule, the one SSH brute-force bans land in, kept apart so an SSH attacker is not blocked from websites and a web scanner is not blocked from SSH.",
   "settings.hohenheim.security.release_quarantine_days.label": "Release quarantine",
   "settings.hohenheim.security.release_quarantine_days.help": "Days a released hostname stays reserved for its former owner, refusing claims by a different owner to stop subdomain takeovers; 0 disables the quarantine.",
+  "settings.hohenheim.security.reports_name_this_server.label": "Reports name this server and its sites",
+  "settings.hohenheim.security.reports_name_this_server.help": "What this server reports to the spam service it uses, everybody who may open that spam service can read. On, a report says at which site and path it happened, and this server stands there under its own name. Off, a report says only the address, the kind of attack, how often and when, and nothing is reported about this server's own addresses, the never-ban list or people who signed in here; their sign-ins then no longer spare them a ban on other servers. What was sent before you switch this off stays in the spam service.",
   "settings.hohenheim.security.reputation_ban_event_categories.label": "Reputation ban categories",
   "settings.hohenheim.security.reputation_ban_event_categories.help": "Comma-separated, case-insensitive spamservice event categories whose counts feed the reputation ban decision; proxy stands for file probes and unknown names. What the IP datasets say (VPN, hosting, Tor, a proxy) never counts.",
   "settings.hohenheim.security.reputation_ban_threshold.label": "Reputation ban threshold",

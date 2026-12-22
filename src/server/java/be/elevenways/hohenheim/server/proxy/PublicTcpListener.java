@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.server.proxy;
 
 import be.elevenways.hohenheim.server.security.IpLiterals;
-import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.hohenheim.server.security.ReputationBanPolicy;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
@@ -332,9 +331,7 @@ public final class PublicTcpListener implements AutoCloseable {
      * anyone have anybody looked up and banned.
      */
     private static void noteRelayed(String visitor) {
-        if (!ProtectedVisitors.protects(visitor)) {
-            ReputationBanPolicy.INSTANCE.noteRequest(visitor);
-        }
+        ReputationBanPolicy.INSTANCE.noteVisitor(visitor);
     }
 
     /** Logs the first failure of a burst and every 25th after, so a storm cannot flood the log. */

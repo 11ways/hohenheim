@@ -102,8 +102,7 @@ public final class SshAuthWatcher {
     private volatile @Nullable String reportedError;
 
     private SshAuthWatcher() {
-        this(SshAuthWatcher::spawn,
-            (type, ip) -> HohenheimSecurity.scoreVisitor(HohenheimSecurity.scorer(), ip, type, null));
+        this(SshAuthWatcher::spawn, HohenheimSecurity::failedAtSsh);
     }
 
     /** Test constructor: inject the child and the scoring sink. */

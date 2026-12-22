@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.proxy;
 import be.elevenways.hohenheim.server.proxy.signal.RequestSignal.Answer;
 import be.elevenways.hohenheim.server.proxy.signal.RequestSignals;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
+import be.elevenways.hohenheim.server.security.SharedReports;
 import be.elevenways.hohenheim.server.security.ThreatScorer;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.server.security.SecurityEvents;
@@ -92,7 +93,7 @@ final class ServedAnswers {
             detail.put(ThreatScorer.SITE_DETAIL, hostname);
             detail.put("path", SignedPathTokens.redactPath(asked.raw()));
             detail.put("status", String.valueOf(status));
-            detail.put("signal", judged.signal().id().toString());
+            detail.put(SharedReports.SIGNAL_DETAIL, judged.signal().id().toString());
             SecurityEvents.report(type, clientIp, detail);
         }
     }

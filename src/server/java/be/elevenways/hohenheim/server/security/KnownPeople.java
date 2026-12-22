@@ -167,9 +167,19 @@ public final class KnownPeople {
 
     /** @return whether somebody signed in used the panel or tools from here lately, from memory alone */
     boolean usesThePanel(@Nullable String ip) {
+        return this.inMemory(ip).panel() != null;
+    }
+
+    /** @return whether somebody signed in from here lately, at the panel, the tools or a site, from memory alone */
+    boolean knows(@Nullable String ip) {
+        Days days = this.inMemory(ip);
+        return days.panel() != null || days.site() != null;
+    }
+
+    private @NonNull Days inMemory(@Nullable String ip) {
         Map<String, Days> loaded = isStored() ? this.known.peek(source()) : null;
         String address = loaded == null || loaded.isEmpty() ? null : IpLiterals.subnetKey(ip);
-        return address != null && loaded.getOrDefault(address, Days.NONE).since(oldestDay()).panel() != null;
+        return address == null ? Days.NONE : loaded.getOrDefault(address, Days.NONE).since(oldestDay());
     }
 
     /** Forgets the days over {@link #REMEMBERED_DAYS} days ago and every address left with none (the security sweep). */

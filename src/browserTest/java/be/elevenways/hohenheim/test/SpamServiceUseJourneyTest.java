@@ -6,16 +6,22 @@ import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.KnownAddressModel;
 import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.hohenheim.model.SpamserviceUse;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.DataDirectory;
+import be.elevenways.hohenheim.server.MachineName;
 import be.elevenways.hohenheim.server.cms.SpamserviceChoicePage;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.hohenheim.server.security.HohenheimSecurity;
+import be.elevenways.hohenheim.server.security.KnownPeople;
+import be.elevenways.hohenheim.server.security.SharedReports;
+import be.elevenways.hohenheim.server.security.ThreatScorer;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceApp;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceJarHook;
@@ -41,10 +47,13 @@ import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.orm.seed.Seeds;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
+import be.elevenways.zenit.server.security.SecurityEvents;
+import be.elevenways.zenit.server.setting.ServerSettings;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.BoundingBox;
 import org.junit.jupiter.api.AfterAll;
@@ -70,6 +79,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -506,6 +516,121 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
             }
             BanService.INSTANCE.refreshCache();
         }
+    }
+
+    /**
+     * A server that reports without names: nothing the spam service is sent, the reports, the lifts, the lookups and
+     * the client's own name alike, says which server or site it comes from or who its people are.
+     */
+    @Test
+    void reportsNameThisServerAndItsSitesOnlyWhileTheyMay() throws Exception {
+        McpHttpSession admin = McpCalls.presetSession(
+            Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)),
+            URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        String nameBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Cluster.NAME);
+        List<String> neverBanBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NEVER_BAN);
+        Integer flushBefore = ServerSettings.VALUES.getValue(ServerSettings.SecurityEvents.REPORT_FLUSH_SECONDS);
+        ServerSettings.VALUES.setValue(ServerSettings.SecurityEvents.REPORT_FLUSH_SECONDS, 1);
+        AtomicBoolean away = new AtomicBoolean();
+        try (FakeSpamservice shared = FakeSpamservice.start(Map.of("/v1/events", exchange -> {
+            exchange.sendResponseHeaders(away.get() ? 503 : 200, -1);
+            exchange.close();
+        }))) {
+            // 1. As installed, a report names the site and the path, and the client is called after the server, by its
+            //    id: a new name of the server renames it.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.NAME, "Zolderkamer");
+            untilNamed(shared, "Zolderkamer");
+            probe("203.0.113.90");
+            untilReceived(shared, "203.0.113.90");
+            assertThat(shared.received()).as("step 1").anySatisfy(sent -> assertThat(sent)
+                .contains("/v1/events", "203.0.113.90", "fotos.thuis.example", "/wp-login.php",
+                    "hohenheim:wordpress_login"));
+
+            // 2. Switched off by the tool, the same client loses the name; the spam service takes no reports just then,
+            //    so a probe and two bans from before the switch still wait to be sent.
+            away.set(true);
+            probe("203.0.113.96");
+            ban("203.0.113.92", BanScope.WEB, "proxy.probe");
+            ban("203.0.113.93", BanScope.WEB, "proxy.probe");
+            McpHttpSession.Answer off = admin.call("settings_blocking_set",
+                Map.of("reports_name_this_server", false));
+            assertThat(off.error()).as("step 2: " + off.text()).isFalse();
+            untilNamed(shared, "Hohenheim installation");
+            assertThat(shared.names()).as("step 2: one client, renamed")
+                .containsOnlyKeys(SpamserviceConnection.INSTALLATION_EXTERNAL_ID);
+            shared.received().clear();
+
+            // 3. A stranger's probe leaves with its type, address and signal; a sign-in, and whatever an address of the
+            //    house or of somebody who signed in sets off, does not leave at all.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("203.0.113.92"));
+            away.set(false);
+            SecurityEvents.report(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, "203.0.113.91",
+                Map.of(ThreatScorer.SITE_DETAIL, "fotos.thuis.example", "user", "grootmoeder"));
+            KnownPeople.INSTANCE.awaitPendingWrites();
+            for (String ip : List.of("203.0.113.91", "203.0.113.92", "fotos.thuis.example", "203.0.113.94")) {
+                probe(ip);
+            }
+
+            // 4. A lift is told for a stranger's address, by the lift and by the sweep alike never for the house's.
+            for (String ip : List.of("203.0.113.92", "203.0.113.93")) {
+                BanService.INSTANCE.lift(BanService.INSTANCE.blockingNow(ip).getFirst(), "Test Admin");
+            }
+            untilTold(shared, 1);
+            SecuritySweep.sweep();
+
+            // 5. Who fails to sign in at SSH is looked up as a web visitor is, one of the house never.
+            HohenheimSecurity.failedAtSsh(SecurityEventTypes.SSH_INVALID_USER, "203.0.113.92");
+            HohenheimSecurity.failedAtSsh(SecurityEventTypes.SSH_INVALID_USER, "203.0.113.95");
+            Poll.until("step 5: the SSH visitor is looked up", Duration.ofSeconds(5), Duration.ofMillis(10),
+                () -> shared.asked().contains("203.0.113.95"));
+
+            untilReceived(shared, "203.0.113.94");
+            String all = String.join("\n", shared.received());
+            assertThat(all).as("steps 3 to 5: THE ASSERTION, nothing sent names the server, a site, a path or a person")
+                .doesNotContainIgnoringCase("Zolderkamer").doesNotContain("thuis.example", "wp-login", "grootmoeder",
+                    "203.0.113.91", "203.0.113.92", SecurityEventTypes.AUTH_LOGIN_SUCCEEDED)
+                .doesNotContainIgnoringCase(MachineName.firstLabel());
+            assertThat(all).as("step 2: the probe that waited leaves too").contains("203.0.113.96");
+            assertThat(all).as("step 3: what does leave").contains("\"type\":\"proxy.probe\"",
+                "\"detail\":{\"signal\":\"hohenheim:wordpress_login\"}");
+            // Said until the spam service confirmed it, so once or twice; the sweep also tells the lifts another journey
+            // of this world left untold, which are not this one's.
+            assertThat(shared.takenBack()).as("step 4").extracting(Map.Entry::getKey)
+                .filteredOn(ip -> ip.startsWith("203.0.113.9")).containsOnly("203.0.113.93");
+
+            // 6. Switched on again it is as before.
+            admin.call("settings_blocking_set", Map.of("reports_name_this_server", true));
+            untilNamed(shared, "Zolderkamer");
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.REPORTS_NAME_THIS_SERVER, true);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.NAME, nameBefore);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, neverBanBefore);
+            ServerSettings.VALUES.setValue(ServerSettings.SecurityEvents.REPORT_FLUSH_SECONDS, flushBefore);
+            for (String ip : List.of("203.0.113.92", "203.0.113.93")) {
+                Models.get(BanModel.class).find().where(BanModel.IP.eq(ip)).delete();
+            }
+            Models.get(KnownAddressModel.class).find().where(KnownAddressModel.ADDRESS.eq("203.0.113.91")).delete();
+            KnownPeople.INSTANCE.forget();
+            BanService.INSTANCE.refreshCache();
+        }
+    }
+
+    /** A probe at a site as the dispatcher reports it, with a detail nobody has listed yet. */
+    private static void probe(String ip) {
+        SecurityEvents.report(SecurityEventTypes.PROBE, ip, Map.of(ThreatScorer.SITE_DETAIL, "fotos.thuis.example",
+            "path", "/wp-login.php", "status", "403", SharedReports.SIGNAL_DETAIL, "hohenheim:wordpress_login",
+            "added_later", "https://fotos.thuis.example/"));
+    }
+
+    private static void untilNamed(FakeSpamservice shared, String name) {
+        Poll.until("this server's client is called " + name, Duration.ofSeconds(5), Duration.ofMillis(10),
+            () -> name.equals(shared.names().get(SpamserviceConnection.INSTALLATION_EXTERNAL_ID)));
+    }
+
+    private static void untilReceived(FakeSpamservice shared, String ip) {
+        Poll.until("the spam service is told of " + ip, Duration.ofSeconds(10), Duration.ofMillis(20),
+            () -> shared.received().stream().anyMatch(sent -> sent.contains("/v1/events") && sent.contains(ip)));
     }
 
     /**

@@ -172,8 +172,9 @@ public final class ReputationBanPolicy {
     }
 
     /**
-     * Called on the proxy hot path for every client IP neither banned nor this installation's own, at a request and at
-     * a relayed TCP connection alike: cheap throttle checks inline, the actual lookup+decision on a background job.
+     * Called on the proxy hot path for every client IP neither banned nor this installation's own, at a request, at a
+     * relayed TCP connection and at a failed SSH sign-in alike: cheap throttle checks inline, the actual
+     * lookup+decision on a background job.
      */
     public void noteRequest(@Nullable String ip) {
         refreshSettings();
@@ -204,6 +205,13 @@ public final class ReputationBanPolicy {
         }
 
         this.executor.accept(() -> evaluate(ip, snapshot));
+    }
+
+    /** {@link #noteRequest} for a visitor nobody asked {@link ProtectedVisitors} about yet: one of ours is not noted. */
+    public void noteVisitor(@Nullable String ip) {
+        if (!ProtectedVisitors.protects(ip)) {
+            noteRequest(ip);
+        }
     }
 
     /** The async part: pull reputation, keep its facts, and ban when the category sum crosses the threshold. */
