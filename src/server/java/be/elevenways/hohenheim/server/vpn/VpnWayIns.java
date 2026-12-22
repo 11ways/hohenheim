@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.network.PrivateNames;
+import be.elevenways.hohenheim.server.network.VpnRoutes;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
@@ -244,15 +245,17 @@ public final class VpnWayIns {
     }
 
     /**
-     * Keeps every network's way in as its tick and the connection say, under the VPN's write lock, then the routing
-     * server ({@link VpnLanRoute#keep}) outside it: that round takes the lock around its exchanges with the VPN alone,
-     * never across a server's apt or ssh. A network that fails is logged and left.
+     * Keeps every network's way in as its tick and the connection say, under the VPN's write lock, then outside it the
+     * members' routes to what their network reaches ({@link VpnRoutes#keep}) and the routing server ({@link
+     * VpnLanRoute#keep}): that round takes the lock around its exchanges with the VPN alone, never across a server's
+     * apt or ssh. A network that fails is logged and left.
      *
      * @return the attempts of this round, excluding deferred retries and disabled work
      */
     public static @NonNull TaskBatch keepAll() {
         TaskBatch batch = new TaskBatch();
         keepWayIns(batch);
+        VpnRoutes.keep(batch);
         VpnLanRoute.keep(batch);
         return batch;
     }
@@ -341,6 +344,10 @@ public final class VpnWayIns {
                 closed++;
             }
         }
+        if (closed > 0) {
+            // The members' routes to what was reached go in the round after this write, outside the VPN's lock.
+            requestAfterCommit();
+        }
         return closed;
     }
 
@@ -361,6 +368,7 @@ public final class VpnWayIns {
             REACH.remove((Integer) network.get(NetworkModel.ID));
             destroyWayIn(network);
         }
+        requestAfterCommit();
         return left;
     }
 

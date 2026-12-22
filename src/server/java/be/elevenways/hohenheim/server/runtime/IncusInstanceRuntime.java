@@ -1013,10 +1013,15 @@ public final class IncusInstanceRuntime
                     + " is not reached inside", null);
             }
             List<NetworkCard> own = this.guestCards.setUpBefore(handle, cards);
-            if (own.stream().noneMatch(NetworkCard::setUpInside)) {
-                return GuestCardOutcome.NONE;
+            List<String> asFound = new ArrayList<>();
+            for (int index = 0; index < cards.size(); index++) {
+                if (cards.get(index).setUpInside() && !own.get(index).setUpInside()) {
+                    asFound.add(cards.get(index).guestName());
+                }
             }
-            return this.guestCards.apply(this.guestCards.judge(handle, own, true), true, this.macsOf(handle, own));
+            return own.stream().noneMatch(NetworkCard::setUpInside) ? GuestCardOutcome.NONE.leaving(asFound)
+                : this.guestCards.apply(this.guestCards.judge(handle, own, true), true, this.macsOf(handle, own))
+                    .leaving(asFound);
         }
         IncusGuestCards.Plan plan = this.judgeGuestCards(handle, cards);
         return plan == null ? GuestCardOutcome.NONE

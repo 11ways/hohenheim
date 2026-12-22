@@ -181,6 +181,17 @@ public interface InstanceRuntime {
     }
 
     /**
+     * Brings the ranges a running workload sends over its cards ({@link NetworkCard#routes}) level with what
+     * {@code cards} say, without a restart: what its network reaches over the VPN changed.
+     *
+     * @throws IOException when the workload could not be given or relieved of a route
+     */
+    default @NonNull GuestCardOutcome settleRoutes(@NonNull String handle, @NonNull List<NetworkCard> cards)
+            throws IOException {
+        return this.settleCards(handle, cards);
+    }
+
+    /**
      * Makes the groups of the shared folders a RUNNING guest writes in exactly {@code groups} in its own database, root
      * a member of each, and removes the ones Hohenheim gave it before ({@link GuestGroup#PREFIX}) that it no longer
      * writes in; a driver whose guests keep no group database of Hohenheim's (Docker: its groups ride the create) has

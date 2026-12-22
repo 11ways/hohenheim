@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 74;
+    public static final int VERSION = 75;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -159,6 +159,12 @@ public final class PrivilegedHelper {
      * one 19 answered, so an older helper still takes away what it wrote.
      */
     public static final int NETWORK_ROUTE_AWAY_SINCE = 19;
+
+    /**
+     * The lowest helper whose {@code network-route} arm writes the ranges a network reaches over the VPN: a network
+     * that reaches none is written by an older one as before.
+     */
+    public static final int NETWORK_ROUTE_REACHES_SINCE = 75;
 
     /**
      * The lowest helper whose {@link Verb#VOLUME_OWN} gives a folder to the owner its declaration names
@@ -583,7 +589,8 @@ public final class PrivilegedHelper {
         STAGING_OWN("staging-own", 18, false, true),
 
         /**
-         * {@code <bridge> <table> <gateway> <own address> <block> | <bridge> <table> none}: the route table and rules
+         * {@code <bridge> <table> <gateway>|direct <own address> <block> [<way in> <range>...] | <bridge> <table>
+         * none} (the way in and its ranges since 75, {@link #NETWORK_ROUTE_REACHES_SINCE}): the route table and rules
          * a network of one's own leaves through one of its apps by, the server's own DNS questions from the bridge's
          * address among them (since 38; the routes and the bridge's rule alone since 19), written again from nothing,
          * or taken away; only a network's bridge. Taking away is the form a helper 19 already answered. Since 68 it

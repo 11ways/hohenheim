@@ -272,11 +272,8 @@ public final class VpnReaches {
     }
 
     /**
-     * THE one write of a network's ranges: every change of what its members are routed to passes here.
-     *
-     * AIDEV-TODO: the members' routes follow from here. A round holds the VPN's write lock, so the member work
-     * belongs after it: note the network's id when this writes something else than stood, and set its members up again
-     * once VpnWayIns.keepWayIns has let the lock go.
+     * THE one write of a network's ranges: every change of what its members are routed to passes here. The members
+     * themselves follow by comparison once the VPN's write lock is let go (VpnRoutes), never from here.
      */
     private static void keepRanges(@NonNull Row network, @NonNull Map<String, Place> places) {
         VpnWayIns.keep(network, NetworkModel.VPN_REACH_RANGES, places.isEmpty() ? null

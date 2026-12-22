@@ -668,9 +668,10 @@ table migration:be.elevenways.hohenheim@2026_12_22_000002
   name unanswered_servers
   op add_column:servers:unanswered_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_22_000003
-  checksum dd123839bf3fd3e9bc5f596d54abad7ae97b44d32c53e0481a05ce6757bdbec2
+  checksum ef850ae88b487821eab24fed746cada13f8417b85005862f34530873fbf43db6
   class be.elevenways.hohenheim.migration.M030_VpnReaches
   name vpn_reaches
+  op add_column:network_members:vpn_routes|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:networks:vpn_reach_policies|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:networks:vpn_reach_ranges|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:networks:vpn_reaches|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null

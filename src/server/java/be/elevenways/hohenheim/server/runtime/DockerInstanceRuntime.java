@@ -28,6 +28,7 @@ import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunner;
@@ -310,6 +311,105 @@ public final class DockerInstanceRuntime
             this.docker.resizeTty(handle, ConsoleStreamSupport.INITIAL_COLS,
                 ConsoleStreamSupport.INITIAL_ROWS);
         }
+        this.routeStarted(handle);
+    }
+
+    /**
+     * Gives a container just started the routes of its cards on networks of one's own, which go with its network
+     * namespace at every stop: the app's member rows say them, as they say its connection ({@link #onOwnNetwork}).
+     *
+     * AIDEV-NOTE: every start of an app's container passes {@link #start} (Hohenheim's containers carry no restart
+     * policy of the daemon's; a crash comes back through InstanceConsoles), so the routes need no sweep. Without them
+     * the app's packets for a range leave by its own bridge, so a start that cannot write them is stopped and refused.
+     * What it sends in the half second before they stand does too. A container started by hand on the server gets them
+     * at Hohenheim's next start of it.
+     */
+    private void routeStarted(@NonNull String handle) throws IOException {
+        OwnerLabels.Owner owner = OwnerLabels.parse(RawValues.map(RawValues.map(
+            this.docker.inspectContainer(handle).get("Config")).get("Labels")));
+        Integer instanceId = OwnerLabels.instanceIdOf(owner);
+        List<NetworkCard> cards = instanceId == null ? List.of() : OwnNetworks.cardsHeldBy(instanceId);
+        if (cards.isEmpty()) {
+            return;
+        }
+        if (cards.stream().anyMatch(card -> !card.routes().isEmpty())) {
+            try {
+                this.writeRoutes(handle, cards);
+            } catch (IOException | RuntimeException unrouted) {
+                try {
+                    this.docker.stopContainer(handle, 0);
+                } catch (IOException | RuntimeException running) {
+                    unrouted.addSuppressed(running);
+                }
+                throw unrouted;
+            }
+        }
+        OwnNetworks.routesGiven(instanceId, cards);
+    }
+
+    /** How long the routes helper may take. */
+    private static final long ROUTES_TIMEOUT_MS = 30_000;
+
+    /**
+     * Brings the routes in a container's network namespace level with its cards', through a helper in that namespace
+     * ({@link ContainerHardening#NETWORK_ROUTES}); a container that does not run has no namespace, and gets them at
+     * its start.
+     */
+    private void writeRoutes(@NonNull String handle, @NonNull List<NetworkCard> cards) throws IOException {
+        if (this.status(handle).state() != ContainerState.RUNNING) {
+            return;
+        }
+        OwnerLabels.Owner owner = OwnerLabels.parse(RawValues.map(RawValues.map(
+            this.docker.inspectContainer(handle).get("Config")).get("Labels")));
+        if (owner == null) {
+            throw new IOException("Container '" + handle + "' carries no valid owner labels; its routes are not ours");
+        }
+        String helper = OneShot.ROUTES.beside(handle);
+        String ranges = String.join(", ", cards.stream().flatMap(card -> card.ranges().stream()).distinct().toList());
+        PreDeploySupport.Outcome outcome;
+        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(helper, name -> new Object())) {
+            try {
+                // The image of the network's way in, which runs on this same machine; its shell runs as root.
+                this.docker.ensureImage(VpnWayInKind.IMAGE, null);
+                OwnerLabels.removeHelperIfOwnedBy(this.docker, helper, owner.model(), owner.id());
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("Image", VpnWayInKind.IMAGE);
+                body.put("Labels", OwnerLabels.of(owner.model(), owner.id()));
+                body.put("Entrypoint", List.of("/bin/sh", "-c"));
+                body.put("Cmd", List.of(CardRoutes.script(NetworkCard.routedOnce(cards), false)));
+                body.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "container:" + handle)));
+                outcome = this.runToCompletion(helper, body, ContainerHardening.NETWORK_ROUTES, ROUTES_TIMEOUT_MS, 20,
+                    ignored -> { }, "routes");
+            } catch (IOException | RuntimeException failed) {
+                if (this.ended(handle)) {
+                    return;
+                }
+                throw new GuestCardRefused(GuestCardRefused.key("guest_card_routes_failed").withArg("ranges", ranges)
+                    .withArg("output", String.valueOf(failed.getMessage())), "The routes of '" + handle
+                    + "' could not be written: " + failed.getMessage(), failed);
+            }
+        }
+        // An app that ended meanwhile took the namespace with it: its end is judged where every app's is.
+        if ((outcome.timedOut() || outcome.exitCode() != 0) && !this.ended(handle)) {
+            String output = outcome.timedOut() ? "no answer in " + ROUTES_TIMEOUT_MS / 1000 + " s"
+                : outcome.outputTail().trim();
+            throw GuestCardRefused.of(GuestCardRefused.key("guest_card_routes_failed").withArg("ranges", ranges)
+                .withArg("output", output), "The routes of '" + handle + "' could not be written: " + output);
+        }
+    }
+
+    /** @return whether a container is known to run no more; false for a daemon that does not answer */
+    private boolean ended(@NonNull String handle) throws IOException {
+        ContainerState state = this.status(handle).state();
+        return state == ContainerState.STOPPED || state == ContainerState.ABSENT;
+    }
+
+    /** A container's names are the daemon's to answer, so only its routes are written again ({@link #settleCards}). */
+    @Override
+    public @NonNull GuestCardOutcome settleRoutes(@NonNull String handle, @NonNull List<NetworkCard> cards)
+            throws IOException {
+        this.writeRoutes(handle, cards);
+        return GuestCardOutcome.NONE;
     }
 
     /** Whether the daemon created this container with a pseudo-terminal ({@code Config.Tty}). */
@@ -2932,7 +3032,9 @@ public final class DockerInstanceRuntime
         /** The never-started container a file on the workload's mounts is read through while it is written. */
         READER("reader"),
         /** The sleeping container of the workload's image its folders' nested mount points are given through. */
-        MOUNT_POINTS("mountpoints");
+        MOUNT_POINTS("mountpoints"),
+        /** The helper in the workload's network namespace that writes the routes of its cards. */
+        ROUTES("routes");
 
         private final String suffix;
 
@@ -4154,10 +4256,23 @@ public final class DockerInstanceRuntime
                 this.docker.connectContainerAt(now.dockerNetwork(), handle, now.address(), now.ownNames(),
                     now.nameInside());
             }
+            if (!now.routes().isEmpty()) {
+                try {
+                    this.writeRoutes(handle, after);
+                } catch (IOException | RuntimeException unrouted) {
+                    // The join is refused, so the container holds no card its rows do not say.
+                    this.docker.disconnectContainerFromNetwork(now.dockerNetwork(), handle, true);
+                    throw unrouted;
+                }
+            }
             return GuestCardOutcome.NONE;
         }
         if (was != null && networks.containsKey(was.dockerNetwork())) {
             this.docker.disconnectContainerFromNetwork(was.dockerNetwork(), handle, true);
+            // The card's own routes went with it; a range another network of the app's leads to as well stays reached.
+            if (!was.routes().isEmpty() && after.stream().anyMatch(card -> !card.routes().isEmpty())) {
+                this.writeRoutes(handle, after);
+            }
         }
         return GuestCardOutcome.NONE;
     }

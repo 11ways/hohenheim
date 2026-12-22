@@ -14,8 +14,9 @@ import java.util.List;
  *
  * What a network's apps reach over the VPN (lane hh-guard, 2026-12-22): networks.vpn_reaches, the ids of the VPN's
  * resources a person chose; networks.vpn_reach_ranges, the range of each as the VPN last said it; and
- * networks.vpn_reach_policies, the ids of the access policies Hohenheim made for them. All three are null for every
- * existing network, which reaches nothing; down() drops them.
+ * networks.vpn_reach_policies, the ids of the access policies Hohenheim made for them; and
+ * network_members.vpn_routes, the ranges an app on it was last given a route to. All four are null for every existing
+ * network and app, which reach nothing; down() drops them.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -34,11 +35,14 @@ public final class M030_VpnReaches extends HohenheimMigration {
                 table.addColumn(added, ColumnType.TEXT, column -> column.nullable(true));
             }
         });
+        builder.alterTable("network_members", table ->
+            table.addColumn("vpn_routes", ColumnType.TEXT, column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
         // What a network's apps reach over the VPN (lane hh-guard, 2026-12-22).
+        builder.alterTable("network_members", table -> table.dropColumn("vpn_routes"));
         builder.alterTable("networks", table -> {
             for (String added : List.of("vpn_reach_policies", "vpn_reach_ranges", "vpn_reaches")) {
                 table.dropColumn(added);

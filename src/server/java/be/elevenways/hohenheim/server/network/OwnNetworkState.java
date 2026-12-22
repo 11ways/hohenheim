@@ -14,6 +14,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +40,7 @@ import java.util.regex.Pattern;
  * @param forwarder where the network's forwarder sends its part of the ending ({@code address#port}), null for nowhere
  * @param wayIn     the instance id of the network's way in, null while it has none
  * @param resolvers the name servers a way out through an app asks every other name, in order
+ * @param reaches   the ranges its apps reach over the VPN through its way in, as the last round kept them (VpnReaches)
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -46,10 +48,11 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
                               IpRanges.@NonNull Range block, @NonNull NetworkWayOut wayOut,
                               @Nullable Integer gatewayInstanceId, @NonNull List<Member> members,
                               @NonNull String ending, @Nullable String forwarder, @Nullable Integer wayIn,
-                              @NonNull List<String> resolvers) {
+                              @NonNull List<String> resolvers, @NonNull List<String> reaches) {
 
     public OwnNetworkState {
         resolvers = List.copyOf(resolvers);
+        reaches = List.copyOf(reaches);
     }
 
     /** The bridge's offset in its block: the gateway and name server of its members. */
@@ -170,7 +173,7 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         return new OwnNetworkState(network.get(NetworkModel.ID), network.get(NetworkModel.NAME),
             network.get(NetworkModel.LABEL), block, NetworkModel.wayOutOf(network),
             network.get(NetworkModel.GATEWAY_INSTANCE_ID), List.copyOf(members), ending, forwarder, wayIn,
-            NetworkModel.resolversOf(network));
+            NetworkModel.resolversOf(network), NetworkModel.vpnReachRangesOf(network));
     }
 
     // -- the block ------------------------------------------------------------
@@ -300,11 +303,17 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         return null;
     }
 
-    /** @return the card one member gets; the gateway's forwards the others' packets */
+    /**
+     * @return the card one member gets; the gateway's forwards the others' packets, and every card but a database's and
+     *         a member's connection (whose packets the network's table routes, {@link #routeScript}) carries the ranges
+     *         the network reaches over the VPN
+     */
     public @NonNull NetworkCard cardOf(@NonNull Member member) {
+        List<NetworkCard.Route> routes = member.opensNothing() || member.takesWayOut() ? List.of()
+            : this.reaches.stream().map(range -> new NetworkCard.Route(range, this.wayInAddress())).toList();
         return new NetworkCard(this.bridge(), this.dockerNetwork(), member.address(), this.gateway(),
             this.block.prefixLength(), this.domain(), this.hostNames(), member.managesCard(), member.takesWayOut(),
-            member.equals(this.gatewayMember()));
+            member.equals(this.gatewayMember()), routes);
     }
 
     // -- what the engines are told ----------------------------------------------
@@ -441,6 +450,11 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         return this.wayOut.needsGateway() && gateway != null ? gateway.address() : null;
     }
 
+    /** @return whether the network keeps a route table: it leaves through an app, or reaches ranges over the VPN */
+    public boolean routed() {
+        return this.routeGateway() != null || !this.reaches.isEmpty();
+    }
+
     /**
      * The route table's commands, as run where the shell is root and as the helper's {@code network-route} arm runs
      * them: the routes are replaced in place before the rules are touched, so the bridge never falls to the main
@@ -472,21 +486,46 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
      * inside the network reached directly. Selected by source, protocol and port 53 alone: the forwarder's answers to
      * the members and everything else the server sends there keep the main table.
      *
-     * @param own   the bridge's own address, the forwarder's source
-     * @param block the network's block, {@code 10.10.0.0/24}
+     * AIDEV-NOTE: the ranges the network reaches over the VPN are for the members whose connection it is: their packets
+     * come to the bridge, and the table sends a range back into it to the way in, with an unreachable route behind it
+     * as the default has one, so none leaves by the server's own way while the app is stopped. A network that leaves
+     * through no app holds no default there, so everything else falls through to the main table as before. A range
+     * taken off goes from the table by the same run: every destination there but the ones just written is deleted.
+     *
+     * @param gateway the way out's address, null for a network that leaves through no app
+     * @param own     the bridge's own address, the forwarder's source
+     * @param block   the network's block, {@code 10.10.0.0/24}
+     * @param wayIn   the way in's address, which the ranges are sent through
+     * @param ranges  what the network reaches over the VPN; with none and no gateway the table is taken away
      */
     public static @NonNull String routeScript(@NonNull String bridge, int table, @Nullable String gateway,
-                                              @NonNull String own, @NonNull String block) {
+                                              @NonNull String own, @NonNull String block, @NonNull String wayIn,
+                                              @NonNull List<String> ranges) {
         String locked = "exec 9>" + ROUTE_LOCK + " && flock -w 15 9";
-        if (gateway == null) {
+        if (gateway == null && ranges.isEmpty()) {
             return locked + " && { while ip rule del lookup " + table + " 2>/dev/null; do :; done; ip route flush table "
                 + table + " 2>/dev/null; true; }";
         }
         List<String> rules = routeRules(bridge, own);
         String lookup = " lookup " + table;
-        return locked + " && ip route replace default via " + gateway + " dev " + bridge + " table " + table
-            + " && ip route replace unreachable default metric 4000 table " + table
-            + " && ip route replace " + block + " dev " + bridge + " table " + table
+        StringBuilder routes = new StringBuilder();
+        StringBuilder kept = new StringBuilder(" ").append(block).append(' ');
+        if (gateway != null) {
+            routes.append(" && ip route replace default via ").append(gateway).append(" dev ").append(bridge)
+                .append(" table ").append(table).append(" && ip route replace unreachable default metric 4000 table ")
+                .append(table);
+            kept.append("default ");
+        }
+        for (String range : ranges) {
+            routes.append(" && ip route replace ").append(range).append(" via ").append(wayIn).append(" dev ")
+                .append(bridge).append(" table ").append(table).append(" && ip route replace unreachable ")
+                .append(range).append(" metric 4000 table ").append(table);
+            kept.append(shownRange(range)).append(' ');
+        }
+        return locked + " && ip route replace " + block + " dev " + bridge + " table " + table + routes
+            + " && t=\"$(ip route show table " + table + ")\" && printf '%s\\n' \"$t\" | while read -r a b rest; do"
+            + " [ \"$a\" != unreachable ] || a=\"$b\"; case '" + kept + "' in *\" $a \"*) ;;"
+            + " *) ip route del \"$a\" table " + table + " || exit 1;; esac; done"
             + " && r=\"$(ip rule show)\" && plan=\"$(printf '%s\\n' \"$r\" | awk -v table=" + table + " -v s1='"
             + rules.get(0) + "' -v s2='" + rules.get(1) + "' -v s3='" + rules.get(2) + "' '" + ROUTE_PLACE + "')\""
             + " && case \"$plan\" in \"refuse \"*) echo \"no priority is free in front of the rule '${plan#refuse }',"
@@ -502,7 +541,32 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
 
     /** Whether the machine's rules, as {@code ip rule show} printed them, are the ones this network's route keeps. */
     public boolean routeHolds(@NonNull String shown) {
-        return routeHolds(shown, this.bridge(), this.routeTable(), this.routeGateway() == null ? null : this.gateway());
+        return routeHolds(shown, this.bridge(), this.routeTable(), this.routed() ? this.gateway() : null);
+    }
+
+    /**
+     * Whether the network's route table, as {@code ip route show table} printed it, sends exactly its ranges to the way
+     * in, each with the unreachable route behind it.
+     */
+    public boolean rangesHold(@NonNull String shown) {
+        Set<String> sent = new HashSet<>();
+        Set<String> closed = new HashSet<>();
+        for (String line : shown.lines().map(each -> each.replaceAll("\\s+", " ").trim()).toList()) {
+            String[] words = line.split(" ");
+            if (words.length > 2 && words[1].equals("via") && words[2].equals(this.wayInAddress())) {
+                sent.add(words[0]);
+            } else if (words.length > 1 && words[0].equals("unreachable") && !words[1].equals("default")) {
+                closed.add(words[1]);
+            }
+        }
+        Set<String> wanted = new HashSet<>();
+        this.reaches.forEach(range -> wanted.add(shownRange(range)));
+        return sent.equals(wanted) && closed.equals(wanted);
+    }
+
+    /** @return a range as {@code ip route show} prints it: one address without its length */
+    private static @NonNull String shownRange(@NonNull String range) {
+        return range.endsWith("/32") ? range.substring(0, range.length() - 3) : range;
     }
 
     /**
@@ -510,7 +574,7 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
      * every foreign rule but those at priority 0, where it leaves through an app; none of its table otherwise; read the
      * way the scripts read them ({@link #ROUTE_PLACE}).
      *
-     * @param own the bridge's own address where the network leaves through an app, null where it does not
+     * @param own the bridge's own address where the network keeps a route table, null where it does not
      */
     public static boolean routeHolds(@NonNull String shown, @NonNull String bridge, int table, @Nullable String own) {
         List<Matcher> lines = shown.lines().map(line -> SHOWN_RULE.matcher(line.replaceAll("\\s+", " ").trim()))

@@ -246,8 +246,11 @@ final class IncusGuestCards {
         /** @return the shell lines bringing the cards leaving down while their files still name them; empty for none */
         @NonNull String down(@NonNull List<String> leaving);
 
-        /** @return the shell lines bringing up the cards the shell variable {@code $up} names */
-        @NonNull String up();
+        /**
+         * @return the shell lines bringing up the cards the shell variable {@code $up} names and the routes the cards
+         *         carry, exiting non-zero when either fails
+         */
+        @NonNull String up(@NonNull List<NetworkCard> cards);
 
         /**
          * @return shell lines run in the running guest once the files are written, exiting non-zero (printing why)
@@ -284,6 +287,11 @@ final class IncusGuestCards {
             if (perCard) {
                 text.append("DNS=").append(card.gateway()).append("\nDomains=~").append(card.domain()).append('\n');
             }
+            // Measured on Daystrom 2026-12-22 (Debian 13, container and VM): a reload writes and removes a route live.
+            for (NetworkCard.Route route : card.routes()) {
+                text.append("\n[Route]\nDestination=").append(route.range()).append("\nGateway=").append(route.via())
+                    .append('\n');
+            }
             return text.toString();
         }
 
@@ -308,8 +316,8 @@ final class IncusGuestCards {
         }
 
         @Override
-        public @NonNull String up() {
-            return "networkctl reload";
+        public @NonNull String up(@NonNull List<NetworkCard> cards) {
+            return "networkctl reload || exit $?";
         }
     };
 
@@ -337,8 +345,14 @@ final class IncusGuestCards {
 
         @Override
         public @NonNull String contentOf(@NonNull NetworkCard card, boolean perCard) {
-            return written(card) + "auto " + card.guestName() + "\niface " + card.guestName() + " inet static\n"
-                + "    address " + card.address() + "/" + card.prefixLength() + "\n";
+            StringBuilder text = new StringBuilder(written(card)).append("auto ").append(card.guestName())
+                .append("\niface ").append(card.guestName()).append(" inet static\n    address ")
+                .append(card.address()).append('/').append(card.prefixLength()).append('\n');
+            // A route that cannot be written never keeps the card itself from coming up at a boot.
+            for (NetworkCard.Route route : card.routes()) {
+                text.append("    up ").append(CardRoutes.replace(card, route, true)).append(" || true\n");
+            }
+            return text.toString();
         }
 
         @Override
@@ -375,9 +389,10 @@ final class IncusGuestCards {
             return lines.toString();
         }
 
+        /** ifup leaves a card that is up as it is, so the routes of a running guest are written beside it. */
         @Override
-        public @NonNull String up() {
-            return "[ -z \"$up\" ] || ifup $up";
+        public @NonNull String up(@NonNull List<NetworkCard> cards) {
+            return "[ -z \"$up\" ] || ifup $up || exit $?\n" + CardRoutes.script(cards, true);
         }
     };
 
@@ -464,7 +479,7 @@ final class IncusGuestCards {
                     before.put(changed, guest.read(changed));
                     writes.put(changed, sourced.getValue());
                 }
-                for (NetworkCard card : managed) {
+                for (NetworkCard card : NetworkCard.routedOnce(managed)) {
                     String path = manager.fileOf(card);
                     String held = guest.isFile(path) ? guest.read(path) : null;
                     if (held != null && !held.startsWith(MARKER) || held == null && guest.exists(path)) {
@@ -1065,7 +1080,7 @@ final class IncusGuestCards {
         List<String> names = cards.stream().map(NetworkCard::guestName).toList();
         String script = "up=; missing=\nfor n in " + String.join(" ", names) + "; do\n"
             + "  if [ -e /sys/class/net/$n ]; then up=\"$up $n\"; else missing=\"$missing $n\"; fi\ndone\n"
-            + manager.up() + " || exit $?\necho \"" + MISSING + "$missing\"\n";
+            + manager.up(NetworkCard.routedOnce(cards)) + "\necho \"" + MISSING + "$missing\"\n";
         String output = this.run(handle, script, names.getFirst());
         for (String line : output.split("\n")) {
             if (line.startsWith(MISSING)) {

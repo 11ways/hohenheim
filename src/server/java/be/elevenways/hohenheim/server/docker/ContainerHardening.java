@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.docker;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -236,6 +237,17 @@ public final class ContainerHardening {
      * set-id bits or file capabilities, so not the guest filler's FSETID or SETFCAP.
      */
     public static final Profile MACHINE_FILLER = new Profile("machine-filler", List.of("DAC_OVERRIDE"));
+
+    /**
+     * The one helper that writes a running app's routes on its networks of one's own (DockerInstanceRuntime): it runs
+     * in that app's network namespace and nowhere else, with NET_ADMIN and nothing beside it.
+     *
+     * AIDEV-NOTE: the only profile a {@code container:} network mode is admitted for ({@link #joinedByRoutes}), and
+     * only to the container of its own owner, so no app's network is ever another's to change. Its HostConfig may hold
+     * that key alone: no mount, no port, no device. The app itself is never given NET_ADMIN by it. Measured on
+     * Daystrom 2026-12-22 (docker run --cap-drop ALL --cap-add NET_ADMIN --network container:...): 467 ms.
+     */
+    public static final Profile NETWORK_ROUTES = new Profile("network-routes", List.of("NET_ADMIN"));
 
     /**
      * THE closed set of capabilities a container workload's author (a stack service, a
@@ -637,14 +649,16 @@ public final class ContainerHardening {
                 + ") or a new app's Docker volumes (labelled " + FILLS_VOLUMES + ") runs with a filler's"
                 + " capabilities, and that helper runs with no other profile.");
         }
-        refuseEscapes(hostConfig, owner, readsHold, fillsGuest, fillsVolumes);
+        refuseEscapes(hostConfig, owner, readsHold, fillsGuest, fillsVolumes, joinedByRoutes(hostConfig, profile, owner));
         NetworkCard connection = requireMembership(hostConfig, profile, owner);
         requireOwnNetworkEndpoint(containerSpec, hostConfig, connection);
         Confinement confinement = profile.confinement();
         if (confinement != null) {
             refuseUnconfined(containerSpec, hostConfig, tighterPidsLimit);
         }
-        boolean wayOut = confinement == null && GatewayRole.holds(OwnerLabels.instanceIdOf(owner));
+        // The routes helper of an app that is a way out is that app's by its labels, never the way out itself.
+        boolean wayOut = confinement == null && profile != NETWORK_ROUTES
+            && GatewayRole.holds(OwnerLabels.instanceIdOf(owner));
 
         hostConfig.put("CapDrop", List.of("ALL"));
         List<String> capabilities = new ArrayList<>(profile.capabilities());
@@ -817,7 +831,8 @@ public final class ContainerHardening {
      * structs the same way. Never compare a caller-supplied HostConfig key with equals().
      */
     private static void refuseEscapes(Map<String, Object> hostConfig, OwnerLabels.@Nullable Owner owner,
-                                      @Nullable String readsHold, @Nullable String fillsGuest, boolean fillsVolumes) {
+                                      @Nullable String readsHold, @Nullable String fillsGuest, boolean fillsVolumes,
+                                      @Nullable String joined) {
         Map<String, Object> folded = caseFolded(hostConfig);
         for (Object rawKey : hostConfig.keySet()) {
             String key = String.valueOf(rawKey);
@@ -844,7 +859,8 @@ public final class ContainerHardening {
                     + key + " = \"host\" shares a host namespace with the container, which is a"
                     + " container escape by definition.");
             }
-            if (value instanceof String text && fold(text).startsWith(JOIN_CONTAINER)) {
+            if (value instanceof String text && fold(text).startsWith(JOIN_CONTAINER)
+                    && !(key.equals("NetworkMode") && text.equals(joined))) {
                 throw new Refused("REFUSED to create container: HostConfig."
                     + key + " = \"" + text + "\" joins another container's namespace, which"
                     + " inherits that container's isolation instead of having any of its own"
@@ -1162,6 +1178,26 @@ public final class ContainerHardening {
         }
         return connection.address().equals(caseFolded(ipam).get(fold("IPv4Address")))
             && (aliases == null || aliases instanceof List<?> named && named.equals(connection.ownNames()));
+    }
+
+    /**
+     * @return the network mode the routes helper ({@link #NETWORK_ROUTES}) runs under, null for any other profile
+     * @throws Refused unless its HostConfig holds that mode alone and it names the container of the helper's own app
+     */
+    private static @Nullable String joinedByRoutes(@NonNull Map<String, Object> hostConfig, @NonNull Profile profile,
+                                                   OwnerLabels.@Nullable Owner owner) {
+        if (profile != NETWORK_ROUTES) {
+            return null;
+        }
+        String mode = hostConfig.size() == 1 && hostConfig.get("NetworkMode") instanceof String only ? only : "";
+        ControllerScope.Scoped app = mode.startsWith(JOIN_CONTAINER)
+            ? ControllerScope.parse(mode.substring(JOIN_CONTAINER.length())) : null;
+        if (app == null || !app.isOurs() || !ControllerScope.KIND_INSTANCE.equals(app.kind())
+                || !OwnerLabels.matches(owner, InstanceModel.MODEL_ID, app.discriminator())) {
+            throw new Refused("REFUSED to create container: the routes helper runs in the network namespace of its own"
+                + " app's container and holds nothing else, got " + hostConfig + " for owner " + owner + ".");
+        }
+        return mode;
     }
 
     /**

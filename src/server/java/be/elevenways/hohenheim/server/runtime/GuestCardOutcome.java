@@ -14,24 +14,32 @@ import java.util.List;
  * @param byHand           whether nothing was set up inside the guest, which Hohenheim cannot reach there (a virtual
  *                         machine whose agent does not answer, or a system other than Linux): its operator sets the
  *                         card up by hand
+ * @param leftAsFound      the names inside the guest of managed cards nothing was written for, as their operator set
+ *                         them up before Hohenheim did (a virtual machine that joined before W2)
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record GuestCardOutcome(@Nullable String guestFileChanged, @NonNull List<String> upAtNextStart,
-                               boolean byHand) {
+                               boolean byHand, @NonNull List<String> leftAsFound) {
 
     /** A change that did nothing inside the guest worth saying. */
     public static final GuestCardOutcome NONE = new GuestCardOutcome(null, List.of());
 
     /** A card given to a guest Hohenheim cannot set it up in. */
-    public static final GuestCardOutcome BY_HAND = new GuestCardOutcome(null, List.of(), true);
+    public static final GuestCardOutcome BY_HAND = new GuestCardOutcome(null, List.of(), true, List.of());
 
     public GuestCardOutcome {
         upAtNextStart = List.copyOf(upAtNextStart);
+        leftAsFound = List.copyOf(leftAsFound);
     }
 
     /** A card set up inside its guest. */
     public GuestCardOutcome(@Nullable String guestFileChanged, @NonNull List<String> upAtNextStart) {
-        this(guestFileChanged, upAtNextStart, false);
+        this(guestFileChanged, upAtNextStart, false, List.of());
+    }
+
+    /** @return this outcome, naming the managed cards nothing was written for */
+    public @NonNull GuestCardOutcome leaving(@NonNull List<String> asFound) {
+        return new GuestCardOutcome(this.guestFileChanged, this.upAtNextStart, this.byHand, asFound);
     }
 }

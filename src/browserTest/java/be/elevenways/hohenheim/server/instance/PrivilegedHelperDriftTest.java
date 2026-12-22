@@ -906,7 +906,8 @@ class PrivilegedHelperDriftTest {
         int locked = body.indexOf("exec 9>\"" + OwnNetworkState.ROUTE_LOCK + "\"", routeArm);
         int waited = body.indexOf("flock -w 15 9 || refuse", locked);
         assertThat(List.of(locked > routeArm, waited > locked, waited < rulesRead,
-                OwnNetworkState.routeScript("habcdefghijklmn", 20001, "10.10.0.2", "10.10.0.1", "10.10.0.0/24")
+                OwnNetworkState.routeScript("habcdefghijklmn", 20001, "10.10.0.2", "10.10.0.1", "10.10.0.0/24",
+                    "10.10.0.2", List.of())
                     .startsWith("exec 9>" + OwnNetworkState.ROUTE_LOCK + " && flock -w 15 9 && "),
                 PrivilegedHelper.VERSION >= 69))
             .as("step 47: both forms lock the table before they read its rules, and the helper raised")
@@ -925,7 +926,8 @@ class PrivilegedHelperDriftTest {
         int refusedRoom = body.indexOf("refuse\\ *) refuse \"no priority is free in front of the rule", planned);
         assertThat(List.of(planned > routeArm, confirming > planned, refusedRoom > confirming,
                 refusedRoom < moving, movedIn > moving, confirmed > movedIn, movedOut > confirmed,
-                OwnNetworkState.routeScript("habcdefghijklmn", 20001, "10.10.0.2", "10.10.0.1", "10.10.0.0/24")
+                OwnNetworkState.routeScript("habcdefghijklmn", 20001, "10.10.0.2", "10.10.0.1", "10.10.0.0/24",
+                    "10.10.0.2", List.of())
                     .contains("'" + OwnNetworkState.ROUTE_PLACE + "'"),
                 PrivilegedHelper.VERSION >= 70))
             .as("step 48: the helper's plan is the controller's, refused before any change, a move added, confirmed"
@@ -1025,5 +1027,24 @@ class PrivilegedHelperDriftTest {
                 PrivilegedHelper.VERSION >= GuestSwap.BACK_SINCE))
             .as("step 52: back exchanges only the way back's own subvolume; drop awaits the drops before it")
             .containsExactly(true, true, true, true, true, true, true, true, true, true, true);
+
+        // 53. (2026-12-22) Helper 75: network-route takes the ranges a network reaches over the VPN, each sent to the
+        //     way in with an unreachable route behind it and read for its shape first, for a network that leaves
+        //     through no app ('direct') too; what the call does not name goes from the table, as root's shell's form
+        //     does it.
+        int rangeShape = body.indexOf("refuse \"'$range' is not an IPv4 range\"", routeArm);
+        int rangeSent = body.indexOf("ip route replace \"$range\" via \"$way_in\" dev \"$bridge\" table \"$table\"",
+            rangeShape);
+        int rangeClosed = body.indexOf("ip route replace unreachable \"$range\" metric 4000 table \"$table\"", rangeSent);
+        int othersGone = body.indexOf("ip route del \"$to\" table \"$table\" || refuse", rangeClosed);
+        String direct = OwnNetworkState.routeScript("habcdefghijklmn", 20001, null, "10.10.0.1", "10.10.0.0/24",
+            "10.10.0.2", List.of("10.47.0.0/16"));
+        assertThat(List.of(rangeShape > routeArm, rangeSent > rangeShape, rangeClosed > rangeSent,
+                othersGone > rangeClosed, othersGone < rulesRead,
+                direct.contains("ip route replace 10.47.0.0/16 via 10.10.0.2 dev habcdefghijklmn table 20001"),
+                direct.contains("ip route replace unreachable 10.47.0.0/16 metric 4000 table 20001"),
+                !direct.contains("replace default"), PrivilegedHelper.VERSION >= PrivilegedHelper.NETWORK_ROUTE_REACHES_SINCE))
+            .as("step 53: both forms send a range to the way in, closed behind it, and take away what is not named")
+            .containsExactly(true, true, true, true, true, true, true, true, true);
     }
 }

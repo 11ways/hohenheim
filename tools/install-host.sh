@@ -2049,7 +2049,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=74
+HELPER_VERSION=75
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3113,7 +3113,7 @@ usage() {
     printf '       hohenheim-helper screen-show console|page|nothing < page address\n' >&2
     printf '       hohenheim-helper screen-bright <percent, 1 to 100>\n' >&2
     printf '       hohenheim-helper staging-own <area root>\n' >&2
-    printf '       hohenheim-helper network-route <bridge> <table> <gateway> <own address> <block> | <bridge> <table> none\n' >&2
+    printf '       hohenheim-helper network-route <bridge> <table> <gateway>|direct <own address> <block> [<way in> <range>...] | <bridge> <table> none\n' >&2
     printf '       hohenheim-helper volume-share <path> <group>\n' >&2
     printf '       hohenheim-helper vpn-route up <https management address> <peer name> <ranges> < setup key\n' >&2
     printf '       hohenheim-helper vpn-route ranges <ranges> | down | read\n' >&2
@@ -7981,7 +7981,11 @@ case "$verb" in
         # while a gateway changes. 'none' takes every rule of the table away, then the table. Only a Hohenheim
         # network's bridge that exists (h, six base-36 digits, the controller token), a table of its range (20000 +
         # the network id), an address the bridge holds and the block the machine routes on it.
-        [ $# -eq 3 ] || [ $# -eq 5 ] || usage
+        # Since 75 it takes the ranges the network reaches over the VPN too, each sent back into the bridge to the
+        # network's way in with an unreachable route behind it, so none leaves by the machine's own way while that app
+        # is stopped; 'direct' for the gateway is a network that leaves through no app, whose table holds no default.
+        # Every destination of the table but the ones this call names is taken from it.
+        [ $# -eq 3 ] || [ $# -eq 5 ] || [ $# -ge 7 ] || usage
         bridge="$1"; table="$2"; gateway="$3"
         [[ "$bridge" =~ ^h[0-9a-z]{14}$ ]] || refuse "'$bridge' is not a Hohenheim network's bridge"
         [[ "$table" =~ ^[0-9]{5,10}$ ]] && (( table > 20000 && table <= 2147503647 )) \
@@ -7993,20 +7997,44 @@ case "$verb" in
         exec 9>"/run/hohenheim-network-route.lock" || refuse "the lock of this machine's route rules cannot be opened"
         flock -w 15 9 || refuse "another apply of a network's route works on this machine now; nothing was written"
         if [ "$gateway" != none ]; then
-            [ $# -eq 5 ] || usage
-            own="$4"; block="$5"
+            [ $# -ge 5 ] || usage
+            own="$4"; block="$5"; way_in="${6:-}"
+            [ "$gateway" != direct ] || [ -n "$way_in" ] || usage
             address_shape='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
-            [[ "$gateway" =~ $address_shape ]] || refuse "'$gateway' is not an IPv4 address"
+            [ "$gateway" = direct ] || [[ "$gateway" =~ $address_shape ]] || refuse "'$gateway' is not an IPv4 address"
+            [ -z "$way_in" ] || [[ "$way_in" =~ $address_shape ]] || refuse "'$way_in' is not an IPv4 address"
             [[ "$own" =~ $address_shape ]] || refuse "'$own' is not an IPv4 address"
             block_shape='^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$'
             [[ "$block" =~ $block_shape ]] || refuse "'$block' is not an IPv4 block"
             ip -4 -o addr show dev "$bridge" | grep -qF " inet $own/" || refuse "$bridge does not hold $own"
             ip -4 route show table main dev "$bridge" | grep -qE "^${block//./\\.}( |\$)" \
                 || refuse "the machine routes no $block on $bridge"
-            ip route replace default via "$gateway" dev "$bridge" table "$table" \
-                && ip route replace unreachable default metric 4000 table "$table" \
-                && ip route replace "$block" dev "$bridge" table "$table" \
-                || refuse "the route through $gateway could not be written"
+            for range in "${@:7}"; do
+                [[ "$range" =~ $block_shape ]] || refuse "'$range' is not an IPv4 range"
+                (( ${range##*/} > 0 && ${range##*/} <= 32 )) || refuse "'$range' is no range a network reaches"
+            done
+            ip route replace "$block" dev "$bridge" table "$table" || refuse "the route to $block could not be written"
+            kept=" $block "
+            if [ "$gateway" != direct ]; then
+                ip route replace default via "$gateway" dev "$bridge" table "$table" \
+                    && ip route replace unreachable default metric 4000 table "$table" \
+                    || refuse "the route through $gateway could not be written"
+                kept="${kept}default "
+            fi
+            for range in "${@:7}"; do
+                ip route replace "$range" via "$way_in" dev "$bridge" table "$table" \
+                    && ip route replace unreachable "$range" metric 4000 table "$table" \
+                    || refuse "the route to $range through $way_in could not be written"
+                kept="${kept}${range%/32} "
+            done
+            held="$(ip route show table "$table")" || refuse "the routes of $bridge could not be read, so none was taken away"
+            while read -r to behind _; do
+                [ "$to" != unreachable ] || to="$behind"
+                case "$kept" in
+                    *" $to "*) ;;
+                    *) ip route del "$to" table "$table" || refuse "the route to $to could not be taken away" ;;
+                esac
+            done <<< "$held"
             # One rule of each kind (since 68), each in front of every foreign rule (since 70): the rules are read once,
             # a read that fails refuses rather than reading as none (a reader that stops early kills ip with SIGPIPE,
             # which pipefail turns into a failed read), and planned by the awk program OwnNetworkState.ROUTE_PLACE

@@ -795,6 +795,38 @@ class ContainerHardeningTest {
     }
 
     @Test
+    void theRoutesHelperJoinsTheNetworkOfItsOwnAppsContainerAloneWithOneCapability() {
+        int app = 991;
+        String own = "container:" + ControllerScope.handle(ControllerScope.KIND_INSTANCE, app);
+        Map<String, Object> body = routesHelper(app, Map.of("NetworkMode", own));
+        ContainerHardening.applyTo(body, ContainerHardening.NETWORK_ROUTES, null);
+        Map<?, ?> made = (Map<?, ?>) body.get("HostConfig");
+        assertThat(made.get("NetworkMode")).as("its app's namespace").isEqualTo(own);
+        assertThat(made.get("CapDrop")).as("the baseline").isEqualTo(List.of("ALL"));
+        assertThat(made.get("CapAdd")).as("NET_ADMIN alone").isEqualTo(List.of("NET_ADMIN"));
+        assertThat(made.get("SecurityOpt")).as("the baseline").isEqualTo(List.of("no-new-privileges"));
+
+        Map<String, Map<String, Object>> refused = new LinkedHashMap<>();
+        refused.put("another app's container", Map.of("NetworkMode", "container:"
+            + ControllerScope.handle(ControllerScope.KIND_INSTANCE, app + 1)));
+        refused.put("a container by its id", Map.of("NetworkMode", "container:4f1c0b7d2e9a"));
+        refused.put("the server's own network", Map.of("NetworkMode", "host"));
+        refused.put("no network named", Map.of());
+        refused.put("a mount beside it", Map.of("NetworkMode", own, "Mounts", List.of()));
+        refused.forEach((what, host) -> assertThatThrownBy(() -> ContainerHardening.applyTo(routesHelper(app, host),
+            ContainerHardening.NETWORK_ROUTES, null)).as(what).isInstanceOf(ContainerHardening.Refused.class));
+        assertThatThrownBy(() -> ContainerHardening.applyTo(routesHelper(app, Map.of("NetworkMode", own)),
+            ContainerHardening.STRICT, null)).as("any other profile").isInstanceOf(ContainerHardening.Refused.class);
+    }
+
+    /** A routes helper's create body for an app, its HostConfig as given. */
+    private static Map<String, Object> routesHelper(int app, Map<String, Object> host) {
+        return new LinkedHashMap<>(Map.of("Image", VpnWayInKind.IMAGE, "Entrypoint", List.of("/bin/sh", "-c"),
+            "Cmd", List.of("true"), "Labels", OwnerLabels.of(InstanceModel.MODEL_ID, app),
+            "HostConfig", new LinkedHashMap<>(host)));
+    }
+
+    @Test
     void aStackServiceDeclaresOneCapabilityAndNeverAnEscape() throws IOException {
         LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET),
             "Docker socket not present");

@@ -116,6 +116,14 @@ public class NetworkMemberModel extends Model {
         .name("guest_file_changed").filterable(false).build());
 
     /**
+     * The ranges the app was last given a route to on this network, comma-separated, or gets with its next start: what
+     * the network reaches over the VPN; null for none, and for an app whose connection the network is (the server's own
+     * table routes it). Written by OwnNetworks.routesGiven alone, compared by VpnRoutes.
+     */
+    public static final StringField VPN_ROUTES = SCHEMA.addField(StringField.builder()
+        .name("vpn_routes").filterable(false).build());
+
+    /**
      * Since when the app's card waits for its next start: its running guest had no card of that name to bring up when
      * it joined; null for a card that came up. Its reads say so while it has not started since (OwnNetworks.appLines).
      */

@@ -6,6 +6,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,15 +39,37 @@ import java.util.regex.Pattern;
  * @param takesWayOut   whether this card is the guest's connection
  * @param forwards      whether the card is its network's way out (the gateway of Through an app): it passes the
  *                      other members' packets with their addresses, so its own address is the one it is not held to
+ * @param routes        the ranges its workload sends over this card beside the network's block: what the network
+ *                      reaches over the VPN, through its way in; none for a card that is the workload's connection,
+ *                      whose packets the server's own table routes (OwnNetworkState)
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record NetworkCard(@NonNull String bridge, @NonNull String dockerNetwork, @NonNull String address,
                           @NonNull String gateway, int prefixLength, @NonNull String domain,
-                          @NonNull Map<String, String> names, boolean managed, boolean takesWayOut, boolean forwards) {
+                          @NonNull Map<String, String> names, boolean managed, boolean takesWayOut, boolean forwards,
+                          @NonNull List<Route> routes) {
 
     public NetworkCard {
         names = Map.copyOf(names);
+        routes = List.copyOf(routes);
+    }
+
+    /** A card its workload sends nothing over but the network's own block. */
+    public NetworkCard(@NonNull String bridge, @NonNull String dockerNetwork, @NonNull String address,
+                       @NonNull String gateway, int prefixLength, @NonNull String domain,
+                       @NonNull Map<String, String> names, boolean managed, boolean takesWayOut, boolean forwards) {
+        this(bridge, dockerNetwork, address, gateway, prefixLength, domain, names, managed, takesWayOut, forwards,
+            List.of());
+    }
+
+    /**
+     * One range a card's workload sends over it.
+     *
+     * @param range the range, {@code 10.47.0.0/16}
+     * @param via   the address on the network it is sent through
+     */
+    public record Route(@NonNull String range, @NonNull String via) {
     }
 
     /** What an extra card's name inside a guest starts with, before its network's id in base 36. */
@@ -145,7 +168,25 @@ public record NetworkCard(@NonNull String bridge, @NonNull String dockerNetwork,
     /** @return this card, managed or not as {@code managed} says */
     public @NonNull NetworkCard withManaged(boolean managed) {
         return new NetworkCard(this.bridge, this.dockerNetwork, this.address, this.gateway, this.prefixLength,
-            this.domain, this.names, managed, this.takesWayOut, this.forwards);
+            this.domain, this.names, managed, this.takesWayOut, this.forwards, this.routes);
+    }
+
+    /** @return the ranges its workload sends over it, in order */
+    public @NonNull List<String> ranges() {
+        return this.routes.stream().map(Route::range).toList();
+    }
+
+    /**
+     * @return {@code cards} in their order, a range several of them lead to kept on the card of the oldest network
+     *         alone: a workload holds one route to a range
+     */
+    static @NonNull List<NetworkCard> routedOnce(@NonNull List<NetworkCard> cards) {
+        Map<String, NetworkCard> first = new LinkedHashMap<>();
+        cards.stream().sorted(Comparator.comparing(NetworkCard::bridge))
+            .forEach(card -> card.routes.forEach(route -> first.putIfAbsent(route.range(), card)));
+        return cards.stream().map(card -> new NetworkCard(card.bridge, card.dockerNetwork, card.address, card.gateway,
+            card.prefixLength, card.domain, card.names, card.managed, card.takesWayOut, card.forwards,
+            card.routes.stream().filter(route -> first.get(route.range()) == card).toList())).toList();
     }
 
     /** @return whether Hohenheim sets this card up inside an Incus guest: a managed card beside its own connection */

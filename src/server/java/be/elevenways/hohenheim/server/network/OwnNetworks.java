@@ -144,6 +144,14 @@ public final class OwnNetworks {
         }
 
         /**
+         * Brings the ranges one running app sends over its cards level with its member rows, without a restart, after
+         * what one of its networks reaches over the VPN changed; see InstanceRuntime.settleRoutes.
+         */
+        default @NonNull GuestCardOutcome settleRoutes(int instanceId) throws IOException {
+            return this.settleCards(instanceId);
+        }
+
+        /**
          * Asks the network's resolvers through its way out the way its members' names leave (WayOutWatch).
          *
          * @return what the probe established; unknown where the machine cannot be asked
@@ -186,7 +194,7 @@ public final class OwnNetworks {
         override = applier;
     }
 
-    private static @NonNull Applier applier() {
+    static @NonNull Applier applier() {
         Applier installedOne = override;
         return installedOne != null ? installedOne : MACHINE;
     }
@@ -318,7 +326,10 @@ public final class OwnNetworks {
             OwnNetworkState state = stateOf(network);
             OwnNetworkState.Member own = state.memberOf(member.get(NetworkMemberModel.INSTANCE_ID));
             if (own != null) {
-                return byHandWords(state, own);
+                Microcopy byHand = byHandWords(state, own);
+                NetworkCard card = state.cardOf(own);
+                return card.routes().isEmpty() ? byHand : HohenheimMicrocopy.OWN_NETWORK.of("net_app_added_and")
+                    .withArg("added", byHand).withArg("then", routesByHandWords(card));
             }
         }
         String file = member.get(NetworkMemberModel.GUEST_FILE_CHANGED);
@@ -419,9 +430,9 @@ public final class OwnNetworks {
 
     /**
      * THE record on the member rows of what setting an app's cards up inside its guest did, for every path that sets
-     * one up (a join, a manage, a settle after a name changed, a deploy or start): the guest's own file it changed,
-     * whether its operator sets the card up by hand, and since when a card its running guest could not bring up waits
-     * for the app's next start, which a card brought up now no longer does.
+     * one up (a join, a manage, a settle after a name or a range changed, a deploy or start): the guest's own file it
+     * changed, whether its operator sets the card up by hand, since when a card its running guest could not bring up
+     * waits for the app's next start, which a card brought up now no longer does, and the ranges it was given.
      *
      * AIDEV-NOTE: a card its operator sets up by hand is no longer MANAGED: no settle, converge or rename touches it
      * inside its guest again, and it becomes managed only when its operator turns {@code manages_card} on (the manage
@@ -445,10 +456,39 @@ public final class OwnNetworks {
             }
             cardWaits(card.networkId(), instanceId, outcome.upAtNextStart().contains(card.guestName()));
         }
+        routesGiven(instanceId, outcome.byHand() ? List.of() : cards.stream()
+            .filter(card -> !outcome.leftAsFound().contains(card.guestName())).toList());
+    }
+
+    /**
+     * Keeps on the member rows which ranges each card's workload now holds a route to, or gets with its next start;
+     * what a round compares with what its network reaches (VpnRoutes), so a route is never written twice nor missed.
+     */
+    public static void routesGiven(int instanceId, @NonNull Collection<NetworkCard> cards) {
+        for (NetworkCard card : cards) {
+            String given = rangesOf(card);
+            Row member = memberRows(card.networkId(), instanceId).first();
+            if (member != null && !Objects.equals(member.get(NetworkMemberModel.VPN_ROUTES), given)) {
+                memberRows(card.networkId(), instanceId).assign(NetworkMemberModel.VPN_ROUTES, given).updateAll();
+            }
+        }
+    }
+
+    /** @return a card's ranges as {@link NetworkMemberModel#VPN_ROUTES} keeps them, null for none */
+    static @Nullable String rangesOf(@NonNull NetworkCard card) {
+        return card.routes().isEmpty() ? null : String.join(",", card.ranges());
+    }
+
+    /**
+     * @return the cards an app's member rows give it now, the networks themselves left as they are; empty with no
+     *         datasource to ask
+     */
+    public static @NonNull List<NetworkCard> cardsHeldBy(int instanceId) {
+        return Models.get(NetworkMemberModel.class).resolvesDatasource() ? cardsOf(instanceId) : List.of();
     }
 
     /** @return the app's card on every network of its own it is on, as its member rows declare them */
-    private static @NonNull List<NetworkCard> cardsOf(int instanceId) {
+    static @NonNull List<NetworkCard> cardsOf(int instanceId) {
         List<NetworkCard> cards = new ArrayList<>();
         for (Row row : Models.get(NetworkMemberModel.class).findOfApps(List.of(instanceId))) {
             Row network = Models.get(NetworkModel.class).findById(row.get(NetworkMemberModel.NETWORK_ID));
@@ -494,6 +534,12 @@ public final class OwnNetworks {
         return HohenheimMicrocopy.OWN_NETWORK.of("net_card_by_hand").withArg("address", card.address())
             .withArg("prefix", card.prefixLength()).withArg("gateway", card.gateway()).withArg("domain", card.domain())
             .withArg("setting", HohenheimMicrocopy.OWN_NETWORK.of("net_manages_card"));
+    }
+
+    /** @return the routes its operator sets by hand in a guest Hohenheim leaves alone: each range and where it goes */
+    static @NonNull Microcopy routesByHandWords(@NonNull NetworkCard card) {
+        return HohenheimMicrocopy.OWN_NETWORK.of("net_routes_by_hand").withArg("ranges",
+            String.join(", ", card.ranges())).withArg("via", card.routes().getFirst().via());
     }
 
     // -- what a deploy reads ------------------------------------------------------
@@ -1170,7 +1216,7 @@ public final class OwnNetworks {
     }
 
     /** @return an app's name, its id when it is gone */
-    private static @NonNull String appName(int instanceId) {
+    static @NonNull String appName(int instanceId) {
         Row app = Models.get(InstanceModel.class).findById(instanceId);
         return app == null ? String.valueOf(instanceId) : InstanceModel.nameOf(app);
     }
@@ -1763,7 +1809,29 @@ public final class OwnNetworks {
         }
     }
 
+    /**
+     * The network stands on its machine, its ranges over the VPN alone could not be routed there: the machine's helper
+     * is older than the one that writes them. No reason to refuse a start or a change, nor to stop an app: what is
+     * missing is a way, never a rule, and VpnRoutes says it for the apps that lack it.
+     */
+    static final class RangesUnrouted extends IOException {
+
+        private RangesUnrouted(@NonNull String message) {
+            super(message);
+        }
+    }
+
+    /** Writes a network to its machine; ranges its machine cannot route are left to VpnRoutes to say. */
     private static void applyTo(@NonNull OwnNetworkState state, @NonNull Row network) throws IOException {
+        try {
+            applyWhole(state, network);
+        } catch (RangesUnrouted older) {
+            Blast.log("OWN NETWORK:", state.name(), "stands without its ranges over the VPN -", older.getMessage());
+        }
+    }
+
+    /** @throws RangesUnrouted when everything stands but the ranges it reaches over the VPN */
+    static void applyWhole(@NonNull OwnNetworkState state, @NonNull Row network) throws IOException {
         Row server = Models.get(HostModel.class).findById(network.get(NetworkModel.SERVER_ID));
         if (server == null) {
             throw new IOException("network " + state.name() + " has no server");
@@ -1803,7 +1871,11 @@ public final class OwnNetworks {
                 // gateway app from its first question, never by the server's own route before the route below is
                 // written. Taken away only after it, once the forwarder asks there no more.
                 if (state.routeGateway() != null) {
-                    route(machine.shell(), state);
+                    try {
+                        route(machine.shell(), state);
+                    } catch (RangesUnrouted older) {
+                        // Its way out is written; the last write below says the ranges are not.
+                    }
                 }
                 incus.updateNetwork(state.bridge(), Map.of("description", description, "config", config));
             }
@@ -1825,7 +1897,7 @@ public final class OwnNetworks {
             String bridge = OwnNetworkState.bridgeOf(networkId);
             List<String> failures = new ArrayList<>();
             try {
-                route(machine.shell(), bridge, OwnNetworkState.ROUTE_TABLE_BASE + networkId, null, null, null);
+                route(machine.shell(), bridge, OwnNetworkState.ROUTE_TABLE_BASE + networkId, null, "", "", "", List.of());
             } catch (IOException failed) {
                 failures.add(failed.getMessage());
             }
@@ -1862,32 +1934,47 @@ public final class OwnNetworks {
             }
         }
 
-        /** Writes the route table of the network's way out through an app, or takes it away ({@link #route}). */
+        /** Writes the network's route table, or takes it away where it keeps none ({@link #route}). */
         private static void route(@NonNull HostShell shell, @NonNull OwnNetworkState state) throws IOException {
-            route(shell, state.bridge(), state.routeTable(), state.routeGateway(), state.gateway(), state.subnet());
+            route(shell, state.bridge(), state.routeTable(), state.routeGateway(), state.gateway(), state.subnet(),
+                state.wayInAddress(), state.reaches());
         }
 
         /**
-         * Writes the route table a way out through an app takes, or takes it away: as root where the machine's shell
-         * is root, through the helper's {@code network-route} arm otherwise; a helper too old to have written one has
-         * none to take away.
+         * Writes the route table of a way out through an app and of the ranges reached over the VPN, or takes it away
+         * where there is neither: as root where the machine's shell is root, through the helper's {@code
+         * network-route} arm otherwise; a helper too old to have written one has none to take away, and one too old
+         * for the ranges is refused only where there are any.
          */
         private static void route(@NonNull HostShell shell, @NonNull String bridge, int table,
-                                  @Nullable String gateway, @Nullable String own, @Nullable String block)
-                throws IOException {
-            boolean routed = gateway != null && own != null && block != null;
-            HostShell.Result result = shell.elevated()
-                ? shell.run(OwnNetworkState.routeScript(bridge, table, routed ? gateway : null,
-                    routed ? own : "", routed ? block : ""))
-                : shell.run(routed
-                    ? PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.NETWORK_ROUTE, bridge,
-                        String.valueOf(table), gateway, own, block)
-                    : PrivilegedHelper.throughHelper(shell, PrivilegedHelper.NETWORK_ROUTE_AWAY_SINCE,
-                        PrivilegedHelper.Verb.NETWORK_ROUTE, bridge, String.valueOf(table), "none"));
+                                  @Nullable String gateway, @NonNull String own, @NonNull String block,
+                                  @NonNull String wayIn, @NonNull List<String> ranges) throws IOException {
+            boolean routed = gateway != null || !ranges.isEmpty();
+            List<String> args = new ArrayList<>(List.of(bridge, String.valueOf(table)));
+            if (routed) {
+                args.addAll(List.of(gateway == null ? "direct" : gateway, own, block));
+                if (!ranges.isEmpty()) {
+                    args.add(wayIn);
+                    args.addAll(ranges);
+                }
+            } else {
+                args.add("none");
+            }
+            int since = !ranges.isEmpty() ? PrivilegedHelper.NETWORK_ROUTE_REACHES_SINCE
+                : routed ? PrivilegedHelper.Verb.NETWORK_ROUTE.since() : PrivilegedHelper.NETWORK_ROUTE_AWAY_SINCE;
+            HostShell.Result result = shell.run(shell.elevated()
+                ? OwnNetworkState.routeScript(bridge, table, gateway, own, block, wayIn, ranges)
+                : PrivilegedHelper.throughHelper(shell, since, PrivilegedHelper.Verb.NETWORK_ROUTE,
+                    args.toArray(String[]::new)));
             if (result.ok()) {
                 return;
             }
-            if (gateway == null && (result.text().contains(PrivilegedHelper.TOO_OLD)
+            if (!ranges.isEmpty() && result.text().contains(PrivilegedHelper.TOO_OLD)) {
+                // Its way out is written as this helper knows it, so the network is never left without that.
+                route(shell, bridge, table, gateway, own, block, wayIn, List.of());
+                throw new RangesUnrouted(result.text().trim());
+            }
+            if (!routed && (result.text().contains(PrivilegedHelper.TOO_OLD)
                     || result.text().contains(PrivilegedHelper.MISSING))) {
                 return;
             }
@@ -1964,7 +2051,17 @@ public final class OwnNetworks {
             InstanceService.Resolved resolved = new InstanceService().resolve(instanceId);
             return resolved.runtime().settleCards(resolved.spec().handle(), resolved.spec().networkCards());
         }
+
+        @Override
+        public @NonNull GuestCardOutcome settleRoutes(int instanceId) throws IOException {
+            if (Models.get(InstanceModel.class).findById(instanceId) == null) {
+                return GuestCardOutcome.NONE;
+            }
+            InstanceService.Resolved resolved = new InstanceService().resolve(instanceId);
+            return resolved.runtime().settleRoutes(resolved.spec().handle(), resolved.spec().networkCards());
+        }
     }
+
     // -- what an app's Network tab says -------------------------------------------
 
     /**
@@ -2046,8 +2143,8 @@ public final class OwnNetworks {
      * still carry them.
      *
      * AIDEV-NOTE: a network counts as enforced only when its chains AND its route's rules hold (one of each kind, none
-     * of a table with no way out through an app): copies an earlier apply left are taken away at the next sweep, not
-     * at the next change. Rules that cannot be read are no answer: the network is said unverifiable and nothing runs.
+     * of a table with no way out through an app) AND its table sends the ranges it reaches over the VPN to its way in:
+     * copies an earlier apply left are taken away at the next sweep, not at the next change. Rules that cannot be read are no answer: the network is said unverifiable and nothing runs.
      *
      * @param stop stops one app that cannot be isolated, by its id
      */
@@ -2065,7 +2162,9 @@ public final class OwnNetworks {
             boolean enforcedNow;
             try {
                 enforcedNow = machine.policy().isEnforcedOwn(state.bridge(), state.forwardRules(), state.inputRules())
-                    && state.routeHolds(machine.shell().read("ip rule show", "the rules of " + state.bridge()));
+                    && state.routeHolds(machine.shell().read("ip rule show", "the rules of " + state.bridge()))
+                    && (state.reaches().isEmpty() || state.rangesHold(machine.shell().read("ip route show table "
+                        + state.routeTable(), "the routes of " + state.bridge())));
             } catch (IOException unreadable) {
                 swept.add(new Swept(named, false, List.of(), List.of(), List.of(),
                     List.of(named + ": " + unreadable.getMessage())));
@@ -2078,6 +2177,9 @@ public final class OwnNetworks {
             try {
                 applier().apply(state, machine);
                 swept.add(new Swept(named, true, List.of(), List.of(named), List.of(), List.of()));
+            } catch (RangesUnrouted older) {
+                // Its chains and its way out stand as written now: no app is stopped for a way it lacks.
+                swept.add(new Swept(named, true, List.of(named), List.of(), List.of(), List.of()));
             } catch (IOException | RuntimeException unrepairable) {
                 List<String> errors = new ArrayList<>(List.of(named + ": " + unrepairable.getMessage()));
                 List<String> stopped = new ArrayList<>();

@@ -102,10 +102,10 @@ class NetworkRouteConfinementTest {
         Files.writeString(this.helper, HostFixtures.helperFor(root.toString()));
         this.routeScript = root.resolve("route.sh");
         Files.writeString(this.routeScript, OwnNetworkState.routeScript(BRIDGE, TABLE, "10.10.0.2", OWN,
-            "10.10.0.0/24") + "\n");
+            "10.10.0.0/24", "10.10.0.2", List.of()) + "\n");
         this.routeScript2 = root.resolve("route2.sh");
         Files.writeString(this.routeScript2, OwnNetworkState.routeScript(BRIDGE2, TABLE2, "10.10.1.2", OWN2,
-            "10.10.1.0/24") + "\n");
+            "10.10.1.0/24", "10.10.1.2", List.of()) + "\n");
     }
 
     @Test

@@ -44,6 +44,8 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.network.VpnRoutes;
+import be.elevenways.zenit.common.task.TaskBatch;
 import be.elevenways.hohenheim.server.network.WayOutWatch;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -429,6 +431,51 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(OwnNetworks.cardsFor(gate)).as("step 4: the gate keeps its own, the card beside it")
                 .singleElement().matches(card -> !card.takesWayOut()).extracting(NetworkCard::bridge)
                 .isEqualTo(state.bridge());
+
+            times.step("4a");
+            // 4a. The network reaches a range over the VPN (the column a round of the VPN writes): the next round gives
+            //     the gate, on it beside its own connection, a route through the way in's address without a restart,
+            //     and the server's table routes it for the web app, whose connection the network is and whose own card
+            //     carries none. Nothing changed, nothing is done again. A guest that refuses is said in words, keeps
+            //     what it held on its row and is tried again; taken off, both lose it.
+            Row reaching = Models.get(NetworkModel.class).findById(networkId);
+            Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
+                .assign(NetworkModel.VPN_REACH_RANGES, "own1net/own1res=10.47.0.0/16").updateAll();
+            machine.settled.clear();
+            VpnRoutes.keep(new TaskBatch());
+            assertThat(machine.applied.getLast().reaches()).as("step 4a: the server's table").containsExactly("10.47.0.0/16");
+            assertThat(machine.settled).as("step 4a: the gate alone is set up again, not restarted").containsExactly(gate);
+            assertThat(OwnNetworks.cardsFor(gate).getFirst().routes()).as("step 4a: the gate's own route")
+                .containsExactly(new NetworkCard.Route("10.47.0.0/16", state.wayInAddress()));
+            assertThat(OwnNetworks.cardsFor(web).getFirst().routes()).as("step 4a: the web app's is the table's").isEmpty();
+            assertThat((String) Models.get(NetworkMemberModel.class).findPair(networkId, gate)
+                .get(NetworkMemberModel.VPN_ROUTES)).as("step 4a: kept on its row").isEqualTo("10.47.0.0/16");
+            int applies = machine.applied.size();
+            VpnRoutes.keep(new TaskBatch());
+            assertThat(machine.settled).as("step 4a: a round with nothing new does nothing").containsExactly(gate);
+            assertThat(machine.applied).as("step 4a: nor on the server").hasSize(applies);
+
+            Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
+                .assign(NetworkModel.VPN_REACH_RANGES, "own1net/own1res=10.48.0.0/16").updateAll();
+            machine.settleRefusal = "the guest is busy";
+            TaskBatch refusedRound = new TaskBatch();
+            VpnRoutes.keep(refusedRound);
+            assertThat(refusedRound.hasFailures()).as("step 4a: the round says it").isTrue();
+            assertThat(VpnRoutes.troublesOf(networkId)).as("step 4a: the gate's words").containsOnlyKeys(gate);
+            assertThat((String) Models.get(NetworkMemberModel.class).findPair(networkId, gate)
+                .get(NetworkMemberModel.VPN_ROUTES)).as("step 4a: it holds what it held").isEqualTo("10.47.0.0/16");
+            machine.settleRefusal = null;
+            VpnRoutes.keep(new TaskBatch());
+            assertThat(VpnRoutes.troublesOf(networkId)).as("step 4a: tried again").isEmpty();
+
+            Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
+                .assign(NetworkModel.VPN_REACH_RANGES, reaching.get(NetworkModel.VPN_REACH_RANGES)).updateAll();
+            VpnRoutes.keep(new TaskBatch());
+            assertThat(machine.applied.getLast().reaches()).as("step 4a: gone from the server's table").isEmpty();
+            assertThat(OwnNetworks.cardsFor(gate).getFirst().routes()).as("step 4a: gone from the gate").isEmpty();
+            assertThat((String) Models.get(NetworkMemberModel.class).findPair(networkId, gate)
+                .get(NetworkMemberModel.VPN_ROUTES)).as("step 4a: and from its row").isNull();
+            machine.settled.clear();
 
             times.step("4b");
             // 4b. Docker creates a member's container on its network only as its member row says: the web app's, with
@@ -2038,8 +2085,14 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 : setsUp ? new GuestCardOutcome(null, List.of()) : GuestCardOutcome.NONE;
         }
 
+        /** Why the next settle of an app's cards is refused, null while it is not. */
+        private volatile @Nullable String settleRefusal;
+
         @Override
-        public @NonNull GuestCardOutcome settleCards(int instanceId) {
+        public @NonNull GuestCardOutcome settleCards(int instanceId) throws IOException {
+            if (this.settleRefusal != null) {
+                throw new IOException(this.settleRefusal);
+            }
             this.settled.add(instanceId);
             return this.settleOutcome;
         }
