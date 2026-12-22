@@ -267,9 +267,11 @@ class AppsListJourneyTest extends HohenheimHttpTestBase {
                     .doesNotContain("/page/files")
                     .doesNotContain("/page/metrics")
                     .doesNotContain("/page/backups");
+                // Read where a heading is drawn: the page also carries the titles of widgets it does not draw.
+                String heading = "data-filter-scope=\"app_overview\"[^>]*>%s</pb-microcopy>";
                 assertThat(page).as("step 7: its cards are the website's own")
-                    .contains("Addresses")
-                    .doesNotContain("Resources");
+                    .containsPattern(heading.formatted("Addresses"))
+                    .doesNotContainPattern(heading.formatted("Resources"));
                 assertThat(page).as("step 7: the form tab says Configuration").contains("Configuration");
             }
 
