@@ -46,6 +46,7 @@ import be.elevenways.hohenheim.server.sandbox.Sandboxes;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.util.StreamRead;
+import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -1275,7 +1276,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         @Override
         public boolean createdWithDevices(@NonNull InstanceSpec spec) throws IOException {
             Workload workload = require(spec.handle());
-            return workload.devices.equals(spec.deviceFiles())
+            return Set.copyOf(workload.devices).equals(DockerInstanceRuntime.givenDevices(spec, workload.inRole))
                 && workload.deviceGroups.equals(DockerInstanceRuntime.deviceGroups(spec));
         }
 
@@ -1413,7 +1414,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             created.binds = new LinkedHashMap<>(spec.binds());
             created.tmpfs = Map.copyOf(spec.tmpfs());
             created.owned = DockerInstanceRuntime.ownedBinds(spec);
-            created.devices = List.copyOf(spec.deviceFiles());
+            created.devices = List.copyOf(DockerInstanceRuntime.givenDevices(spec, GatewayRole.holds(
+                OwnerLabels.instanceIdOf(owner))));
             created.deviceGroups = Set.copyOf(DockerInstanceRuntime.deviceGroups(spec));
             created.user = spec.runUser() == null ? null : String.valueOf(spec.runUser());
             created.inRole = GatewayRole.holds(OwnerLabels.instanceIdOf(owner));
@@ -1900,6 +1902,11 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         InstanceKinds.replace(new FakeRuntimeKind(new DockerContainerKind(), this));
     }
 
+    /** ALSO point {@code hohenheim:vpn_way_in} at this fake: a network's NetBird app, made by its network's round. */
+    public void installWayInKind() {
+        InstanceKinds.replace(new FakeRuntimeKind(new VpnWayInKind(), this));
+    }
+
     /**
      * ALSO point {@code hohenheim:database_container} at this fake, so a managed database's engine instance (a
      * shared engine's or a dedicated record's) is deployed hermetically through the instance contract.
@@ -1916,6 +1923,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         InstanceKinds.replace(new ReleaseKind());
         InstanceKinds.replace(new DockerContainerKind());
         InstanceKinds.replace(new DatabaseContainerKind());
+        InstanceKinds.replace(new VpnWayInKind());
         DockerClient.overrideLocalTransportForTest(null);
     }
 

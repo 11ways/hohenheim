@@ -190,13 +190,26 @@ public final class VpnReaches {
         return names.isEmpty() ? null : Microcopy.list(names, ListStyle.CONJUNCTION);
     }
 
-    /** @return for each chosen one no route leads to, its name and why; empty while every one is reached */
+    /**
+     * @return for each chosen one no route leads to, its name and why, then why nothing carries the others there yet
+     *         ({@link VpnWayIns#notCarriedWords}); empty while every one is reached
+     */
     public static @NonNull List<Microcopy> troubleWords(@NonNull Row network) {
+        if (NetworkModel.vpnReachesOf(network).isEmpty()) {
+            return List.of();
+        }
         List<Microcopy> troubles = new ArrayList<>();
-        for (Reached each : reachedBy(network.get(NetworkModel.ID))) {
+        List<Reached> reached = reachedBy(network.get(NetworkModel.ID));
+        for (Reached each : reached) {
             if (each.trouble() != null) {
                 troubles.add(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_reach_trouble")
                     .withArg("name", shownAs(network, each.id())).withArg("reason", each.trouble()));
+            }
+        }
+        if (reached.isEmpty() || troubles.size() < reached.size()) {
+            Microcopy notCarried = VpnWayIns.notCarriedWords(network);
+            if (notCarried != null) {
+                troubles.add(notCarried);
             }
         }
         return troubles;

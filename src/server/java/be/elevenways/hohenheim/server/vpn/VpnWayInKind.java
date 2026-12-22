@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.server.vpn;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.NamedVolumeSettings;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
 import be.elevenways.hohenheim.server.instance.HostPreparation;
@@ -15,6 +17,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.StringMapField;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
@@ -68,8 +71,8 @@ public final class VpnWayInKind implements InstanceKindHandler {
     /**
      * The network's block, whose members' packets it carries; stored only beside {@link #REACHES}.
      *
-     * AIDEV-NOTE: these two are written by VpnWayIns alone from what the network reaches, so they are in the app's read
-     * and in no form a person types in, as a release's recorded facts are (ReleaseKind).
+     * AIDEV-NOTE: this, the ranges and the volumes are written by VpnWayIns alone, so they are in the app's read and in
+     * no form a person types in, as a release's recorded facts are (ReleaseKind).
      */
     public static final StringField BLOCK = SETTINGS_SCHEMA.addField(StringField.builder().name("block")
         .visibleIn(EditView.DETAIL).build());
@@ -77,6 +80,20 @@ public final class VpnWayInKind implements InstanceKindHandler {
     /** The ranges it carries its members' packets to, separated by blanks; none stored makes the netstack client. */
     public static final StringField REACHES = SETTINGS_SCHEMA.addField(StringField.builder().name("reaches")
         .visibleIn(EditView.DETAIL).build());
+
+    /** The Docker volumes it keeps over its containers, by name; written as {@link #STATE}. */
+    public static final StringMapField VOLUMES = SETTINGS_SCHEMA.addField(
+        StringMapField.builder(NamedVolumeSettings.KEY).visibleIn(EditView.DETAIL).build());
+
+    /**
+     * What the client keeps of itself: the key that makes it one device of the VPN.
+     *
+     * AIDEV-NOTE: a volume, so a container made again (another list of ranges, image or limit) is the same device and
+     * leaves no dead one behind. A client whose device the VPN removed meanwhile (a setup key's ephemeral devices go
+     * after ten minutes offline) enrols again with the setup key it holds. The groups of a setup key are given at the
+     * enrolment alone, so a way in whose group is new is made from nothing (VpnWayIns.keepOpen).
+     */
+    static final Map<String, String> STATE = Map.of("state", "/var/lib/netbird");
 
     /**
      * What runs before the client of a way in that carries its members, as measured: its own chain, first in the
@@ -103,6 +120,7 @@ public final class VpnWayInKind implements InstanceKindHandler {
     @Override
     public @NonNull Identifier typeId() { return ID; }
 
+    /** No older Hohenheim's named volume is owed a move; the one it keeps now goes with its delete with its data. */
     @Override
     public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
 
@@ -144,9 +162,13 @@ public final class VpnWayInKind implements InstanceKindHandler {
         } else {
             env.put("NB_USE_NETSTACK_MODE", "true");
         }
+        Map<String, String> volumes = new LinkedHashMap<>();
+        NamedVolumeSettings.of(settings).forEach((name, path) -> volumes.put(
+            ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId) + "-vol-" + name, path));
         return ContainerSettings.spec(instanceId, IMAGE, settings, defaultFootprintMb(settings),
                 ContainerHardening.STRICT)
             .env(env)
+            .volumes(volumes)
             .entrypoint(carries ? List.of("/bin/sh", "-c", CARRY) : null)
             .build();
     }

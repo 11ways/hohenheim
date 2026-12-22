@@ -4099,14 +4099,31 @@ public final class DockerInstanceRuntime
     }
 
     /**
+     * The device files a container of this spec is given: its rows' own, and the tunnel device where it is made as a
+     * network's way out or its way in for the members ({@link GatewayRole}).
+     *
+     * AIDEV-NOTE: the tunnel is stamped by ContainerHardening and is no device of the spec's. Without it an unchanged
+     * app in the role read as changed at every start and was made again, a new device in its VPN each time (measured
+     * 2026-12-22).
+     */
+    public static @NonNull Set<String> givenDevices(@NonNull InstanceSpec spec, boolean inRole) {
+        Set<String> given = new LinkedHashSet<>(spec.deviceFiles());
+        if (inRole) {
+            given.add(GatewayRole.TUNNEL);
+        }
+        return given;
+    }
+
+    /**
      * The container's {@code HostConfig.Devices} and its {@code GroupAdd}, against what a create of the spec is given:
-     * a graphics card given, taken back or made to compute since reaches it only when made again.
+     * a graphics card given, taken back or made to compute since reaches it only when made again. The role's own
+     * device is judged with the role ({@link #createdInRole}), so a container holding the role holds it rightly here.
      */
     @Override
     public boolean createdWithDevices(@NonNull InstanceSpec spec) throws IOException {
         Map<String, Object> inspect = this.docker.inspectContainer(spec.handle());
         Map<?, ?> hostConfig = inspect.get("HostConfig") instanceof Map<?, ?> map ? map : Map.of();
-        return devicePaths(hostConfig).equals(new LinkedHashSet<>(spec.deviceFiles()))
+        return devicePaths(hostConfig).equals(givenDevices(spec, GatewayRole.heldBy(hostConfig)))
             && addedGroups(hostConfig).containsAll(deviceGroups(spec));
     }
 

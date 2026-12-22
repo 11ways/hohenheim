@@ -626,6 +626,8 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                     ContainerHardening.deviceEntry("/dev/net/tun")), Map.of("net.ipv4.ip_forward", "1",
                     "net.ipv4.conf.all.src_valid_mark", "1")));
             assertThat(driver.createdInRole(tunnelSpec)).as("step 4c: made as what it is").isTrue();
+            assertThat(driver.createdWithDevices(tunnelSpec)).as("step 4c: THE ASSERTION, the role's own device is no"
+                + " change, so its next start leaves it as it is").isTrue();
             Map<?, ?> memberHeld = (Map<?, ?>) Objects.requireNonNull(daemon.createBodyOf(webContainer))
                 .get("HostConfig");
             assertThat(List.of(memberHeld.containsKey("Devices"), memberHeld.containsKey("Sysctls"),
@@ -1373,8 +1375,10 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 waitForHydration();
                 assertContainsText("[data-hh-network-reaches]", "Reaches over the VPN: Office LAN (192.168.10.0/24)",
                     "step 7f.1: said on its page");
-                assertThat(page.locator("[data-hh-network-app-unrouted], [data-hh-network-unreached]").count())
+                assertThat(page.locator("[data-hh-network-app-unrouted]").count())
                     .as("step 7f.1: nothing said where every app has its way").isZero();
+                assertContainsText("[data-hh-network-unreached]", "is not connected to the VPN yet",
+                    "step 7f.1: the VPN has not seen its app, so it is on its way");
                 assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text()).as("step 7f.1: its read")
                     .contains("reaches over the VPN: Office LAN (192.168.10.0/24)");
                 // The network's history keeps no values, so what is kept of the VPN by its id is never read there.

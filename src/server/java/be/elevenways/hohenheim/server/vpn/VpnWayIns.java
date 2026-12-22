@@ -92,6 +92,15 @@ public final class VpnWayIns {
     /** What the last round read of who reaches each open network, by network id. */
     private static final Map<Integer, Reach> REACH = new ConcurrentHashMap<>();
 
+    /**
+     * Whether the VPN had each way in's device connected when the last round read it, by network id: false from its
+     * deploy until a round finds it connected, absent while no round read it.
+     */
+    private static final Map<Integer, Boolean> CONNECTED = new ConcurrentHashMap<>();
+
+    /** The networks whose way in the last round could not keep, by id; why is in the server's log. */
+    private static final Set<Integer> FAILED = ConcurrentHashMap.newKeySet();
+
     /** How many device names a page shows before "and N more". */
     public static final int NAMES_SHOWN = 2;
 
@@ -105,7 +114,7 @@ public final class VpnWayIns {
         /** Deploys the way in's workload as its row declares it. */
         void deploy(int instanceId);
 
-        /** Destroys the way in: its workload and its row. */
+        /** Destroys the way in: its workload, what it keeps of itself, its variables and its row. */
         void destroy(int instanceId);
     }
 
@@ -117,7 +126,7 @@ public final class VpnWayIns {
 
         @Override
         public void destroy(int instanceId) {
-            new InstanceService().destroy(instanceId);
+            new InstanceService().destroyWithData(instanceId);
         }
     };
 
@@ -325,6 +334,7 @@ public final class VpnWayIns {
     private static void failedNetwork(@NonNull Row network, @NonNull TaskBatch batch,
                                       @NonNull RuntimeException failed) {
         String name = network.get(NetworkModel.NAME);
+        FAILED.add(network.get(NetworkModel.ID));
         // The server log names the cause (the NetBird token never travels in a message); the run reads the safe words.
         Blast.log("VPN: the way in of network", name, "was not kept -",
             ConsoleRedaction.withoutUrlCredentials(HohenheimViolations.reasonOf(failed)));
@@ -419,6 +429,9 @@ public final class VpnWayIns {
         String group = network.get(NetworkModel.VPN_GROUP);
         boolean newGroup = false;
         if (!lists.groups().containsKey(group)) {
+            // A device is put into its key's groups when it enrols and never after: one standing in no group of ours
+            // goes with its identity, before the new group is kept, so a refused destroy is tried again.
+            destroyWayIn(network);
             group = madeId(api.post("/groups", body("name", named + " way in")));
             keep(network, NetworkModel.VPN_GROUP, group);
             newGroup = true;
@@ -446,8 +459,23 @@ public final class VpnWayIns {
         }
         VpnReaches.keep(api, lists, held, network, group, named);
         if (secret != null || wayIn == null || !deployed(wayIn) || !carries(wayIn, network)) {
+            CONNECTED.put(networkId, false);
             deployWayIn(network, state, docker, secret);
+        } else {
+            CONNECTED.put(networkId, connected(lists, group, wayInHostname(state)));
         }
+        FAILED.remove(networkId);
+    }
+
+    /** @return whether the VPN has a device of that name in the way in's group connected */
+    private static boolean connected(@NonNull Lists lists, @NonNull String group, @NonNull String named) {
+        for (String id : NetbirdApi.ids(lists.groups().getOrDefault(group, Map.of()).get("peers"))) {
+            Map<?, ?> device = lists.peers().get(id);
+            if (device != null && named.equals(device.get("name")) && Boolean.TRUE.equals(device.get("connected"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -645,6 +673,40 @@ public final class VpnWayIns {
     }
 
     /**
+     * @return why what a network's apps reach over the VPN is not carried there now: its app is on its way, or what
+     *         keeps it from coming; null once the app runs and the VPN has it connected, and while the connection
+     *         opens no networks ({@link #notOpenedWords} says that)
+     */
+    public static @Nullable Microcopy notCarriedWords(@NonNull Row network) {
+        Row connection = VpnConnections.stored();
+        if (connection == null || !opensNetworks()) {
+            return null;
+        }
+        Integer networkId = network.get(NetworkModel.ID);
+        Row wayIn = wayInRow(networkId);
+        boolean runs = wayIn != null && deployed(wayIn);
+        Boolean connected = CONNECTED.get(networkId);
+        if (runs && Boolean.TRUE.equals(connected)) {
+            return null;
+        }
+        String key;
+        if (connection.get(VpnConnectionModel.REFUSED_SINCE) != null) {
+            key = "net_vpn_reach_refused";
+        } else if (connection.get(VpnConnectionModel.UNANSWERED_SINCE) != null) {
+            key = "net_vpn_reach_unanswered";
+        } else if (FAILED.contains(networkId)) {
+            key = "net_vpn_reach_failed";
+        } else if (wayIn == null || InstanceModel.STATUS_CREATED.equals(wayIn.get(InstanceModel.STATUS))) {
+            key = "net_vpn_reach_coming";
+        } else if (!runs) {
+            key = "net_vpn_reach_down";
+        } else {
+            key = connected == null ? "net_vpn_reach_unread" : "net_vpn_reach_connecting";
+        }
+        return HohenheimMicrocopy.OWN_NETWORK.of(key);
+    }
+
+    /**
      * @return whether an app is a way in that carries its network's members to a range over the VPN, by the network's
      *         ranges as the last round kept them: what gives it the gateway role (GatewayRole)
      */
@@ -713,6 +775,7 @@ public final class VpnWayIns {
                 Map<String, Object> settings = new LinkedHashMap<>();
                 settings.put(VpnWayInKind.MANAGEMENT.getName(), management);
                 settings.put(VpnWayInKind.HOSTNAME.getName(), wayInHostname(state));
+                settings.put(VpnWayInKind.VOLUMES.getName(), VpnWayInKind.STATE);
                 String reaches = reachesOf(network);
                 if (reaches != null) {
                     settings.put(VpnWayInKind.BLOCK.getName(), state.subnet());
@@ -739,6 +802,8 @@ public final class VpnWayIns {
     /** Destroys a network's way in, when it has one, and takes its name out of the inside zone. */
     private static boolean destroyWayIn(@NonNull Row network) {
         int networkId = network.get(NetworkModel.ID);
+        CONNECTED.remove(networkId);
+        FAILED.remove(networkId);
         Row wayIn = wayInRow(networkId);
         if (wayIn == null) {
             return false;

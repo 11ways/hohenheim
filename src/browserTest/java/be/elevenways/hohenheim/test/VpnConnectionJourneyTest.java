@@ -3,8 +3,10 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.cluster.LinkRole;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.NetworkModel;
@@ -22,6 +24,7 @@ import be.elevenways.hohenheim.server.docker.GatewayRole;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.network.LocalNetworkListener;
 import be.elevenways.hohenheim.server.network.LocalNetworks;
@@ -41,6 +44,7 @@ import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.server.vpn.VpnReaches;
 import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
+import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.network.LocalNetworkWorld;
 import be.elevenways.hohenheim.test.network.StillNetworkMachine;
@@ -1207,6 +1211,13 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 .doesNotContainKey("NB_USE_NETSTACK_MODE");
             assertThat(spec.entrypoint()).as("step 3: its rules before the client").startsWith("/bin/sh", "-c");
             assertThat(GatewayRole.holds(app)).as("step 3: the role").isTrue();
+            assertThat(OwnNetworks.stateOf(reaching).forwardRules()).as("step 3: THE ASSERTION, a member's packet for a"
+                + " range passes the server from its own bridge alone, before anything is accepted").startsWith(
+                "iifname != \"" + OwnNetworks.stateOf(reaching).bridge() + "\" ip saddr "
+                    + reaching.get(NetworkModel.SUBNET) + " ip daddr 192.168.10.0/24 drop",
+                "iifname != \"" + OwnNetworks.stateOf(reaching).bridge() + "\" ip saddr "
+                    + reaching.get(NetworkModel.SUBNET) + " ip daddr 10.60.0.5 drop",
+                "ct state established,related accept");
             assertThat(VpnReaches.reachedBy(networkId)).as("step 3: no trouble").hasSize(2)
                 .allMatch(each -> each.trouble() == null);
 
@@ -1316,6 +1327,107 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             VpnWayIns.overrideWorkloadsForTest(null);
             OwnNetworks.overrideForTest(null);
         }
+    }
+
+    /**
+     * A network's NetBird app is one container and one device of the VPN: started as it is while nothing changed, the
+     * same device when it is made again, gone with what it kept once nothing asks for it; and its network says what is
+     * not reached yet until the VPN has it connected.
+     */
+    @Test
+    void aNetworksAppStaysOneDeviceOfTheVpnAndSaysWhenItsRangesAreNotReachedYet() throws Exception {
+        NetworkModel networks = Models.get(NetworkModel.class);
+        int server = HostFixtures.admittedIncusHost("vr3-incus-" + Long.toHexString(System.nanoTime()));
+        HostFixtures.admitLocal();
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        daemon.install();
+        daemon.installWayInKind();
+        OwnNetworks.overrideForTest(new StillNetworkMachine());
+        Integer networkId = null;
+        try (FakeNetbird vpn = FakeNetbird.start()) {
+            VpnConnections.save(FakeNetbird.ADDRESS, Secret.of(FakeNetbird.TOKEN), null, true, null);
+            settle();
+            Row made = networks.createEmptyRow();
+            made.set(NetworkModel.SERVER_ID, server);
+            made.set(NetworkModel.NAME, "vr3-lab");
+            networks.save(made);
+            networkId = made.get(NetworkModel.ID);
+            settle();
+
+            // 1. A range chosen: the app is made once, with a volume for what makes it one device. The VPN has not
+            //    seen it, which the network says; once its device is connected, nothing more is said.
+            reach(networkId, FakeNetbird.RESOURCE);
+            int app = Objects.requireNonNull(VpnWayIns.wayInOf(networkId));
+            String handle = FakeDockerDaemon.handleOf(app);
+            String state = handle + "-vol-state";
+            assertThat(specOf(app).volumes()).as("step 1: its identity's volume")
+                .containsExactly(Map.entry(state, "/var/lib/netbird"));
+            assertThat(createsOf(daemon, handle)).as("step 1: made once").isEqualTo(1);
+            daemon.seedVolume(state, specOf(app).ownerLabels());
+            assertThat(said(networkId)).as("step 1: on its way").containsExactly("net_vpn_reach_connecting");
+            String device = "cs1peerwayin00000001";
+            vpn.addPeer(device, "way-in-" + OwnNetworks.stateOf(networks.findById(networkId)).label(), "100.92.0.9");
+            vpn.groupPeers(vpn.held("/groups", networks.findById(networkId).get(NetworkModel.VPN_GROUP)),
+                List.of(device));
+            VpnWayIns.keepAll();
+            assertThat(said(networkId)).as("step 1: THE ASSERTION, quiet once it is connected").isEmpty();
+
+            // 2. Stopped, the network says it is down. A start makes it anew, over the same volume. Stopped with nobody
+            //    asking, twice, Hohenheim starts the container it finds: the tunnel device its role gives it is no change.
+            InstanceService instances = new InstanceService();
+            instances.stop(app);
+            assertThat(said(networkId)).as("step 2: down").containsExactly("net_vpn_reach_down");
+            instances.start(app, DeployTrigger.SYSTEM);
+            long made2 = createsOf(daemon, handle);
+            for (int stop = 0; stop < 2; stop++) {
+                daemon.stopOutside(handle);
+                instances.bringUp(app);
+            }
+            assertThat(createsOf(daemon, handle)).as("step 2: THE ASSERTION, the container it was").isEqualTo(made2);
+            assertThat(daemon.calls()).as("step 2: one identity").doesNotContain("volume-remove:" + state);
+
+            // 3. The range changes: made again, over the same volume, so it is the same device; on its way until the
+            //    next round finds it connected.
+            vpn.held("/networks/" + FakeNetbird.NETWORK + "/resources", FakeNetbird.RESOURCE)
+                .put("address", "192.168.11.0/24");
+            VpnWayIns.keepAll();
+            assertThat(createsOf(daemon, handle)).as("step 3: made again").isEqualTo(made2 + 1);
+            assertThat(specOf(app).volumes()).as("step 3: THE ASSERTION, its identity stays").containsOnlyKeys(state);
+            assertThat(daemon.calls()).as("step 3: nothing of it removed").doesNotContain("volume-remove:" + state);
+            assertThat(said(networkId)).as("step 3: on its way again").containsExactly("net_vpn_reach_connecting");
+            VpnWayIns.keepAll();
+            assertThat(said(networkId)).as("step 3: quiet again").isEmpty();
+
+            // 4. Its group deleted in the VPN: a device joins its groups when it enrols alone, so the app goes with
+            //    its identity and another is made, in the new group.
+            vpn.remove("/groups", networks.findById(networkId).get(NetworkModel.VPN_GROUP));
+            VpnWayIns.keepAll();
+            int anew = Objects.requireNonNull(VpnWayIns.wayInOf(networkId));
+            assertThat(anew).as("step 4: another app").isNotEqualTo(app);
+            assertThat(daemon.calls()).as("step 4: THE ASSERTION, its identity went").contains("volume-remove:" + state);
+            assertThat(Models.get(InstanceVariableModel.class).findByInstanceId(app)).as("step 4: nor its key kept")
+                .isEmpty();
+
+            // 5. Taken off, nothing of it stays.
+            reach(networkId, null);
+            assertThat(VpnWayIns.wayInOf(networkId)).as("step 5: no app").isNull();
+            assertThat(said(networkId)).as("step 5: nothing to say").isEmpty();
+        } finally {
+            forgetTheConnection();
+            if (networkId != null) HardDeletes.byId(networks, networkId);
+            OwnNetworks.overrideForTest(null);
+            FakeDockerDaemon.restore();
+        }
+    }
+
+    private static long createsOf(FakeDockerDaemon daemon, String handle) {
+        return daemon.calls().stream().filter(("create:" + handle)::equals).count();
+    }
+
+    /** @return the keys of what a network's page and read say of its ranges beside their names */
+    private static List<String> said(int networkId) {
+        return VpnReaches.troubleWords(Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId)))
+            .stream().map(Microcopy::key).toList();
     }
 
     /** Saves what a network's apps reach, as a person's choice, and waits for the round it asks. */

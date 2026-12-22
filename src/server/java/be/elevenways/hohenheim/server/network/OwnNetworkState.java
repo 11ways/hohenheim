@@ -387,6 +387,14 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         String in = "iifname \"" + this.bridge() + "\"";
         String inside = in + " oifname \"" + this.bridge() + "\"";
         List<String> rules = new ArrayList<>();
+        // AIDEV-NOTE: the way in's container passes packets on from its create, a moment before its own chain stands
+        // (VpnWayInKind.CARRY): what it passes on by its own connection meanwhile carries a member's address and comes
+        // from another bridge than this one. Before the accept of what is established, so no answer opens it.
+        for (String range : this.reaches) {
+            // The kernel prints a single address without its /32, and the rules are compared as printed.
+            rules.add("iifname != \"" + this.bridge() + "\" ip saddr " + this.subnet() + " ip daddr "
+                + (range.endsWith("/32") ? range.substring(0, range.length() - 3) : range) + " drop");
+        }
         rules.add("ct state established,related accept");
         for (Member closed : this.members) {
             if (!closed.opensNothing()) {
