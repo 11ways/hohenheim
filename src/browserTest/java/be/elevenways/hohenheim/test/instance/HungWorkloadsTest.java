@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.instance.HungWorkloads;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -266,9 +267,13 @@ class HungWorkloadsTest {
         ApplicationReleases.converge(owner, Map.of());
         int active = ApplicationReleases.consumerInstanceOf(owner);
         assertThat(active).isNotEqualTo(old);
+        // The switch hands the old release's stop to the drain's own thread: it is stopped before anything is counted.
+        assertThat(ReleaseEngine.awaitDrainsIdle(Duration.ofSeconds(20))).as("step 9: the drain ended").isTrue();
         String live = FakeDockerDaemon.handleOf(active);
         int calls = daemon.callsFor(live).size();
         List<String> retired = daemon.callsFor(FakeDockerDaemon.handleOf(old));
+        assertThat(retired).as("step 9: the switch stopped the old release")
+            .endsWith("stop:" + FakeDockerDaemon.handleOf(old));
         queued.removeFirst().run();
         assertThat(daemon.callsFor(FakeDockerDaemon.handleOf(old))).isEqualTo(retired);
         assertThat(daemon.callsFor(live)).hasSize(calls);
@@ -478,6 +483,11 @@ class HungWorkloadsTest {
             @Override
             public boolean accepts(int port) {
                 return answer[0] != Answer.REFUSED;
+            }
+
+            @Override
+            public boolean serves(int port) {
+                return this.accepts(port);
             }
 
             @Override

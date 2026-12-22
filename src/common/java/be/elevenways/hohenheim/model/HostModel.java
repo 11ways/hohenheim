@@ -274,6 +274,10 @@ public class HostModel extends Model {
     public static final TextField LAST_ERROR = SCHEMA.addField(
         TextField.builder().name("last_error").nullable(true).build());
 
+    /** Since when Hohenheim cannot ask the daemon, for what {@link #LAST_ERROR_KIND} names; null while it can. */
+    public static final DateTimeField UNANSWERED_SINCE = SCHEMA.addField(
+        DateTimeField.builder().name("unanswered_since").build());
+
     /**
      * The generation of the port-claim lease that last claimed a port on this host: the fenced subject every claim
      * pins inside its transaction (core Commands' fence), so two claims of one host's ports exclude each other through
@@ -1266,5 +1270,5 @@ public class HostModel extends Model {
      * the port claim fence are bookkeeping no change captures.
      */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
-        .except(LAST_SEEN_AT, LAST_ERROR_KIND, LAST_ERROR, CAPABILITIES, PORT_CLAIM_FENCE));
+        .except(LAST_SEEN_AT, LAST_ERROR_KIND, LAST_ERROR, UNANSWERED_SINCE, CAPABILITIES, PORT_CLAIM_FENCE));
 }

@@ -158,8 +158,7 @@ public final class HostPins {
         server.set(slot.verified(), false);
         server.set(slot.offered(), null);
         server.set(HostModel.PREFLIGHT_OK, false);
-        server.set(HostModel.LAST_ERROR_KIND, null);
-        server.set(HostModel.LAST_ERROR, null);
+        HostProbe.clearFailure(server);
         // THE one act that lifts a quarantine, and the reason it is an act: an
         // operator adopted the material the machine now presents, on purpose.
         server.set(HostModel.QUARANTINED_AT, null);

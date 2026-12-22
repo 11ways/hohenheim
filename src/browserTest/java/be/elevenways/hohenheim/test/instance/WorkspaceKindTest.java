@@ -43,16 +43,26 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.junit.jupiter.api.Named.named;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 /**
  * What a workspace DECLARES, and what it refuses -- hermetic: no daemon, no host, no
@@ -826,6 +836,58 @@ class WorkspaceKindTest {
                 .as("step 4: the controller's own host uses the direct lane")
                 .isInstanceOf(PublishedPortProbe.Local.class);
         });
+    }
+
+    /** What takes a connection to a published port. */
+    private enum Taker {
+
+        /** Docker's own port proxy with nothing listening in the container: takes it and closes it at once. */
+        CLOSES,
+
+        /** A server that waits for its client to speak first. */
+        WAITS,
+
+        /** A server that greets its client. */
+        GREETS,
+
+        /** Nothing: the port is closed. */
+        NOBODY
+    }
+
+    static Stream<Arguments> takersOnBothLanes() {
+        return Stream.of(named("socket", PublishedPortProbe.local()),
+            named("host shell", PublishedPortProbe.over(HostShell.local()))).flatMap(lane -> Stream.of(
+                arguments(lane, Taker.CLOSES, false), arguments(lane, Taker.WAITS, true),
+                arguments(lane, Taker.GREETS, true), arguments(lane, Taker.NOBODY, false)));
+    }
+
+    /**
+     * A running workload is ready by its port only when something listens behind it: a connection that opens and is
+     * closed at once is Docker's own proxy answering for a container in which nothing listens (measured 2026-12-22).
+     */
+    @ParameterizedTest(name = "{0}: {1}")
+    @MethodSource("takersOnBothLanes")
+    void onlyAPortWhoseConnectionStaysOpenHasAListener(PublishedPortProbe lane, Taker taker, boolean serves)
+            throws IOException {
+        try (ServerSocket listener = new ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))) {
+            if (taker == Taker.NOBODY) {
+                listener.close();
+            }
+            Thread.ofVirtual().start(() -> {
+                try (Socket taken = listener.accept()) {
+                    if (taker == Taker.CLOSES) {
+                        return;
+                    }
+                    if (taker == Taker.GREETS) {
+                        taken.getOutputStream().write("220 ready\n".getBytes(StandardCharsets.UTF_8));
+                    }
+                    taken.getInputStream().read();
+                } catch (IOException hungUp) {
+                    // the probe is done with it
+                }
+            });
+            assertThat(lane.serves(listener.getLocalPort())).isEqualTo(serves);
+        }
     }
 
     // -- fixtures ---------------------------------------------------------------

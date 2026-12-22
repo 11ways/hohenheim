@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler.Verdict;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -21,7 +23,9 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import java.io.UncheckedIOException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -130,6 +134,16 @@ class InstanceConsoleLiveTest {
         }
     }
 
+    /** @return when the container's present run started, by its daemon's clock; the epoch for one that is gone */
+    private static Instant startedAt(DockerClient docker, String handle) {
+        try {
+            return docker.inspectContainer(handle).get("State") instanceof Map<?, ?> state
+                && state.get("StartedAt") instanceof String started ? Instant.parse(started) : Instant.EPOCH;
+        } catch (IOException e) {
+            return Instant.EPOCH;
+        }
+    }
+
     private static Integer containerExitCode(DockerClient docker, String handle) {
         try {
             Object state = docker.inspectContainer(handle).get("State");
@@ -194,34 +208,38 @@ class InstanceConsoleLiveTest {
                     .isEqualTo(InstanceModel.STATUS_STOPPED);
 
                 // 5. Crash: redeploy, reach Running, then die WITHOUT the stop command
-                //    ("exit 7" is not "exit"). The watcher treats it as a crash and
-                //    redeploys -- the daemon shows a NEW container id with no operator
-                //    action (the id change is what proves a real replacement, not the
-                //    old container lingering).
+                //    ("exit 7" is not "exit"). The watcher treats it as a crash and brings it
+                //    back with no operator action, in the container it has and never in one
+                //    made anew (InstanceService.bringUp): the daemon shows the same id, whose
+                //    run started after the crash (the later start is what proves it ran again,
+                //    not the old run lingering).
                 service.deploy(id);
                 InstanceConsoles.sendCommand(id, "echo SERVER READY");
                 Poll.until("step 5: ready again after redeploy",
                     Duration.ofMillis(15_000), POLL_INTERVAL, () -> InstanceModel.STATUS_RUNNING.equals(status(id)));
-                String beforeCrash = containerId(docker, handle);
+                String container = containerId(docker, handle);
+                Instant beforeCrash = startedAt(docker, handle);
                 InstanceConsoles.sendCommand(id, "exit 7");
-                Poll.until("step 5: an unobserved exit was crash-redeployed into a NEW container",
-                    Duration.ofMillis(25_000), POLL_INTERVAL, () -> !beforeCrash.equals(containerId(docker, handle))
+                Poll.until("step 5: an unobserved exit was answered by a new run",
+                    Duration.ofMillis(25_000), POLL_INTERVAL, () -> startedAt(docker, handle).isAfter(beforeCrash)
                         && containerRunning(docker, handle));
+                assertThat(containerId(docker, handle)).as("step 5: of the container it has, never one made anew")
+                    .isNotEmpty().isEqualTo(container);
 
                 // 6. Flap protection: two more rapid crashes hit the threshold (3 inside
                 //    the window); the watcher gives up, stamps ERROR and stops restarting.
-                Poll.until("step 6: the replacement runs and has a console session",
+                Poll.until("step 6: the new run has a console session",
                     Duration.ofMillis(10_000), POLL_INTERVAL, () -> InstanceConsoles.peek(id) != null
                         && containerRunning(docker, handle));
-                String beforeSecond = containerId(docker, handle);
+                Instant beforeSecond = startedAt(docker, handle);
                 InstanceConsoles.sendCommand(id, "exit 7");
                 Poll.until("step 6: crash two still restarts",
-                    Duration.ofMillis(25_000), POLL_INTERVAL, () -> !beforeSecond.equals(containerId(docker, handle))
+                    Duration.ofMillis(25_000), POLL_INTERVAL, () -> startedAt(docker, handle).isAfter(beforeSecond)
                         && containerRunning(docker, handle));
                 Poll.until("step 6: and runs with a console session again",
                     Duration.ofMillis(10_000), POLL_INTERVAL, () -> InstanceConsoles.peek(id) != null
                         && containerRunning(docker, handle));
-                String beforeThird = containerId(docker, handle);
+                Instant beforeThird = startedAt(docker, handle);
                 InstanceConsoles.sendCommand(id, "exit 7");
                 Poll.until("step 6: crash three trips flap protection and stamps error",
                     Duration.ofMillis(20_000), POLL_INTERVAL, () -> InstanceModel.STATUS_ERROR.equals(status(id)));
@@ -229,8 +247,9 @@ class InstanceConsoleLiveTest {
                         + " gave up on it",
                     Duration.ofMillis(4_000), POLL_INTERVAL, () -> containerRunning(docker, handle));
                 assertThat(containerId(docker, handle))
-                    .as("step 6: the crashed container was not replaced")
-                    .isEqualTo(beforeThird);
+                    .as("step 6: the crashed container was not replaced").isEqualTo(container);
+                assertThat(startedAt(docker, handle))
+                    .as("step 6: nor started again").isEqualTo(beforeThird);
 
                 // 7. Destroy tears the console down with the workload.
                 service.destroy(id);
@@ -402,5 +421,46 @@ class InstanceConsoleLiveTest {
         } catch (AssertionError timedOut) {
             return false;
         }
+    }
+
+    /**
+     * A start whose console watch was lost is judged by what its container printed in the run it is in: the daemon keeps
+     * one log across runs, and an earlier run's readiness line says nothing about this one.
+     */
+    @Test
+    void aStartNobodyWatchesIsJudgedByWhatThisRunPrinted() {
+        DockerClient docker = new DockerClient();
+        Db.run(datasource, () -> {
+            HostFixtures.admitLocal();
+            int id = instanceRecord("console-unwatched", templateRecord("console-unwatched", "SERVER READY", null),
+                InstanceModel.CRASH_NONE);
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            InstanceService service = new InstanceService();
+            InstanceStatusReconciler reconciler = new InstanceStatusReconciler(service);
+            try {
+                service.deploy(id);
+                // 1. Its watch ends with the controller that started it, before the line: it runs, and no more is known.
+                InstanceConsoles.closeAll();
+                assertThat(reconciler.reconcile(id).verdict()).as("step 1").isEqualTo(Verdict.UNCONFIRMED);
+                // 2. It prints the line: the daemon's log has it, and the sweep reads it there.
+                InstanceConsoles.sendCommand(id, "echo SERVER READY");
+                Poll.until("step 2: the sweep finds the line this run printed", Duration.ofMillis(15_000), POLL_INTERVAL,
+                    () -> reconciler.reconcile(id).verdict() == Verdict.READY);
+                // 3. The same container runs again: the line in its log is the run's before, and counts for nothing.
+                InstanceConsoles.closeAll();
+                docker.stopContainer(handle, 1);
+                docker.startContainer(handle);
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                    .assign(InstanceModel.STATUS, InstanceModel.STATUS_STARTING).bypassBehaviours().updateAll();
+                assertThat(docker.containerLogs(handle, true, true, 0)).as("step 3: the log still has the line")
+                    .contains("SERVER READY");
+                assertThat(reconciler.reconcile(id).verdict()).as("step 3: THE ASSERTION, not this run's")
+                    .isEqualTo(Verdict.UNCONFIRMED);
+            } catch (IOException refused) {
+                throw new UncheckedIOException(refused);
+            } finally {
+                service.destroy(id);
+            }
+        });
     }
 }

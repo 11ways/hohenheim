@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import java.io.IOException;
+import java.time.Duration;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -77,6 +78,19 @@ public interface ConsoleStreamSupport {
 
     /** Single-shot console history: the last {@code lines} lines. */
     @NonNull String consoleTail(@NonNull String handle, int lines) throws IOException;
+
+    /**
+     * Whether the workload printed {@code text} in the run it is in now, looked for in at least that run's first
+     * {@code within}; what an earlier run printed never counts.
+     *
+     * AIDEV-NOTE: this default is right only for a driver whose console log is the running guest's own buffer (Incus). A
+     * daemon that keeps one log across starts (Docker) answers for itself: bb-lobby's log on daystrom held the ready
+     * line of its run of two weeks before (2026-12-22).
+     */
+    default boolean printedThisRun(@NonNull String handle, @NonNull String text, @NonNull Duration within)
+            throws IOException {
+        return this.consoleTail(handle, Integer.MAX_VALUE).contains(text);
+    }
 
     /**
      * The workload's exit code once it stopped.

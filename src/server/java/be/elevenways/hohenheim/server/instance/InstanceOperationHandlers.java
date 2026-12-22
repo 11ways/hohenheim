@@ -812,14 +812,17 @@ public final class InstanceOperationHandlers {
     }
 
     /**
-     * An app's status as its read says it: coming back while this controller has not judged it yet, and an error with
+     * An app's status as its read says it: what is not known about it now ({@link StatusDoubt}), and an error with
      * the cause stamped beside it (WorkloadErrors), never the bare word (F52: a deploy read "error" and nothing else).
      *
+     * @param server the server it runs on, null when that is gone
      * @param admin whether the reader may see the failure's own technical message, as the dashboard shows it
      */
-    private static @NonNull String statusSaid(@NonNull Row app, @NonNull AccessContext access, boolean admin) {
-        if (InstanceStatusReconciler.comingBack(app)) {
-            return access.text(HohenheimMicrocopy.APP_HEALTH.of("read_coming_back"));
+    private static @NonNull String statusSaid(@NonNull Row app, @Nullable Row server, @NonNull AccessContext access,
+                                              boolean admin) {
+        StatusDoubt doubt = StatusDoubt.of(app, () -> server, !admin);
+        if (doubt != null) {
+            return access.text(doubt.read());
         }
         String status = String.valueOf((Object) app.get(InstanceModel.STATUS));
         if (!InstanceModel.STATUS_ERROR.equals(status)) return status;
@@ -830,8 +833,8 @@ public final class InstanceOperationHandlers {
 
     /**
      * An app's status, said from the row whose status speaks for its runtime (ApplicationReleases.runtimeRows: an
-     * application's serving release, never its own record, which never runs), then its links: one read of the apps and
-     * one of their serving releases for a page, whatever its size.
+     * application's serving release, never its own record, which never runs), then its links: one read of the apps, one
+     * of their serving releases and one of their servers for a page, whatever its size.
      *
      * AIDEV-NOTE: the one home of the status a list row and a read say (LE7: a serving application read "created"
      * and listed "Not started yet" beside its live release); the panel's list and overview read the same runtime row.
@@ -841,12 +844,16 @@ public final class InstanceOperationHandlers {
         List<Row> apps = KeyedRows.byText(Models.get(InstanceModel.class).find(), InstanceModel.ID, keys).values()
             .stream().flatMap(List::stream).toList();
         Map<Integer, Row> runtimes = ApplicationReleases.runtimeRows(apps);
+        Set<Integer> serverIds = new HashSet<>();
+        apps.forEach(app -> serverIds.add(app.get(InstanceModel.HOST_ID)));
+        Map<Integer, Row> servers = HostModel.hostsByStoredId(serverIds);
         boolean admin = HohenheimAccess.isAdmin(access);
         Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
         for (Row app : apps) {
             Integer id = app.get(InstanceModel.ID);
             lines.computeIfAbsent(String.valueOf(id), nothing -> new ArrayList<>()).add(new RecordReadLines.Line(
-                InstanceModel.STATUS.getName(), statusSaid(runtimes.getOrDefault(id, app), access, admin)));
+                InstanceModel.STATUS.getName(), statusSaid(runtimes.getOrDefault(id, app),
+                    servers.get((Integer) app.get(InstanceModel.HOST_ID)), access, admin)));
         }
         AppLinks.readLines(keys, access).forEach((key, more) ->
             lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));

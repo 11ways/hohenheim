@@ -334,6 +334,9 @@ public final class FakeNativeDaemons {
      */
     static final Set<String> UNREACHABLE_HANDLES = ConcurrentHashMap.newKeySet();
 
+    /** The servers whose daemon cannot be asked, about a workload or for itself, by name: what the connection says. */
+    static final Map<String, String> UNASKED_SERVERS = new ConcurrentHashMap<>();
+
     /** One named daemon volume: owner labels stamped at create, contents keyed strings. */
     public static final class FakeVolume {
         public final Map<String, String> data = new LinkedHashMap<>();
@@ -991,12 +994,16 @@ public final class FakeNativeDaemons {
         }
 
         @Override
-        public void requireAnswers() {
+        public void requireAnswers() throws IOException {
+            String refused = UNASKED_SERVERS.get(this.serverName);
+            if (refused != null) {
+                throw new IOException(refused);
+            }
         }
 
         @Override
         public @NonNull InstanceStatus status(@NonNull String handle) {
-            if (UNREACHABLE_HANDLES.contains(handle)) {
+            if (UNREACHABLE_HANDLES.contains(handle) || UNASKED_SERVERS.containsKey(this.serverName)) {
                 return new InstanceStatus(ContainerState.UNREACHABLE, null);
             }
             FakeWorkload workload = this.daemon.get(handle);

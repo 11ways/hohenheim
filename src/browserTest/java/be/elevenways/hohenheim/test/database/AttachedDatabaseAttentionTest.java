@@ -149,6 +149,13 @@ class AttachedDatabaseAttentionTest {
                 assertThat(itemFor(PREFIX + "web").detail().key())
                     .as("step 5: an unanswering host is its own problem, never 'stopped'")
                     .isEqualTo("database_host_unanswering");
+                // A host whose key changed answers: Hohenheim does not get in, and its quarantine does not hide it.
+                hostErrorKind(hostId, "host_key_changed");
+                hostQuarantinedAt(hostId, Now.instant());
+                assertThat(itemFor(PREFIX + "web").detail().key())
+                    .as("step 5: a host Hohenheim cannot get into says that, never 'did not answer' and never nothing")
+                    .isEqualTo("database_host_not_entered");
+                hostQuarantinedAt(hostId, null);
                 hostErrorKind(hostId, null);
                 assertThat(itemFor(PREFIX + "web"))
                     .as("step 5: and a host answering again clears it").isNull();
@@ -303,5 +310,11 @@ class AttachedDatabaseAttentionTest {
             .assign(HostModel.LAST_ERROR_KIND, kind)
             .bypassBehaviours()
             .updateAll();
+    }
+
+    /** What a contradicted host key stamps beside its failure, and a new pin clears. */
+    private static void hostQuarantinedAt(int serverId, Instant at) {
+        Models.get(HostModel.class).find().where(HostModel.ID.eq(serverId))
+            .assign(HostModel.QUARANTINED_AT, at).bypassBehaviours().updateAll();
     }
 }

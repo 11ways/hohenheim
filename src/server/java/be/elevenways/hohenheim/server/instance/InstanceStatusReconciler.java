@@ -7,8 +7,11 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
+import be.elevenways.hohenheim.server.host.HostKeys;
+import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.protoblast.common.Blast;
@@ -28,13 +31,16 @@ import be.elevenways.zenit.common.security.SystemPurpose;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 
 /**
  * Asks the RUNTIME what is actually running and corrects the stored status column, so a
@@ -77,7 +83,13 @@ public final class InstanceStatusReconciler {
         /** A read-only observation beside an operation failure, never a correction of it. */
         OBSERVED,
 
-        /** The daemon could not be asked: NOTHING was written, and nothing is claimed. */
+        /** A start whose readiness nobody watched any more: what its guest answers says it is ready, so it runs. */
+        READY,
+
+        /** Such a start whose guest runs and says nothing of being ready: that it runs is recorded, and only that. */
+        UNCONFIRMED,
+
+        /** The daemon could not be asked: NOTHING was written on the record, and nothing is claimed about it. */
         COULD_NOT_ASK,
 
         /** A transitional record (in flight here, held by a rival, or mid-install). */
@@ -114,6 +126,15 @@ public final class InstanceStatusReconciler {
 
         /** On a turn: the bring-back it decided, run on the turn's claim. */
         private @Nullable CrashRestart decided;
+
+        /** The servers whose daemon this pass asked for itself, each once. */
+        private final Set<Integer> asked = new HashSet<>();
+
+        /** Those that did not answer: none of their other apps is asked in this pass, each of which waits for a timeout. */
+        private final Set<Integer> silent = new HashSet<>();
+
+        /** The servers recorded as not answering that no app of this pass has answered for yet, null until read. */
+        private @Nullable Set<Integer> recordedSilent;
 
         private Pass(ServerStarts.@Nullable Orders orders, @Nullable RuntimeException keptDown) {
             this.orders = orders;
@@ -365,6 +386,10 @@ public final class InstanceStatusReconciler {
         boolean failed = InstanceModel.STATUS_ERROR.equals(stored);
         String key = ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId);
         RUNNING_AFTER_ERROR.remove(key);
+        if (pass.silent.contains(serverId)) {
+            InstanceConsoles.sampleRecovery(instanceId, null);
+            return new Outcome(instanceId, Verdict.COULD_NOT_ASK, stored, null);
+        }
         InstanceStatus live;
         try {
             live = this.instances.observedStatus(instanceId, !failed);
@@ -372,21 +397,25 @@ public final class InstanceStatusReconciler {
             // An unresolvable record or an unaddressable host: a NAMED refusal, and it
             // says nothing whatsoever about whether the workload is running.
             InstanceConsoles.sampleRecovery(instanceId, null);
+            askServer(instanceId, serverId, pass);
             return new Outcome(instanceId, Verdict.COULD_NOT_ASK, stored, null);
         }
         ContainerState state = live.state();
         if (state == ContainerState.UNREACHABLE) {
             InstanceConsoles.sampleRecovery(instanceId, null);
+            askServer(instanceId, serverId, pass);
             return new Outcome(instanceId, Verdict.COULD_NOT_ASK, stored, state);
         }
+        serverAnswered(serverId, pass);
 
-        String settled = settledStatusFor(stored, state);
-        if (!failed && settled == null) {
-            // A `starting` record whose container IS up: the container being up is not the
-            // readiness the console matcher is still waiting for, so there is nothing here
-            // this class is entitled to confirm.
+        boolean starting = InstanceModel.STATUS_STARTING.equals(stored) && state == ContainerState.RUNNING;
+        if (starting && InstanceConsoles.awaitsReadiness(instanceId)) {
+            // The container being up is not the readiness its console is still watched for.
             return new Outcome(instanceId, Verdict.SKIPPED, stored, state);
         }
+        // Asked before the record is read again: the console log and the port are more questions to its server.
+        boolean ready = starting && this.instances.answersReady(instanceId, live);
+        String settled = settledStatusFor(state);
 
         // Re-read: the daemon call is the widest window in this method, and a deploy that
         // landed inside it has already stamped the truth. Correcting over it would replace
@@ -414,6 +443,9 @@ public final class InstanceStatusReconciler {
             // failed deploy, whose workload may run on what it had before.
             RefusedRestarts.forget(instanceId);
             settled = InstanceModel.STATUS_RUNNING;
+        }
+        if (starting) {
+            return settleStart(fresh, serverId, live, ready);
         }
         InstanceConsoles.sampleRecovery(instanceId, live);
         boolean changed = !settled.equals(stored);
@@ -505,6 +537,73 @@ public final class InstanceStatusReconciler {
             InstanceConsoles.alertCrashLoop(instanceId, fresh.get(InstanceModel.NAME));
         }
         return new Outcome(instanceId, Verdict.CORRECTED, stored, state);
+    }
+
+    /**
+     * Settles a start whose readiness line nobody watches for any more, its guest running: the watch lives in the
+     * process that started the app and ends with it (or with a console that was lost), and nothing else flips the record.
+     *
+     * AIDEV-NOTE: found 2026-12-22 on daystrom: Hohenheim was replaced 24 seconds after it started bb-lobby, the line
+     * came 19 seconds after the new process was there, and the app read "coming back" for hours beside a running
+     * container. A guest that says nothing of being ready stays `starting`, observed: it is never read as failed, and
+     * every later sweep asks it again.
+     */
+    private @NonNull Outcome settleStart(@NonNull Row app, int serverId, @NonNull InstanceStatus live, boolean ready) {
+        int instanceId = app.get(InstanceModel.ID);
+        InstanceConsoles.sampleRecovery(instanceId, live);
+        this.instances.leases().requireFence(serverId);
+        InstanceOperationGuard.stampObserved(this.instances.leases(), instanceId, serverId,
+            ready ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STARTING, ready,
+            workloadKilledAt(live, app.get(InstanceModel.WORKLOAD_KILLED_AT)),
+            String.valueOf((Object) app.get(InstanceModel.NAME)), null);
+        if (ready) {
+            Blast.log("INSTANCE RECONCILE:", app.get(InstanceModel.NAME), "starting -> running - nobody watched its"
+                + " start any more, and it answers that it is ready");
+        }
+        return new Outcome(instanceId, ready ? Verdict.READY : Verdict.UNCONFIRMED, InstanceModel.STATUS_STARTING,
+            live.state());
+    }
+
+    /**
+     * Asks the server of an app that could not be asked whether its daemon answers at all, once a pass, and records one
+     * that does not ({@link HostProbe}): every read of its apps then says so, instead of what they last were.
+     */
+    private void askServer(int instanceId, int serverId, @NonNull Pass pass) {
+        if (!pass.asked.add(serverId)) {
+            return;
+        }
+        try {
+            this.instances.requireServerAnswers(instanceId);
+        } catch (IOException | HostKeys.HostTrustException unanswered) {
+            pass.silent.add(serverId);
+            recordOnServer(serverId, name -> HostProbe.recordFailure(name, HostProbe.classify(unanswered)));
+            return;
+        } catch (RuntimeException unresolvable) {
+            // The app's own record does not resolve, which says nothing about its server.
+            return;
+        }
+        serverAnswered(serverId, pass);
+    }
+
+    /** Records that a server which was recorded as not answering answers again. */
+    private static void serverAnswered(int serverId, @NonNull Pass pass) {
+        if (pass.recordedSilent == null) {
+            pass.recordedSilent = new HashSet<>();
+            for (Row server : Models.get(HostModel.class).find().where(HostModel.UNANSWERED_SINCE.isNotNull()).all()) {
+                pass.recordedSilent.add(server.get(HostModel.ID));
+            }
+        }
+        if (pass.recordedSilent.remove(serverId)) {
+            recordOnServer(serverId, HostProbe::recordSuccess);
+        }
+    }
+
+    private static void recordOnServer(int serverId, @NonNull Consumer<String> record) {
+        Row server = Models.get(HostModel.class).findById(serverId);
+        if (server != null) {
+            ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.HOST_PROBE,
+                () -> record.accept(server.get(HostModel.NAME)));
+        }
     }
 
     /**
@@ -720,8 +819,8 @@ public final class InstanceStatusReconciler {
     }
 
     /**
-     * The status the daemon's answer settles this record to, or null when the daemon's
-     * answer does not settle it at all.
+     * The status the daemon's answer settles this record to; a start still to be found ready has its own
+     * ({@link #settleStart}).
      *
      * AIDEV-NOTE: {@code ABSENT} and {@code STOPPED} both settle to {@code stopped}, the
      * same fold {@code InstanceService.settleInterrupted} makes -- the status vocabulary
@@ -731,15 +830,8 @@ public final class InstanceStatusReconciler {
      * unobserved death, so policy none becomes {@code error} and policy restart
      * redeploys).
      */
-    private static String settledStatusFor(@NonNull String stored,
-                                           @NonNull ContainerState state) {
-        if (state == ContainerState.RUNNING) {
-            // Confirming `running` is exactly what this sweep is for; confirming
-            // `starting` is not ours to do (readiness is the console matcher's).
-            return InstanceModel.STATUS_RUNNING.equals(stored)
-                ? InstanceModel.STATUS_RUNNING : null;
-        }
-        return InstanceModel.STATUS_STOPPED;
+    private static @NonNull String settledStatusFor(@NonNull ContainerState state) {
+        return state == ContainerState.RUNNING ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
     }
 
     /**
@@ -791,5 +883,20 @@ public final class InstanceStatusReconciler {
             }
         }
         return true;
+    }
+
+    /**
+     * Whether a start was seen running after it was stamped and still is not known to be ready ({@link #settleStart}):
+     * a start somebody still watches is never observed. A row read without those columns is not judged (false).
+     */
+    static boolean startUnconfirmed(@NonNull Row instance) {
+        if (!InstanceModel.STATUS_STARTING.equals(instance.get(InstanceModel.STATUS))
+                || !instance.has(InstanceModel.STATUS_OBSERVED_AT.getName())
+                || !instance.has(InstanceModel.STARTED_AT.getName())) {
+            return false;
+        }
+        Instant observed = instance.get(InstanceModel.STATUS_OBSERVED_AT);
+        Instant started = instance.get(InstanceModel.STARTED_AT);
+        return observed != null && (started == null || observed.isAfter(started));
     }
 }

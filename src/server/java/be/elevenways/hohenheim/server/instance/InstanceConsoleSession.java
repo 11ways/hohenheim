@@ -450,11 +450,16 @@ final class InstanceConsoleSession {
      */
     synchronized boolean releaseIfIdle() {
         if (!this.exclusive || this.closedByHub || !this.listeners.isEmpty() || this.bootPrompt != null
-                || (this.readinessLine != null && !this.readinessMatched)) {
+                || this.awaitsReadiness()) {
             return false;
         }
         this.close();
         return true;
+    }
+
+    /** @return whether a readiness line is still waited for here */
+    synchronized boolean awaitsReadiness() {
+        return this.readinessLine != null && !this.readinessMatched;
     }
 
     /** Stops awaiting the readiness line once its deadline gave up on it; a late line then fires nothing. */

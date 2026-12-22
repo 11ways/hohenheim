@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -57,6 +58,17 @@ public interface PublishedPortProbe {
 
     /** @return whether a TCP connect to the port on the workload host's loopback succeeds */
     boolean accepts(int port);
+
+    /** How long an open connection must stay open to count as a listener's ({@link #serves}). */
+    Duration LISTENER_WAIT = Duration.ofMillis(500);
+
+    /**
+     * Whether something listens behind the port: a connection opens and is not closed at once.
+     *
+     * AIDEV-NOTE: {@link #accepts} alone is no evidence for a published Docker port: Docker's own port proxy takes every
+     * connection and closes it within milliseconds when nothing listens in the container (measured 2026-12-22).
+     */
+    boolean serves(int port);
 
     /**
      * One HTTP GET of {@code path} on the port.
@@ -156,6 +168,11 @@ public interface PublishedPortProbe {
         }
 
         @Override
+        public boolean serves(int port) {
+            return false;
+        }
+
+        @Override
         public int httpStatus(int port, @NonNull String path) {
             return 0;
         }
@@ -184,6 +201,21 @@ public interface PublishedPortProbe {
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress("127.0.0.1", port), 2000);
                 return true;
+            } catch (IOException refused) {
+                return false;
+            }
+        }
+
+        @Override
+        public boolean serves(int port) {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+                socket.setSoTimeout((int) LISTENER_WAIT.toMillis());
+                try {
+                    return socket.getInputStream().read() >= 0;
+                } catch (SocketTimeoutException quiet) {
+                    return true;
+                }
             } catch (IOException refused) {
                 return false;
             }
@@ -276,6 +308,17 @@ public interface PublishedPortProbe {
                     + HostShell.quote("exec 3<>/dev/tcp/127.0.0.1/" + port), 10).ok();
             } catch (RuntimeException unanswerable) {
                 // An unaddressable host answers nothing, which is "not open", never a crash.
+                return false;
+            }
+        }
+
+        @Override
+        public boolean serves(int port) {
+            try {
+                // bash's read ends with 1 at a closed connection and with more than 128 when its time is up.
+                return this.shell.run("timeout 5 bash -c " + HostShell.quote("exec 3<>/dev/tcp/127.0.0.1/" + port
+                    + " || exit 2; read -r -t " + LISTENER_WAIT.toMillis() / 1000.0 + " -n 1 -u 3; [ $? -ne 1 ]"), 10).ok();
+            } catch (RuntimeException unanswerable) {
                 return false;
             }
         }

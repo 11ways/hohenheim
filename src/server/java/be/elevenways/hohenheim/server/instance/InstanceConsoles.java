@@ -2,17 +2,14 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HandlerSupport;
-import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
-import be.elevenways.hohenheim.instance.ReadinessKind;
 import be.elevenways.hohenheim.model.InstanceLogModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
-import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.notification.Alerts;
@@ -27,7 +24,6 @@ import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
@@ -45,6 +41,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -209,8 +206,7 @@ public final class InstanceConsoles {
         // readiness_kind=console_line. The other two kinds are a probe after start
         // (InstanceReadiness), and honouring a leftover line beside them would leave a
         // workload stamped `starting` forever while its port probe had already passed.
-        String readiness = InstanceReadiness.declaredKind(row) == ReadinessKind.CONSOLE_LINE
-            ? Texts.trimmedOrNull(templateValue(row, InstanceTemplateModel.READINESS_LINE)) : null;
+        String readiness = InstanceReadiness.awaitedLine(row);
         String stopCommand = WorkloadStop.of(row).command();
         boolean restartPolicy = InstanceModel.CRASH_RESTART
             .equals(row.get(InstanceModel.CRASH_POLICY));
@@ -225,7 +221,7 @@ public final class InstanceConsoles {
         if (exclusive && readiness == null && bootPrompt == null
                 || !(resolved.runtime() instanceof ConsoleStreamSupport) && readiness == null && stopCommand == null) {
             // AIDEV-NOTE: restart alone never demands a console: without a stream to watch, the status reconciler
-            // catches the unobserved exit at sweep cadence and redeploys it. Only a template's console contract
+            // catches the unobserved exit at sweep cadence and brings it back. Only a template's console contract
             // (readiness line, stop command) cannot be honoured blind. Restart became the default on 2026-10-07.
             // An EXCLUSIVE console (Incus) is held only while the readiness line or the boot prompt is awaited:
             // holding it keeps the VM's screen and the operator's own console out, Incus reports no exit status a
@@ -383,6 +379,13 @@ public final class InstanceConsoles {
 
         private void giveUp() {
             InstanceConsoleSession given = this.watching;
+            if (given.isEnded()) {
+                // Its console was lost (the daemon went away) and never came back, so the line may well have been
+                // printed: that says nothing against the app. The status sweep settles it from what it answers.
+                Blast.log("CONSOLE: instance", this.instanceId, "lost its console before its readiness line was seen;"
+                    + " the status sweep judges its start");
+                return;
+            }
             HandlerSupport.inScope(this.watch.datasource(), () ->
                 stampIfStatus(this.watch.leases(), this.watch.serverId(), this.watch.instanceName(), this.instanceId,
                     () -> isCurrent(given), InstanceModel.STATUS_STARTING, InstanceModel.STATUS_ERROR,
@@ -487,6 +490,20 @@ public final class InstanceConsoles {
                 refused.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Whether a console of this process still waits for the app's readiness line. False for a start an earlier process
+     * watched and for one whose console was lost: nobody will flip that record, so the status sweep settles it.
+     */
+    static boolean awaitsReadiness(int instanceId) {
+        InstanceConsoleSession session = SESSIONS.get(key(instanceId));
+        return session != null && !session.isEnded() && session.awaitsReadiness();
+    }
+
+    /** Whether a start stamped at this moment still has part of the time a readiness line is given to appear. */
+    static boolean readinessWindowOpen(@Nullable Instant started) {
+        return started != null && started.plusMillis(readinessTimeoutMs).isAfter(Now.instant());
     }
 
     /** Whether {@code session} still watches the instance's current deployment: no closeSession came after it. */
@@ -1209,7 +1226,7 @@ public final class InstanceConsoles {
             return false;
         }
         Blast.log("CONSOLE: instance", instanceId, "crashed (exit " + exitCode
-            + ", no observed stop); crash policy restart -> redeploying");
+            + ", no observed stop); crash policy restart -> bringing it back");
         try {
             instances.bringUp(instanceId);
         } catch (Violations refused) {
@@ -1283,15 +1300,5 @@ public final class InstanceConsoles {
     /** The controller-scoped name of an instance's workload: THE key of every console registry here. */
     private static @NonNull String key(int instanceId) {
         return ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId);
-    }
-
-    private static @Nullable String templateValue(@NonNull Row instance,
-                                                  @NonNull StringField field) {
-        Object templateId = instance.get(InstanceModel.TEMPLATE_ID);
-        if (!(templateId instanceof Integer id)) {
-            return null;
-        }
-        Row template = Models.get(InstanceTemplateModel.class).findById(id);
-        return template == null ? null : template.get(field);
     }
 }

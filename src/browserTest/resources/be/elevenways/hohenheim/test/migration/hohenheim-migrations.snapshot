@@ -662,3 +662,8 @@ table migration:be.elevenways.hohenheim@2026_12_22_000001
   op add_column:bans:step|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_index:known_addresses:known_addresses_address_unique(address):unique
   op create_table:known_addresses[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,address|string|null=false|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,panel_on|date|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,site_on|date|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
+table migration:be.elevenways.hohenheim@2026_12_22_000002
+  checksum f97bbd17ac40a6d7eda1cfbad4fd980f9e3e42de86de952b6e13c8c49591462c
+  class be.elevenways.hohenheim.migration.M029_UnansweredServers
+  name unanswered_servers
+  op add_column:servers:unanswered_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null

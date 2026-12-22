@@ -5,13 +5,17 @@ import be.elevenways.hohenheim.instance.ReadinessKind;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
+import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
+import java.io.IOException;
 import java.time.Duration;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -43,6 +47,9 @@ public final class InstanceReadiness {
 
     private static final long INTERVAL_MS = 500;
 
+    /** How much of a run's first output is looked through for its readiness line. */
+    private static final Duration LINE_WITHIN = Duration.ofMinutes(10);
+
     private InstanceReadiness() {
     }
 
@@ -58,6 +65,55 @@ public final class InstanceReadiness {
         Row template = Models.get(InstanceTemplateModel.class).findById(templateId);
         return template == null
             ? null : ReadinessKind.forToken(template.get(InstanceTemplateModel.READINESS_KIND));
+    }
+
+    /** @return the console line a start of this record waits for, null when its template asks for none */
+    static @Nullable String awaitedLine(@NonNull Row instance) {
+        Row template = Models.get(InstanceTemplateModel.class).findById(instance.get(InstanceModel.TEMPLATE_ID));
+        return template == null || ReadinessKind.forToken(template.get(InstanceTemplateModel.READINESS_KIND))
+            != ReadinessKind.CONSOLE_LINE ? null
+            : Texts.trimmedOrNull(template.get(InstanceTemplateModel.READINESS_LINE));
+    }
+
+    /**
+     * Whether a running workload whose start nobody watches any more answers now that it is ready: one look at each of
+     * its health check, what its console printed in this run and, once the line had its whole window, its port.
+     *
+     * AIDEV-NOTE: false is "nothing says so", never "not ready". The port waits for the window because the template asked
+     * for a line rather than for the port: until then the line may still come.
+     */
+    static boolean answersReady(InstanceService.@NonNull Resolved resolved, @NonNull InstanceStatus live) {
+        if (!live.runningStill()) {
+            return false;
+        }
+        if (live.health() == InstanceStatus.HealthState.HEALTHY) {
+            return true;
+        }
+        Row instance = resolved.row();
+        String line = awaitedLine(instance);
+        if (line != null) {
+            if (printed(resolved, line)) {
+                return true;
+            }
+            if (InstanceConsoles.readinessWindowOpen(instance.get(InstanceModel.STARTED_AT))) {
+                return false;
+            }
+        }
+        Integer port = publishedPortOf(live);
+        // A template edited since asks for no line, and without a port a start of it now would read running at once.
+        return port == null ? line == null : PublishedPortProbe.forHost(resolved.serverId()).serves(port);
+    }
+
+    private static boolean printed(InstanceService.@NonNull Resolved resolved, @NonNull String line) {
+        if (!(resolved.runtime() instanceof ConsoleStreamSupport console)) {
+            return false;
+        }
+        try {
+            return console.printedThisRun(resolved.spec().handle(), line, LINE_WITHIN);
+        } catch (IOException unread) {
+            Blast.log("READINESS: could not read what", resolved.spec().handle(), "printed -", unread.getMessage());
+            return false;
+        }
     }
 
     /** The template's {@code readiness_target}: an http path, or blank. */
@@ -149,7 +205,10 @@ public final class InstanceReadiness {
             .withArg("kind", ReadinessKind.PORT.label()).withArg("reason", lastReason));
     }
 
+    /** @return the first TCP port the workload publishes, null for none: a UDP port takes no connection to probe */
     private static @Nullable Integer publishedPortOf(@NonNull InstanceStatus status) {
-        return status.publishedPort();
+        return status.publishedPorts().stream()
+            .filter(published -> PortPublication.TCP.equals(published.protocol()))
+            .map(InstanceStatus.PublishedPort::hostPort).findFirst().orElse(null);
     }
 }

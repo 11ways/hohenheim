@@ -249,6 +249,7 @@ public final class HostFixtures {
         HostModel.LAST_SEEN_AT,
         HostModel.LAST_ERROR_KIND,
         HostModel.LAST_ERROR,
+        HostModel.UNANSWERED_SINCE,
         HostModel.ACKNOWLEDGED_POSTURE,
         HostModel.ACKNOWLEDGED_WARNING_VERSION,
         HostModel.ACKNOWLEDGED_AT,

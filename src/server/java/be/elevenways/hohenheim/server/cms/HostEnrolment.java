@@ -196,8 +196,7 @@ public final class HostEnrolment {
             .withArg("name", name)
             .withArg("reason", reason);
         if (server != null) {
-            server.set(HostModel.LAST_ERROR_KIND, kind.token);
-            server.set(HostModel.LAST_ERROR, HohenheimViolations.textOf(reason));
+            HostProbe.stampFailure(server, kind, HohenheimViolations.textOf(reason));
             ServerRecords.saveSet(server);
         }
         Blast.slog("hohenheim.host.enrolment_incomplete",

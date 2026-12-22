@@ -27,6 +27,7 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -35,6 +36,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1082,6 +1084,27 @@ public class DockerClient {
         if (tail > 0) {
             path += "&tail=" + tail;
         }
+        return logsAt(path, tty);
+    }
+
+    /**
+     * What a container printed on stdout and stderr in a stretch of time, by its daemon's clock.
+     *
+     * @param since null for from its first line
+     * @param tty   as {@link #containerLogs(String, boolean, boolean, int, boolean)} takes it
+     */
+    public String containerLogsBetween(String id, @Nullable Instant since, Instant until, boolean tty)
+            throws IOException {
+        return logsAt(DockerPaths.container(id) + "/logs?stdout=1&stderr=1"
+            + (since == null ? "" : "&since=" + logTime(since)) + "&until=" + logTime(until), tty);
+    }
+
+    /** @return the moment as the logs endpoint takes it: unix seconds, a point and nine digits of nanoseconds */
+    private static String logTime(Instant at) {
+        return at.getEpochSecond() + "." + String.format(Locale.ROOT, "%09d", at.getNano());
+    }
+
+    private String logsAt(String path, boolean tty) throws IOException {
         byte[] body = exchange("GET", path, null, null, timeoutMillis).body();
         return tty ? new String(body, StandardCharsets.UTF_8) : demuxStream(body);
     }

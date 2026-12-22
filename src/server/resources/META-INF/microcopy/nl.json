@@ -19118,6 +19118,10 @@
     "text": "Er is geen databaseserver waarop het draait",
     "scope": "attention_detail"
   },
+  "database_host_not_entered": {
+    "text": "Hohenheim raakt niet binnen op de host, dus niemand weet of de databaseserver draait",
+    "scope": "attention_detail"
+  },
   "database_host_unanswering": {
     "text": "De host antwoordde niet bij de laatste controle, dus niemand weet of de databaseserver draait",
     "scope": "attention_detail"
@@ -23124,6 +23128,15 @@
   ],
   "coming_back_detail": {"text": "Hohenheim is opnieuw gestart en heeft nog niet gecontroleerd of het nog draait; die controle, die apps terugbrengt, doet het als eerste.", "scope": "app_health"},
   "read_coming_back": {"text": "komt terug: Hohenheim is opnieuw gestart en heeft het nog niet gecontroleerd", "scope": "app_health"},
+  "server_silent": {"text": ".match {$daemon :string}\ndocker {{Docker antwoordt niet sinds {$since :datetime style=numeric}}}\nincus {{Incus antwoordt niet sinds {$since :datetime style=numeric}}}\n* {{De server antwoordt niet sinds {$since :datetime style=numeric}}}", "scope": "app_health"},
+  "read_server_silent": {"text": ".match {$daemon :string}\ndocker {{niet bekend: Docker op de server antwoordt niet sinds {$since :datetime style=numeric}}}\nincus {{niet bekend: Incus op de server antwoordt niet sinds {$since :datetime style=numeric}}}\n* {{niet bekend: de server antwoordt niet sinds {$since :datetime style=numeric}}}", "scope": "app_health"},
+  "server_silent_detail": {"text": "Of deze app nog draait, is pas te lezen als de server weer antwoordt. Er wordt daarom niets gestopt of gestart, en de adressen blijven.", "scope": "app_health"},
+  "server_not_entered": {"text": ".match {$reader :string}\ntenant {{Hohenheim raakt niet binnen op de server sinds {$since :datetime style=numeric}}}\n* {{Hohenheim raakt niet binnen op de server sinds {$since :datetime style=numeric}: {$reason}}}", "scope": "app_health"},
+  "read_server_not_entered": {"text": ".match {$reader :string}\ntenant {{niet bekend: Hohenheim raakt niet binnen op de server sinds {$since :datetime style=numeric}}}\n* {{niet bekend: Hohenheim raakt niet binnen op de server sinds {$since :datetime style=numeric}: {$reason}}}", "scope": "app_health"},
+  "server_not_entered_detail": {"text": "Of deze app nog draait, is pas te lezen als Hohenheim weer binnen raakt op de server. Er wordt daarom niets gestopt of gestart, en de adressen blijven.", "scope": "app_health"},
+  "start_unconfirmed": {"text": "Draait, niet bevestigd dat het klaar is", "scope": "app_health"},
+  "read_start_unconfirmed": {"text": "draait, niet bevestigd dat het klaar is", "scope": "app_health"},
+  "start_unconfirmed_detail": {"text": "Deze app draait, maar Hohenheim zag niet dat ze klaar was met starten, en niets wat ze nu antwoordt zegt dat: niet de console, de gezondheidscontrole of de poort. Ze wordt om de twee minuten opnieuw bevraagd.", "scope": "app_health"},
   "finding_helper_update_available": {"text": "Zijn bevoorrechte helper is versie {$installed}, die alles doet wat deze Hohenheim ervan vraagt. Versie {$newest} bestaat; niets wat deze server gebruikt heeft die nodig. Werk hem bij wanneer het past met: {$command}", "scope": "host_check"},
   "back_up_app_now": {"text": "Nu een back-up maken, op de achtergrond", "scope": "instance"},
   "back_up_app_now_step": {"text": "De volumes van de app naar haar back-updoel kopieren", "scope": "instance"},

@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
+import be.elevenways.hohenheim.server.instance.StatusDoubt;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.traffic.UsageView;
 import be.elevenways.plumage.component.StatusDotStatus;
@@ -90,7 +91,7 @@ final class ServerGlass {
         for (Row record : machine.records()) {
             serverIds.add(record.get(HostModel.ID));
             for (Row app : HostOverviewState.Placed.on(record.get(HostModel.ID)).instances()) {
-                apps.add(shown(app, justStarted ? upSince : null, words));
+                apps.add(shown(app, record, justStarted ? upSince : null, words));
             }
         }
         apps.sort(Comparator.comparing((Shown shown) -> !shown.trouble())
@@ -164,13 +165,16 @@ final class ServerGlass {
     }
 
     /**
+     * @param server  the server's record; one Hohenheim cannot ask leaves its apps' state not known
      * @param upSince when the server started, while it just did: an app not seen running since then is starting, and
      *                one stopped does not start by itself; null otherwise
      * @return the app as the glass says it, by its stored status's member (an unknown token: its state is not known)
      */
-    private static @NonNull Shown shown(@NonNull Row app, @Nullable Instant upSince, @NonNull Reader words) {
+    private static @NonNull Shown shown(@NonNull Row app, @NonNull Row server, @Nullable Instant upSince,
+                                        @NonNull Reader words) {
         InstanceStatus status = InstanceStatus.forToken(app.get(InstanceModel.STATUS));
-        if (status == null) {
+        if (status == null || (status == InstanceStatus.RUNNING || status == InstanceStatus.STARTING)
+                && StatusDoubt.serverUnread(app, server)) {
             return new Shown(app, glass("glass_app_unknown"), StatusDotStatus.OFFLINE, false, false, false);
         }
         Shown starting = new Shown(app, glass("glass_app_starting"), StatusDotStatus.OFFLINE, false, true, false);

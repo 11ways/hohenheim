@@ -1,6 +1,11 @@
 package be.elevenways.hohenheim.test.instance;
 
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.hohenheim.instance.ReadinessKind;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.ports.PortLedger;
+import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -132,6 +137,172 @@ class InstanceStatusReconcileTest {
     static void tearDown() {
         BackupLaneFixture.uninstall();
         FakeNativeDaemons.UNREACHABLE_HANDLES.clear();
+        FakeNativeDaemons.UNASKED_SERVERS.clear();
+    }
+
+    /**
+     * A start whose readiness line an earlier process waited for is settled by the sweep from what its guest answers,
+     * never left "not checked yet" (bb-lobby on daystrom, 2026-12-22, for hours), and a crash meanwhile is a crash.
+     */
+    @Test
+    void aStartNobodyWatchesAnyMoreIsSettledFromWhatItsGuestAnswers() {
+        Db.run(datasource, () -> {
+            InstanceStatusReconciler reconciler = new InstanceStatusReconciler();
+            Row template = Models.get(InstanceTemplateModel.class).createEmptyRow();
+            template.set(InstanceTemplateModel.NAME, "reconcile-readiness");
+            template.set(InstanceTemplateModel.DESCRIPTION, "waits for a console line");
+            template.set(InstanceTemplateModel.KIND, FakeNativeDaemons.FakeNativeKind.ID.toString());
+            template.set(InstanceTemplateModel.VERSION, 1);
+            template.set(InstanceTemplateModel.READINESS_KIND, ReadinessKind.CONSOLE_LINE.token());
+            template.set(InstanceTemplateModel.READINESS_LINE, "SERVER READY");
+            Models.get(InstanceTemplateModel.class).save(template);
+            int id = BackupLaneFixture.instanceRecord("reconcile-readiness", hostId);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                .assign(InstanceModel.TEMPLATE_ID, (Integer) template.get(InstanceTemplateModel.ID))
+                .assign(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART).updateAll();
+            new InstanceService().deploy(id);
+            String handle = FakeNativeDaemons.handleOf(id);
+            try {
+                // 1. This process waits for the line: the sweep leaves the start to it, and says nothing of it.
+                assertThat(reconciler.reconcile(id).verdict()).as("step 1: still watched").isEqualTo(Verdict.SKIPPED);
+                assertThat(readOf(id)).as("step 1: it starts").isEqualTo(InstanceModel.STATUS_STARTING);
+
+                // 2. Hohenheim is replaced while the app starts: its console watch ends with it, and the new process
+                //    has read nothing yet.
+                startedByAnEarlierProcess(id);
+                assertThat(readOf(id)).as("step 2: not checked yet").startsWith("coming back");
+
+                // 3. The first sweep finds the guest running and nothing in its console: it says exactly that, never
+                //    "not checked yet" again, and restarts nothing. Red before: SKIPPED, "coming back" for good.
+                assertThat(reconciler.reconcile(id).verdict()).as("step 3").isEqualTo(Verdict.UNCONFIRMED);
+                assertThat(readOf(id)).as("step 3: THE ASSERTION, what is known")
+                    .isEqualTo("running, not confirmed ready");
+                assertThat(statusOf(id)).as("step 3: neither up nor down").isEqualTo(InstanceModel.STATUS_STARTING);
+
+                // 4. The line stands in what the console printed: the next sweep finds it, and the app runs.
+                FakeNativeDaemons.TAILS.put(handle, "booting\nSERVER READY in 0.9s\n");
+                assertThat(reconciler.reconcile(id).verdict()).as("step 4").isEqualTo(Verdict.READY);
+                assertThat(readOf(id)).as("step 4: THE ASSERTION, settled").isEqualTo(InstanceModel.STATUS_RUNNING);
+
+                // 5. A passing health check says so as well, without the line.
+                FakeNativeDaemons.TAILS.remove(handle);
+                startedByAnEarlierProcess(id);
+                FakeNativeDaemons.HEALTHY_HANDLES.add(handle);
+                assertThat(reconciler.reconcile(id).verdict()).as("step 5: healthy").isEqualTo(Verdict.READY);
+                assertThat(startsOf(List.of(id))).as("step 5: started once, by its deploy").containsExactly(handle);
+
+                // 6. A guest that died while Hohenheim was replaced is a crash, which its policy answers.
+                startedByAnEarlierProcess(id);
+                FakeNativeDaemons.daemonOf(hostId).get(handle).running = false;
+                assertThat(reconciler.reconcile(id).verdict()).as("step 6: a crash").isEqualTo(Verdict.DUE);
+                Poll.until("step 6: its restart policy brought it back", Duration.ofSeconds(10),
+                    () -> startsOf(List.of(id)).size() == 2);
+            } finally {
+                FakeNativeDaemons.HEALTHY_HANDLES.remove(handle);
+                FakeNativeDaemons.TAILS.remove(handle);
+            }
+        });
+    }
+
+    /** The record of a running guest as an earlier process of Hohenheim left it while the app was starting. */
+    private static void startedByAnEarlierProcess(int id) {
+        InstanceConsoles.closeAll();
+        Instant before = Instant.parse("2020-01-01T00:00:00Z");
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+            .assign(InstanceModel.STATUS, InstanceModel.STATUS_STARTING)
+            .assign(InstanceModel.STATUS_OBSERVED_AT, (Object) null).assign(InstanceModel.UPDATED_AT, before)
+            .assign(InstanceModel.STARTED_AT, before).bypassBehaviours().updateAll();
+    }
+
+    private static @Nullable String readOf(int id) {
+        return McpCalls.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
+            .get(InstanceModel.STATUS.getName());
+    }
+
+    /**
+     * A server Hohenheim cannot ask, because it does not answer or does not let Hohenheim in: its apps are not known
+     * since then, on every read, for the reason there is, and nothing is judged stopped, started again or given up
+     * because of it.
+     */
+    @Test
+    void aServerThatCannotBeAskedLeavesItsAppsNotKnownSinceThen() {
+        Db.run(datasource, () -> {
+            InstanceStatusReconciler reconciler = new InstanceStatusReconciler();
+            List<Integer> ids = new ArrayList<>();
+            for (String name : List.of("silent-one", "silent-two")) {
+                int id = BackupLaneFixture.instanceRecord(name, hostId);
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                    .assign(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART).updateAll();
+                new InstanceService().deploy(id);
+                ids.add(id);
+            }
+            PortLedger.recordObserved(hostId, "127.0.0.1", 45871, "tcp", InstanceModel.MODEL_ID, ids.get(0), null);
+            List<String> started = startsOf(ids);
+            Row server = Models.get(HostModel.class).findById(hostId);
+            String serverName = server.get(HostModel.NAME);
+            Duration clock = Now.offset();
+            FakeNativeDaemons.UNASKED_SERVERS.put(serverName, "Connection timed out");
+            try {
+                // 1. The daemon goes away: one app is asked, then the server itself, and the others are left unasked.
+                List<InstanceStatusReconciler.Outcome> first = reconciler.sweep().stream()
+                    .filter(outcome -> ids.contains(outcome.instanceId())).toList();
+                assertThat(first).as("step 1").extracting(InstanceStatusReconciler.Outcome::verdict)
+                    .containsOnly(Verdict.COULD_NOT_ASK);
+                assertThat(first.stream().filter(outcome -> outcome.observed() != null).count())
+                    .as("step 1: a silent server costs one app's wait, not each one's").isLessThanOrEqualTo(1);
+                Instant since = Models.get(HostModel.class).findById(hostId).get(HostModel.UNANSWERED_SINCE);
+                assertThat(since).as("step 1: the server's record says since when").isNotNull();
+
+                // 2. Every read of its apps says so, and nothing else changed. Red before: "running".
+                Now.setOffset(clock.plusMinutes(2));
+                reconciler.sweep();
+                for (int id : ids) {
+                    assertThat(readOf(id)).as("step 2: THE ASSERTION, not known since then").startsWith("not known: ")
+                        .contains("does not answer since");
+                    assertThat(statusOf(id)).as("step 2: not judged stopped").isEqualTo(InstanceModel.STATUS_RUNNING);
+                }
+                assertThat((Instant) Models.get(HostModel.class).findById(hostId).get(HostModel.UNANSWERED_SINCE))
+                    .as("step 2: one silence, one moment").isEqualTo(since);
+                assertThat(startsOf(ids)).as("step 2: nothing was started").isEqualTo(started);
+                assertThat(PortLedger.claimsOf(InstanceModel.MODEL_ID, ids.get(0)))
+                    .as("step 2: its address stays").hasSize(1);
+
+                // 3. It answers, and refuses Hohenheim's sign-in: Hohenheim cannot get in, still since the same moment,
+                //    and the read says why. Red before: "does not answer".
+                FakeNativeDaemons.UNASKED_SERVERS.put(serverName, "Permission denied (publickey).");
+                Now.setOffset(clock.plusMinutes(4));
+                reconciler.sweep();
+                for (int id : ids) {
+                    assertThat(readOf(id)).as("step 3: THE ASSERTION, kept out, and why")
+                        .startsWith("not known: Hohenheim cannot get into its server since ")
+                        .endsWith(": SSH sign-in refused");
+                    assertThat(statusOf(id)).as("step 3: not judged stopped").isEqualTo(InstanceModel.STATUS_RUNNING);
+                }
+                assertThat((Instant) Models.get(HostModel.class).findById(hostId).get(HostModel.UNANSWERED_SINCE))
+                    .as("step 3: nothing was read of it since the same moment").isEqualTo(since);
+                assertThat(startsOf(ids)).as("step 3: nothing was started").isEqualTo(started);
+
+                // 4. It answers nothing again: it did answer in between, so it is silent from now and no earlier.
+                FakeNativeDaemons.UNASKED_SERVERS.put(serverName, "Connection timed out");
+                Now.setOffset(clock.plusMinutes(6));
+                reconciler.sweep();
+                assertThat(readOf(ids.get(0))).as("step 4: silent").contains("does not answer since");
+                assertThat((Instant) Models.get(HostModel.class).findById(hostId).get(HostModel.UNANSWERED_SINCE))
+                    .as("step 4: THE ASSERTION, not since before it refused").isAfter(since.plusSeconds(300));
+            } finally {
+                FakeNativeDaemons.UNASKED_SERVERS.remove(serverName);
+            }
+
+            // 5. It answers again: the same sweep that reads its apps ends the silence.
+            try {
+                reconciler.sweep();
+                assertThat((Instant) Models.get(HostModel.class).findById(hostId).get(HostModel.UNANSWERED_SINCE))
+                    .as("step 5: it answers").isNull();
+                assertThat(readOf(ids.get(1))).as("step 5: read again").isEqualTo(InstanceModel.STATUS_RUNNING);
+            } finally {
+                Now.setOffset(clock);
+            }
+        });
     }
 
     /**

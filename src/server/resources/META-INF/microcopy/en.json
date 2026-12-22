@@ -19118,6 +19118,10 @@
     "text": "It has no database server to run on",
     "scope": "attention_detail"
   },
+  "database_host_not_entered": {
+    "text": "Hohenheim cannot get into its host, so nobody knows whether its database server runs",
+    "scope": "attention_detail"
+  },
   "database_host_unanswering": {
     "text": "Its host did not answer its last check, so nobody knows whether its database server runs",
     "scope": "attention_detail"
@@ -23124,6 +23128,15 @@
   ],
   "coming_back_detail": {"text": "Hohenheim started again and has not checked yet whether it still runs; that check, which brings apps back, is the first thing it does.", "scope": "app_health"},
   "read_coming_back": {"text": "coming back: Hohenheim started again and has not checked it yet", "scope": "app_health"},
+  "server_silent": {"text": ".match {$daemon :string}\ndocker {{Docker does not answer since {$since :datetime style=numeric}}}\nincus {{Incus does not answer since {$since :datetime style=numeric}}}\n* {{Its server does not answer since {$since :datetime style=numeric}}}", "scope": "app_health"},
+  "read_server_silent": {"text": ".match {$daemon :string}\ndocker {{not known: the Docker of its server does not answer since {$since :datetime style=numeric}}}\nincus {{not known: the Incus of its server does not answer since {$since :datetime style=numeric}}}\n* {{not known: its server does not answer since {$since :datetime style=numeric}}}", "scope": "app_health"},
+  "server_silent_detail": {"text": "Whether this app still runs cannot be read until its server answers. Nothing is stopped or started because of it, and its addresses stay.", "scope": "app_health"},
+  "server_not_entered": {"text": ".match {$reader :string}\ntenant {{Hohenheim cannot get into its server since {$since :datetime style=numeric}}}\n* {{Hohenheim cannot get into its server since {$since :datetime style=numeric}: {$reason}}}", "scope": "app_health"},
+  "read_server_not_entered": {"text": ".match {$reader :string}\ntenant {{not known: Hohenheim cannot get into its server since {$since :datetime style=numeric}}}\n* {{not known: Hohenheim cannot get into its server since {$since :datetime style=numeric}: {$reason}}}", "scope": "app_health"},
+  "server_not_entered_detail": {"text": "Whether this app still runs cannot be read until Hohenheim gets into its server again. Nothing is stopped or started because of it, and its addresses stay.", "scope": "app_health"},
+  "start_unconfirmed": {"text": "Running, not confirmed ready", "scope": "app_health"},
+  "read_start_unconfirmed": {"text": "running, not confirmed ready", "scope": "app_health"},
+  "start_unconfirmed_detail": {"text": "This app runs, but Hohenheim did not see it become ready, and nothing it answers says so now: not its console, its health check or its port. It is asked again every two minutes.", "scope": "app_health"},
   "finding_helper_update_available": {"text": "Its privileged helper is version {$installed}, which does all this Hohenheim asks of it. Version {$newest} exists; nothing this server uses needs it. Update it when convenient with: {$command}", "scope": "host_check"},
   "back_up_app_now": {"text": "Back up now, in the background", "scope": "instance"},
   "back_up_app_now_step": {"text": "Back the app's volumes up to its backup target", "scope": "instance"},

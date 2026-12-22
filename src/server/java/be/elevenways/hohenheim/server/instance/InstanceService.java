@@ -1737,6 +1737,20 @@ public final class InstanceService {
         return resolved.runtime().observedStatus(resolved.spec(), probe);
     }
 
+    /** {@link InstanceReadiness#answersReady} of the record's workload, {@code live} its status as observed just now. */
+    boolean answersReady(int instanceId, @NonNull InstanceStatus live) {
+        return InstanceReadiness.answersReady(resolve(instanceId), live);
+    }
+
+    /**
+     * Asks the daemon of the server the record runs on whether it answers, about no workload.
+     *
+     * @throws IOException naming why it does not
+     */
+    void requireServerAnswers(int instanceId) throws IOException {
+        resolve(instanceId).runtime().requireAnswers();
+    }
+
     /**
      * Whether the record's stopped workload was stopped by its server going down and its daemon leaves its start to
      * Hohenheim ({@link InstanceRuntime#stoppedByItsServer}); false for an application, whose releases answer for

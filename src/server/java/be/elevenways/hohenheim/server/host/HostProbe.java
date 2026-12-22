@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -42,21 +43,34 @@ public final class HostProbe {
 
     /** The distinguishable failure classes a probe can report. */
     public enum FailureKind {
-        UNREACHABLE("unreachable"),
-        DNS("dns"),
-        SSH_AUTH("ssh_auth"),
-        HOST_KEY_CHANGED("host_key_changed"),
-        NOT_PINNED("not_pinned"),
-        NO_IDENTITY("no_identity"),
-        DOCKER_ABSENT("docker_absent"),
+        UNREACHABLE("unreachable", false),
+        DNS("dns", false),
+        SSH_AUTH("ssh_auth", true),
+        HOST_KEY_CHANGED("host_key_changed", true),
+        NOT_PINNED("not_pinned", true),
+        NO_IDENTITY("no_identity", true),
+        DOCKER_ABSENT("docker_absent", false),
         /** The Incus daemon answered but does not trust this client's certificate. */
-        UNTRUSTED("untrusted"),
-        TIMEOUT("timeout");
+        UNTRUSTED("untrusted", true),
+        TIMEOUT("timeout", false);
 
         public final String token;
 
-        FailureKind(String token) {
+        /** Whether Hohenheim cannot get into the server, which may well answer, rather than meets no answer. */
+        private final boolean keepsOut;
+
+        FailureKind(String token, boolean keepsOut) {
             this.token = token;
+            this.keepsOut = keepsOut;
+        }
+
+        /**
+         * Whether the failure stored as this token kept Hohenheim out of a server, rather than met no answer. True for
+         * a token this build does not know: that Hohenheim is not in holds for every failure, a silence does not.
+         */
+        public static boolean keepsOut(@Nullable String token) {
+            FailureKind kind = ofToken(token);
+            return kind == null ? Texts.trimmedOrNull(token) != null : kind.keepsOut;
         }
 
         /** @return this failure in an operator's words, as the host list and the probe refusal say it */
@@ -138,6 +152,26 @@ public final class HostProbe {
     }
 
     /**
+     * Sets why a server cannot be asked, and since when. A trouble that goes on keeps the moment it began; one that
+     * only kept Hohenheim out says nothing of a silence, so a server that does not answer after it is silent from now.
+     */
+    public static void stampFailure(@NonNull Row server, @NonNull FailureKind kind, @Nullable String detail) {
+        boolean keptOut = FailureKind.keepsOut(server.get(HostModel.LAST_ERROR_KIND));
+        server.set(HostModel.LAST_ERROR_KIND, kind.token);
+        server.set(HostModel.LAST_ERROR, detail);
+        if (server.get(HostModel.UNANSWERED_SINCE) == null || keptOut && !kind.keepsOut) {
+            server.set(HostModel.UNANSWERED_SINCE, Now.instant());
+        }
+    }
+
+    /** Clears what the last failed probe left. */
+    static void clearFailure(@NonNull Row server) {
+        server.set(HostModel.LAST_ERROR_KIND, null);
+        server.set(HostModel.LAST_ERROR, null);
+        server.set(HostModel.UNANSWERED_SINCE, null);
+    }
+
+    /**
      * Persist a successful daemon contact on the host record.
      *
      * AIDEV-NOTE: this clears the TRANSIENT probe verdict and nothing else. It used to
@@ -211,8 +245,7 @@ public final class HostProbe {
         // A heartbeat is bookkeeping, never activity: HostModel captures none of the fields it writes.
         Row server = ServerRecords.change(known.get(HostModel.ID), stored -> {
             stored.set(HostModel.LAST_SEEN_AT, now);
-            stored.set(HostModel.LAST_ERROR_KIND, null);
-            stored.set(HostModel.LAST_ERROR, null);
+            clearFailure(stored);
             if (!reads) {
                 return;
             }
@@ -311,8 +344,7 @@ public final class HostProbe {
         if (server == null || outcome.kind() == null) {
             return;
         }
-        server.set(HostModel.LAST_ERROR_KIND, outcome.kind().token);
-        server.set(HostModel.LAST_ERROR, outcome.detail());
+        stampFailure(server, outcome.kind(), outcome.detail());
         boolean quarantines = outcome.kind() == FailureKind.HOST_KEY_CHANGED
             && server.get(HostModel.QUARANTINED_AT) == null;
         if (outcome.kind() == FailureKind.HOST_KEY_CHANGED) {

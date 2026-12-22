@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.RecordedChanges;
+import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -190,10 +191,47 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             assertThat(adminGet("/admin/instances" + listQuery("name = \"app-journey-workload\"")).body())
                 .as("step 5: and so does its row").contains("data-cms-health=\"ok\"")
                 .doesNotContain("data-cms-health=\"attention\"");
+
+            // 6. Its server refuses Hohenheim's sign-in: whether it runs cannot be read, so page and list say that
+            //    Hohenheim cannot get in, since when and why. Its tenant is told no reason, which is the operator's.
+            Row refusing = servers.findById(serverId);
+            HostProbe.stampFailure(refusing, HostProbe.FailureKind.SSH_AUTH, "Permission denied (publickey).");
+            servers.save(refusing);
+            int id = instance.get(InstanceModel.ID);
+            String keptOut = unreadOnPageAndInList(id, "step 6");
+            assertThat(keptOut).as("step 6: kept out, since when and why")
+                .startsWith("Hohenheim cannot get into its server since ").endsWith(": SSH sign-in refused");
+            assertThat(verdictOf(id, false, "nl")).as("step 6: in Dutch")
+                .startsWith("Hohenheim raakt niet binnen op de server sinds ").endsWith(": SSH-aanmelding geweigerd");
+            assertThat(verdictOf(id, true, "en")).as("step 6: its tenant")
+                .startsWith("Hohenheim cannot get into its server since ").doesNotContain("SSH");
+
+            // 7. It answers nothing at all: only now do they say that its Docker does not answer.
+            Row silent = servers.findById(serverId);
+            HostProbe.stampFailure(silent, HostProbe.FailureKind.TIMEOUT, "Connection timed out");
+            servers.save(silent);
+            assertThat(unreadOnPageAndInList(id, "step 7")).as("step 7: silent, since when")
+                .startsWith("Docker does not answer since ");
         } finally {
             localBefore.restore();
             HardDeletes.row(Models.get(InstanceModel.class), instance);
         }
+    }
+
+    /** @return the verdict of an app nobody can read, which its page draws beside its title and its list row says */
+    private String unreadOnPageAndInList(int instanceId, String step) throws Exception {
+        String words = verdictOf(instanceId, false, "en");
+        assertThat(statusFact(adminGet("/admin/instances/" + instanceId + "/page/overview").body()))
+            .as(step + ": the page says it").contains(words);
+        assertThat(adminGet("/admin/instances" + listQuery("name = \"app-journey-workload\"")).body())
+            .as(step + ": and so does its row, as neither up nor down")
+            .contains(words).contains("data-cms-health=\"unknown\"");
+        return words;
+    }
+
+    private static String verdictOf(int instanceId, boolean delegated, String locale) {
+        return AppHealth.instances(delegated).read(Models.get(InstanceModel.class).findById(instanceId),
+            TenantConduits.operator()).headline().resolve(LocaleChain.ofTags(locale), Zenit.getMessageResolver());
     }
 
     /** A record nobody deployed yet reads as not deployed yet, with Deploy as its verb, and offers no Restart. */

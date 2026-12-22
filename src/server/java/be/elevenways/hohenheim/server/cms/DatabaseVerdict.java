@@ -5,11 +5,12 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.WordedState;
-import be.elevenways.hohenheim.host.HostState;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceStatus;
+import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
@@ -20,6 +21,7 @@ import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.ui.BadgeVariant;
+import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -315,9 +317,14 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason, boolean
         }
         // "Gone or stopped", "the host could not be asked" and "the engine failed" are different operator problems;
         // conflating the first two was the C6 status defect.
-        if (hostUnanswering(serving.hostOf(instance))) {
-            return new DatabaseVerdict(State.UNREACHABLE,
-                HohenheimMicrocopy.ATTENTION_DETAIL.of("database_host_unanswering"));
+        Row host = serving.hostOf(instance);
+        String hostFailure = host == null ? null : Texts.trimmedOrNull(host.get(HostModel.LAST_ERROR_KIND));
+        // Only a recorded failure counts, a quarantined host's too: one merely silent or never probed has made no claim
+        // either way. A host that cannot be resolved counts as failed.
+        if (host == null || hostFailure != null) {
+            return new DatabaseVerdict(State.UNREACHABLE, HohenheimMicrocopy.ATTENTION_DETAIL.of(
+                HostProbe.FailureKind.keepsOut(hostFailure) ? "database_host_not_entered"
+                    : "database_host_unanswering"));
         }
         InstanceStatus stored = InstanceStatus.forToken(instance.get(InstanceModel.STATUS));
         if (stored == null) {
@@ -341,22 +348,6 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason, boolean
             case CREATED,
                 STOPPED, DESTROYING -> new DatabaseVerdict(State.NOT_RUNNING,
                 HohenheimMicrocopy.ATTENTION_DETAIL.of(own ? "database_self_stopped" : "database_engine_stopped"));
-        };
-    }
-
-    /**
-     * Whether the engine's host last FAILED its probe, so its stored instance status is unverified rather than
-     * evidence. Only a recorded probe failure counts: a host that is merely silent or never probed has made no claim
-     * either way; a host that cannot be resolved counts as failed.
-     */
-    private static boolean hostUnanswering(@Nullable Row server) {
-        if (server == null) {
-            return true;
-        }
-        HostState state = HostParts.statusCellOf(server).state();
-        return switch (state) {
-            case ERROR -> true;
-            case QUARANTINED, SILENT, NEVER_PROBED, OK -> false;
         };
     }
 }

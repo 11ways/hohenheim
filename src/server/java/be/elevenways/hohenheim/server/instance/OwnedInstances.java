@@ -535,6 +535,15 @@ public final class OwnedInstances {
             return this.serverOf(instance).get(HostModel.ID);
         }
 
+        /** @return the server record of one of the page's instances, null when it names one that does not exist */
+        public @Nullable Row serverRowOf(@NonNull Row instance) {
+            try {
+                return this.serverOf(instance);
+            } catch (IllegalArgumentException gone) {
+                return null;
+            }
+        }
+
         /** @throws IllegalArgumentException when the instance names a host that does not exist */
         private @NonNull Row serverOf(@NonNull Row instance) {
             Integer stored = instance.get(InstanceModel.HOST_ID);

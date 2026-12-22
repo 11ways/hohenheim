@@ -35,6 +35,8 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.protoblast.common.util.Uuids;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 
 import java.io.BufferedInputStream;
 import java.io.FileNotFoundException;
@@ -2871,6 +2873,28 @@ public final class DockerInstanceRuntime
     @Override
     public @NonNull String consoleTail(@NonNull String handle, int lines) throws IOException {
         return this.docker.containerLogs(handle, true, true, lines, ttyOf(handle));
+    }
+
+    /**
+     * AIDEV-NOTE: the daemon keeps one log for every run of a container, and keeps when the run before this one ended
+     * (State.FinishedAt, the year 1 for none): everything printed since is this run's. StartedAt would miss a line
+     * printed in the instant before the daemon stamped it.
+     */
+    @Override
+    public boolean printedThisRun(@NonNull String handle, @NonNull String text, @NonNull Duration within)
+            throws IOException {
+        if (!(this.docker.inspectContainer(handle).get("State") instanceof Map<?, ?> state)
+                || !(state.get("StartedAt") instanceof String started)) {
+            throw new IOException("Container '" + handle + "' inspect does not say when it started");
+        }
+        try {
+            Instant before = state.get("FinishedAt") instanceof String finished ? Instant.parse(finished) : null;
+            return this.docker.containerLogsBetween(handle,
+                before == null || before.getEpochSecond() <= 0 ? null : before,
+                Instant.parse(started).plus(within), ttyOf(handle)).contains(text);
+        } catch (DateTimeParseException unreadable) {
+            throw new IOException("Container '" + handle + "' inspect carries no readable start", unreadable);
+        }
     }
 
     @Override
