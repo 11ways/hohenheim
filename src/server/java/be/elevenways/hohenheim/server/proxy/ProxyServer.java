@@ -319,11 +319,8 @@ public class ProxyServer {
         }
 
         try {
-            Undertow.Builder builder = Undertow.builder()
-                .addHttpListener(internalOnly ? 0 : httpPort, internalOnly ? "127.0.0.1" : "0.0.0.0")
-                .setServerOption(UndertowOptions.ENABLE_HTTP2, true)
-                .setIoThreads(IO_THREADS)
-                .setHandler(handler);
+            Undertow.Builder builder = answering(handler)
+                .addHttpListener(internalOnly ? 0 : httpPort, internalOnly ? "127.0.0.1" : "0.0.0.0");
             // A restart's predecessor may still hold the public port for a moment: the bind holds on for it.
             httpServer = ListenerBindFailures.holding("HTTP", httpPort, () -> {
                 Undertow server = builder.build();
@@ -516,16 +513,27 @@ public class ProxyServer {
         }
     }
 
+    /**
+     * AIDEV-NOTE: a body of any size passes: what is too large is the site's own limit to say, or its upstream's.
+     * Undertow's own default ends a request whose body is over 2 MB.
+     *
+     * @return a builder whose listeners hand their requests to {@code handler}, over HTTP/2 where the client speaks it
+     */
+    private static Undertow.@NonNull Builder answering(@NonNull HttpHandler handler) {
+        return Undertow.builder()
+            .setServerOption(UndertowOptions.ENABLE_HTTP2, true)
+            .setServerOption(UndertowOptions.MAX_ENTITY_SIZE, -1L)
+            .setIoThreads(IO_THREADS)
+            .setHandler(handler);
+    }
+
     private InetSocketAddress startHttpsTermination() throws Exception {
         SSLContext sslContext = SSLContext.getInstance("TLS");
         SniKeyManager sniKeyManager = new SniKeyManager(certificateStore, dispatcher::isBanned);
         sslContext.init(new KeyManager[]{sniKeyManager}, null, null);
 
-        Undertow server = Undertow.builder()
+        Undertow server = answering(handler)
             .addHttpsListener(0, "127.0.0.1", sslContext)
-            .setServerOption(UndertowOptions.ENABLE_HTTP2, true)
-            .setIoThreads(IO_THREADS)
-            .setHandler(handler)
             .build();
         try {
             server.start();
