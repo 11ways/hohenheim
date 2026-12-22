@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * Ends an HTTP/2 exchange whose stream is gone.
  *
- * AIDEV-NOTE: Undertow (2.3.17) completes an exchange whose stream was reset, or whose connection closed, only at the
+ * AIDEV-NOTE: Undertow (2.3.27) completes an exchange whose stream was reset, or whose connection closed, only at the
  * next write to it. Nothing writes once the answer began and the app is silent or gone too, so the exchange never
  * completed: measured for an app that stopped halfway an answer, a visitor who reset the stream or closed the
  * connection halfway a silent one, and a connection closed before any answer. Everything given back at completion
