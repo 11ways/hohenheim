@@ -2562,10 +2562,10 @@ public final class DockerInstanceRuntime
     static final int DOCKER_LOST_EXEC = 126;
 
     /** Where in the app a followed command's record lies: its token appended, then .pid, .code and .end. */
-    static final String EXEC_RECORD = "/tmp/.hohenheim-exec-";
+    static final String EXEC_RECORD = ExecFollowSupport.RECORD;
 
     /** The most of a followed command's output its record keeps: the end its words carry. */
-    static final int EXEC_RECORD_TAIL = 2048;
+    static final int EXEC_RECORD_TAIL = ExecFollowSupport.RECORD_TAIL;
 
     /** What separates Docker's id of a recorded command from its record's token in the id a run keeps. */
     static final char EXEC_RECORDED = ':';
@@ -2646,18 +2646,7 @@ public final class DockerInstanceRuntime
         } catch (DockerClient.ApiException e) {
             throw execRefused(spec, e);
         }
-        String said = read.stdout();
-        int line = said.indexOf('\n');
-        String first = (line < 0 ? said : said.substring(0, line)).strip();
-        String output = line < 0 ? "" : said.substring(line + 1).replaceFirst("^\n", "");
-        if (read.exitCode() != 0 || first.equals("gone")) {
-            return new ExecReading(true, false, null, output);
-        }
-        if (first.equals("running")) {
-            return new ExecReading(true, true, null, "");
-        }
-        Integer code = first.startsWith("code ") ? RawValues.parsedInt(first.substring(5).strip()) : null;
-        return new ExecReading(true, false, code, output);
+        return read.exitCode() == 0 ? ExecReading.ofRecord(read.stdout()) : new ExecReading(true, false, null, "");
     }
 
     /** @return whether the app can carry {@link #EXEC_WRAPPER} for a command run as {@code options} say */

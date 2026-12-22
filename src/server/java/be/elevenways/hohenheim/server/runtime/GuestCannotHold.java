@@ -37,6 +37,11 @@ public final class GuestCannotHold extends IOException {
         return new GuestCannotHold(message, "guest_command_cannot_switch_user");
     }
 
+    /** @return a guest that cannot keep a followed command's record ({@link IncusFollowedCommands}) */
+    static @NonNull GuestCannotHold cannotFollow(@NonNull String message) {
+        return new GuestCannotHold(message, "guest_command_cannot_follow");
+    }
+
     /** @return the refusal in the reader's words */
     public @NonNull Microcopy words() {
         return HohenheimMicrocopy.VIOLATIONS.of(this.wordsKey);

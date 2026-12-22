@@ -85,7 +85,7 @@ import static be.elevenways.hohenheim.server.runtime.IncusDefinitions.ROOT_DEVIC
 public final class IncusInstanceRuntime
         implements InstanceRuntime, ConsoleStreamSupport, NativeSnapshotSupport,
         InstallSupport, AppUpdateSupport, DeviceAttachSupport, RootDiskSizeSupport,
-        RootDiskUsageSupport, ExecSupport, ImagePublishSupport, GuestAddressSupport, StatsStreamSupport,
+        RootDiskUsageSupport, ExecSupport, ExecFollowSupport, ImagePublishSupport, GuestAddressSupport, StatsStreamSupport,
         PtySupport, InstanceFileSupport, FileStagingSupport, GuestCommandSupport,
         GuestNameServerSupport, MemoryPressureSupport {
 
@@ -110,6 +110,7 @@ public final class IncusInstanceRuntime
     private final @NonNull IncusFileLane files;
     private final @NonNull IncusGuestCards guestCards;
     private final @NonNull IncusCommandLane commands;
+    private final @NonNull IncusFollowedCommands followed;
 
     public IncusInstanceRuntime(@NonNull IncusClient incus) {
         this(incus, Egress.OPEN);
@@ -153,6 +154,7 @@ public final class IncusInstanceRuntime
         this.devices = new IncusDeviceLane(this, incus, this.policy, egress, type);
         this.guest = new IncusGuestLane(this, incus, type);
         this.commands = new IncusCommandLane(incus, this.guest, type);
+        this.followed = new IncusFollowedCommands(incus, this.guest, this.commands);
         this.archive = new IncusArchiveLane(this, incus, this.policy, egress, type);
         this.files = new IncusFileLane(incus);
         this.guestCards = new IncusGuestCards(incus);
@@ -1850,6 +1852,26 @@ public final class IncusInstanceRuntime
                                                     ExecSupport.@NonNull ExecOptions options,
                                                     long timeoutMs) throws IOException {
         return this.guest.runExec(spec, command, options, timeoutMs);
+    }
+
+    @Override
+    public @NonNull FramedExec followExec(@NonNull InstanceSpec spec, @NonNull List<String> command,
+                                          ExecSupport.@NonNull ExecOptions options, long deadlineMs,
+                                          @NonNull ExecFrames frames, ExecFollowSupport.@NonNull Started started)
+            throws IOException {
+        return this.followed.follow(spec, command, options, deadlineMs, frames, started);
+    }
+
+    @Override
+    public ExecFollowSupport.@NonNull ExecReading readExec(@NonNull InstanceSpec spec, @NonNull String execId)
+            throws IOException {
+        return this.followed.read(spec, execId);
+    }
+
+    @Override
+    public boolean endExec(@NonNull InstanceSpec spec, @NonNull String execId, @NonNull Duration grace)
+            throws IOException {
+        return this.followed.end(spec, execId, grace);
     }
 
     /** The app's command lane, a system container's alone; see {@link IncusCommandLane}. */

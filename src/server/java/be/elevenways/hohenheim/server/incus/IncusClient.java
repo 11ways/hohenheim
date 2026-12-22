@@ -826,11 +826,13 @@ public class IncusClient {
      * {@code metadata.fds} carries the secrets of {@code "0"}, {@code "1"}, {@code "2"} and {@code "control"}.
      *
      * @param uid the numeric identity inside the instance, run in its own group; null for root
+     * @param cwd the working directory, or null for the instance's default
      */
     public @NonNull Map<String, Object> startStreamedExec(@NonNull String name, @NonNull List<String> command,
                                                           @NonNull Map<String, String> environment,
-                                                          @Nullable Integer uid) throws IOException {
-        Map<String, Object> request = execRequest(command, environment, uid, null);
+                                                          @Nullable Integer uid, @Nullable String cwd)
+            throws IOException {
+        Map<String, Object> request = execRequest(command, environment, uid, cwd);
         request.put("interactive", false);
         request.put("wait-for-websocket", true);
         Http11.Raw raw = this.transport.exchange("POST", "/1.0/instances/" + name + "/exec",

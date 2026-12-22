@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.runtime.CommandOutput;
 import be.elevenways.hohenheim.server.runtime.ExecFollowSupport;
 import be.elevenways.hohenheim.server.runtime.ExecSupport;
 import be.elevenways.hohenheim.server.runtime.FramedExec;
+import be.elevenways.hohenheim.server.runtime.GuestCannotHold;
 import be.elevenways.hohenheim.server.runtime.GuestUnreachable;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.util.CommandWords;
@@ -364,8 +365,11 @@ public final class InstanceExec {
 
     /** @return the refusal of a run the runtime could not carry out */
     private static @NonNull Violations refusalOf(@NonNull Prepared prepared, @NonNull IOException e) {
-        Violations unreachable = GuestUnreachable.refusalOf(e);
-        return unreachable != null ? unreachable
+        Violations unable = GuestUnreachable.refusalOf(e);
+        if (unable == null) {
+            unable = GuestCannotHold.refusalOf(e);
+        }
+        return unable != null ? unable
             : HohenheimViolations.instanceRefusal("exec_failed", prepared.resolved().row(), e);
     }
 

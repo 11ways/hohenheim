@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.hohenheim.RawValues;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -20,6 +21,12 @@ import java.util.List;
  * @since  0.10.0
  */
 public interface ExecFollowSupport {
+
+    /** Where in the app a followed command's record lies: its token appended, then .pid, .code and .end. */
+    String RECORD = "/tmp/.hohenheim-exec-";
+
+    /** The most of a followed command's output its record keeps: the end its words carry. */
+    int RECORD_TAIL = 2048;
 
     /**
      * Runs {@code command} inside the RUNNING workload as {@link ExecSupport#runExec} does, its output handed to
@@ -78,5 +85,20 @@ public interface ExecFollowSupport {
 
         /** A command its runtime no longer knows. */
         public static final ExecReading UNKNOWN = new ExecReading(false, false, null, "");
+
+        /**
+         * @param said a record as read inside the app: {@code code <n>} once the command ended, {@code running} while
+         *             it runs, {@code gone} for neither, then an empty line and the end of its output
+         */
+        static @NonNull ExecReading ofRecord(@NonNull String said) {
+            int line = said.indexOf('\n');
+            String first = (line < 0 ? said : said.substring(0, line)).strip();
+            if (first.equals("running")) {
+                return new ExecReading(true, true, null, "");
+            }
+            String output = line < 0 ? "" : said.substring(line + 1).replaceFirst("^\n", "");
+            return new ExecReading(true, false, first.startsWith("code ")
+                ? RawValues.parsedInt(first.substring(5).strip()) : null, output);
+        }
     }
 }

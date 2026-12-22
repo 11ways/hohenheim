@@ -39,6 +39,7 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveBtrfsRoot;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.hohenheim.test.live.LiveLane;
+import be.elevenways.protoblast.common.thread.ExecutionContext;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
@@ -71,8 +72,10 @@ import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -289,6 +292,62 @@ class IncusGuestAccessLiveTest {
                     .isEqualTo(sha256(uploaded));
                 assertThat(files.list(root, "/srv/own").entries()).as("step 13: no part file is left")
                     .extracting(InstanceFiles.Entry::name).noneMatch(name -> name.endsWith(".part"));
+            } finally {
+                remote.forceDelete(handle);
+            }
+        });
+    }
+
+    /**
+     * A command run in the background of a system container: its lines arrive while it runs and its own exit code ends
+     * it; one whose follower let go runs on and is found again with its end; a stop ends it with a child that ignores
+     * the TERM and one that left its session.
+     */
+    @Test
+    void aCommandRunsInTheBackgroundOfASystemContainer() {
+        Db.run(datasource, () -> {
+            Map<String, Object> settings = new LinkedHashMap<>();
+            settings.put("image", IMAGE);
+            settings.put("memory_limit_mb", 128);
+            int id = instanceRecord("sm3-background", settings);
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            InstanceExec exec = new InstanceExec();
+            try {
+                new InstanceService().deploy(id);
+
+                // 1. Followed to its end: both streams' lines in order, its own exit code.
+                List<String> lines = new CopyOnWriteArrayList<>();
+                InstanceExec.Followed ended = exec.follow(id, "sh -c 'echo one; sleep 1; echo two >&2; exit 7'",
+                    InstanceExec.FOLLOW_LIMIT, lines::add, stop -> { }, null);
+                assertThat(ended.ending()).as("step 1: it failed").isEqualTo(InstanceExec.Ending.FAILED);
+                assertThat(ended.exitCode()).as("step 1: its own exit code").isEqualTo(7);
+                assertThat(lines).as("step 1: its lines").containsExactly("one", "two");
+
+                // 2. Its limit lets go of it after 2 seconds: it runs on, and is followed again from what a run keeps.
+                AtomicReference<InstanceExec.FollowedCommand> kept = new AtomicReference<>();
+                InstanceExec.Followed left = exec.follow(id, "sh -c 'echo before; sleep 5; echo after; exit 3'",
+                    Duration.ofSeconds(2), null, stop -> { }, kept::set);
+                assertThat(left.ending()).as("step 2: let go of").isEqualTo(InstanceExec.Ending.TIMED_OUT);
+                assertThat(processes(handle)).as("step 2: it runs on").contains("sleep 5");
+                InstanceExec.Followed again = exec.followAgain(InstanceExec.FollowedCommand.of(kept.get().state()),
+                    InstanceExec.FOLLOW_LIMIT, stop -> { });
+                assertThat(again.exitCode()).as("step 2: its own exit code, found again").isEqualTo(3);
+                assertThat(again.outputTail()).as("step 2: with the end of its output").isEqualTo("before\nafter\n");
+
+                // 3. A stop ends the command and all it started.
+                AtomicReference<Runnable> stop = new AtomicReference<>();
+                AtomicReference<InstanceExec.Followed> stopped = new AtomicReference<>();
+                CompletableFuture<Void> followed = CompletableFuture.runAsync(ExecutionContext.wrap(
+                    () -> Db.run(datasource, () -> stopped.set(exec.follow(id, "sh -c 'trap \"\" TERM;"
+                        + " setsid sleep 501 & sleep 502 & while :; do sleep 1; done'", InstanceExec.FOLLOW_LIMIT, null,
+                        stop::set, null)))));
+                Poll.until("step 3: its children run", WAIT, INTERVAL, () -> stop.get() != null
+                    && processes(handle).contains("sleep 501") && processes(handle).contains("sleep 502"));
+                stop.get().run();
+                followed.join();
+                assertThat(stopped.get().ending()).as("step 3: established stopped")
+                    .isEqualTo(InstanceExec.Ending.STOPPED);
+                assertThat(processes(handle)).as("step 3: nothing of it is left").doesNotContain("sleep 50");
             } finally {
                 remote.forceDelete(handle);
             }

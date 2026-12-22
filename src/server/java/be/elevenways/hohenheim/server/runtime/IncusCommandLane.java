@@ -24,6 +24,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * The app command lane of {@link IncusInstanceRuntime} ({@link GuestCommandSupport}) for a system container: each
@@ -209,15 +210,11 @@ final class IncusCommandLane {
         String what = "the command lane of '" + handle + "'";
         // As root: the wrapper switches to the command's user itself, with that user's groups (see the class note).
         Map<String, Object> started = GuestUnreachable.asking(handle,
-            () -> this.incus.startStreamedExec(handle, argv, command.env(), null));
+            () -> this.incus.startStreamedExec(handle, argv, command.env(), null, null));
         IncusConsoleOperation operation = IncusConsoleOperation.link(this.incus, started, what);
         Call call = new Call(handle, token);
         try {
-            call.stdin = this.incus.operationWebSocket(operation.data());
-            call.stdout = this.incus.operationWebSocket(
-                IncusClient.OperationSocket.of(started, IncusClient.OperationSocket.STDOUT, what));
-            call.stderr = this.incus.operationWebSocket(
-                IncusClient.OperationSocket.of(started, IncusClient.OperationSocket.STDERR, what));
+            call.link(operation, started, what);
             this.contain(handle, token, command.processes(), command.user() == null ? 0 : command.user());
             call.stdin.send(GO);
             call.stdin.close();
@@ -232,6 +229,41 @@ final class IncusCommandLane {
             if (!call.end()) {
                 Blast.log("INCUS COMMAND: the processes of a command in", handle, "could not be ended");
             }
+            operation.close();
+            call.awaitHelpers();
+        }
+    }
+
+    /**
+     * Runs a command that ends itself ({@link IncusFollowedCommands}), its output handed to {@code frames} until it
+     * ended, the deadline passed or the closer handed to {@code started} ran: the last two let go of the read and end
+     * nothing.
+     *
+     * AIDEV-NOTE: a stream the daemon lost after the start is no failure of the command, which runs on: it reads as
+     * ended here, and the caller asks the command's record how it stands.
+     */
+    @NonNull FramedExec follow(@NonNull String handle, @NonNull List<String> argv,
+                               ExecSupport.@NonNull ExecOptions options, @Nullable Integer user, long deadlineMs,
+                               @NonNull ExecFrames frames, @NonNull Consumer<Runnable> started) throws IOException {
+        String what = "the followed command of '" + handle + "'";
+        Map<String, Object> asked = GuestUnreachable.asking(handle, () -> this.incus.startStreamedExec(handle, argv,
+            options.env(), user, options.workdir()));
+        IncusConsoleOperation operation = IncusConsoleOperation.link(this.incus, asked, what);
+        Call call = new Call(handle, null);
+        try {
+            call.link(operation, asked, what);
+            call.stdin.close();
+            started.accept(call::letGo);
+            String path = operation.data().operationPath();
+            try {
+                FramedExec read = this.pump(call, path, deadlineMs, frames);
+                return read.timedOut() ? read : new FramedExec(this.incus.execReturn(path, HOUSEKEEPING_MS), false);
+            } catch (IOException lost) {
+                Blast.log("INCUS COMMAND: the stream of", what, "was lost:", lost.getMessage());
+                return new FramedExec(-1, false);
+            }
+        } finally {
+            call.closeStreams();
             operation.close();
             call.awaitHelpers();
         }
@@ -311,7 +343,7 @@ final class IncusCommandLane {
 
     /**
      * Hands the command's output to {@code frames} until its process exited and both streams ended, or the deadline
-     * closed them.
+     * closed them; for a followed command until its streams ended or were let go of, its exit code left unread (-1).
      *
      * AIDEV-NOTE: the command's group is released the moment its own process exited, before its streams ended: a
      * child it left in the background holds the same pipes open, so the streams would end only at the deadline.
@@ -324,7 +356,9 @@ final class IncusCommandLane {
                                      @NonNull ExecFrames frames) throws IOException {
         call.start(() -> read(call, call.stdout, Source.STDOUT));
         call.start(() -> read(call, call.stderr, Source.STDERR));
-        call.start(() -> this.awaitExit(call, operationPath, deadlineMs));
+        if (!call.followed()) {
+            call.start(() -> this.awaitExit(call, operationPath, deadlineMs));
+        }
         // The deadline ends the command's processes from the watchdog's side: a sink that does not return cannot
         // hold them alive.
         Watchdog.Deadline deadline = Watchdog.schedule(() -> {
@@ -337,7 +371,7 @@ final class IncusCommandLane {
         Integer exit = null;
         Throwable failed = null;
         try {
-            while (open > 0 || (exit == null && failed == null && !deadline.expired())) {
+            while (open > 0 || (exit == null && failed == null && !call.followed() && !deadline.expired())) {
                 Piece piece = call.pieces.take();
                 if (piece.source() == Source.EXIT) {
                     if (piece.failure() == null) {
@@ -349,7 +383,7 @@ final class IncusCommandLane {
                     }
                 } else if (piece.data() == null) {
                     open--;
-                    if (piece.failure() != null && failed == null && !deadline.expired()) {
+                    if (piece.failure() != null && failed == null && !call.isLetGo() && !deadline.expired()) {
                         failed = piece.failure();
                         call.closeStreams();
                     }
@@ -371,6 +405,9 @@ final class IncusCommandLane {
         }
         if (failed != null) {
             throw (IOException) failed;
+        }
+        if (call.followed()) {
+            return new FramedExec(-1, call.isLetGo() || deadline.expired());
         }
         return exit == null ? new FramedExec(-1, true) : new FramedExec(exit, false);
     }
@@ -454,18 +491,45 @@ final class IncusCommandLane {
     private final class Call {
 
         private final @NonNull String handle;
-        private final @NonNull String token;
+        private final @Nullable String token;
         private final BlockingQueue<Piece> pieces = new ArrayBlockingQueue<>(READ_AHEAD);
         private final List<Thread> helpers = new ArrayList<>();
         private final AtomicBoolean givenUp = new AtomicBoolean();
         private volatile @Nullable IncusWebSocket stdin;
         private volatile @Nullable IncusWebSocket stdout;
         private volatile @Nullable IncusWebSocket stderr;
+        private volatile boolean letGo;
         private boolean ended;
 
-        Call(@NonNull String handle, @NonNull String token) {
+        /** @param token the command's group, null for a followed command: this call ends nothing of it */
+        Call(@NonNull String handle, @Nullable String token) {
             this.handle = handle;
             this.token = token;
+        }
+
+        /** Links the command's three streams, which the daemon awaits before it starts the program. */
+        void link(@NonNull IncusConsoleOperation operation, @NonNull Map<String, Object> started,
+                  @NonNull String what) throws IOException {
+            IncusClient incus = IncusCommandLane.this.incus;
+            this.stdin = incus.operationWebSocket(operation.data());
+            this.stdout = incus.operationWebSocket(
+                IncusClient.OperationSocket.of(started, IncusClient.OperationSocket.STDOUT, what));
+            this.stderr = incus.operationWebSocket(
+                IncusClient.OperationSocket.of(started, IncusClient.OperationSocket.STDERR, what));
+        }
+
+        boolean followed() {
+            return this.token == null;
+        }
+
+        /** Lets go of a followed command's output at once, from any thread. */
+        void letGo() {
+            this.letGo = true;
+            this.closeStreams();
+        }
+
+        boolean isLetGo() {
+            return this.letGo;
         }
 
         /** Starts one helper thread, which the end of the call waits for. */
@@ -496,6 +560,9 @@ final class IncusCommandLane {
 
         /** @return whether every process of the command's group is gone; a failed ending is tried again next call */
         synchronized boolean end() {
+            if (this.token == null) {
+                return true;
+            }
             if (!this.ended) {
                 this.ended = IncusCommandLane.this.release(this.handle, this.token);
             }
