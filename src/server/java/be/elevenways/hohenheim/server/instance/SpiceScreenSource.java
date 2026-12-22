@@ -8,6 +8,8 @@ import be.elevenways.pepperglass.agent.FileTransfer;
 import be.elevenways.pepperglass.agent.MonitorConfig;
 import be.elevenways.pepperglass.agent.Selection;
 import be.elevenways.pepperglass.channel.ChannelSettings;
+import be.elevenways.pepperglass.codec.DecodedImage;
+import be.elevenways.pepperglass.codec.JpegDecoder;
 import be.elevenways.pepperglass.session.AudioEncoding;
 import be.elevenways.pepperglass.session.AudioFormat;
 import be.elevenways.pepperglass.session.AudioPacket;
@@ -36,9 +38,6 @@ import be.elevenways.zenit.kvm.server.ScreenUsbDevice;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
-import javax.imageio.ImageIO;
-import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
@@ -58,7 +57,9 @@ import java.util.logging.Logger;
  *
  * AIDEV-NOTE: display, stream and cursor callbacks arrive on Pepperglass reader threads, one per channel, so the
  * display state below is the primary display channel's own; input arrives on the session's input lane. An MJPEG frame
- * that is scaled, mirrored or partly covered cannot pass through as it is, so it is decoded and drawn as damage.
+ * that is scaled, mirrored or partly covered cannot pass through as it is, so it is decoded and drawn as damage, by
+ * Pepperglass' own decoder, which holds the frame's measures against its limits first; like zenit-kvm's passthrough it
+ * asks no place of core's PictureDecodes, behind whose pictures a live screen would stand still.
  * Only MJPEG is announced to the SPICE server: the codecs are fixed when the session links, before any viewer said
  * what it decodes, and one stream feeds every viewer, so a WebCodecs stream would leave a viewer without that decoder
  * looking at a hole, while every viewer draws a JPEG.
@@ -244,14 +245,11 @@ final class SpiceScreenSource implements ScreenSource, SessionListener {
             this.drawn = true;
             return;
         }
-        BufferedImage image;
+        DecodedImage image;
         try {
-            image = ImageIO.read(new ByteArrayInputStream(data));
-        } catch (IOException unreadable) {
+            image = JpegDecoder.decode(data, 0, data.length);
+        } catch (SpiceException unreadable) {
             LOG.log(Level.FINE, "An MJPEG stream frame could not be read", unreadable);
-            return;
-        }
-        if (image == null) {
             return;
         }
         int width = dest.width();
@@ -260,15 +258,15 @@ final class SpiceScreenSource implements ScreenSource, SessionListener {
         shown.read(dest, pixels, 0, width);
         for (int row = 0; row < height; row++) {
             int y = dest.top() + row;
-            int fromY = (int) ((long) row * image.getHeight() / height);
+            int fromY = (int) ((long) row * image.height() / height);
             if (!stream.topDown()) {
-                fromY = image.getHeight() - 1 - fromY;
+                fromY = image.height() - 1 - fromY;
             }
             for (int column = 0; column < width; column++) {
                 int x = dest.left() + column;
                 if (stream.clip().all() || stream.clip().admits(x, y)) {
-                    int fromX = (int) ((long) column * image.getWidth() / width);
-                    pixels[row * width + column] = image.getRGB(fromX, fromY);
+                    int fromX = (int) ((long) column * image.width() / width);
+                    pixels[row * width + column] = image.pixel(fromX, fromY);
                 }
             }
         }

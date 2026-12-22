@@ -44,6 +44,7 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -130,6 +131,11 @@ class SpiceScreenSourceTest {
             Poll.until("step 3: the visible part shows the frame, scaled up", WAIT,
                 () -> blue(viewer.picture().pixel(17, 2)));
             assertThat(viewer.picture().pixel(22, 2)).as("step 3: the covered part keeps the surface").isZero();
+            //    One whose header names measures past any screen is let go, and the frame after it is drawn.
+            source.streamFrameReceived(new StreamFrame(covered, 7, measured(jpeg(4, 4, 0x00FF00), 65_000)));
+            source.streamFrameReceived(new StreamFrame(covered, 8, jpeg(4, 4, 0xFF0000)));
+            source.updatesFlushed(0);
+            Poll.until("step 3: the next frame shows", WAIT, () -> (viewer.picture().pixel(17, 2) >> 16 & 0xFF) > 200);
 
             // 4. Only MJPEG is announced to the SPICE server, so a VP8 frame cannot come; one that does is dropped
             //    instead of reaching a viewer that may have no decoder for it.
@@ -203,6 +209,16 @@ class SpiceScreenSourceTest {
 
     private static boolean blue(int rgb) {
         return (rgb >> 16 & 0xFF) < 40 && (rgb >> 8 & 0xFF) < 40 && (rgb & 0xFF) > 200;
+    }
+
+    /** @return the JPEG with the side its frame header names for its width and height replaced */
+    private static byte[] measured(byte[] jpeg, int side) {
+        int at = 0;
+        while ((jpeg[at] & 0xFF) != 0xFF || (jpeg[at + 1] & 0xFF) != 0xC0) {
+            at++;
+        }
+        ByteBuffer.wrap(jpeg).putShort(at + 5, (short) side).putShort(at + 7, (short) side);
+        return jpeg;
     }
 
     private static byte[] jpeg(int width, int height, int rgb) throws IOException {
