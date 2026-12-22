@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.proxy;
 
 import be.elevenways.hohenheim.server.security.IpLiterals;
+import be.elevenways.hohenheim.server.security.ProtectedVisitors;
+import be.elevenways.hohenheim.server.security.ReputationBanPolicy;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Backoff;
@@ -112,12 +114,15 @@ public final class PublicTcpListener implements AutoCloseable {
     /**
      * A TCP/UDP stream's public port: every connection goes to the router at once, without waiting for a PROXY v2
      * prologue (SSH, SMTP and databases speak first from the server, so their clients send nothing to wait for).
+     *
+     * No header of a client is ever read here, so a client is always the socket's own peer.
      */
-    static PublicTcpListener forStream(String bindAddress, int port, ConnectionRouter router, int maxConnections,
-                                       Consumer<IOException> listenerFailureHandler) {
+    static PublicTcpListener forStream(String bindAddress, int port, ConnectionRouter router,
+                                       Predicate<String> bannedIpCheck, int maxConnections,
+                                       Consumer<IOException> listenerFailureHandler, ServerSocketFactory sockets) {
         // The router reads nothing; the deadline only bounds a router that would (DNS is the connect's own budget).
         return new PublicTcpListener(bindAddress, port, 10_000, router, List::of, new ConnectionIdentities(),
-            ip -> false, maxConnections, maxConnections, listenerFailureHandler, false, EVERY_FAMILY);
+            bannedIpCheck, maxConnections, maxConnections, listenerFailureHandler, false, sockets);
     }
 
     private PublicTcpListener(String bindAddress, int port, int prologueTimeoutMillis,
@@ -269,16 +274,17 @@ public final class PublicTcpListener implements AutoCloseable {
             deadlineInput.disableDeadline();
             pendingPrologues.release();
             pendingPrologue = false;
-            if (bannedIpCheck.test(originalSource.getAddress().getHostAddress())) {
+            String visitor = originalSource.getAddress().getHostAddress();
+            if (bannedIpCheck.test(visitor)) {
                 return;
             }
             BackendChoice choice = decision.backend();
             if (choice == null) return;
-
             if (choice.isInternal()) {
                 backend = new Socket();
                 backend.connect(choice.internalAddress(), choice.connectTimeoutMillis());
             } else {
+                noteRelayed(visitor);
                 backend = BackendConnector.connect(choice.host(), choice.port(),
                     choice.connectTimeoutMillis(), listener.getLocalPort(), choice.publicOnly());
             }
@@ -314,6 +320,20 @@ public final class PublicTcpListener implements AutoCloseable {
             connectionSlots.release();
             Closeables.closeQuietly(client);
             Closeables.closeQuietly(backend);
+        }
+    }
+
+    /**
+     * Has the shared reputation of a visitor looked up in the background, as {@link SiteDispatcher} does for a request.
+     *
+     * AIDEV-NOTE: only for a connection relayed unread to an app (a stream's port, TLS passthrough), which no
+     * dispatcher ever sees. Never for an internal listener's: its peer may be a trusted proxy whose request names the
+     * real visitor. PublicUdpRelay has no such call on purpose: a datagram's source can be forged, so it would let
+     * anyone have anybody looked up and banned.
+     */
+    private static void noteRelayed(String visitor) {
+        if (!ProtectedVisitors.protects(visitor)) {
+            ReputationBanPolicy.INSTANCE.noteRequest(visitor);
         }
     }
 

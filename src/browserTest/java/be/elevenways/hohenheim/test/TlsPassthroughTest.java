@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.proxy.ProxyProtocolV2;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.proxy.TlsClientHelloReader;
 import be.elevenways.protoblast.common.thread.JobRunner;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import com.sun.net.httpserver.HttpServer;
@@ -34,6 +35,7 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -128,7 +130,10 @@ class TlsPassthroughTest {
         InetSocketAddress source = new InetSocketAddress(InetAddress.getByName("203.0.113.9"), 51337);
         InetSocketAddress destination = new InetSocketAddress(InetAddress.getByName("198.51.100.8"), 443);
         byte[] hello = clientHello("proxied.example.test", false);
-        try (Socket client = new Socket("127.0.0.1", proxy.getHttpsAddress().getPort())) {
+        // Its visitor never reaches the dispatcher, so the relay itself has it looked up: by the header's address, as
+        // the peer that sent it is trusted to name one.
+        try (FakeSpamservice shared = FakeSpamservice.start(Map.of());
+             Socket client = new Socket("127.0.0.1", proxy.getHttpsAddress().getPort())) {
             client.setSoTimeout(5_000);
             client.getOutputStream().write(ProxyProtocolV2.encode(source, destination));
             client.getOutputStream().write(hello);
@@ -136,6 +141,8 @@ class TlsPassthroughTest {
             client.getOutputStream().flush();
             assertThat(client.getInputStream().readNBytes(4))
                 .containsExactly("PONG".getBytes(StandardCharsets.US_ASCII));
+            Poll.until("the visitor the header names is looked up", Duration.ofSeconds(5), Duration.ofMillis(10),
+                () -> shared.asked().equals(List.of("203.0.113.9")));
         }
         Captured accepted = captured.get(5, TimeUnit.SECONDS);
         assertThat(accepted.proxyHeader().sourceAddress()).isEqualTo(source);

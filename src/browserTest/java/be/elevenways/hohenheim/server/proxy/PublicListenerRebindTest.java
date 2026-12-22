@@ -51,7 +51,8 @@ class PublicListenerRebindTest {
         AtomicInteger acceptState = new AtomicInteger();
         CountDownLatch leave = new CountDownLatch(1);
         PublicTcpListener listener = PublicTcpListener.forStream("127.0.0.1", 0,
-            (input, source, destination) -> ConnectionRouter.Decision.reject(), 1, failure -> { });
+            (input, source, destination) -> ConnectionRouter.Decision.reject(), ip -> false, 1, failure -> { },
+            PublicTcpListener.EVERY_FAMILY);
         listener.setServerSocketFactoryForTesting(() -> new ServerSocket() {
             @Override
             public Socket accept() throws IOException {
@@ -152,7 +153,8 @@ class PublicListenerRebindTest {
             // Odd while the accept loop is inside accept(), even once it left.
             AtomicInteger acceptState = new AtomicInteger();
             PublicTcpListener listener = PublicTcpListener.forStream("127.0.0.1", port,
-                (input, source, destination) -> ConnectionRouter.Decision.reject(), 1, failure -> { });
+                (input, source, destination) -> ConnectionRouter.Decision.reject(), ip -> false, 1, failure -> { },
+                PublicTcpListener.EVERY_FAMILY);
             listener.setServerSocketFactoryForTesting(() -> new ServerSocket() {
                 @Override
                 public Socket accept() throws IOException {

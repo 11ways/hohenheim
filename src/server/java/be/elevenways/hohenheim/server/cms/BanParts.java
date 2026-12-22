@@ -393,7 +393,7 @@ public final class BanParts {
     }
 
     /**
-     * Bans an address by hand, web traffic only, for one of {@link #DURATION}'s choices, as the panel's form does;
+     * Bans an address by hand, at the proxy only, for one of {@link #DURATION}'s choices, as the panel's form does;
      * {@link #requireBannable} asked first.
      *
      * @param duration a choice's key, the 24h default for null

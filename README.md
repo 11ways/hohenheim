@@ -866,7 +866,9 @@ element (`banned_v6` carries `flags interval`). Spamservice mirrors this by
 rolling reputation up per /64 server-side.
 
 **Reputation-informed banning.** While the spam service this Hohenheim uses
-(Settings, Abuse protection) answers, every not-banned client IP seen by the proxy is (asynchronously,
+(Settings, Abuse protection) answers, every client IP the proxy sees that is
+neither banned nor this installation's own (below), at a web request or at a TCP
+connection relayed unread (a stream's port, TLS passthrough), is (asynchronously,
 throttled per IP, cached `reputation_ttl_seconds`) looked up against
 spamservice. For each category in `reputation_ban_event_categories` (event-type
 category = the prefix before the first dot: `spam`, `auth`, `http`, `ws`,
@@ -883,6 +885,8 @@ server's own, linked or never-ban addresses do is reported. Event recency and da
 (vpn/hosting/tor/proxy) are NEVER ban signals -- only behavior reported by
 trusted clients counts. The lookup fails open: a slow or down spamservice
 never blocks a request and never bans anyone.
+An address looked up on either side is refused on both. A UDP datagram looks nobody
+up: its source can be forged.
 
 **How long an automatic ban lasts.** One ladder of four steps (`BanLadder`): 1 hour
 (`auto_ban_person_hours`), a day, 30 days (`auto_ban_ttl_hours`), a year
@@ -901,7 +905,7 @@ what was seen and which time this is.
 **One server's verdict holds on all.** A web ban over what only a program does is
 reported to the spam service as one `proxy.attacker_banned` event, which reaches the
 others' threshold alone. A ban over other servers' reports is never reported again, an
-SSH ban neither (the others refuse web traffic).
+SSH ban neither (the others refuse traffic to the proxy).
 
 **A lift reaches the others.** When a person lifts the last ban of an address, the spam
 service is told that what this server and its apps reported of it up to then no longer
@@ -957,7 +961,9 @@ lookups or per-site report provisioning failing >= 5 consecutive times over
 `spamservice_recovered` when calls succeed again -- never a stream.
 
 **Enforcement.** Banned IPs are refused at the proxy (HTTP 403; HTTPS is
-refused at the TLS handshake, before a certificate is served). Every
+refused at the TLS handshake, before a certificate is served; a TCP stream's
+new connection is closed before the app is dialled). What is open when the ban
+lands goes on until it ends, unless the kernel drops it (below). Every
 enforced IP has a ban ROW: the threat score only triggers ban creation, so
 anything refused is visible and liftable under Security -> IP Bans. ACME
 HTTP-01 challenge paths (`/.well-known/acme-challenge/*`) are served even to

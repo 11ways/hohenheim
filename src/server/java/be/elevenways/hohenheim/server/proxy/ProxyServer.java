@@ -704,6 +704,11 @@ public class ProxyServer {
         this.clock = replacement;
     }
 
+    /** Test seam: what every stream's TCP port bound from now on accepts with. */
+    public void setStreamSocketsForTesting(PublicTcpListener.@NonNull ServerSocketFactory sockets) {
+        streams.setSocketsForTesting(sockets);
+    }
+
     /** Test seam. */
     public int getHttpRestartAttemptsForTesting() {
         return httpRestartAttempts;

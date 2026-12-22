@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.ports.StreamProtocol;
 import be.elevenways.hohenheim.server.auth.SiteAuthGate;
+import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.PublicPorts;
 import be.elevenways.hohenheim.server.sitetype.ServedStreams;
 import be.elevenways.hohenheim.server.sitetype.StreamTarget;
@@ -42,6 +43,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * ports take IPv6 clients too (ServerSocket still reports the 0.0.0.0 it was asked for; a DatagramChannel reports
  * {@code ::}). An IPv4 client is reported as an IPv4 address, so access lists and the PROXY v2 header see TCP4 for it
  * and TCP6 only for a real IPv6 client. StreamClientAddressJourneyTest pins both families.
+ *
+ * AIDEV-NOTE: a TCP stream refuses a banned address as the web listeners do, at a new connection: whatever is open when
+ * the ban lands goes on until it ends, there as here. The kernel's drop rule, which does end it, covers a stream's port
+ * only where {@code security.nftables_ports} names it. UDP asks no ban list: its sources can be forged.
  */
 final class StreamRelays {
 
@@ -84,6 +89,8 @@ final class StreamRelays {
     private final Map<Integer, StreamBindFailure> failures = new HashMap<>();
     /* What the last reconcile served the public, null before the first: the change portsChanged is told of. */
     private @Nullable PublicPorts served;
+    /* What a TCP port is bound with, read at each bind. */
+    private volatile PublicTcpListener.ServerSocketFactory sockets = PublicTcpListener.EVERY_FAMILY;
 
     /**
      * @param portsChanged run after a reconcile that serves other public ports than the one before it, never after
@@ -92,6 +99,11 @@ final class StreamRelays {
     StreamRelays(@NonNull SessionStore sessionStore, @NonNull Runnable portsChanged) {
         this.sessionStore = sessionStore;
         this.portsChanged = portsChanged;
+    }
+
+    /** Test seam: what every TCP port bound from now on accepts with, so a test says where its clients come from. */
+    void setSocketsForTesting(PublicTcpListener.@NonNull ServerSocketFactory replacement) {
+        this.sockets = replacement;
     }
 
     /** Binds, rebinds or closes every public port so they match the ports of the enabled stream sites. */
@@ -197,8 +209,9 @@ final class StreamRelays {
             if (target.protocol().forwardsTcp()) {
                 relay.tcp = PublicTcpListener.forStream(BIND_ADDRESS, target.listenPort(),
                     (input, source, destination) -> tcpDecision(relay.route.get(), source),
-                    MAX_CONNECTIONS, failure -> Blast.log("Stream relays: TCP port", target.listenPort(),
-                        "of", name, "stopped -", failure.getMessage()));
+                    BanService.INSTANCE::isBanned, MAX_CONNECTIONS,
+                    failure -> Blast.log("Stream relays: TCP port", target.listenPort(), "of", name, "stopped -",
+                        failure.getMessage()), this.sockets);
                 relay.tcp.start();
             }
             if (target.protocol().forwardsUdp()) {

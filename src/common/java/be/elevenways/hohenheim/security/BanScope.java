@@ -29,7 +29,10 @@ import java.util.Set;
  */
 public enum BanScope {
 
-    /** HTTP/TLS traffic to the proxy: the app-level ban cache plus the web nftables sets. */
+    /**
+     * Traffic to the proxy, HTTP, TLS and relayed TCP streams alike: the app-level ban cache, plus the web nftables
+     * sets on the ports {@code security.nftables_ports} names.
+     */
     WEB("web", "Web", "globe", ColorHue.BLUE),
 
     /** SSH traffic only: the ssh nftables sets, and deliberately NOT the proxy's ban cache. */

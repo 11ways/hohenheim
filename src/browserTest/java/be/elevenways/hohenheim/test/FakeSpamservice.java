@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.hohenheim.model.SpamserviceUse;
+import be.elevenways.hohenheim.server.security.ReputationLookups;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.protoblast.common.time.Now;
@@ -14,6 +15,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +28,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -65,8 +69,11 @@ public final class FakeSpamservice implements AutoCloseable {
     private final List<Map.Entry<String, Long>> takenBack = new CopyOnWriteArrayList<>();
     /** The addresses other servers took their reports back about, each with when they said so, in that order. */
     private final List<Map.Entry<String, Long>> takenBackElsewhere = new CopyOnWriteArrayList<>();
-    /** How many probes other servers still report, by address; below zero, it answers 503 about it. */
-    private final Map<String, Integer> probes = new ConcurrentHashMap<>();
+    /** What other servers still report of an address, by address; a count below zero answers 503 about it. */
+    private final Map<String, Reported> reported = new ConcurrentHashMap<>();
+    /** Every address whose reputation was asked, in order. */
+    private final List<String> asked = new CopyOnWriteArrayList<>();
+    private volatile CountDownLatch answersReputationAfter = new CountDownLatch(0);
     private volatile boolean knowsWithdrawals = true;
     /** How often it answered that it knows no withdrawals. */
     private final AtomicInteger withdrawalsUnknown = new AtomicInteger();
@@ -76,6 +83,10 @@ public final class FakeSpamservice implements AutoCloseable {
     private final Set<String> standsInFor = ConcurrentHashMap.newKeySet();
     private SpamserviceConnection.@Nullable Dialer dialer;
     private boolean chosen;
+
+    /** So many events of one type. */
+    private record Reported(String type, int count) {
+    }
 
     private FakeSpamservice(Map<String, HttpHandler> own) throws IOException {
         this.accepted.add(KEY);
@@ -90,11 +101,14 @@ public final class FakeSpamservice implements AutoCloseable {
                 "external_id", String.valueOf(field(body, "external_id")), "created", true, "key_added", true));
         });
         handlers.put("/v1/reputation", exchange -> {
-            Integer reported = this.probes.get(String.valueOf(field(body(exchange), "ip")));
-            answer(exchange, reported != null && reported < 0 ? 503 : 200, reported == null || reported <= 0
+            String ip = String.valueOf(field(body(exchange), "ip"));
+            this.asked.add(ip);
+            held(this.answersReputationAfter);
+            Reported of = this.reported.getOrDefault(ip, new Reported("proxy.probe", 0));
+            answer(exchange, of.count() < 0 ? 503 : 200, of.count() <= 0
                 ? Map.of("ip", "", "score", 0) : Map.of("ip", "", "events", Map.of("window_days", 7, "categories",
-                    Map.of("proxy", Map.of("count", reported, "last_at", 0,
-                        "types", Map.of("proxy.probe", reported))))));
+                    Map.of(of.type().substring(0, of.type().indexOf('.')), Map.of("count", of.count(), "last_at", 0,
+                        "types", Map.of(of.type(), of.count()))))));
         });
         handlers.put("/v1/withdrawals", exchange -> {
             if (!this.knowsWithdrawals) {
@@ -134,6 +148,14 @@ public final class FakeSpamservice implements AutoCloseable {
             handler.handle(exchange);
         }));
         this.server.start();
+    }
+
+    private static void held(CountDownLatch gate) throws IOException {
+        try {
+            gate.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException stopped) {
+            throw new InterruptedIOException("the fake spam service was stopped while it held its answer");
+        }
     }
 
     /**
@@ -210,12 +232,27 @@ public final class FakeSpamservice implements AutoCloseable {
     /** Says another server took its reports about an address back; {@code left} probes are still reported by others. */
     public void takenBackElsewhere(String ip, int left) {
         this.takenBackElsewhere.add(Map.entry(ip, Now.millis()));
-        this.probes.put(ip, left);
+        this.reports(ip, left);
     }
 
     /** Has it answer that others report so many probes of an address; 503 for a number below zero. */
     public void reports(String ip, int probes) {
-        this.probes.put(ip, probes);
+        this.reports(ip, "proxy.probe", probes);
+    }
+
+    /** Has it answer that so many events of a type were reported of an address, by whichever of its clients. */
+    public void reports(String ip, String type, int count) {
+        this.reported.put(ip, new Reported(type, count));
+    }
+
+    /** @return every address whose reputation was asked, in order */
+    public List<String> asked() {
+        return this.asked;
+    }
+
+    /** Holds every answer about a reputation back until the gate opens, as a slow spam service does. */
+    public void answersReputationAfter(CountDownLatch gate) {
+        this.answersReputationAfter = gate;
     }
 
     /** Stops answering for good: every later dial finds nothing at the address. */
@@ -247,6 +284,7 @@ public final class FakeSpamservice implements AutoCloseable {
             throw new IllegalStateException("The fake spam service was not connected: "
                 + SpamserviceConnection.get().snapshot().lastFailure());
         }
+        ReputationLookups.forget();
     }
 
     /** @return the dictionary as the service holds it: per entry id, its word, score, language and leet */

@@ -111,7 +111,7 @@ public final class BanService {
     private volatile @Nullable CompletableFuture<Void> nftBoot;
 
     /**
-     * When each address banned for web traffic is free again ({@link #FOR_GOOD} for never), bound to its datasource by
+     * When each address banned at the proxy is free again ({@link #FOR_GOOD} for never), bound to its datasource by
      * {@link DatasourceDerived}.
      *
      * AIDEV-NOTE: a ban or a lift rereads its own address alone ({@link #recache}); the whole table is read at boot
@@ -455,7 +455,7 @@ public final class BanService {
      * Reports a ban over what only a program does as one event of its own, so the servers sharing the reputation ban
      * the address at its next request there.
      *
-     * AIDEV-NOTE: web bans alone, as a reputation ban refuses web traffic: whoever hammered SSH was never declared
+     * AIDEV-NOTE: web bans alone, as a reputation ban refuses traffic to the proxy: who hammered SSH was never declared
      * unwelcome at a site ({@link BanScope}). A ban another server's evidence made is never reported: two servers would
      * keep each other's bans alive. A person's lift takes the event back ({@link SharedLifts}).
      */

@@ -171,7 +171,7 @@ public final class AccessWrites {
         .command(CmsCommands.TRANSACTIONAL)
         .register();
 
-    /** Bans an address from web traffic for a while or for good, or lifts every ban of it in force. */
+    /** Bans an address from web traffic and TCP streams for a while or for good, or lifts every ban of it in force. */
     public static final Operation<Void, OperationInput.Values, Microcopy> SET_BAN = Operation.declare(
             HohenheimIds.id("set_ban"))
         .label(HohenheimMicrocopy.HOHENHEIM.of("set_ban"))

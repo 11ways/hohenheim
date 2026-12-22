@@ -22,14 +22,20 @@ public final class StreamSiteRows {
 
     /**
      * @param ports the public ports by listen port, each spelled as the site stores it ({@code 587/tcp})
-     * @return the stored site's id
+     * @return the stored site's id, forwarding to an address nothing answers on
      */
     public static int save(@NonNull String name, @NonNull Map<String, String> ports, boolean enabled) {
+        return save(name, "10.0.0.20", ports, enabled);
+    }
+
+    /** @return the stored site's id, forwarding to {@code forwardHost} */
+    public static int save(@NonNull String name, @NonNull String forwardHost, @NonNull Map<String, String> ports,
+                           boolean enabled) {
         Row row = Models.get(SiteModel.class).createEmptyRow();
         row.set(SiteModel.NAME, name);
         row.set(SiteModel.SLUG, name);
         row.set(SiteModel.UPSTREAM_KIND, StreamUpstreamKind.ID.toString());
-        row.set(SiteModel.SETTINGS, Map.of(StreamUpstreamKind.FORWARD_HOST.getName(), "10.0.0.20",
+        row.set(SiteModel.SETTINGS, Map.of(StreamUpstreamKind.FORWARD_HOST.getName(), forwardHost,
             StreamUpstreamKind.PORTS.getName(), ports));
         row.set(SiteModel.STATUS, "active");
         row.set(SiteModel.ENABLED, enabled);

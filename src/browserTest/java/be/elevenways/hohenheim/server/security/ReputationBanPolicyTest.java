@@ -73,10 +73,10 @@ class ReputationBanPolicyTest {
         ShippedCatalogs catalogs = new ShippedCatalogs();
         assertThat(HohenheimSecurity.reputationCause(scores.getFirst(),
             copy -> copy.resolve(LocaleChain.ofTags("en"), catalogs))).as("step 2")
-            .isEqualTo("Reported by other servers: 3 events (file probes and unknown names)");
+            .isEqualTo("Reported to the spam service: 3 events (file probes and unknown names)");
         assertThat(HohenheimSecurity.reputationCause(scores.getFirst(),
             copy -> copy.resolve(LocaleChain.ofTags("nl"), catalogs))).as("step 2: Dutch")
-            .isEqualTo("Gemeld door andere servers: 3 gebeurtenissen (zoeken naar bestanden en onbekende namen)");
+            .isEqualTo("Gemeld aan de spamdienst: 3 gebeurtenissen (zoeken naar bestanden en onbekende namen)");
 
         // 3. Two probes, and any number of sign-in attempts alone, ban nobody.
         for (Map<String, Reputation.CategoryEvents> few : List.of(

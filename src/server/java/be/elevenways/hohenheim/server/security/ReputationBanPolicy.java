@@ -22,8 +22,8 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
- * Reputation-informed banning: IPs that pass the proxy's ban check are looked
- * up (ASYNC, off the request path, throttled per IP) against Hohenheim's managed
+ * Reputation-informed banning: IPs that pass the proxy's ban check, at a web request or at a TCP connection relayed
+ * unread to an app, are looked up (ASYNC, off the request path, throttled per IP) against Hohenheim's managed
  * Spamservice runtime, and banned when the weighted net behavioral event
  * counts (a probe weighs more, {@link ReputationScore}) across
  * {@code security.reputation_ban_event_categories} reach
@@ -172,8 +172,8 @@ public final class ReputationBanPolicy {
     }
 
     /**
-     * Called on the proxy hot path for every not-banned client IP: cheap
-     * throttle checks inline, the actual lookup+decision on a background job.
+     * Called on the proxy hot path for every client IP neither banned nor this installation's own, at a request and at
+     * a relayed TCP connection alike: cheap throttle checks inline, the actual lookup+decision on a background job.
      */
     public void noteRequest(@Nullable String ip) {
         refreshSettings();
