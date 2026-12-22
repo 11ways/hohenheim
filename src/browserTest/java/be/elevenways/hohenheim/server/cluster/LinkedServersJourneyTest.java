@@ -1009,13 +1009,13 @@ class LinkedServersJourneyTest {
                 .as("step 3c: the next call is carried").isFalse();
             DatasourceProbe listProbe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
                 .getResolvedDatasource());
-            DatasourceProbe.Statements listOne = listProbe.statementsOf(() -> master.call("list", apps));
+            DatasourceProbe.Statements listOne = quietStatements(listProbe, () -> master.call("list", apps));
             List<UUID> listPlants = new ArrayList<>();
             DatasourceProbe.Statements listThree;
             try {
                 listPlants.add(plant("gaston", "https://gaston.cluster.test"));
                 listPlants.add(plant("lagaffe", "https://lagaffe.cluster.test"));
-                listThree = listProbe.statementsOf(() -> master.call("list", apps));
+                listThree = quietStatements(listProbe, () -> master.call("list", apps));
             } finally {
                 Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(listPlants)).delete();
             }
@@ -1182,13 +1182,13 @@ class LinkedServersJourneyTest {
             //    as with three.
             DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
                 .getResolvedDatasource());
-            DatasourceProbe.Statements oneServer = probe.statementsOf(() -> asAdministrator(appPage));
+            DatasourceProbe.Statements oneServer = quietStatements(probe, () -> asAdministrator(appPage));
             List<UUID> planted = new ArrayList<>();
             DatasourceProbe.Statements threeServers;
             try {
                 planted.add(plant("gaston", "https://gaston.cluster.test"));
                 planted.add(plant("lagaffe", "https://lagaffe.cluster.test"));
-                threeServers = probe.statementsOf(() -> asAdministrator(appPage));
+                threeServers = quietStatements(probe, () -> asAdministrator(appPage));
             } finally {
                 Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(planted)).delete();
             }
@@ -1468,13 +1468,13 @@ class LinkedServersJourneyTest {
             //      The catalog reads as often for three linked servers as for one.
             DatasourceProbe catalogProbe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
                 .getResolvedDatasource());
-            DatasourceProbe.Statements catalogOne = catalogProbe.statementsOf(() -> asAdministrator(catalog));
+            DatasourceProbe.Statements catalogOne = quietStatements(catalogProbe, () -> asAdministrator(catalog));
             List<UUID> more = new ArrayList<>();
             DatasourceProbe.Statements catalogThree;
             try {
                 more.add(plant("gaston", "https://gaston.cluster.test"));
                 more.add(plant("lagaffe", "https://lagaffe.cluster.test"));
-                catalogThree = catalogProbe.statementsOf(() -> asAdministrator(catalog));
+                catalogThree = quietStatements(catalogProbe, () -> asAdministrator(catalog));
             } finally {
                 Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(more)).delete();
             }
@@ -1843,13 +1843,13 @@ class LinkedServersJourneyTest {
             DatasourceProbe formProbe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
                 .getResolvedDatasource());
             String kuifjeFormPath = newDatabase + "?" + PlacedCreates.PARAM + "=" + peer;
-            DatasourceProbe.Statements formOne = formProbe.statementsOf(() -> asAdministrator(kuifjeFormPath));
+            DatasourceProbe.Statements formOne = quietStatements(formProbe, () -> asAdministrator(kuifjeFormPath));
             List<UUID> others = new ArrayList<>();
             DatasourceProbe.Statements formThree;
             try {
                 others.add(plant("gaston", "https://gaston.cluster.test"));
                 others.add(plant("lagaffe", "https://lagaffe.cluster.test"));
-                formThree = formProbe.statementsOf(() -> asAdministrator(kuifjeFormPath));
+                formThree = quietStatements(formProbe, () -> asAdministrator(kuifjeFormPath));
             } finally {
                 Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(others)).delete();
             }
@@ -1939,13 +1939,13 @@ class LinkedServersJourneyTest {
                 .as("step 11u: the made database is shown there, as Kuifje's").contains("data-row-key=\"" + peer + "-")
                 .contains("data-cms-health=").contains("No project").contains("No app").contains("Never");
             String databasesPath = "/admin/" + HohenheimSlugs.DATABASES;
-            DatasourceProbe.Statements databasesOne = formProbe.statementsOf(() -> asAdministrator(databasesPath));
+            DatasourceProbe.Statements databasesOne = quietStatements(formProbe, () -> asAdministrator(databasesPath));
             List<UUID> databasePlants = new ArrayList<>();
             DatasourceProbe.Statements databasesThree;
             try {
                 databasePlants.add(plant("gaston", "https://gaston.cluster.test"));
                 databasePlants.add(plant("lagaffe", "https://lagaffe.cluster.test"));
-                databasesThree = formProbe.statementsOf(() -> asAdministrator(databasesPath));
+                databasesThree = quietStatements(formProbe, () -> asAdministrator(databasesPath));
             } finally {
                 Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(databasePlants)).delete();
             }
@@ -1987,13 +1987,13 @@ class LinkedServersJourneyTest {
             assertThat(keptEngine.contains("kuifje-root-secret") || keptEngine.contains(
                 DatabaseEngineModel.ROOT_PASSWORD.getName())).as("step 11w: its password is not").isFalse();
             String enginesPath = "/admin/" + HohenheimSlugs.DATABASE_ENGINES;
-            DatasourceProbe.Statements enginesOne = formProbe.statementsOf(() -> asAdministrator(enginesPath));
+            DatasourceProbe.Statements enginesOne = quietStatements(formProbe, () -> asAdministrator(enginesPath));
             List<UUID> enginePlants = new ArrayList<>();
             DatasourceProbe.Statements enginesThree;
             try {
                 enginePlants.add(plant("gaston", "https://gaston.cluster.test"));
                 enginePlants.add(plant("lagaffe", "https://lagaffe.cluster.test"));
-                enginesThree = formProbe.statementsOf(() -> asAdministrator(enginesPath));
+                enginesThree = quietStatements(formProbe, () -> asAdministrator(enginesPath));
             } finally {
                 Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(enginePlants)).delete();
             }
