@@ -304,7 +304,7 @@ class TenantInstanceSurfaceTest extends HohenheimTestBase {
         //    existence oracle the detail page is not. (The name check below is only a
         //    backstop -- today's refusal is a generic envelope that structurally carries
         //    no record data, and a bare doesNotContain against it would prove nothing.)
-        for (String tab : new String[] {"console", "provisioning", "backups"}) {
+        for (String tab : new String[] {"console", "variables", "provisioning", "backups"}) {
             HttpResponse<String> foreignTab =
                 tenantGet("/manage/instances/" + instanceBId + "/page/" + tab);
             HttpResponse<String> absentTab =

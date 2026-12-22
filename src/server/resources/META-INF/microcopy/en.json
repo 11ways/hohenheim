@@ -11215,6 +11215,7 @@
     "scope": "violations"
   },
   "page_title": [
+    {"text": "{$name} - Variables", "scope": "instance_variable"},
     {
       "text": "{$name} - Speed",
       "scope": "speed"
@@ -20943,6 +20944,21 @@
   "set": [{"text": "Set a variable", "scope": "instance_variable"}, {"text": "Choose the spam service", "scope": "spamservice"}],
   "unset": {"text": "Remove a variable", "scope": "instance_variable"},
   "generate_secret": {"text": "Generate a secret", "scope": "instance_variable"},
+  "variable_list_lead": {"text": "The variables set on this app, which it finds in its environment. A change reaches it at its next deploy.", "scope": "instance_variable"},
+  "variable_none": {"text": "No variables yet.", "scope": "instance_variable"},
+  "variable_change": {"text": "Change", "scope": "instance_variable"},
+  "variable_replace": {"text": "Replace", "scope": "instance_variable"},
+  "variable_remove": {"text": "Remove", "scope": "instance_variable"},
+  "variable_save": {"text": "Save", "scope": "instance_variable"},
+  "variable_change_title": {"text": "Change {$key}", "scope": "instance_variable"},
+  "variable_replace_title": {"text": "Replace the secret {$key}", "scope": "instance_variable"},
+  "variable_replace_lead": {"text": "The stored value is never shown. What you type here takes its place.", "scope": "instance_variable"},
+  "variable_remove_title": {"text": "Remove {$key}", "scope": "instance_variable"},
+  "variable_remove_lead": {"text": "The app keeps the value it has until its next deploy.", "scope": "instance_variable"},
+  "variable_saved": {"text": "{$key} is saved. The app uses it from its next deploy.", "scope": "instance_variable"},
+  "variable_removed": {"text": "{$key} is removed. The app stops seeing it from its next deploy.", "scope": "instance_variable"},
+  "variable_in_settings": {"text": "Set in the app's settings", "scope": "instance_variable"},
+  "variable_in_settings_overridden": {"text": "Not used: the variable {$name} above counts.", "scope": "instance_variable"},
   "reaches_at_deploy": {"text": "The app gets the change at its next deploy.", "scope": "instance_variable"},
   "reaches_now": {"text": "The running app gets this now, without a restart. If that fails, its read says so and it is tried again.", "scope": "instance_variable"},
   "reaches_by_save": {"text": "This took effect as it was saved, without a restart.", "scope": "instance_variable"},
@@ -21119,7 +21135,7 @@
   "read_build_log_description": {"text": "Reads the stored log of one build.", "scope": "hohenheim"},
   "read_deploy_log_description": {"text": "Reads the stored log of one deploy.", "scope": "hohenheim"},
   "list_instance_variables_description": {"text": "Lists the app's environment variables. A plain one shows its value; a secret shows only that it is set.", "scope": "hohenheim"},
-  "set_instance_variable_description": {"text": "Sets a plain environment variable of the app. The app sees it from its next deploy; nothing is restarted. A key that holds a secret is refused.", "scope": "hohenheim"},
+  "set_instance_variable_description": {"text": "Sets an environment variable of the app, plain or secret. The app sees it from its next deploy; nothing is restarted. A secret replaces what the key held; a plain value is refused for a key that holds a secret.", "scope": "hohenheim"},
   "unset_instance_variable_description": {"text": "Removes an environment variable of the app. The app stops seeing it from its next deploy; nothing is restarted.", "scope": "hohenheim"},
   "set_instance_variables": { "text": "{$actor} set variables of {$subject}", "scope": "hohenheim", "target": "happened" },
   "set_instance_variables_description": {"text": "Sets, replaces, generates and removes several variables of the app in one write, all or nothing. The app sees them from its next deploy; nothing is restarted. Answers the keys changed, never a value.", "scope": "hohenheim"},

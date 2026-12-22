@@ -203,7 +203,7 @@ public final class HohenheimVerbs {
     public static final OperationVerb LIST_VARIABLES = OperationVerb.declare(HohenheimVerbs.class,
         "list_variables", Effect.READS);
 
-    /** Sets one plain variable on the subject. */
+    /** Sets one variable on the subject, plain or secret. */
     public static final OperationVerb SET_VARIABLE = OperationVerb.declare(HohenheimVerbs.class, "set_variable",
         Effect.WRITES);
 

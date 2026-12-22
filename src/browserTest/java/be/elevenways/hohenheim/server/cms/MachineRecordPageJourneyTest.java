@@ -173,7 +173,8 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
                 .contains(vmPage + "/page/devices")
                 .contains(vmPage + "/page/stats")
                 .contains(vmPage + "/page/files")
-                .contains(vmPage + "/page/provisioning");
+                .contains(vmPage + "/page/provisioning")
+                .doesNotContain(vmPage + "/page/variables");
             assertThat(adminGet(vmPage + "/page/stats").statusCode()).as("step 4: the Metrics tab renders")
                 .isEqualTo(200);
 
@@ -203,7 +204,7 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(appOverview).as("step 7: an app asks for its address")
                 .contains("No address yet. Add one so visitors can reach it.")
                 .contains(appPage + "/page/files").contains(appPage + "/page/stats")
-                .contains(appPage + "/page/provisioning")
+                .contains(appPage + "/page/variables").contains(appPage + "/page/provisioning")
                 .contains(appPage + "/page/devices");
             assertThat(InstanceKinds.offers(app, WorkloadLane.FILES)).as("step 7: the Docker driver browses files")
                 .isTrue();

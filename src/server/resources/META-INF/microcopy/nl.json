@@ -11215,6 +11215,7 @@
     "scope": "violations"
   },
   "page_title": [
+    {"text": "{$name} - Variabelen", "scope": "instance_variable"},
     {
       "text": "{$name} - Snelheid",
       "scope": "speed"
@@ -20943,6 +20944,21 @@
   "set": [{"text": "Variabele instellen", "scope": "instance_variable"}, {"text": "De spamdienst kiezen", "scope": "spamservice"}],
   "unset": {"text": "Variabele verwijderen", "scope": "instance_variable"},
   "generate_secret": {"text": "Geheim genereren", "scope": "instance_variable"},
+  "variable_list_lead": {"text": "De variabelen die op deze app zelf zijn ingesteld en die ze in haar omgeving vindt. Een wijziging bereikt haar bij de volgende deploy.", "scope": "instance_variable"},
+  "variable_none": {"text": "Nog geen variabelen.", "scope": "instance_variable"},
+  "variable_change": {"text": "Wijzigen", "scope": "instance_variable"},
+  "variable_replace": {"text": "Vervangen", "scope": "instance_variable"},
+  "variable_remove": {"text": "Verwijderen", "scope": "instance_variable"},
+  "variable_save": {"text": "Opslaan", "scope": "instance_variable"},
+  "variable_change_title": {"text": "{$key} wijzigen", "scope": "instance_variable"},
+  "variable_replace_title": {"text": "Het geheim {$key} vervangen", "scope": "instance_variable"},
+  "variable_replace_lead": {"text": "De bewaarde waarde wordt nooit getoond. Wat u hier typt, komt in de plaats.", "scope": "instance_variable"},
+  "variable_remove_title": {"text": "{$key} verwijderen", "scope": "instance_variable"},
+  "variable_remove_lead": {"text": "De app houdt haar huidige waarde tot de volgende deploy.", "scope": "instance_variable"},
+  "variable_saved": {"text": "{$key} is opgeslagen. De app gebruikt de waarde vanaf de volgende deploy.", "scope": "instance_variable"},
+  "variable_removed": {"text": "{$key} is verwijderd. De app ziet de variabele vanaf de volgende deploy niet meer.", "scope": "instance_variable"},
+  "variable_in_settings": {"text": "Ingesteld in de instellingen van de app", "scope": "instance_variable"},
+  "variable_in_settings_overridden": {"text": "Niet gebruikt: de variabele {$name} hierboven telt.", "scope": "instance_variable"},
   "reaches_at_deploy": {"text": "De app krijgt de wijziging bij de volgende deploy.", "scope": "instance_variable"},
   "reaches_now": {"text": "De draaiende app krijgt dit nu, zonder herstart. Als dat mislukt, zegt het lezen van de app dat en wordt het opnieuw geprobeerd.", "scope": "instance_variable"},
   "reaches_by_save": {"text": "Dit geldt sinds het bewaren, zonder herstart.", "scope": "instance_variable"},
@@ -21119,7 +21135,7 @@
   "read_build_log_description": {"text": "Leest het bewaarde log van één build.", "scope": "hohenheim"},
   "read_deploy_log_description": {"text": "Leest het bewaarde log van één deploy.", "scope": "hohenheim"},
   "list_instance_variables_description": {"text": "Toont de omgevingsvariabelen van de app. Een gewone toont haar waarde; een geheime toont alleen dat ze ingesteld is.", "scope": "hohenheim"},
-  "set_instance_variable_description": {"text": "Stelt een gewone omgevingsvariabele van de app in. De app ziet ze vanaf de volgende deploy; er wordt niets herstart. Een sleutel met een geheim wordt geweigerd.", "scope": "hohenheim"},
+  "set_instance_variable_description": {"text": "Stelt een omgevingsvariabele van de app in, gewoon of geheim. De app ziet ze vanaf de volgende deploy; er wordt niets herstart. Een geheim vervangt wat de sleutel had; een gewone waarde wordt geweigerd voor een sleutel met een geheim.", "scope": "hohenheim"},
   "unset_instance_variable_description": {"text": "Verwijdert een omgevingsvariabele van de app. De app ziet ze vanaf de volgende deploy niet meer; er wordt niets herstart.", "scope": "hohenheim"},
   "set_instance_variables": { "text": "{$actor} stelde variabelen van {$subject} in", "scope": "hohenheim", "target": "happened" },
   "set_instance_variables_description": {"text": "Stelt in een keer meerdere variabelen van de app in, vervangt, genereert en verwijdert ze, alles of niets. De app ziet ze vanaf de volgende deploy; er wordt niets herstart. Antwoordt de gewijzigde sleutels, nooit een waarde.", "scope": "hohenheim"},

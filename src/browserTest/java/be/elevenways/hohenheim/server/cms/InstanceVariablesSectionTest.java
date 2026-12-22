@@ -1,27 +1,29 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.InstanceVariableLine;
+import be.elevenways.hohenheim.instance.InstanceVariableOperations;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.ProjectModel;
-import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.TabPresses;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
-import be.elevenways.zenit.cms.common.render.panel.ChildListSectionState;
-import be.elevenways.zenit.cms.common.render.table.AbsentCellState;
-import be.elevenways.zenit.cms.common.render.table.TableState;
+import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
+import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.common.conduit.ConduitAttributes;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.result.ActionResult;
-import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.test.support.EndpointConduit;
@@ -36,10 +38,9 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The variables of an instance as the framework's child list section its Provisioning tab embeds, on both panels: the
- * instance's own values in key order, a plain value shown, a secret and an unknown kind withheld before any render
- * state, never another instance's or an environment's value, and no write, reveal or detail affordance (stage 4
- * contract 10, A-G8, O07).
+ * An app's Variables tab on both panels, over its own rows and the names its settings hold: a plain value shown, a
+ * secret, an unknown kind and a setting withheld before any render state, never another app's or an environment's
+ * value; a holder of config sets, replaces and removes from it, a viewer reads it alone.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -50,11 +51,7 @@ class InstanceVariablesSectionTest extends HohenheimTestBase {
     private static final String SECRET_PLAINTEXT = "never-rendered-secret";
     private static final String UNKNOWN_PLAINTEXT = "never-rendered-unknown";
 
-    /** How {@link #values} reads a cell the framework drew absent: the computed value answered nothing. */
-    private static final String WITHHELD = "<absent>";
-
-    /** The seeded variables' keys by their row key, so a table row reads back as its variable's key. */
-    private static final Map<String, String> KEYS = new LinkedHashMap<>();
+    private static final String SETTING_PLAINTEXT = "never-rendered-setting";
 
     private static int ownInstance;
     private static int foreignInstance;
@@ -62,7 +59,6 @@ class InstanceVariablesSectionTest extends HohenheimTestBase {
 
     @BeforeAll
     static void seed() {
-        KEYS.clear();
         ownInstance = instance(PREFIX + "own");
         foreignInstance = instance(PREFIX + "foreign");
         variable(ownInstance, null, "ZZ_PLAIN", InstanceVariableModel.KIND_PLAIN, "visible-config");
@@ -81,61 +77,123 @@ class InstanceVariablesSectionTest extends HohenheimTestBase {
     }
 
     @Test
-    void theProvisioningTabEmbedsTheInstancesOwnVariablesReadOnlyOnBothPanels() {
-        // 1. The operator's Provisioning tab on /admin: one section, the instance's own three values in key order,
-        //    never the other instance's or the environment's.
-        ChildListSectionState admin = section(HohenheimSlugs.ADMIN, operator());
-        assertThat(admin.resourceSlug()).as("step 1: the variables entry's section").isEqualTo("instance-variables");
-        assertThat(keys(admin)).as("step 1: the instance's own values, KEY ascending")
-            .containsExactly("AA_SECRET", "MM_UNKNOWN", "ZZ_PLAIN");
-
-        // 2. The value cell: a plain value is shown; a secret and a kind nobody knows are drawn as an absent cell.
-        assertThat(values(admin)).as("step 2: only the plain value reaches the table")
-            .containsExactly(WITHHELD, WITHHELD, "visible-config");
-
-        // 3. Neither the secret's nor the unknown kind's stored text reaches the render state anywhere: no cell, no
-        //    copy value, no hidden column.
-        assertThat(String.valueOf(admin.table())).as("step 3: no withheld text in the table state")
-            .doesNotContain(SECRET_PLAINTEXT, UNKNOWN_PLAINTEXT);
-
-        // 4. Read-only: no create link, no row action, no bulk action, no row link to a detail or editor.
-        assertThat(admin.createUrl()).as("step 4: no create").isNull();
-        assertThat(admin.hasRowActions()).as("step 4: no row actions").isFalse();
-        assertThat(admin.hasBulkActions()).as("step 4: no bulk actions").isFalse();
-        assertThat(admin.table().rows()).as("step 4: no row leads to a variable detail")
-            .allSatisfy(row -> assertThat(row.url()).isNull());
-
-        // 5. A VIEW delegate on /manage reads the same section, the same values and the same withholding.
-        ChildListSectionState manage = section(HohenheimSlugs.MANAGE, viewer);
-        assertThat(keys(manage)).as("step 5: the delegate's tab lists the same values")
-            .containsExactly("AA_SECRET", "MM_UNKNOWN", "ZZ_PLAIN");
-        assertThat(values(manage)).as("step 5: and withholds the same ones").containsExactly(WITHHELD, WITHHELD,
-            "visible-config");
-        assertThat(String.valueOf(manage.table())).as("step 5: no withheld text on /manage either")
-            .doesNotContain(SECRET_PLAINTEXT, UNKNOWN_PLAINTEXT);
-
-        // 6. The tenant scope is the instance's VIEW reach: the delegate's own variables entry never lists the
-        //    foreign instance's or the environment's values.
+    void anAppsVariablesTabListsThemAndSetsReplacesAndRemovesThem() {
+        AccessContext admin = AccessContext.of(conduit(HohenheimSlugs.ADMIN, operator(), null));
         AccessContext delegate = AccessContext.of(conduit(HohenheimSlugs.MANAGE, viewer, null));
-        assertThat(TenantScopes.INSTANCE_VARIABLES.criteria(delegate)).as("step 6: the tenant scope narrows")
+
+        // 1. The operator's tab: the app's own three by name, then the names its settings hold in the same order, a
+        //    variable before the setting of its name, which says that it does not count; never the other app's.
+        List<InstanceVariableLine> lines = TabPresses.lines(HohenheimSlugs.ADMIN, ownInstance, admin);
+        assertThat(lines).as("step 1: the app's own and its settings' names").extracting(InstanceVariableLine::at)
+            .containsExactly("variable:AA_SECRET", "variable:MM_UNKNOWN", "setting:SETTING_ONLY", "variable:ZZ_PLAIN",
+                "setting:ZZ_PLAIN");
+        assertThat(lines).as("step 1: the setting a variable overrides").filteredOn(InstanceVariableLine::overridden)
+            .extracting(InstanceVariableLine::at).containsExactly("setting:ZZ_PLAIN");
+        assertThat(lines).as("step 1: only the plain value is shown").extracting(InstanceVariableLine::value)
+            .containsExactly(null, null, null, "visible-config", null);
+        assertThat(lines).as("step 1: a setting is changed in the settings").allSatisfy(line -> {
+            assertThat(line.settings() != null).isEqualTo(line.at().startsWith("setting:"));
+            assertThat(line.change() == null).isEqualTo(line.at().startsWith("setting:"));
+            assertThat(line.remove() == null).isEqualTo(line.at().startsWith("setting:"));
+        });
+
+        // 2. No withheld text reaches the render state anywhere.
+        assertThat(String.valueOf(TabPresses.variables(HohenheimSlugs.ADMIN, ownInstance, admin)))
+            .as("step 2: no withheld text").doesNotContain(SECRET_PLAINTEXT, UNKNOWN_PLAINTEXT, SETTING_PLAINTEXT);
+
+        // 3. A VIEW delegate on /manage reads the same variables, no name of the settings and no button.
+        Map<String, Object> viewed = TabPresses.variables(HohenheimSlugs.MANAGE, ownInstance, delegate);
+        assertThat(TabPresses.lines(HohenheimSlugs.MANAGE, ownInstance, delegate)).as("step 3: the variables alone")
+            .allSatisfy(line -> assertThat(line.change() == null && line.remove() == null).isTrue())
+            .extracting(InstanceVariableLine::at)
+            .containsExactly("variable:AA_SECRET", "variable:MM_UNKNOWN", "variable:ZZ_PLAIN");
+        assertThat(viewed.get("set")).as("step 3: nor the heading's button").isNull();
+        assertThat(String.valueOf(viewed)).as("step 3: no withheld text on /manage either")
+            .doesNotContain(SECRET_PLAINTEXT, UNKNOWN_PLAINTEXT, SETTING_PLAINTEXT);
+
+        // 4. Posted anyway, the delegate's set writes nothing.
+        assertThat(PanelResourceCalls.invokeOnTab(HohenheimSlugs.MANAGE, HohenheimSlugs.INSTANCES, ownInstance,
+            HohenheimSlugs.Tab.VARIABLES, InstanceVariableOperations.SET_VARIABLE.id(),
+            Map.of("key", "AA_SECRET", "kind", "secret", "secret_value", "typed-by-a-viewer"),
+            CmsConfirmation.PLAIN_PROOF, delegate).status()).as("step 4: refused").isIn(403, 404);
+        assertThat(stored("AA_SECRET", InstanceVariableModel.SECRET_VALUE)).as("step 4: unchanged")
+            .isEqualTo(SECRET_PLAINTEXT);
+
+        // 5. The tenant scope is the instance's VIEW reach: never the foreign instance's or the environment's values.
+        assertThat(TenantScopes.INSTANCE_VARIABLES.criteria(delegate)).as("step 5: the tenant scope narrows")
             .isNotNull();
         List<String> reachable = Models.get(InstanceVariableModel.class).find()
             .where(TenantScopes.INSTANCE_VARIABLES.criteria(delegate))
             .all().stream().map(row -> String.valueOf((Object) row.get(InstanceVariableModel.KEY))).toList();
-        assertThat(reachable).as("step 6: only the viewable instance's values")
+        assertThat(reachable).as("step 5: only the viewable instance's values")
             .containsExactlyInAnyOrder("AA_SECRET", "MM_UNKNOWN", "ZZ_PLAIN");
+
+        // 6. The secret is replaced from its own line, which asks the value alone: another name posted with it is
+        //    refused, writing nothing to either.
+        assertThat(TabPresses.press(line("AA_SECRET", admin).change(), Map.of("key", "ZZ_PLAIN", "secret_value",
+            "rotated-secret"), admin).status()).as("step 6: another name is refused").isEqualTo(422);
+        assertThat(stored("AA_SECRET", InstanceVariableModel.SECRET_VALUE)).as("step 6: not replaced yet")
+            .isEqualTo(SECRET_PLAINTEXT);
+        assertThat(TabPresses.press(line("AA_SECRET", admin).change(), Map.of("secret_value", "rotated-secret"),
+            admin).status()).as("step 6: replaced").isEqualTo(200);
+        assertThat(stored("AA_SECRET", InstanceVariableModel.SECRET_VALUE)).as("step 6: the new one is stored")
+            .isEqualTo("rotated-secret");
+        assertThat(stored("ZZ_PLAIN", InstanceVariableModel.PLAIN_VALUE)).as("step 6: the other is untouched")
+            .isEqualTo("visible-config");
+
+        // 7. A plain one is changed from its line, and a new one of each kind set from the heading, each at its place
+        //    in the alphabet whatever its case.
+        TabPresses.press(line("ZZ_PLAIN", admin).change(), Map.of("kind", "plain", "plain_value", "changed-config"),
+            admin);
+        TabPresses.set(HohenheimSlugs.ADMIN, ownInstance, Map.of("key", "bb_new", "kind", "plain", "plain_value",
+            "new-config"), admin);
+        TabPresses.set(HohenheimSlugs.ADMIN, ownInstance, Map.of("key", "CC_KEY", "kind", "secret", "secret_value",
+            "new-secret-value"), admin);
+        assertThat(line("ZZ_PLAIN", admin).value()).as("step 7: changed").isEqualTo("changed-config");
+        assertThat(line("bb_new", admin).value()).as("step 7: a new plain one").isEqualTo("new-config");
+        assertThat(line("CC_KEY", admin).value()).as("step 7: a new secret, not shown").isNull();
+        assertThat(stored("CC_KEY", InstanceVariableModel.SECRET_VALUE)).as("step 7: stored")
+            .isEqualTo("new-secret-value");
+        assertThat(TabPresses.lines(HohenheimSlugs.ADMIN, ownInstance, admin)).as("step 7: alphabetical")
+            .extracting(InstanceVariableLine::key).containsExactly("AA_SECRET", "bb_new", "CC_KEY", "MM_UNKNOWN",
+                "SETTING_ONLY", "ZZ_PLAIN", "ZZ_PLAIN");
+
+        // 8. Refused, writing nothing: a plain value for a name that holds a secret, and a secret too short to mask.
+        assertThat(TabPresses.set(HohenheimSlugs.ADMIN, ownInstance, Map.of("key", "AA_SECRET", "kind", "plain",
+            "plain_value", "downgraded"), admin).status()).as("step 8: a secret never turns plain").isEqualTo(422);
+        assertThat(TabPresses.press(line("AA_SECRET", admin).change(), Map.of("secret_value", "abc"), admin).status())
+            .as("step 8: too short").isEqualTo(422);
+        assertThat(TabPresses.press(line("AA_SECRET", admin).change(), Map.of("secret_value", ""), admin).status())
+            .as("step 8: empty").isEqualTo(422);
+        assertThat(stored("AA_SECRET", InstanceVariableModel.SECRET_VALUE)).as("step 8: unchanged")
+            .isEqualTo("rotated-secret");
+
+        //    A Replace drawn before its variable turned plain still stores the secret it asked, never an empty value.
+        InstanceVariableLine drawn = line("CC_KEY", admin);
+        TabPresses.press(drawn.remove(), Map.of(), admin);
+        TabPresses.set(HohenheimSlugs.ADMIN, ownInstance, Map.of("key", "CC_KEY", "kind", "plain", "plain_value",
+            "turned-plain"), admin);
+        assertThat(TabPresses.press(drawn.change(), Map.of("secret_value", "typed-for-a-secret"), admin).status())
+            .as("step 8: an earlier drawn Replace").isEqualTo(200);
+        assertThat(stored("CC_KEY", InstanceVariableModel.SECRET_VALUE)).as("step 8: the typed secret is stored")
+            .isEqualTo("typed-for-a-secret");
+
+        // 9. Removed from its line, the setting of its name counts again.
+        assertThat(TabPresses.press(line("ZZ_PLAIN", admin).remove(), Map.of(), admin).status()).as("step 9: removed")
+            .isEqualTo(200);
+        assertThat(TabPresses.lines(HohenheimSlugs.ADMIN, ownInstance, admin)).as("step 9: the setting counts again")
+            .filteredOn(line -> line.key().equals("ZZ_PLAIN")).singleElement()
+            .satisfies(line -> assertThat(line.overridden()).isFalse());
     }
 
-    private static ChildListSectionState section(String panel, Principal principal) {
-        EndpointConduit conduit = conduit(panel, principal, String.valueOf(ownInstance));
-        conduit.setParameter(CmsEndpoints.SUBPAGE_PARAM, HohenheimSlugs.Tab.PROVISIONING);
-        ActionResult<?> result = CmsEndpoints.RECORD_SUBPAGE.handle(conduit);
-        assertThat(result).as(panel + ": the Provisioning tab renders").isInstanceOf(RenderTemplateResult.class);
-        @SuppressWarnings("unchecked")
-        List<ChildListSectionState> sections = (List<ChildListSectionState>)
-            ((RenderTemplateResult) result).get().get("sections");
-        assertThat(sections).as(panel + ": one embedded section").hasSize(1);
-        return sections.get(0);
+    private static InstanceVariableLine line(String key, AccessContext access) {
+        return TabPresses.line(HohenheimSlugs.ADMIN, ownInstance, key, access);
+    }
+
+    private static Object stored(String key, Field<String, ?> field) {
+        return Models.get(InstanceVariableModel.class).find().noCache()
+            .where(InstanceVariableModel.INSTANCE_ID.eq(ownInstance)).where(InstanceVariableModel.KEY.eq(key)).first()
+            .get(field);
     }
 
     private static EndpointConduit conduit(String panel, Principal principal, String instanceId) {
@@ -149,17 +207,6 @@ class InstanceVariablesSectionTest extends HohenheimTestBase {
         return conduit;
     }
 
-    private static List<String> keys(ChildListSectionState section) {
-        return section.table().rows().stream().map(row -> KEYS.get(row.key())).toList();
-    }
-
-    /** A row's value cell: its text, or {@link #WITHHELD} where the framework drew an absent cell. */
-    private static List<Object> values(ChildListSectionState section) {
-        return section.table().rows().stream().map(TableState.RowState::cells)
-            .map(cells -> cells.get(InstanceVariableParts.VALUE_COLUMN))
-            .map(cell -> cell instanceof AbsentCellState ? WITHHELD : cell).toList();
-    }
-
     private static UserPrincipal operator() {
         Row admin = Models.get(UserModel.class).find().where(UserModel.EMAIL.eq("test@hohenheim.local")).first();
         return new UserPrincipal(admin.get(UserModel.ID), "Test Admin");
@@ -171,7 +218,9 @@ class InstanceVariablesSectionTest extends HohenheimTestBase {
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
         row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(
-            Map.of("image", "alpine", "tag", "latest", "command", "sleep 300")));
+            Map.of("image", "alpine", "tag", "latest", "command", "sleep 300",
+                InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of("SETTING_ONLY", SETTING_PLAINTEXT, "ZZ_PLAIN",
+                    SETTING_PLAINTEXT))));
         row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
         instances.save(row);
         return row.get(InstanceModel.ID);
@@ -202,7 +251,6 @@ class InstanceVariablesSectionTest extends HohenheimTestBase {
         }
         variables.save(row);
         int id = row.get(InstanceVariableModel.ID);
-        KEYS.put(String.valueOf(id), key);
         return id;
     }
 }

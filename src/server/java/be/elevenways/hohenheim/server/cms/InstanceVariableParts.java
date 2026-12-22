@@ -7,7 +7,6 @@ import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.protoblast.common.registry.Identifier;
-import be.elevenways.zenit.cms.common.resource.ChildList;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
@@ -26,12 +25,11 @@ import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
-import java.util.List;
 import java.util.Objects;
 
 /**
- * The read-only variables of one instance, as the child list its Provisioning tab embeds on both panels.
- *
+ * The variables of one instance as a list of their own on both panels, and the one reading of a variable's value
+ * every surface shows; an app's page shows and changes them on its Variables tab ({@link InstanceVariablesPage}).
  * AIDEV-NOTE: PLAIN_VALUE is not statically secret, so it is never a field column: the value cell is computed and
  * answers only for a kind {@link VariableKind#of} reads as plain (an unknown kind reads as secret), and SECRET_VALUE
  * is no column at all. Search and sort are on the key alone. No form, inline, write or reveal part: the list is the
@@ -48,13 +46,6 @@ public final class InstanceVariableParts {
     /** Instance-owned values only: an environment's value is never shown as an instance's. */
     public static final RowScope ROWS = RowScope.within(HohenheimIds.id("instance_variable_rows"),
         () -> InstanceVariableModel.INSTANCE_ID.isNotNull());
-
-    /**
-     * The Provisioning tab's embedded section over this entry; a linked server's workload's lists the variables that
-     * server keeps of it ({@link #HELD}).
-     */
-    public static final ChildList<Row> PROVISIONING = ChildList.<Row>sections(HohenheimSlugs.Tab.PROVISIONING,
-        HohenheimMicrocopy.TEMPLATE_CONTENTS.of("variables"), HohenheimSlugs.INSTANCE_VARIABLES).servingHeld();
 
     /**
      * The instance-owned variables of every server this one manages ({@link #ROWS}), as each keeps them: a plain one's
@@ -84,7 +75,7 @@ public final class InstanceVariableParts {
             .navGroup(HohenheimPanel.DEPLOY_GROUP)
             .showInNav(false)
             .parent(ResourceParent.of(HohenheimSlugs.INSTANCES, InstanceVariableModel.INSTANCE_ID)
-                .tab(HohenheimSlugs.Tab.PROVISIONING))
+                .tab(HohenheimSlugs.Tab.VARIABLES))
             .reads(ResourceReads.rows())
             .list(ClusterLists.listing(ResourceList.rows(table).chrome(ListChrome.MINIMAL)
                 .search(InstanceVariableModel.KEY)

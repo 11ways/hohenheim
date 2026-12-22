@@ -8,6 +8,8 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkRole;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.InstanceVariableOperations;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.CertificateModel;
@@ -29,6 +31,7 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.model.StackModel;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.site.SiteHostnamesCell;
 import be.elevenways.hohenheim.site.SiteTls;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -231,8 +234,8 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             //    database by the name Kuifje shows and its last backup, as Kuifje keeps them.
             assertThat(main).as("step 6: the kept disk, volume, database and backup").contains("Volume uploads")
                 .contains("kuifje-api-db (").contains("Last one");
-            //    Its tabs: the overview, the live Stats Kuifje streams, and the Volumes, Databases, Backups and
-            //    Provisioning Kuifje keeps of it, and the Move tab, which says a move between Kuifje's hosts is made on
+            //    Its tabs: the overview, the live Stats Kuifje streams, and the Variables, Volumes, Databases,
+            //    Backups and Provisioning Kuifje keeps of it, and the Move tab, which says a move between Kuifje's hosts is made on
             //    Kuifje's own panel and offers the move to another server (InstanceMigratePage.servesHeld); no tab that
             //    shows what only runs on Kuifje (deploys, console, files, history).
             Object linked = page.locator("a[href*='" + heldWorkloadPage + "/page/']").evaluateAll(
@@ -241,7 +244,7 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             assertThat(linked).as("step 6: the page's tab links read").isInstanceOf(List.class);
             assertThat(((List<?>) linked).stream().map(String::valueOf).toList())
                 .as("step 6: the served tabs and no other").containsExactlyInAnyOrder(RecordOverview.SLUG,
-                    HohenheimSlugs.Tab.STATS, HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES,
+                    HohenheimSlugs.Tab.STATS, HohenheimSlugs.Tab.VARIABLES, HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES,
                     HohenheimSlugs.Tab.BACKUPS, HohenheimSlugs.Tab.PROVISIONING, HohenheimSlugs.Tab.MIGRATE);
             shots("held-app-page");
             assertThat(page.navigate(baseUrl() + heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.CONSOLE).status())
@@ -288,13 +291,48 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                 .isNull();
             assertThat(restoredHere.status()).as("step 6: it is refused as no backup here").isEqualTo(404);
             shots("held-app-backups");
-            //    Provisioning shows the template, variables and config file Kuifje keeps of the app: a plain value as
-            //    kept, a secret one's never (it never left Kuifje), the file's path; nothing to add or edit here.
+            //    Variables lists what Kuifje keeps of the app: a plain value as kept, a secret one's never (it never left
+            //    Kuifje). Kuifje, of a build that told no offer to set one, gets the list alone: no button, no error.
+            String heldVariables = heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.VARIABLES;
+            assertThat(page.navigate(baseUrl() + heldVariables).status()).as("step 6: an older server's app")
+                .isEqualTo(200);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-app-variables]").innerText()).as("step 6: Kuifje's kept variables")
+                .contains("APP_MODE").contains("production").contains("API_TOKEN").contains("Not shown");
+            assertThat(page.locator("[data-hh-app-variables] pl-card button").count())
+                .as("step 6: an older server: no button on its variables").isZero();
+            //    Told of a build that knows it, each line offers its own presses; Replace asks the value alone.
+            tellsVariableOffers(kuifje, 103);
+            page.setViewportSize(1280, 900);
+            navigateToApp(heldVariables);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-app-variable='variable:APP_MODE'] button").allTextContents().stream()
+                .map(String::trim).toList()).as("step 6: a plain one").containsExactly("Change", "Remove");
+            page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("held-app-variables-1280.png")));
+            page.locator("[data-hh-app-variable='variable:API_TOKEN'] button").first().click();
+            BoundedAssertions.assertThat(page.locator("textarea[name='secret_value']")).isVisible();
+            Locator replace = page.locator(".pl-alertdialog-modal[data-open]");
+            assertThat(replace.innerText()).as("step 6: the dialog names it").contains("Replace the secret API_TOKEN");
+            assertThat(replace.locator("[name='key']:visible, [name='kind']:visible, [name='plain_value']:visible")
+                .count()).as("step 6: the secret alone is asked").isZero();
+            page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("held-app-variables-replace-1280.png")));
+            //    This server's own app draws the same tab over its own rows and the names its settings hold.
+            navigateToApp("/admin/" + HohenheimSlugs.INSTANCES + "/" + ownApp.get(InstanceModel.ID) + "/page/"
+                + HohenheimSlugs.Tab.VARIABLES);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-app-variable='setting:LOG_LEVEL']").innerText())
+                .as("step 6: a setting its variable overrides").contains("Set in the app's settings")
+                .contains("the variable LOG_LEVEL above counts");
+            page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("local-app-variables-1280.png")));
+            page.locator("[data-hh-app-variable-set] button").first().click();
+            BoundedAssertions.assertThat(page.locator("input[name='key']")).isVisible();
+            page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("local-app-variables-set-1280.png")));
+            //    Provisioning shows the template and config file Kuifje keeps of the app; nothing to add or edit here.
             navigateToApp(heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.PROVISIONING);
             waitForHydration();
             String provisioning = page.locator("main").innerText();
             assertThat(provisioning).as("step 6: Kuifje's kept provisioning").contains("kuifje-template")
-                .contains("APP_MODE").contains("production").contains("API_TOKEN").contains("/srv/app.conf");
+                .contains("/srv/app.conf").doesNotContain("API_TOKEN");
             assertThat(page.locator("main a[href*='/create']").count()).as("step 6: no add on Kuifje's app")
                 .isZero();
             assertThat(page.locator("main a[href*='/" + HohenheimSlugs.INSTANCE_FILES + "/']").count())
@@ -597,9 +635,14 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         Row instance = instances.createEmptyRow();
         instance.set(InstanceModel.NAME, name);
         instance.set(InstanceModel.KIND, "hohenheim:docker_container");
-        instance.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine")));
+        instance.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine",
+            InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of("LOG_LEVEL", "info", "TZ", "Europe/Brussels"))));
         instance.set(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING);
         instances.save(instance);
+        InstanceVariables variables = new InstanceVariables();
+        int id = instance.get(InstanceModel.ID);
+        variables.setValue(id, null, "API_TOKEN", InstanceVariableModel.KIND_SECRET, "robbedoes-api-token");
+        variables.setValue(id, null, "LOG_LEVEL", InstanceVariableModel.KIND_PLAIN, "debug");
         return instance;
     }
 
@@ -642,6 +685,18 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
     /** @return the key the master keeps a linked server's records under */
     private static String peerOf(UUID server) {
         return ClusterRecords.peerKey(Models.get(LinkedServerModel.class).findById(server));
+    }
+
+    /** Keeps that the server tells its workload offers setting and removing a variable, beside Restart and Stop. */
+    private static void tellsVariableOffers(UUID server, int id) {
+        Models.get(PeerRecordModel.class).find().where(PeerRecordModel.PEER.eq(peerOf(server)))
+            .where(PeerRecordModel.MODEL.eq(CarriedOperations.OFFERS.toString()))
+            .where(PeerRecordModel.RECORD_KEY.eq(CarriedOperations.offerKey(InstanceModel.MODEL_ID,
+                String.valueOf(id))))
+            .assign(PeerRecordModel.DOCUMENT, Zenit.DRY.toJson(Map.of(
+                InstanceOperations.RESTART.id().toString(), Map.of(), InstanceOperations.STOP.id().toString(), Map.of(),
+                InstanceVariableOperations.SET_VARIABLE.id().toString(), Map.of(),
+                InstanceVariableOperations.UNSET_VARIABLE.id().toString(), Map.of()))).updateAll();
     }
 
     /** Keeps the facts as the state that server told of one app, as the master's sync keeps it. */

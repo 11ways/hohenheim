@@ -1,0 +1,62 @@
+{#- Variables tab on an app (InstanceVariablesPage), the same for an app of this server and of a linked one: every
+    variable of its own with the presses changing and removing it, each opening its dialog, and the names its settings
+    hold, set and changed there. A secret's value is never in this page. -#}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare lines: List<InstanceVariableLine> %}
+{% declare set: InvokeActionState = null %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+<section class="cms-resource-list-page cms-record-tab-page" data-hh-app-variables>
+    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    <pl-card>
+        <pl-card-header>
+            <pl-card-title>{{ t("plural", scope: "instance_variable") }}</pl-card-title>
+            <pl-card-description>{{ t("variable_list_lead", scope: "instance_variable") }}</pl-card-description>
+            {% if set != null %}
+            <pl-card-header-actions data-hh-app-variable-set>
+                {% render "zenitcms:action/invoke" var:action=set %}
+            </pl-card-header-actions>
+            {% /if %}
+        </pl-card-header>
+        <pl-card-content>
+            <form id="hh-app-variables-form" method="post" hidden>
+                {% csrf() %}
+            </form>
+            {% if lines %}
+            <pl-table textSize="small" density="snug" data-hh-app-variable-lines>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head columnWidth="fit">{{ t("variable_key", scope: "hohenheim_field") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit">{{ t("variable_kind", scope: "hohenheim_field") }}</pl-table-head>
+                    <pl-table-head columnWidth="fill">{{ t("variable_value", scope: "hohenheim_field") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit"></pl-table-head>
+                </pl-table-row></pl-table-header>
+                <pl-table-body>
+                    {% each lines as line key line.at %}
+                    <pl-table-row attr:data-hh-app-variable={% line.at %}>
+                        <pl-table-cell nowrap={% true %}><span class="font-mono">{{ line.key }}</span></pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{% if line.secret %}<pl-icon name="key"></pl-icon> {% /if %}{{ line.kind }}</pl-table-cell>
+                        <pl-table-cell>
+                            {% if line.settings != null %}
+                            <a use:Zenit.route={% line.settings %}>{{ t("variable_in_settings", scope: "instance_variable") }}</a>{% if line.overridden %} <span class="text-muted" data-hh-app-variable-overridden>{{ t("variable_in_settings_overridden", scope: "instance_variable", name: line.key) }}</span>{% /if %}
+                            {% elseif line.byItself %}
+                            <span class="text-muted">{{ t("variable_set_by_hohenheim", scope: "hohenheim_field") }}</span>
+                            {% elseif line.value != null %}
+                            <span class="font-mono">{{ line.value }}</span>
+                            {% else %}
+                            <span class="text-muted">{{ t("value_withheld", scope: "instance_provisioning") }}</span>
+                            {% /if %}
+                        </pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{% if line.change != null %}{% render "zenitcms:action/invoke-button" var:action=line.change var:ariaLabel=line.change.confirmation.title var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-app-variables-form" %}{% /if %}{% if line.remove != null %}{% render "zenitcms:action/invoke-button" var:action=line.remove var:ariaLabel=line.remove.confirmation.title var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-app-variables-form" %}{% /if %}</pl-table-cell>
+                    </pl-table-row>
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+            {% else %}
+            <p class="text-muted" data-hh-app-variables-none>{{ t("variable_none", scope: "instance_variable") }}</p>
+            {% /if %}
+        </pl-card-content>
+    </pl-card>
+</section>
+{% /block %}

@@ -10,9 +10,11 @@ import be.elevenways.zenit.common.orm.model.Models;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,6 +31,12 @@ class RecordTabSetJourneyTest extends HohenheimHttpTestBase {
     /** The app's state, which its heading draws beside its title (the verdict's headline); a site draws none. */
     private static final String STATE_BESIDE_TITLE = "( <span class=\"cms-title-badge\"[^>]*>.*?</span>)?";
 
+    /** @return the pattern of a record head's title drawn in these parts, its state beside it */
+    private static String heading(String... parts) {
+        return Arrays.stream(parts).map(part -> "<span class=\"pl-text-part\">" + part + "</span><wbr>")
+            .collect(Collectors.joining("", "<h1[^>]*>", STATE_BESIDE_TITLE + "</h1>"));
+    }
+
     @Test
     void anInstanceKeepsItsDailyTabsInViewAndItsConsoleSwitchesModesInOneTab() throws Exception {
         Row instance = instance("tab-set-workload");
@@ -42,9 +50,9 @@ class RecordTabSetJourneyTest extends HohenheimHttpTestBase {
             int more = overview.indexOf("pl-nav-more");
             assertThat(more).as("step 1: the strip renders its More menu").isGreaterThan(-1);
             String strip = overview.substring(overview.indexOf("cms-record-tabs"), more);
-            InOrder.assertThat(strip).as("step 1: overview, console, files, metrics and backups stay on the strip")
+            InOrder.assertThat(strip).as("step 1: overview to variables, the daily tabs, stay on the strip")
                 .contains(record + "/page/overview", record + "/page/console", record + "/page/files",
-                    record + "/page/stats", record + "/page/backups");
+                    record + "/page/stats", record + "/page/backups", record + "/page/variables");
             assertThat(strip).as("step 1: the Metrics tab is called that")
                 .contains("Metrics");
             assertThat(overview.substring(more)).as("step 1: provisioning sits in the More menu")
@@ -131,11 +139,11 @@ class RecordTabSetJourneyTest extends HohenheimHttpTestBase {
             // 1. Every tab Hohenheim draws itself heads with the record (title, lead, actions, then the strip), never
             //    with a heading of its own.
             for (String tab : List.of("overview", "console", "shell", "exec", "files", "stats", "backups",
-                    "provisioning", "migrate")) {
+                    "variables", "provisioning", "migrate")) {
                 String body = adminGet(record + "/page/" + tab).body();
                 assertThat(body).as("step 1: the %s tab heads with the record", tab)
                     .contains("data-cms-record-head")
-                    .containsPattern("<h1[^>]*>tab-<wbr>set-<wbr>heading<wbr>" + STATE_BESIDE_TITLE + "</h1>");
+                    .containsPattern(heading("tab-", "set-", "heading"));
                 assertThat(body.split("data-cms-record-head", -1).length - 1)
                     .as("step 1: the %s tab draws ONE heading", tab).isEqualTo(1);
                 assertThat(body).as("step 1: the %s tab keeps no heading of its own", tab)
@@ -164,7 +172,7 @@ class RecordTabSetJourneyTest extends HohenheimHttpTestBase {
             assertThat(adminGet(siteRecord + "/page/" + SiteParts.DOMAINS_TAB).body())
                 .as("step 3: the Addresses tab heads with the site")
                 .contains("data-cms-record-head")
-                .containsPattern("<h1[^>]*>tab-<wbr>set-<wbr>site<wbr>" + STATE_BESIDE_TITLE + "</h1>");
+                .containsPattern(heading("tab-", "set-", "site"));
         } finally {
             HardDeletes.row(Models.get(SiteModel.class), site);
             HardDeletes.row(Models.get(InstanceModel.class), instance);

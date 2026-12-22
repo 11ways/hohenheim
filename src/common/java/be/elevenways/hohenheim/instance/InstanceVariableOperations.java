@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.zenit.common.edit.FieldFormEntryDefaults;
 import be.elevenways.zenit.common.edit.FormJsonSchema;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.JsonSchemaType;
@@ -17,8 +18,10 @@ import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.edit.Nested;
+import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -65,10 +68,13 @@ public final class InstanceVariableOperations {
     /**
      * The set's input, its components named as the form's entries are.
      *
-     * @param key         the variable's name
-     * @param plain_value its plain value
+     * @param key          the variable's name
+     * @param kind         what it is ({@link VariableKind}); one nobody recognizes, or none, is a secret
+     * @param plain_value  a plain variable's value
+     * @param secret_value a secret's value, sealed from the moment it was posted
      */
-    public record SetInput(@Nullable String key, @Nullable String plain_value) {
+    public record SetInput(@Nullable String key, @NonNull VariableKind kind, @Nullable String plain_value,
+                           @Nullable Secret secret_value) {
     }
 
     /** @param key the variable's name */
@@ -93,7 +99,10 @@ public final class InstanceVariableOperations {
             .facts(OperationFact.READ_ONLY)
             .register();
 
-    /** Sets one plain variable on the app, which reaches its workload at the next deploy; answers the key. */
+    /**
+     * Sets one variable on the app, plain or secret, which reaches its workload at the next deploy; answers the key.
+     * A secret replaces whatever its key held; a plain value is refused for a key that holds a secret.
+     */
     public static final Operation<Row, SetInput, String> SET_VARIABLE =
         Operation.declare(HohenheimIds.id("set_instance_variable"))
             .happened(OperationSentences.of("set_instance_variable"))
@@ -104,10 +113,24 @@ public final class InstanceVariableOperations {
             .verb(HohenheimVerbs.SET_VARIABLE)
             .gate(InstanceOperations.gate(HohenheimCapabilities.CONFIG))
             .input(OperationInput.of(FormSpec.builder().add(InstanceVariableModel.KEY)
-                    .add(InstanceVariableModel.PLAIN_VALUE).build(), SetInput.class,
+                    // Its declared values as fixed options: an operation that runs where its subject lives takes no
+                    // supplied ones.
+                    .add(FieldFormEntryDefaults.enumSelect(InstanceVariableModel.KIND)
+                        .options(OptionSource.of(FieldFormEntryDefaults.enumOptionSource(InstanceVariableModel.KIND)
+                            .resolve(null))).build())
+                    .add(InstanceVariableModel.PLAIN_VALUE)
+                    .add(InstanceVariableModel.SECRET_VALUE)
+                    .showWhen(InstanceVariableModel.PLAIN_VALUE.getName(), InstanceVariableModel.KIND.getName(),
+                        InstanceVariableModel.KIND_PLAIN)
+                    .showWhen(InstanceVariableModel.SECRET_VALUE.getName(), InstanceVariableModel.KIND.getName(),
+                        InstanceVariableModel.KIND_SECRET)
+                    .build(), SetInput.class,
                 values -> new SetInput(values.get(InstanceVariableModel.KEY),
-                    values.get(InstanceVariableModel.PLAIN_VALUE))))
+                    VariableKind.of(values.get(InstanceVariableModel.KIND.getName())),
+                    values.get(InstanceVariableModel.PLAIN_VALUE),
+                    values.get(InstanceVariableModel.SECRET_VALUE.getName()) instanceof Secret typed ? typed : null)))
             .result(String.class)
+            .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .command(COMMAND)
             .register();
 
@@ -124,7 +147,7 @@ public final class InstanceVariableOperations {
             .input(OperationInput.of(FormSpec.builder().add(InstanceVariableModel.KEY).build(), UnsetInput.class,
                 values -> new UnsetInput(values.get(InstanceVariableModel.KEY))))
             .result(String.class)
-            .facts(OperationFact.DESTRUCTIVE)
+            .facts(OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .command(COMMAND)
             .register();
 

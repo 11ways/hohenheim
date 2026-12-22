@@ -67,6 +67,7 @@ import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Principal;
+import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.Applicability;
@@ -1247,16 +1248,25 @@ public final class InstanceOperationHandlers {
     }
 
     /**
-     * Sets one plain variable and records it on the app, as the API's set does.
+     * Sets one variable, plain or secret, and records it on the app by its key alone, as the API's set does.
      *
-     * @throws Violations {@code variable_key_required}, {@code variable_holds_secret}
+     * @throws Violations {@code variable_key_required}, {@code variable_holds_secret} for a plain value over a secret,
+     *                    {@code variable_secret_too_short} and the required check of a secret left empty
      */
     private static @NonNull String setVariable(
             @NonNull OperationCall<Row, InstanceVariableOperations.SetInput> call) {
         InstanceVariableOperations.SetInput input = Objects.requireNonNull(call.input(), "the set has its input");
         String key = Objects.requireNonNullElse(input.key(), "").strip();
         int instanceId = instanceId(call);
-        new InstanceVariables().setPlainValue(instanceId, key, Objects.requireNonNullElse(input.plain_value(), ""));
+        InstanceVariables variables = new InstanceVariables();
+        if (input.kind().isSecret()) {
+            // The pipeline sealed the value; the writer stores its text, encrypted, so it is revealed once here.
+            Secret secret = input.secret_value();
+            variables.setValue(instanceId, null, key, VariableKind.SECRET.token(),
+                secret == null ? "" : secret.reveal());
+        } else {
+            variables.setPlainValue(instanceId, key, Objects.requireNonNullElse(input.plain_value(), ""));
+        }
         InstanceVariables.recordSet(instanceId, key);
         return key;
     }

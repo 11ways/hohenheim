@@ -147,6 +147,7 @@ import be.elevenways.zenit.server.peer.CarriedReads;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedRows;
 import be.elevenways.zenit.server.peer.SharedStates;
+import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.security.SecurityEvents;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.server.task.TaskRuntime;
@@ -1154,6 +1155,15 @@ public final class ForkedHohenheim implements AutoCloseable {
                         .forEach((key, value) -> variables.add(key + "=" + value));
                     Collections.sort(variables);
                     yield "variables " + String.join(";", variables);
+                }
+                // "secret-digest APP KEY": what the app's secret variable holds, by its SHA-256 alone, never the value.
+                case "secret-digest" -> {
+                    Row secret = Models.get(InstanceVariableModel.class).find()
+                        .where(InstanceVariableModel.INSTANCE_ID.eq(Integer.parseInt(words[1])))
+                        .where(InstanceVariableModel.KEY.eq(words[2])).first();
+                    String held = secret == null ? null : secret.get(InstanceVariableModel.SECRET_VALUE);
+                    yield held == null ? "digest none"
+                        : "digest " + secret.get(InstanceVariableModel.KIND) + " " + SecureTokens.sha256Hex(held);
                 }
                 // The newest action recorded here: "action <actor kind> <through kind> <actor as history names it>".
                 case "last-action" -> {

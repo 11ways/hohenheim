@@ -37,6 +37,7 @@ public final class HohenheimTemplateIds {
     public static final Identifier PROJECT_ADDRESS = Identifier.of("hohenheim", "cms/project-address");
     public static final Identifier INSTANCE_MIGRATE = Identifier.of("hohenheim", "cms/instance-migrate");
     public static final Identifier INSTANCE_PROVISIONING = Identifier.of("hohenheim", "cms/instance-provisioning");
+    public static final Identifier INSTANCE_VARIABLES = Identifier.of("hohenheim", "cms/instance-variables");
     public static final Identifier INSTANCE_BACKUPS = Identifier.of("hohenheim", "cms/instance-backups");
     /** A Borg backup's Files tab (board FO144 4d to 4f). */
     public static final Identifier BACKUP_FILES = Identifier.of("hohenheim", "cms/backup-files");

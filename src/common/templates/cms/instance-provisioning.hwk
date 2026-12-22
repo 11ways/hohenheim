@@ -1,12 +1,11 @@
-{#- Provisioning tab on an instance: template, install state, the variables child list section (secret VALUES
-    never rendered) and config files. -#}
+{#- Provisioning tab on an instance: template, install state and config files (its variables are the Variables
+    tab's). -#}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare templateName: String = "" %}
 {% declare installState: String %}
 {% declare installStateLabel: Microcopy %}
 {% declare installError: String = "" %}
-{% declare sections: List<ChildListSectionState> %}
 {% declare panelSlug: String = "" %}
 {% declare files: List %}
 {% declare addFileTarget: RouteTarget = null %}
@@ -35,11 +34,6 @@
             {% /if %}
         </pl-card-content>
     </pl-card>
-
-    {#- The variables: the framework's child list section over the instance-owned values, read-only. -#}
-    {% each sections as section key section.resourceSlug %}
-    {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug %}
-    {% /each %}
 
     <h2>{{ t("files", scope: "template_contents") }}</h2>
     {% if files %}

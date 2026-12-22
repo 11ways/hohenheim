@@ -7,7 +7,6 @@ import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.runtime.WorkloadLane;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -17,7 +16,6 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
-import be.elevenways.zenit.cms.server.page.ChildListSections;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -34,8 +32,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Provisioning tab on an instance: its template, install state, variables (SECRET
- * VALUES NEVER RENDERED -- key and kind only) and config files.
+ * Provisioning tab on an instance: its template, install state and config files.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -56,10 +53,10 @@ public final class InstanceProvisioningPage implements RecordTab.Rendered<Row> {
     @Override public @NonNull Icon icon() { return Icon.of("wand-magic-sparkles"); }
 
     /**
-     * Only where it has something to offer: a template, an install step, variables or config files already there, or a
-     * driver that can write a config file into the workload (WorkloadLane.CONFIG_FILES). A plain virtual machine has
-     * none of these, and an empty tab with an Add file its driver refuses was all it showed. A linked server's
-     * workload is judged by what this server keeps of that server, never by this server's rows of its id.
+     * Only where it has something to offer: a template, an install step or config files already there, or a driver that
+     * can write a config file into the workload (WorkloadLane.CONFIG_FILES). A plain virtual machine has none of these,
+     * and an empty tab with an Add file its driver refuses was all it showed. A linked server's workload is judged by
+     * what this server keeps of that server, never by this server's rows of its id.
      */
     @Override
     public boolean visibleFor(@NonNull Row record, @NonNull AccessContext access) {
@@ -69,20 +66,15 @@ public final class InstanceProvisioningPage implements RecordTab.Rendered<Row> {
             return true;
         }
         if (record instanceof KeptRow kept) {
-            String key = ClusterLists.sibling(kept, kept.key());
-            return ClusterLists.grouped(Models.get(InstanceVariableModel.class), InstanceVariableModel.MODEL_ID,
-                    InstanceVariableModel.INSTANCE_ID.getName()).containsKey(key)
-                || !keptFiles(kept).isEmpty();
+            return !keptFiles(kept).isEmpty();
         }
         Integer instanceId = record.get(InstanceModel.ID);
-        return instanceId != null && (Models.get(InstanceVariableModel.class).find()
-                .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId)).first() != null
-            || !Models.get(InstanceFileModel.class).findByInstanceId(instanceId).isEmpty());
+        return instanceId != null && !Models.get(InstanceFileModel.class).findByInstanceId(instanceId).isEmpty();
     }
 
     /**
      * A linked server's workload opens it too, drawn from what this server keeps of that server: its template, its
-     * install state, its variables (a secret's value never travels) and its config files, none of them editable here.
+     * install state and its config files, none of them editable here.
      */
     @Override
     public boolean servesHeld() {
@@ -97,8 +89,8 @@ public final class InstanceProvisioningPage implements RecordTab.Rendered<Row> {
     }
 
     /**
-     * AIDEV-NOTE: the variables are the framework's child list section ({@link InstanceVariableParts}), embedded over
-     * the instance this tab dispatch already admitted; the page keeps its wrapper, install state and files.
+     * AIDEV-NOTE: the variables are not here: they are the Variables tab's ({@link InstanceVariablesPage}), their one
+     * home on an app's page.
      */
     @Override
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row instance) {
@@ -149,9 +141,6 @@ public final class InstanceProvisioningPage implements RecordTab.Rendered<Row> {
         String installError = HohenheimSlugs.MANAGE.equals(panel)
             ? null : instance.get(InstanceModel.INSTALL_ERROR);
         vars.put("installError", installError == null ? "" : installError);
-        vars.put("sections", ChildListSections.embedded(request,
-            CmsSupport.rowEntry(request.panel(), HohenheimSlugs.INSTANCES), instance,
-                InstanceVariableParts.PROVISIONING));
         vars.put("panelSlug", panel);
         vars.put("files", files);
         RouteTarget addFileTarget = editable ? CmsRoutes.create(panel, FILE_RESOURCE_SLUG)

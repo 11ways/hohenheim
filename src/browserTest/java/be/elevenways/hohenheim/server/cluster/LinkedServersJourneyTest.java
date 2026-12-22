@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
+import be.elevenways.hohenheim.instance.InstanceVariableLine;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
@@ -63,8 +64,10 @@ import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
+import be.elevenways.hohenheim.test.SecretTraces;
 import be.elevenways.hohenheim.test.SftpTestClient;
 import be.elevenways.hohenheim.test.HohenheimShown;
+import be.elevenways.hohenheim.test.TabPresses;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
@@ -1175,7 +1178,8 @@ class LinkedServersJourneyTest {
                 .as("step 8: beside the overview only the tabs drawn from what Kuifje tells and the master keeps, and"
                     + " the Move tab of the master's own servers")
                 .contains(HohenheimSlugs.Tab.STATS).isSubsetOf(RecordOverview.SLUG, HohenheimSlugs.Tab.STATS,
-                    HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES, HohenheimSlugs.Tab.BACKUPS,
+                    HohenheimSlugs.Tab.VARIABLES, HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES,
+                    HohenheimSlugs.Tab.BACKUPS,
                     HohenheimSlugs.Tab.PROVISIONING, HohenheimSlugs.Tab.CONSOLE, HohenheimSlugs.Tab.MIGRATE);
             assertThat(asAdministrator(appBase + "/page/deployments").statusCode())
                 .as("step 8: a tab that shows what runs on Kuifje is not served").isEqualTo(404);
@@ -1216,6 +1220,9 @@ class LinkedServersJourneyTest {
             assertThat(kuifje.ask("last-action")).as("step 9: Kuifje names the person through the master")
                 .isEqualTo("action " + ZenitPrincipalKind.SPOKEN_FOR.id() + " " + ZenitPrincipalKind.LINKED_INSTALL.id()
                     + " " + person);
+
+            // 9b. The page's Variables tab sets and replaces a secret ON Kuifje, whose value stays there alone.
+            variablesOfKuifjesApp(kuifje, directory, master, listKey, appKey, appCode, person);
 
             // 10. The same restart asked of the master's assistant goes through the same carrier and runs on Kuifje.
             assertThat(kuifje.ask("offset 2")).isEqualTo("ok");
@@ -2793,6 +2800,105 @@ class LinkedServersJourneyTest {
 
     private static String[] bearer(String key) {
         return new String[] {"Authorization", "Bearer " + key};
+    }
+
+    /**
+     * The Variables tab of Kuifje's app on the master, pressed as its buttons post: a plain variable and a secret are
+     * set, the secret is replaced, and both are removed, each shown by the page that follows the answer; no typed
+     * secret stands in the master's database, page or log, nor in clear in any file of Kuifje's.
+     */
+    private static void variablesOfKuifjesApp(ForkedHohenheim kuifje, Path directory, McpHttpSession master,
+                                              String listKey, String appKey, String appCode, String person)
+            throws Exception {
+        AccessContext operator = TenantConduits.operator();
+        String tab = "/admin/" + HohenheimSlugs.INSTANCES + "/" + listKey + "/page/" + HohenheimSlugs.Tab.VARIABLES;
+        String shownValue = "panel-plain-" + SecureTokens.randomToken(12);
+        String first = "panel-first-" + SecureTokens.randomToken(12);
+        String second = "panel-second-" + SecureTokens.randomToken(12);
+        String refused = "panel-refused-" + SecureTokens.randomToken(12);
+        String third = "assistant-third-" + SecureTokens.randomToken(12);
+        try (SecretTraces traces = SecretTraces.watch()) {
+            // a. What Kuifje's app holds is listed, with the presses Kuifje tells it offers.
+            assertThat(TabPresses.line(HohenheimSlugs.ADMIN, listKey, "GREETING", operator).value())
+                .as("step 9b: a plain value as Kuifje told it").isEqualTo("carried");
+
+            // b. A plain variable and a secret set from the heading's button; the page that follows shows both.
+            assertThat(TabPresses.set(HohenheimSlugs.ADMIN, listKey, Map.of("key", "PANEL_MODE", "kind", "plain",
+                "plain_value", shownValue), operator).status()).as("step 9b: the plain one is saved").isEqualTo(200);
+            assertThat(TabPresses.set(HohenheimSlugs.ADMIN, listKey, Map.of("key", "PANEL_KEY", "kind", "secret",
+                "secret_value", first), operator).status()).as("step 9b: the secret is saved").isEqualTo(200);
+            String after = asAdministrator(tab).body();
+            assertThat(after).as("step 9b: shown by the refresh, no sync awaited").contains("PANEL_MODE")
+                .contains(shownValue).contains("PANEL_KEY");
+            assertThat(kuifje.ask("secret-digest " + appKey + " PANEL_KEY")).as("step 9b: Kuifje holds the secret")
+                .isEqualTo("digest secret " + SecureTokens.sha256Hex(first));
+            assertThat(kuifje.ask("last-action")).as("step 9b: Kuifje names the person through the master")
+                .isEqualTo("action " + ZenitPrincipalKind.SPOKEN_FOR.id() + " " + ZenitPrincipalKind.LINKED_INSTALL.id()
+                    + " " + person);
+
+            // c. Replaced from its own line, which asks the value alone.
+            InstanceVariableLine line = TabPresses.line(HohenheimSlugs.ADMIN, listKey, "PANEL_KEY", operator);
+            assertThat(line.value()).as("step 9b: a secret's value is not on its line").isNull();
+            assertThat(TabPresses.press(line.change(), Map.of("secret_value", second), operator).status())
+                .as("step 9b: replaced").isEqualTo(200);
+            assertThat(kuifje.ask("secret-digest " + appKey + " PANEL_KEY")).as("step 9b: Kuifje holds the new one")
+                .isEqualTo("digest secret " + SecureTokens.sha256Hex(second));
+
+            // d. Refused by Kuifje, the dialog drawn again never repeats what was typed.
+            PanelResourceCalls.Answer nameless = TabPresses.set(HohenheimSlugs.ADMIN, listKey, Map.of("key", " ",
+                "kind", "secret", "secret_value", refused), operator);
+            assertThat(nameless.status()).as("step 9b: a secret without a name is refused").isEqualTo(422);
+            assertThat(String.valueOf(((RenderTemplateResult) nameless.result()).get()).contains(refused))
+                .as("step 9b: the refused dialog repeats no secret").isFalse();
+
+            // e. The assistant's own way for the same secret, whose call the master logs.
+            McpHttpSession.Answer called = master.call("variable_set", Map.of("owner", appCode, "secret",
+                List.of(Map.of("key", "PANEL_KEY", "value", third))));
+            assertThat(called.error()).as("step 9b: set by the assistant").isFalse();
+            assertThat(kuifje.ask("secret-digest " + appKey + " PANEL_KEY")).as("step 9b: Kuifje holds the third")
+                .isEqualTo("digest secret " + SecureTokens.sha256Hex(third));
+
+            // f. The searches find what is kept, so finding no secret says something: the app's name stands in clear in
+            //    the master's tables, the plain value in the documents it keeps encrypted.
+            SqlDatasource kept = (SqlDatasource) Models.get(PeerRecordModel.class).getResolvedDatasource();
+            assertThat(SecretTraces.inDatabase(kept, "carried-app")).as("step 9b: the search reads the master's tables")
+                .contains(PeerRecordModel.TABLE);
+            assertThat(keptDocumentsHolding(shownValue)).as("step 9b: the plain value is kept by the master")
+                .isPositive();
+            assertThat(SecretTraces.inFiles(directory, shownValue)).as("step 9b: and stands in Kuifje's database file")
+                .anyMatch(file -> file.startsWith("kuifje.db"));
+            String shown = asAdministrator(tab).body();
+            for (Map.Entry<String, String> typed : Map.of("the first", first, "the second", second, "the refused",
+                    refused, "the assistant's", third).entrySet()) {
+                assertThat(SecretTraces.inDatabase(kept, typed.getValue()))
+                    .as("step 9b: tables of the master holding %s secret", typed.getKey()).isEmpty();
+                assertThat(keptDocumentsHolding(typed.getValue()))
+                    .as("step 9b: opened documents of the master holding %s secret", typed.getKey()).isZero();
+                assertThat(SecretTraces.inFiles(directory, typed.getValue()))
+                    .as("step 9b: files of Kuifje, its log among them, holding %s secret in clear", typed.getKey())
+                    .isEmpty();
+                assertThat(traces.logged(typed.getValue())).as("step 9b: lines of the master's log holding %s secret",
+                    typed.getKey()).isZero();
+                assertThat(shown.contains(typed.getValue()) || after.contains(typed.getValue()))
+                    .as("step 9b: %s secret is on no page", typed.getKey()).isFalse();
+            }
+
+            // g. Removed from their lines: gone from Kuifje and from the page that follows.
+            for (String key : List.of("PANEL_KEY", "PANEL_MODE")) {
+                assertThat(TabPresses.press(TabPresses.line(HohenheimSlugs.ADMIN, listKey, key, operator).remove(),
+                    Map.of(), operator).status()).as("step 9b: %s removed", key).isEqualTo(200);
+            }
+            assertThat(asAdministrator(tab).body()).as("step 9b: the page lists neither").contains("GREETING")
+                .doesNotContain("PANEL_KEY").doesNotContain("PANEL_MODE");
+            assertThat(kuifje.ask("variables " + appKey)).as("step 9b: nor does Kuifje's app hold them")
+                .isEqualTo("variables GREETING=carried");
+        }
+    }
+
+    /** @return how many of the records the master keeps of linked servers hold the value once opened */
+    private static long keptDocumentsHolding(String value) {
+        return Models.get(PeerRecordModel.class).find().noCache().all().stream()
+            .filter(row -> String.valueOf((Object) row.get(PeerRecordModel.DOCUMENT)).contains(value)).count();
     }
 
     /** @return when what runs of Kuifje's app last started, as Kuifje's record says, asserting that it runs */
