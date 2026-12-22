@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -19,11 +20,15 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 /**
  * THE one home of what the apps of a network of one's own reach over the VPN: the choices the VPN offers, the refusal
@@ -48,8 +53,16 @@ public final class VpnReaches {
     /** What the last round found of each network's chosen resources, by network id. */
     private static final Map<Integer, List<Reached>> REACHED = new ConcurrentHashMap<>();
 
+    /** What each resource was called when the VPN last named it, by its id: what a chosen one is shown as. */
+    private static final Map<String, String> NAMED = new ConcurrentHashMap<>();
+
     /** One of the VPN's networks a network's apps can be given: a resource with an IPv4 range. */
     public record Choice(@NonNull String id, @NonNull String name, @NonNull String network, @NonNull String range) {
+
+        /** @return its name and its range, the range once where the name holds it */
+        public @NonNull String label() {
+            return labelOf(this.name, this.range);
+        }
     }
 
     /**
@@ -118,31 +131,82 @@ public final class VpnReaches {
 
     /**
      * Asks the VPN what a network's apps can be given to reach: every resource with an IPv4 range that is switched on,
-     * never the network's own block. One the save would refuse for its range is listed too, as judging it reads the
-     * server.
+     * never a network of Hohenheim's own, which the save refuses. One the save would refuse for its range is listed
+     * too, as judging it reads the server.
      *
-     * @param network the network, null for one not made yet
      * @throws Violations while no VPN is connected, or saying why it did not answer
      */
-    public static @NonNull List<Choice> choices(@Nullable Row network) {
-        String own = network == null ? null : network.get(NetworkModel.VPN_RESOURCE);
-        return VpnConnections.call(api -> {
-            Map<String, Map<?, ?>> networks = NetbirdApi.byId(api.getList("/networks"));
-            Held held = new Held(api, networks);
-            List<Choice> choices = new ArrayList<>();
-            networks.forEach((id, each) -> {
-                if (NetbirdApi.ids(each.get("resources")).isEmpty()) {
-                    return;
+    public static @NonNull List<Choice> choices() {
+        return VpnConnections.call(VpnReaches::choicesOf);
+    }
+
+    private static @NonNull List<Choice> choicesOf(@NonNull NetbirdApi api) {
+        Set<String> own = new HashSet<>();
+        for (Row network : Models.get(NetworkModel.class).find().all()) {
+            own.add(network.get(NetworkModel.VPN_RESOURCE));
+        }
+        Map<String, Map<?, ?>> networks = NetbirdApi.byId(api.getList("/networks"));
+        Held held = new Held(api, networks);
+        List<Choice> choices = new ArrayList<>();
+        networks.forEach((id, each) -> {
+            if (NetbirdApi.ids(each.get("resources")).isEmpty()) {
+                return;
+            }
+            held.in(id).forEach((resource, answered) -> {
+                String range = rangeOf(answered);
+                if (range != null && !own.contains(resource)) {
+                    choices.add(new Choice(resource, nameOf(answered), String.valueOf(each.get("name")), range));
                 }
-                held.in(id).forEach((resource, answered) -> {
-                    String range = rangeOf(answered);
-                    if (range != null && !resource.equals(own)) {
-                        choices.add(new Choice(resource, nameOf(answered), String.valueOf(each.get("name")), range));
-                    }
-                });
             });
-            return List.copyOf(choices);
         });
+        choices.forEach(choice -> NAMED.put(choice.id(), choice.label()));
+        return List.copyOf(choices);
+    }
+
+    /**
+     * @return a chosen resource by the name and range the VPN last gave it; before the first round after a boot the
+     *         range a network's route has, null for one no network has a route to either
+     */
+    public static @Nullable String namedLast(@NonNull String id) {
+        String named = NAMED.get(id);
+        if (named != null) {
+            return named;
+        }
+        for (Row network : Models.get(NetworkModel.class).find().all()) {
+            Place place = placesOf(network).get(id);
+            if (place != null) {
+                return place.range();
+            }
+        }
+        return null;
+    }
+
+    /** @return what a network's apps reach, each by its name and range, null for a network that reaches nothing */
+    public static @Nullable Microcopy reachedWords(@NonNull Row network) {
+        List<Microcopy> names = new ArrayList<>();
+        for (String id : NetworkModel.vpnReachesOf(network)) {
+            names.add(Microcopy.literal(shownAs(network, id)));
+        }
+        return names.isEmpty() ? null : Microcopy.list(names, ListStyle.CONJUNCTION);
+    }
+
+    /** @return for each chosen one no route leads to, its name and why; empty while every one is reached */
+    public static @NonNull List<Microcopy> troubleWords(@NonNull Row network) {
+        List<Microcopy> troubles = new ArrayList<>();
+        for (Reached each : reachedBy(network.get(NetworkModel.ID))) {
+            if (each.trouble() != null) {
+                troubles.add(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_reach_trouble")
+                    .withArg("name", shownAs(network, each.id())).withArg("reason", each.trouble()));
+            }
+        }
+        return troubles;
+    }
+
+    /** @return a chosen one's name and range; before the first round after a boot its range, else its id */
+    private static @NonNull String shownAs(@NonNull Row network, @NonNull String id) {
+        String named = NAMED.get(id);
+        Place place = named == null ? placesOf(network).get(id) : null;
+        return named != null ? named : place != null ? place.range() : id;
     }
 
     /** @return each chosen resource of a network as the last round found it, in order; empty while no round read it */
@@ -153,9 +217,10 @@ public final class VpnReaches {
     // -- the choice --------------------------------------------------------------------------------------------------
 
     /**
-     * Judges the choice a network's write carries: each resource it adds must be one the VPN holds with a range that
-     * may be routed from that network's server. One it only keeps or takes off asks the VPN nothing, so a choice can
-     * always be made smaller.
+     * Judges the choice a network's write carries: each one it adds, named by its id, its name, its range or the VPN
+     * network it alone stands in, must be one the VPN holds with a range that may be routed from that network's
+     * server; its id is what is stored. One it only keeps or takes off asks the VPN nothing, so a choice can always be
+     * made smaller.
      *
      * @return whether the choice changes
      * @throws Violations on the field, naming what may not be reached and why
@@ -164,33 +229,55 @@ public final class VpnReaches {
         if (!row.changes(NetworkModel.VPN_REACHES, stored)) {
             return false;
         }
-        String field = NetworkModel.VPN_REACHES.getName();
-        List<String> chosen = NetworkModel.vpnReachesOf(row);
-        row.set(NetworkModel.VPN_REACHES, chosen.isEmpty() ? null : String.join(",", chosen));
-        List<String> added = new ArrayList<>(chosen);
-        added.removeAll(stored == null ? List.of() : NetworkModel.vpnReachesOf(stored));
-        if (added.isEmpty()) {
-            return row.changes(NetworkModel.VPN_REACHES, stored);
+        List<String> asked = NetworkModel.vpnReachesOf(row);
+        List<String> kept = stored == null ? List.of() : NetworkModel.vpnReachesOf(stored);
+        Set<String> chosen = new LinkedHashSet<>();
+        if (kept.containsAll(asked)) {
+            chosen.addAll(asked);
+        } else {
+            Integer server = row.afterWrite(NetworkModel.SERVER_ID, stored);
+            String block = row.afterWrite(NetworkModel.SUBNET, stored);
+            VpnConnections.call(api -> {
+                List<Choice> offered = choicesOf(api);
+                for (String each : asked) {
+                    if (kept.contains(each)) {
+                        chosen.add(each);
+                        continue;
+                    }
+                    Choice added = chosenBy(each, offered);
+                    Microcopy trouble = kept.contains(added.id()) ? null : troubleOf(added.range(), server, block);
+                    if (trouble != null) {
+                        throw Violations.ofField(NetworkModel.VPN_REACHES.getName(), each, trouble);
+                    }
+                    chosen.add(added.id());
+                }
+                return null;
+            });
         }
-        Integer server = row.afterWrite(NetworkModel.SERVER_ID, stored);
-        String block = row.afterWrite(NetworkModel.SUBNET, stored);
-        VpnConnections.call(api -> {
-            Held held = new Held(api, NetbirdApi.byId(api.getList("/networks")));
-            for (String id : added) {
-                Found found = NetbirdApi.isId(id) ? held.find(id, null) : null;
-                String range = found == null ? null : rangeOf(found.resource());
-                if (range == null) {
-                    throw Violations.ofField(field, id, HohenheimMicrocopy.VPN.of("vpn_reach_unknown")
-                        .withArg("id", id));
-                }
-                Microcopy trouble = troubleOf(range, server, block);
-                if (trouble != null) {
-                    throw Violations.ofField(field, id, trouble);
-                }
+        row.set(NetworkModel.VPN_REACHES, chosen.isEmpty() ? null : String.join(",", chosen));
+        return row.changes(NetworkModel.VPN_REACHES, stored);
+    }
+
+    /** @return the one of the VPN's networks a choice names, by the first of its id, name or range, and VPN network */
+    private static @NonNull Choice chosenBy(@NonNull String given, @NonNull List<Choice> offered) {
+        List<Predicate<Choice>> ways = List.of(each -> each.id().equals(given),
+            each -> each.name().equalsIgnoreCase(given) || each.range().equals(given),
+            each -> each.network().equalsIgnoreCase(given));
+        List<Choice> named = List.of();
+        for (Predicate<Choice> way : ways) {
+            if (named.isEmpty()) {
+                named = offered.stream().filter(way).toList();
             }
-            return null;
-        });
-        return true;
+        }
+        if (named.size() == 1) {
+            return named.getFirst();
+        }
+        List<Choice> listed = named.isEmpty() ? offered : named;
+        Microcopy words = offered.isEmpty() ? HohenheimMicrocopy.VPN.of("vpn_reach_none")
+            : HohenheimMicrocopy.VPN.of(named.isEmpty() ? "vpn_reach_unknown" : "vpn_reach_ambiguous")
+                .withArg("given", given).withArg("held", Microcopy.list(listed.stream()
+                    .map(each -> Microcopy.literal(each.label())).toList(), ListStyle.CONJUNCTION));
+        throw Violations.ofField(NetworkModel.VPN_REACHES.getName(), given, words);
     }
 
     /**
@@ -246,6 +333,7 @@ public final class VpnReaches {
             Microcopy trouble = last != null && last.range().equals(range) ? null
                 : troubleOf(range, network.get(NetworkModel.SERVER_ID), network.get(NetworkModel.SUBNET));
             reached.add(new Reached(id, nameOf(found.resource()), range, trouble));
+            NAMED.put(id, labelOf(nameOf(found.resource()), range));
             if (trouble == null) {
                 places.put(id, new Place(found.network(), range));
                 destinations.add(new VpnPolicies.Destination(id, found.resource().get("type") instanceof String type
@@ -263,6 +351,17 @@ public final class VpnReaches {
         VpnPolicies.remove(api, policiesOf(network),
             ids -> VpnWayIns.keep(network, NetworkModel.VPN_REACH_POLICIES, ids));
         forgetRanges(network);
+    }
+
+    /**
+     * Takes the ranges of what is no longer chosen, whatever the VPN answers, so its members' routes go in the same
+     * round; the access policy waits for the VPN, kept by its id.
+     */
+    static void dropUnchosen(@NonNull Row network) {
+        Map<String, Place> places = placesOf(network);
+        if (places.keySet().retainAll(NetworkModel.vpnReachesOf(network))) {
+            keepRanges(network, places);
+        }
     }
 
     /** Leaves a network no range and nothing known of its choice; the choice itself stays. */
@@ -307,6 +406,10 @@ public final class VpnReaches {
         }
         IpRanges.Range range = AccessRuleModel.parseNetwork(String.valueOf(resource.get("address")));
         return range == null || range.network().length != 4 ? null : IpLiterals.cidr(range);
+    }
+
+    private static @NonNull String labelOf(@NonNull String name, @NonNull String range) {
+        return name.contains(range) ? name : name + " (" + range + ")";
     }
 
     private static @NonNull String nameOf(@NonNull Map<?, ?> resource) {

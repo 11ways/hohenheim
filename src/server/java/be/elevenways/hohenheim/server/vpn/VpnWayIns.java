@@ -263,13 +263,15 @@ public final class VpnWayIns {
     private static void keepWayIns(@NonNull TaskBatch batch) {
         synchronized (VpnNameserverGroup.WRITES) {
             Row connection = VpnConnections.stored();
+            List<Row> networks = Models.get(NetworkModel.class).find().all();
+            networks.forEach(VpnReaches::dropUnchosen);
             if (connection != null && connection.get(VpnConnectionModel.REFUSED_SINCE) != null) {
-                // A refused token changes nothing: no network is opened or closed until a token is accepted.
+                // A refused token changes nothing in the VPN: no network is opened or closed until one is accepted.
                 return;
             }
             boolean open = opensNetworks();
             List<Row> asked = new ArrayList<>();
-            for (Row network : Models.get(NetworkModel.class).find().all()) {
+            for (Row network : networks) {
                 if ((open && wantsApp(network)) || (connection != null && holdsAny(network))) {
                     asked.add(network);
                 } else {
@@ -632,8 +634,14 @@ public final class VpnWayIns {
     }
 
     /** @return whether a network asks for its app: ticked, or its apps reach something over the VPN */
-    private static boolean wantsApp(@NonNull Row network) {
+    public static boolean wantsApp(@NonNull Row network) {
         return Boolean.TRUE.equals(network.get(NetworkModel.VPN)) || !NetworkModel.vpnReachesOf(network).isEmpty();
+    }
+
+    /** @return why nothing comes of what such a network asks, for its page and read: the connection opens no networks */
+    public static @NonNull Microcopy notOpenedWords(@NonNull Row network) {
+        return HohenheimMicrocopy.OWN_NETWORK.of(Boolean.TRUE.equals(network.get(NetworkModel.VPN))
+            ? "net_vpn_not_opened" : "net_vpn_reaches_not_opened");
     }
 
     /**

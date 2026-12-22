@@ -117,7 +117,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("74 41b2051e54ef2e73efb80d309c89100f9d0333ba3afe29b3a78fa212f2f518f6");
+            .isEqualTo("75 f443d7d3a7d3d20038f7dfb9cfede29a72a3f3659e6e1e49ea09db0e65a0d876");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");

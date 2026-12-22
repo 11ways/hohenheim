@@ -24,6 +24,8 @@ import java.util.List;
  * @param reach       after "Reachable over the VPN": by which groups and how many devices; null to say no more
  * @param reachNames  the first devices' names, null for none
  * @param reachMore   "7 more", null when every device is named
+ * @param reaches     what its apps reach over the VPN, each by name and range; null for a network that reaches nothing
+ * @param unreached   for each of those no route leads to, its name and why
  * @param vpnNote     why a tick writes nothing to the VPN, null while it does
  * @param unanswered  the alert's title while the VPN does not answer, null while it answers
  * @param unansweredText the alert's words under that title
@@ -38,7 +40,8 @@ public record NetworkPageView(@NonNull Microcopy wayOut, @NonNull Microcopy addr
                               @NonNull String namesEnd, @NonNull List<App> apps, @Nullable WayIn wayIn,
                               @Nullable InvokeActionState add, @Nullable SwitchState vpn, @NonNull Microcopy vpnWords,
                               @NonNull String vpnHref, @Nullable Microcopy reach, @Nullable Microcopy reachNames,
-                              @Nullable Microcopy reachMore, @Nullable Microcopy vpnNote,
+                              @Nullable Microcopy reachMore, @Nullable Microcopy reaches,
+                              @NonNull List<Microcopy> unreached, @Nullable Microcopy vpnNote,
                               @Nullable Microcopy unanswered, @Nullable Microcopy unansweredText,
                               @NonNull List<Name> names, @Nullable InvokeActionState addName,
                               @NonNull Microcopy otherNames) {
@@ -50,10 +53,12 @@ public record NetworkPageView(@NonNull Microcopy wayOut, @NonNull Microcopy addr
      * @param name   its whole name on the network
      * @param remove its Remove, null for a reader offered none
      * @param note   under a database's engine: the databases it serves and whether the VPN reaches it; null for an app
+     * @param unrouted why the app has no way to what the network reaches over the VPN, null while it has
      */
     @HawkeyeClass
     public record App(@NonNull String key, @NonNull String app, @NonNull String href, @NonNull String name,
-                      @NonNull String address, @Nullable InvokeActionState remove, @Nullable Microcopy note) {
+                      @NonNull String address, @Nullable InvokeActionState remove, @Nullable Microcopy note,
+                      @Nullable Microcopy unrouted) {
     }
 
     /**

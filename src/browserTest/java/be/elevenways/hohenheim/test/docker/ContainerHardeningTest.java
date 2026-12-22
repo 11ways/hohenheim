@@ -4,6 +4,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.test.network.StillNetworkMachine;
 import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -735,18 +737,6 @@ class ContainerHardeningTest {
     }
 
     /**
-     * PER-SERVICE capability declaration, asserted from the KERNEL: a stack service that
-     * declares one capability gets exactly that one more than its sibling, and a service
-     * that reaches for an escape never reaches the daemon at all.
-     *
-     * AIDEV-NOTE: the sibling in the SAME stack is the negative anchor and it is
-     * load-bearing. A declaration mechanism that quietly widened every service would still
-     * pass a test that only looked at the declaring one, and "the whole tier got NET_RAW"
-     * is precisely the failure this allow-list exists to prevent. The refusal half then
-     * needs its own positive anchor, which step 1 and 2 already are: without them a policy
-     * that refused EVERYTHING would look identical.
-     */
-    /**
      * A network's way in is given the gateway role by its network's ranges alone: none reached, the baseline and
      * nothing else; a range reached, the capability, the tunnel device and the settings beside the same baseline,
      * whatever its own settings say.
@@ -754,6 +744,7 @@ class ContainerHardeningTest {
     @Test
     void aWayInHoldsTheGatewayRoleOnlyWhileItsNetworkReachesARange() {
         NetworkModel networks = Models.get(NetworkModel.class);
+        OwnNetworks.overrideForTest(new StillNetworkMachine());
         Row network = networks.createEmptyRow();
         network.set(NetworkModel.SERVER_ID, HostFixtures.admittedIncusHost("hhreach" + System.nanoTime()));
         network.set(NetworkModel.NAME, "hhreach" + Long.toHexString(System.nanoTime()));
@@ -789,8 +780,12 @@ class ContainerHardeningTest {
                 assertThat(made.containsKey("Sysctls")).as(step + "the settings").isEqualTo(reaches);
             }
         } finally {
-            if (app.get(InstanceModel.ID) != null) InstanceRowCleanup.delete(app.get(InstanceModel.ID));
+            if (app.get(InstanceModel.ID) != null) {
+                OwnedInstances.inScopeUnchecked(VpnWayIns.SOURCE, NetworkModel.MODEL_ID, networkId,
+                    () -> InstanceRowCleanup.delete(app.get(InstanceModel.ID)));
+            }
             HardDeletes.byId(networks, networkId);
+            OwnNetworks.overrideForTest(null);
         }
     }
 
@@ -826,6 +821,18 @@ class ContainerHardeningTest {
             "HostConfig", new LinkedHashMap<>(host)));
     }
 
+    /**
+     * PER-SERVICE capability declaration, asserted from the KERNEL: a stack service that
+     * declares one capability gets exactly that one more than its sibling, and a service
+     * that reaches for an escape never reaches the daemon at all.
+     *
+     * AIDEV-NOTE: the sibling in the SAME stack is the negative anchor and it is
+     * load-bearing. A declaration mechanism that quietly widened every service would still
+     * pass a test that only looked at the declaring one, and "the whole tier got NET_RAW"
+     * is precisely the failure this allow-list exists to prevent. The refusal half then
+     * needs its own positive anchor, which step 1 and 2 already are: without them a policy
+     * that refused EVERYTHING would look identical.
+     */
     @Test
     void aStackServiceDeclaresOneCapabilityAndNeverAnEscape() throws IOException {
         LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET),

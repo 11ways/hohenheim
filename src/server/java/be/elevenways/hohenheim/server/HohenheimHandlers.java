@@ -38,6 +38,7 @@ import be.elevenways.hohenheim.server.sitetype.SiteRequestHandler;
 import be.elevenways.hohenheim.server.source.GitProviderOperationHandlers;
 import be.elevenways.hohenheim.server.sandbox.SandboxApi;
 import be.elevenways.hohenheim.server.speed.SpeedHeld;
+import be.elevenways.hohenheim.server.vpn.VpnReachHandlers;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -77,6 +78,7 @@ public final class HohenheimHandlers {
         CertificateHandlers.init();
         DnsZoneHandlers.initZones();
         GitProviderHandlers.init();
+        VpnReachHandlers.init();
         DnsRecordApiHandlers.init();
         DnsPeerApiHandlers.init();
         DynamicDnsHandlers.init();

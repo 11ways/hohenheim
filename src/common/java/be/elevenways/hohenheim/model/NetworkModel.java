@@ -142,7 +142,8 @@ public class NetworkModel extends Model {
      * commas; null for nothing. Independent of {@link #VPN}, which lets the VPN's devices in: one app serves both.
      */
     public static final StringField VPN_REACHES = SCHEMA.addField(StringField.builder().name("vpn_reaches")
-        .nullable(true).label(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_reaches")).build());
+        .nullable(true).label(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_reaches"))
+        .help(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_reaches_help")).build());
 
     /**
      * The chosen resources a route leads to now, each {@code network/resource=range} as the VPN last said it, written

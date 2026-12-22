@@ -25,14 +25,10 @@ import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.network.LocalNetworkListener;
 import be.elevenways.hohenheim.server.network.LocalNetworks;
-import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
-import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
-import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
-import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
 import be.elevenways.hohenheim.server.task.PollVpnNames;
@@ -47,6 +43,7 @@ import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.network.LocalNetworkWorld;
+import be.elevenways.hohenheim.test.network.StillNetworkMachine;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.ExecutionContext;
@@ -1134,7 +1131,7 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
         String homely = "cs1reshomely00000001";
         NetworkModel networks = Models.get(NetworkModel.class);
         int server = HostFixtures.admittedIncusHost("vr2-incus-" + Long.toHexString(System.nanoTime()));
-        ReachMachine machine = new ReachMachine();
+        StillNetworkMachine machine = new StillNetworkMachine();
         ReachWayIns wayIns = new ReachWayIns();
         Integer networkId = null;
         OwnNetworks.overrideForTest(machine);
@@ -1160,13 +1157,14 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             settle();
 
             // 1. The choices are the VPN's resources with an IPv4 range; one named by a name is not offered.
-            assertThat(VpnReaches.choices(networks.findById(networkId))).as("step 1: the choices")
+            assertThat(VpnReaches.choices()).as("step 1: the choices")
                 .extracting(VpnReaches.Choice::id, VpnReaches.Choice::network, VpnReaches.Choice::range)
                 .containsExactlyInAnyOrder(tuple(office, "Office", "192.168.10.0/24"),
                     tuple(printer, "Site", "10.60.0.5/32"), tuple(everything, "Site", "0.0.0.0/0"),
                     tuple(homely, "Site", "10.61.0.0/16"));
 
-            // 2. Refused in words, nothing stored and nothing written: what the VPN does not hold, a name, the whole
+            // 2. Refused in words, nothing stored and nothing written: what the VPN does not hold, one known to it by
+            //    a name alone (by its id or its name), a VPN network that holds several, the whole
             //    internet, a range the server is on itself, and the network's own block.
             machine.used = List.of(new NetworkSubnets.Used(IpRanges.Range.of("10.61.4.0", 24),
                 Microcopy.literal("the local network")));
@@ -1174,7 +1172,7 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             int before = vpn.requests().size();
             for (Map.Entry<String, String> refused : Map.of("cs1resnowhere0000001", "vpn_reach_unknown",
                     named, "vpn_reach_unknown", everything, "vpn_lan_range_refused",
-                    homely, "vpn_reach_overlaps").entrySet()) {
+                    homely, "vpn_reach_overlaps", "Wiki", "vpn_reach_unknown", "site", "vpn_reach_ambiguous").entrySet()) {
                 assertThat(refusalOf(networkId, refused.getKey())).as("step 2: " + refused.getKey())
                     .isEqualTo(refused.getValue());
             }
@@ -1284,10 +1282,11 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             assertThat(specOf(app).env()).as("step 7: the netstack client")
                 .containsEntry("NB_USE_NETSTACK_MODE", "true");
 
-            // 8. Another chosen and the first two taken off: the choice is made smaller without asking for what is
-            //    gone. The connection's switch off deletes all of it by id and keeps the choice; nothing is carried.
+            // 8. Another chosen, by its name, and the first two taken off: the choice is made smaller without asking for
+            //    what is gone. The connection's switch off deletes all of it by id and keeps the choice; nothing is
+            //    carried.
             before = vpn.requests().size();
-            reach(networkId, homely);
+            reach(networkId, "home");
             assertThat(writes(vpn, before)).as("step 8: one policy").containsExactly("POST /policies");
             Row last = networks.findById(networkId);
             before = vpn.requests().size();
@@ -1349,31 +1348,6 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
     private static InstanceSpec specOf(int app) {
         Row row = Objects.requireNonNull(Models.get(InstanceModel.class).findById(app));
         return new VpnWayInKind().specFor(app, (Map<String, Object>) (Object) row.get(InstanceModel.SETTINGS));
-    }
-
-    /** A machine that writes nothing and uses the blocks a step says. */
-    private static final class ReachMachine implements OwnNetworks.Applier {
-
-        private volatile List<NetworkSubnets.Used> used = List.of();
-
-        @Override
-        public void apply(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) {
-        }
-
-        @Override
-        public void remove(int networkId, @NonNull OwnNetworkMachine machine) {
-        }
-
-        @Override
-        public @NonNull List<NetworkSubnets.Used> used(@NonNull OwnNetworkMachine machine) {
-            return this.used;
-        }
-
-        @Override
-        public @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
-                                                    @Nullable NetworkCard now) {
-            return GuestCardOutcome.NONE;
-        }
     }
 
     /** Way ins that run once deployed and leave no row once destroyed. */

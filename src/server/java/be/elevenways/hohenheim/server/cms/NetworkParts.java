@@ -10,10 +10,13 @@ import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
 import be.elevenways.hohenheim.network.ServerNetworksView;
+import be.elevenways.hohenheim.network.VpnReachChoices;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.vpn.VpnReaches;
+import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
@@ -31,6 +34,7 @@ import be.elevenways.zenit.cms.common.resource.ResourceTabs;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.common.conduit.Conduit;
+import be.elevenways.zenit.common.data.DataItem;
 import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldGroup;
 import be.elevenways.zenit.common.edit.FieldOption;
@@ -47,6 +51,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.forms.common.edit.ProviderPick;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -74,12 +79,31 @@ public final class NetworkParts {
     /** The subject of a network's own operations: one network. */
     public static final SubjectType<Row> NETWORK = SubjectType.record(NetworkModel.REF);
 
+    /**
+     * What its apps reach over the VPN: chosen from what the VPN holds when the picker opens, by the form and by
+     * {@code network_set}, which gives a name, a range or an id (VpnReaches judges either). A network whose NetBird app
+     * runs says before the save what a changed list costs.
+     */
+    private static final ProviderPick REACHES = ProviderPick.of(NetworkModel.VPN_REACHES)
+        .provider(new VpnReachChoices())
+        .multiple(id -> {
+            String named = VpnReaches.namedLast(id);
+            return named == null ? null : new DataItem(id, named, null, null, null, null, null, Map.of());
+        })
+        .help(record -> HohenheimMicrocopy.OWN_NETWORK.of(record instanceof Row network
+            && network.get(NetworkModel.ID) != null && VpnWayIns.wayInOf(network.get(NetworkModel.ID)) != null
+            ? "net_vpn_reaches_help_running" : "net_vpn_reaches_help"))
+        .build();
+
     /** A network's make and change, through the form made under its server. */
     public static final PanelRecordWrites WRITES = PanelRecordWrites.of("network", NetworkModel.MODEL_ID, NETWORK,
             NetworkModel.ID, HohenheimSlugs.NETWORKS)
         .parent("server", HohenheimMicrocopy.HELP.of("network_server"), NetworkModel.SERVER_ID, HostModel.MODEL_ID)
         .settings(List.of(NetworkModel.NAME, NetworkModel.WAY_OUT, NetworkModel.RESOLVERS,
             NetworkModel.WAY_OUT_RESTARTS))
+        // Said by its direction, as a member's reached_over_vpn is: the column's own name says neither.
+        .setting("reachable_over_vpn", NetworkModel.VPN)
+        .setting(REACHES, NetworkModel.VPN_REACHES)
         .createOnly(List.of(NetworkModel.SUBNET))
         .link("gateway_app", HohenheimMicrocopy.HELP.of("network_gateway_app"), NetworkModel.GATEWAY_INSTANCE_ID,
             InstanceModel.MODEL_ID, false)
@@ -285,6 +309,7 @@ public final class NetworkParts {
             .add(Plain.of(NetworkModel.SUBNET).inGroup(ADDRESSES_GROUP)
                 .withHelp(record -> HohenheimMicrocopy.OWN_NETWORK.of("net_subnet_change_help")))
             .add(NetworkModel.VPN)
+            .add(REACHES)
             .add(NetworkModel.RESOLVERS)
             .add(NetworkModel.WAY_OUT_RESTARTS)
             .showWhen(NetworkModel.GATEWAY_INSTANCE_ID.getName(), NetworkModel.WAY_OUT.getName(),

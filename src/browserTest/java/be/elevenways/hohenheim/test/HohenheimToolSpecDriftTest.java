@@ -180,6 +180,15 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         assertThat(held).as("step 3: the former name is no tool of its own").doesNotContain("database_engine_set");
         assertThat(server.tool("database_server_set")).as("step 3: the new name").isNotNull();
         assertThat(McpToolSetContract.formerNameCollisions(server)).as("step 3: THE DRIFT").isEmpty();
+
+        // 4. What a network lets in from the VPN and what its apps reach over it are two arguments of one tool, each
+        //    named in the tool's words: neither direction is the panel's alone.
+        McpHostTool networkSet = Objects.requireNonNull(server.tool("network_set"));
+        Map<?, ?> taken = (Map<?, ?>) networkSet.inputSchema(TenantConduits.operator()).get("properties");
+        assertThat(taken.keySet().stream().map(String::valueOf).toList()).as("step 4: both directions")
+            .contains("reachable_over_vpn", "vpn_reaches");
+        assertThat(networkSet.description(TenantConduits.operator())).as("step 4: said in its words")
+            .contains("reachable_over_vpn", "vpn_reaches");
     }
 
     @ParameterizedTest(name = "[{index}] {0} {1} -> {2}")

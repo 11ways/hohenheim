@@ -42,6 +42,7 @@ import be.elevenways.hohenheim.server.runtime.GuestCardRefused;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
+import be.elevenways.hohenheim.server.vpn.VpnReaches;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -259,6 +260,8 @@ public final class OwnNetworks {
         Map<String, List<RecordReadLines.Line>> read = new LinkedHashMap<>();
         Map<Integer, Row> networksById = new HashMap<>();
         networks.forEach(network -> networksById.put(network.get(NetworkModel.ID), network));
+        // Asked once however many networks are read, and only for one that asks something of the VPN.
+        boolean unopened = networks.stream().anyMatch(VpnWayIns::wantsApp) && !VpnWayIns.opensNetworks();
         for (OwnNetworkState state : states.values()) {
             Map<Integer, String> changedFiles = new HashMap<>();
             Set<Integer> byHand = new HashSet<>();
@@ -283,6 +286,19 @@ public final class OwnNetworks {
                 gatewayMember == null ? null : names.get(gatewayMember.instanceId()), state.resolvers()))));
             lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_names_under")),
                 state.domain()));
+            Row network = networksById.get(state.networkId());
+            Microcopy reaches = VpnReaches.reachedWords(network);
+            if (reaches != null) {
+                StringBuilder said = new StringBuilder(access.text(reaches));
+                VpnReaches.troubleWords(network).forEach(trouble -> said.append(". ").append(access.text(trouble)));
+                lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of(
+                    "net_read_vpn_reaches")), said.toString()));
+            }
+            if (unopened && VpnWayIns.wantsApp(network)) {
+                lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of(
+                    "net_read_over_the_vpn")), access.text(VpnWayIns.notOpenedWords(network))));
+            }
+            Map<Integer, Microcopy> unrouted = VpnRoutes.troublesOf(state.networkId());
             for (OwnNetworkState.Member member : state.members()) {
                 String code = codes.get(member.instanceId());
                 lines.add(new RecordReadLines.Line(code == null
@@ -294,7 +310,9 @@ public final class OwnNetworks {
                     + (changedFiles.containsKey(member.instanceId()) ? " " + access.text(guestFileWords(
                         changedFiles.get(member.instanceId()))) : "")
                     + (byHand.contains(member.instanceId()) ? " " + access.text(byHandWords(state, member)) : "")
-                    + cardWords(state.cardOf(member), state.name(), access)));
+                    + cardWords(state.cardOf(member), state.name(), access)
+                    + (unrouted.containsKey(member.instanceId())
+                        ? " " + access.text(unrouted.get(member.instanceId())) : "")));
             }
             read.put(String.valueOf(state.networkId()), lines);
         }
@@ -2144,7 +2162,8 @@ public final class OwnNetworks {
      *
      * AIDEV-NOTE: a network counts as enforced only when its chains AND its route's rules hold (one of each kind, none
      * of a table with no way out through an app) AND its table sends the ranges it reaches over the VPN to its way in:
-     * copies an earlier apply left are taken away at the next sweep, not at the next change. Rules that cannot be read are no answer: the network is said unverifiable and nothing runs.
+     * copies an earlier apply left are taken away at the next sweep, not at the next change. Rules that cannot be read
+     * are no answer: the network is said unverifiable and nothing runs.
      *
      * @param stop stops one app that cannot be isolated, by its id
      */

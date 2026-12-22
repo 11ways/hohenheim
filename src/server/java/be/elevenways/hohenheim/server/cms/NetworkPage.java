@@ -14,7 +14,9 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.network.VpnRoutes;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
+import be.elevenways.hohenheim.server.vpn.VpnReaches;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
@@ -105,6 +107,7 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
         Function<Row, @Nullable InvokeActionState> removes = CmsSupport.deleteOffers(request,
             HohenheimSlugs.NETWORK_MEMBERS, members, pageUrl);
         Microcopy removeLabel = HohenheimMicrocopy.OWN_NETWORK.of("net_remove_app");
+        Map<Integer, Microcopy> unrouted = VpnRoutes.troublesOf(networkId);
         List<NetworkPageView.App> apps = new ArrayList<>();
         for (Row member : members) {
             int appId = member.get(NetworkMemberModel.INSTANCE_ID);
@@ -119,7 +122,8 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
                 member.get(NetworkMemberModel.LABEL) + "." + state.domain(),
                 String.valueOf((Object) member.get(NetworkMemberModel.ADDRESS)),
                 remove == null ? null : CmsSupport.relabelled(remove, removeLabel),
-                place == null ? null : OwnNetworks.servedWords(place, served.getOrDefault(appId, List.of()))));
+                place == null ? null : OwnNetworks.servedWords(place, served.getOrDefault(appId, List.of())),
+                unrouted.get(appId)));
         }
 
         List<Row> added = Models.get(NetworkNameModel.class).findOfNetworks(List.of(networkId));
@@ -136,7 +140,8 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
 
         Integer gatewayId = network.get(NetworkModel.GATEWAY_INSTANCE_ID);
         boolean vpn = Boolean.TRUE.equals(network.get(NetworkModel.VPN));
-        VpnLines lines = vpn ? vpnLines(network) : VpnLines.NONE;
+        Microcopy reaches = VpnReaches.reachedWords(network);
+        VpnLines lines = vpn || reaches != null ? vpnLines(network, vpn) : VpnLines.NONE;
         NetworkPageView.WayIn wayIn = state.wayIn() == null ? null : new NetworkPageView.WayIn(
             HohenheimMicrocopy.OWN_NETWORK.of("net_way_in_app"), state.wayInName(), state.wayInAddress());
         String gatewayName = gatewayId == null ? null : names.get(gatewayId);
@@ -150,7 +155,8 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
                 NetworkModel.VPN.getName(), HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_switch"), false, access),
             HohenheimMicrocopy.OWN_NETWORK.of(vpn ? "net_vpn_on" : "net_vpn_off"),
             CmsRoutes.list(request.panelSlug(), HohenheimSlugs.VPN).toUrl(), lines.reach(), lines.names(),
-            lines.more(), lines.note(), lines.unanswered(), lines.unansweredText(), namesAdded,
+            lines.more(), reaches, VpnReaches.troubleWords(network), lines.note(), lines.unanswered(),
+            lines.unansweredText(), namesAdded,
             CmsSupport.tabAction(request, ADD_NAME, HohenheimSlugs.NETWORKS, network, this.slug(), pageUrl),
             OwnNetworks.otherNamesWords(NetworkModel.wayOutOf(network), state.name(), serverName, gatewayName,
                 state.resolvers()));
@@ -162,7 +168,10 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
         return new RenderTemplateResult(HohenheimTemplateIds.NETWORK_PAGE, vars);
     }
 
-    /** What "In and out" says of a ticked network beside its switch; every part null says nothing more. */
+    /**
+     * What "In and out" says of a network that is ticked or reaches something, beside its switch; every part null
+     * says nothing more.
+     */
     private record VpnLines(@Nullable Microcopy reach, @Nullable Microcopy names, @Nullable Microcopy more,
                             @Nullable Microcopy note, @Nullable Microcopy unanswered,
                             @Nullable Microcopy unansweredText) {
@@ -171,19 +180,21 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
     }
 
     /**
-     * The board's words for a ticked network: why nothing is written while the connection opens no networks; while
-     * the VPN does not answer, the alert alone; else who reaches it as the last round read it.
+     * The board's words for a network that is ticked or whose apps reach something: why nothing is written while the
+     * connection opens no networks; while the VPN does not answer, the alert alone; else who reaches it as the last
+     * round read it.
      */
-    private static @NonNull VpnLines vpnLines(@NonNull Row network) {
+    private static @NonNull VpnLines vpnLines(@NonNull Row network, boolean ticked) {
         if (!VpnWayIns.opensNetworks()) {
-            return new VpnLines(null, null, null, HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_not_opened"), null, null);
+            return new VpnLines(null, null, null, VpnWayIns.notOpenedWords(network), null, null);
         }
         Row connection = VpnConnections.stored();
         Instant silent = connection == null ? null : connection.get(VpnConnectionModel.UNANSWERED_SINCE);
         if (silent != null) {
             return new VpnLines(null, null, null, null,
                 HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_unanswered_title").withArg("since", silent),
-                HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_unanswered_text")
+                HohenheimMicrocopy.OWN_NETWORK.of(ticked ? "net_vpn_unanswered_text"
+                    : "net_vpn_reaches_unanswered_text")
                     .withArg("network", String.valueOf((Object) network.get(NetworkModel.NAME))));
         }
         VpnWayIns.Reach reach = VpnWayIns.reachOf(network.get(NetworkModel.ID));

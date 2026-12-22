@@ -288,6 +288,17 @@ public class HohenheimEndpoints {
         .rateLimit(PROVIDER_BROWSE_LIMIT)
         .build();
 
+    /** What a network's apps can be given to reach over the VPN, asked of the VPN as the picker opens. */
+    public static final Endpoint<DataPage> VPN_REACH_CHOICES = Endpoint.<DataPage>builder()
+        .identifier(HohenheimIds.id("vpn_reach_choices"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
+            .addStatic(HohenheimSlugs.ADMIN).addDelimiter().addStatic(HohenheimSlugs.VPN).addDelimiter()
+            .addStatic("networks").addDelimiter().addStatic("choices").build())
+        .query(MalformedQuery.ABSENT, PROVIDER_TEXT)
+        .requiresPermission(HohenheimSources.ADMIN_ACCESS)
+        .rateLimit(PROVIDER_BROWSE_LIMIT)
+        .build();
+
     public static final Endpoint<DataPage> GIT_PROVIDER_BRANCHES = Endpoint.<DataPage>builder()
         .identifier(HohenheimIds.id("git_provider_branches"))
         .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
