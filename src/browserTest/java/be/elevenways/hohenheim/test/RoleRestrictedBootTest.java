@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.docker.DockerHealth;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
 import be.elevenways.hohenheim.server.task.BackupControlPlane;
 import be.elevenways.hohenheim.server.task.CleanOrphanCertificates;
+import be.elevenways.hohenheim.server.task.KeepSshPenalties;
 import be.elevenways.hohenheim.server.task.MonitorStacks;
 import be.elevenways.hohenheim.server.task.ReclaimDockerImages;
 import be.elevenways.hohenheim.server.task.ResignDnssecZones;
@@ -246,7 +247,8 @@ class RoleRestrictedBootTest {
             .toList();
         assertThat(taskTypes)
             .as("step 7: role-free and DNS tasks are scheduled")
-            .contains(typeOf(BackupControlPlane.class), typeOf(ResignDnssecZones.class));
+            .contains(typeOf(BackupControlPlane.class), typeOf(ResignDnssecZones.class),
+                typeOf(KeepSshPenalties.class));
         assertThat(taskTypes)
             .as("step 7: disabled roles' tasks declared no schedules")
             .doesNotContain(

@@ -3,14 +3,19 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.HohenheimRoles.Role;
+import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.security.ProtectedVisitors;
+import be.elevenways.hohenheim.server.task.KeepSshPenalties;
+import be.elevenways.hohenheim.server.task.ObserveInstanceMemory;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.NodeRoles;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.TrafficFixtures;
 import be.elevenways.protoblast.common.time.Now;
@@ -23,12 +28,14 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static be.elevenways.hohenheim.server.cms.CoolingWorld.machine;
 import static be.elevenways.hohenheim.server.cms.CoolingWorld.say;
@@ -159,6 +166,94 @@ class SshPenaltiesJourneyTest extends HohenheimHttpTestBase {
                 cleanUp.pop().run();
             }
         }
+    }
+
+    /**
+     * A Hohenheim that runs no apps (Kuifje: proxy, DNS and firewall) reads no server every minute; its sshd is told and
+     * judged all the same.
+     */
+    @Test
+    void aHohenheimWithoutAppsKeepsItsServersSshToldToo() throws Exception {
+        String tag = McpCalls.letters();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        List<String> neverBan = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NEVER_BAN);
+        Duration offset = Now.offset();
+        Set<Role> booted = NodeRoles.declared();
+        try {
+            cleanUp.push(() -> Now.setOffset(offset));
+            cleanUp.push(() -> NodeRoles.declare(booted));
+            cleanUp.push(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, neverBan));
+            String name = "ssh-" + tag;
+            int id = machine(name, cleanUp);
+            Sshd box = new Sshd();
+            HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), id) ? box
+                : (script, timeout) -> new HostShell.Result(1, "not on this machine"));
+            cleanUp.push(() -> HostShell.SHELLS.restoreInstalled(shellsBefore));
+            AccessContext operator = TenantConduits.operator();
+
+            // 1. Whatever roles a Hohenheim has, exactly one task's minute tells sshd: never none, never both.
+            for (int mask = 0; mask < 1 << Role.values().length; mask++) {
+                Set<Role> roles = EnumSet.noneOf(Role.class);
+                for (Role role : Role.values()) {
+                    if ((mask & 1 << role.ordinal()) != 0) {
+                        roles.add(role);
+                    }
+                }
+                NodeRoles.declare(roles);
+                assertThat(Stream.of(new ObserveInstanceMemory(), new KeepSshPenalties())
+                    .filter(task -> !task.schedules().isEmpty()).toList()).as("step 1: the roles %s", roles).hasSize(1);
+            }
+
+            // 2. Kuifje's roles: never asked, nothing is said; its first minute asks the helper with the ranges the
+            //    bans refuse, sshd's answer is the read and nothing is wrong. The next minute asks nothing.
+            NodeRoles.declare(EnumSet.of(Role.PROXY, Role.DNS, Role.FIREWALL));
+            assertThat(sshLine(id, operator)).as("step 2: never asked").isEmpty();
+            KeepSshPenalties.sweep();
+            List<String> wanted = ProtectedVisitors.ranges();
+            assertThat(box.take()).as("step 2: asked with the set").containsExactly(String.join(",", wanted));
+            assertThat(sshLine(id, operator)).as("step 2: sshd's answer").singleElement().asString()
+                .startsWith("SSH: sshd never penalises the " + wanted.size() + " address ranges");
+            assertThat(attention(name)).as("step 2: nothing wrong").isEmpty();
+            Now.setOffset(Now.offset().plusMinutes(1));
+            KeepSshPenalties.sweep();
+            assertThat(box.take()).as("step 2: not asked again").isEmpty();
+
+            // 3. sshd's own check refuses the office's address: one attention row and one latch. This Hohenheim serves
+            //    no Servers list, so the row leads nowhere.
+            box.refusal = "sshd's own check refused these ranges";
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("77.109.82.95"));
+            KeepSshPenalties.sweep();
+            assertThat(box.take()).as("step 3: asked").singleElement().asString().contains(",77.109.82.95/32");
+            assertThat(attention(name)).as("step 3: one row").singleElement().satisfies(row -> {
+                assertThat(row.severity().key()).isEqualTo("warning");
+                assertThat(say(Objects.requireNonNull(row.detail()))).contains("the privileged helper said: "
+                    + box.refusal + ". Its sshd configuration stands as it was");
+                assertThat(row.target()).isNull();
+            });
+            assertThat(HostAlerts.of(CoolingWorld.server(id)).judged(UsageTrouble.Rule.SSH_PENALTIES.subject("")))
+                .as("step 3: alerted once").isEqualTo("warning");
+
+            // 4. It passes at the next try: told, and the row and the latch leave.
+            box.refusal = null;
+            Now.setOffset(Now.offset().plus(SshPenalties.RETRY));
+            KeepSshPenalties.sweep();
+            assertThat(sshLine(id, operator)).as("step 4: in force").singleElement().asString()
+                .contains("77.109.82.95/32").doesNotContain("cannot tell");
+            assertThat(attention(name)).as("step 4: the row left").isEmpty();
+            assertThat(HostAlerts.of(CoolingWorld.server(id)).judged(UsageTrouble.Rule.SSH_PENALTIES.subject("")))
+                .as("step 4: and the latch").isNotEqualTo("warning");
+        } finally {
+            while (!cleanUp.isEmpty()) {
+                cleanUp.pop().run();
+            }
+        }
+    }
+
+    /** @return the dashboard's rows about the sshd of the server with that name, as this node's roles collect them */
+    private static List<AttentionItem> attention(String name) {
+        return AttentionCollector.hosts().stream().filter(item -> item.title().key().equals("server_ssh_penalties")
+            && say(item.title()).contains(name)).toList();
     }
 
     /** @return the server's read lines of its sshd, as the record's read says them */

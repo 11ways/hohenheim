@@ -13,7 +13,6 @@ import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.cms.HostAttention;
 import be.elevenways.hohenheim.server.cms.OnboardingCollector;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
-import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -55,12 +54,7 @@ class DashboardRoleGatingTest {
     void everyDashboardOfferIsGatedOnTheRoleThatCanActOnIt() {
         Db.run(datasource, () -> {
 
-            Set<Role> booted = EnumSet.noneOf(Role.class);
-            for (Role role : Role.values()) {
-                if (HohenheimRoles.enabled(role)) {
-                    booted.add(role);
-                }
-            }
+            Set<Role> booted = NodeRoles.declared();
 
             HostModel servers = Models.get(HostModel.class);
             Row local = servers.findById(HostModel.localHostId());
@@ -74,7 +68,7 @@ class DashboardRoleGatingTest {
 
                 // 1. A full node: the whole checklist, the host-tier attention items and
                 //    the proxy tier's certificate failure all speak.
-                roles(EnumSet.allOf(Role.class));
+                NodeRoles.declare(EnumSet.allOf(Role.class));
                 assertThat(OnboardingCollector.collect())
                     .as("step 1: a full node walks all four readiness steps")
                     .hasSize(4);
@@ -85,7 +79,7 @@ class DashboardRoleGatingTest {
                 // 2. The starfleet shape: proxy/DNS/firewall on, every workload tier off.
                 //    No checklist at all, no reconciler findings, no unadmitted-host row --
                 //    and the certificate failure the proxy role CAN act on stays.
-                roles(EnumSet.of(Role.PROXY, Role.DNS, Role.FIREWALL));
+                NodeRoles.declare(EnumSet.of(Role.PROXY, Role.DNS, Role.FIREWALL));
                 List<OnboardingStep> appliance = OnboardingCollector.collect();
                 assertThat(appliance)
                     .as("step 2: a workload-less node is offered no readiness step")
@@ -104,7 +98,7 @@ class DashboardRoleGatingTest {
 
                 // 3. A stacks-only node has hosts to enrol and admit, but no instance to
                 //    create or deploy: the host half of the checklist returns, alone.
-                roles(EnumSet.of(Role.STACKS));
+                NodeRoles.declare(EnumSet.of(Role.STACKS));
                 assertThat(titles(OnboardingCollector.collect()))
                     .as("step 3: the host steps belong to every workload tier")
                     .containsExactly("checklist_host", "checklist_admit", "checklist_backups");
@@ -113,7 +107,7 @@ class DashboardRoleGatingTest {
                     .contains("docker_orphans", "host_not_admitted");
 
                 // 4. The instance tier alone restores the step only it can finish: putting the first app online.
-                roles(EnumSet.of(Role.INSTANCES));
+                NodeRoles.declare(EnumSet.of(Role.INSTANCES));
                 assertThat(titles(OnboardingCollector.collect()))
                     .as("step 4: the put-online step is the instance role's")
                     .containsExactly("checklist_host", "checklist_admit", "checklist_backups", "checklist_put_online");
@@ -136,7 +130,7 @@ class DashboardRoleGatingTest {
                 assertThat(daemon.title().key())
                     .as("step 5: the item is the daemon-unreachable one")
                     .isEqualTo("docker_unreachable");
-                roles(EnumSet.of(Role.PROXY));
+                NodeRoles.declare(EnumSet.of(Role.PROXY));
                 assertThat(HohenheimRoles.dockerRequired())
                     .as("step 5: a proxy-only node never asks after a daemon")
                     .isFalse();
@@ -150,21 +144,13 @@ class DashboardRoleGatingTest {
                     .as("step 5: and no item is raised")
                     .isNull();
             } finally {
-                roles(booted);
+                NodeRoles.declare(booted);
                 local.set(HostModel.ADMISSION, admission);
                 servers.save(local);
                 Models.get(CertificateModel.class).delete(certificate);
                 Models.get(ReconcileFindingModel.class).delete(finding);
             }
         });
-    }
-
-    /** Declare the node's role set and snapshot it, the way a boot's settings load does. */
-    private static void roles(Set<Role> enabled) {
-        for (Role role : Role.values()) {
-            Zenit.SETTINGS_VALUES.setValue(role.setting(), enabled.contains(role));
-        }
-        HohenheimRoles.capture();
     }
 
     private static List<String> titleKeys(List<AttentionItem> items) {

@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.server.security;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.net.AddressScope;
 import be.elevenways.zenit.common.net.IpRanges;
@@ -34,17 +36,18 @@ import java.util.Set;
 public final class ProtectedVisitors {
 
     /** Where a protected address is known from, as a ban's refusal says it: of an IPv4 address, of an IPv6 range. */
-    private record Source(@NonNull String ofAddress, @NonNull String ofRange) {
+    private record Source(@NonNull Microcopy ofAddress, @NonNull Microcopy ofRange) {
     }
 
-    private static final Source OWN = new Source("one of this installation's own addresses",
-        "contains one of this installation's own addresses");
-    private static final Source NEVER_BAN = new Source("on the security.never_ban allowlist",
-        "contains an address on the security.never_ban allowlist");
-    private static final Source NEVER_BAN_NAME = new Source("on the security.never_ban allowlist (resolved hostname)",
-        "contains an address on the security.never_ban allowlist (resolved hostname)");
-    private static final Source LINKED = new Source("the address of a linked server",
-        "contains the address of a linked server");
+    private static final Source OWN = new Source(HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_own"),
+        HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_own_range"));
+    private static final Source NEVER_BAN = new Source(HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_never_ban"),
+        HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_never_ban_range"));
+    private static final Source NEVER_BAN_NAME = new Source(
+        HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_never_ban_name"),
+        HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_never_ban_name_range"));
+    private static final Source LINKED = new Source(HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_linked"),
+        HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_linked_range"));
 
     private static volatile @Nullable Table table;
 
@@ -63,13 +66,13 @@ public final class ProtectedVisitors {
     }
 
     /** @return why this address, an IPv6 one as its whole /64, is never banned; null when it may be */
-    static @Nullable String refusal(byte @NonNull [] address) {
+    static @Nullable Microcopy refusal(byte @NonNull [] address) {
         byte[] network = address.clone();
         if (network.length == 16) {
             Arrays.fill(network, IpLiterals.V6_SUBNET_PREFIX / 8, network.length, (byte) 0);
         }
         // Not in the table: the scope also judges an IPv6 address by the IPv4 one it carries (6to4, NAT64).
-        String local = reachProblem(AddressScope.of(network).reach());
+        Microcopy local = reachProblem(AddressScope.of(network).reach());
         if (local != null) {
             return local;
         }
@@ -89,10 +92,10 @@ public final class ProtectedVisitors {
      * a client presenting one is not an address the operator depends on. {@link #ranges}
      * lists the ranges of every reach this refuses, so the two cannot disagree.
      */
-    private static @Nullable String reachProblem(AddressScope.@NonNull Reach reach) {
+    private static @Nullable Microcopy reachProblem(AddressScope.@NonNull Reach reach) {
         return switch (reach) {
-            case THIS_HOST -> "loopback address";
-            case LOCAL_NETWORK -> "private address";
+            case THIS_HOST -> HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_loopback");
+            case LOCAL_NETWORK -> HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_private");
             case INTERNET, SPECIAL -> null;
         };
     }
@@ -102,9 +105,10 @@ public final class ProtectedVisitors {
      * narrower than /64: ::1 is ::/64). What a server's sshd exempts from its per-source penalties (SshPenalties).
      *
      * AIDEV-NOTE: built from the very sources {@link #refusal} reads, never a second list. The own addresses are
-     * discovered here where no run filled them yet, and the hostnames resolved once where this process never resolved
-     * them ({@link ResolvedHostnames#keys}): a node without the firewall role runs neither task, and a list missing
-     * them would leave the operator's own addresses penalised. The own and resolved addresses are sorted, so an
+     * discovered and the hostnames resolved here where no run did within the hour
+     * ({@link UpdateSystemIpAddresses#ensureDiscovered}, {@link ResolvedHostnames#keys}): a node without the firewall
+     * role resolves no names, one without the proxy role too discovers no addresses, and a list missing them would
+     * leave the operator's own addresses penalised. The own and resolved addresses are sorted, so an
      * interface listed in another order never rewrites sshd's file. Left out: an IPv6 address that embeds a protected
      * IPv4 one (6to4, NAT64), which the guard judges by that IPv4 address: such a client stays penalised.
      *

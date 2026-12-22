@@ -11,12 +11,14 @@ import be.elevenways.hohenheim.security.BanState;
 import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.auth.server.Accounts;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
+import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpResponse;
@@ -28,6 +30,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 /**
  * The Access pages read by what an operator asks of them: a list by what it lets in and where it is used, the blocked
@@ -196,6 +199,14 @@ class AccessPagesJourneyTest extends HohenheimHttpTestBase {
             assertThat(never.replace("&amp;", "&")).as("step 7: changed where every setting is, the security group")
                 .contains("Change in settings")
                 .contains(AttentionCollector.securitySettingsTarget().toUrl());
+
+            // 8. Blocking one of them by hand is refused with why, whole in the reader's language.
+            assertThat(refusedToBan("203.0.113.5", "en")).as("step 8: on the list")
+                .isEqualTo("This IP cannot be banned: on the security.never_ban allowlist");
+            assertThat(refusedToBan("203.0.113.5", "nl")).as("step 8: on the list, in Dutch").isEqualTo("Dit"
+                + " IP-adres kan niet verbannen worden: op de lijst van nooit te verbannen adressen (security.never_ban)");
+            assertThat(refusedToBan("127.0.0.1", "nl")).as("step 8: this server itself, in Dutch")
+                .isEqualTo("Dit IP-adres kan niet verbannen worden: een loopbackadres");
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, previous);
         }
@@ -255,6 +266,12 @@ class AccessPagesJourneyTest extends HohenheimHttpTestBase {
         list.set(AccessListModel.SATISFY, AccessListModel.SATISFY_ANY);
         Models.get(AccessListModel.class).save(list);
         return list.get(AccessListModel.ID);
+    }
+
+    /** @return what refuses a ban by hand of that address, as a reader of that language reads it */
+    private static String refusedToBan(String ip, String language) {
+        Violations refused = catchThrowableOfType(Violations.class, () -> BanParts.requireBannable(ip));
+        return refused.all().getFirst().message().resolve(LocaleChain.ofTags(language), Zenit.getMessageResolver());
     }
 
     private static void rule(int listId, String type, Map<String, Object> data) {

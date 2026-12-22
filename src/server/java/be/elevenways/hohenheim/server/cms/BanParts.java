@@ -385,7 +385,7 @@ public final class BanParts {
      * @throws Violations on the ip, saying why
      */
     static void requireBannable(@NonNull String ip) {
-        String problem = ip.isEmpty() ? "empty ip" : BanService.protectionProblem(ip);
+        Microcopy problem = BanService.protection(ip);
         if (problem != null) {
             throw Violations.ofField(BanModel.IP.getName(), ip,
                 HohenheimMicrocopy.VIOLATIONS.of("ban_ip_refused").withArg("reason", problem));

@@ -147,7 +147,8 @@ A role-owned `ScheduledTask` declares its schedules through
 list compiles, discovers and reconciles fine and then RUNS on nodes that do not
 host the capability -- `TaskService` knows nothing about roles and almost no
 executor self-guards. The genuinely node-agnostic tasks (`BackupControlPlane`,
-`CheckForeignKeys`) use a bare list on purpose. Activity pruning is no Hohenheim task
+`CheckForeignKeys`) use a bare list on purpose; `KeepSshPenalties` runs exactly where the minute
+reading (`ObserveInstanceMemory`) does not. Activity pruning is no Hohenheim task
 any more: zenit's own `ActivityPruneTask` reads `activity.retention_days`, which
 `HohenheimSettingsBoot.applyFrameworkDefaults` seeds to 90 days. Reading
 roles before `HohenheimSettingsBoot.load()` throws; tests get their snapshot

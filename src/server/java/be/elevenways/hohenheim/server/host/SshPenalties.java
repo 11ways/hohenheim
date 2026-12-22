@@ -26,9 +26,10 @@ import java.util.Set;
  * {@link ProtectedVisitors#ranges}, written through the privileged helper's ssh-penalties arm and read back as sshd
  * itself answers.
  *
- * AIDEV-NOTE: ON for every machine whose helper answers the arm: this is safety of access, not a new outside write. The
- * minute (UsageTrouble) asks the helper where the ranges changed since it last asked, every {@link #RETRY} while it
- * refused, and every {@link #LOOK} to find a hand edit; the arm writes and reloads only where its file differs, checks
+ * AIDEV-NOTE: ON for every machine whose helper answers the arm: this is safety of access, not a new outside write.
+ * Every minute, whatever roles the Hohenheim has: the minute reading settles it (UsageTrouble#settle) where that runs,
+ * KeepSshPenalties everywhere else, never both. The helper is asked where the ranges changed since it last was, every
+ * {@link #RETRY} while it refused, and every {@link #LOOK} to find a hand edit; the arm writes and reloads only where its file differs, checks
  * the whole configuration with sshd before it takes effect and puts back what stood where that check fails. One state
  * per MACHINE, on the record it is driven through (ServerMachines#shellRecord), as ProcessorBoost's.
  *
@@ -173,19 +174,36 @@ public final class SshPenalties {
      * (not saved), only where that record is the one the machine is driven through.
      */
     public static void settle(@NonNull Row server, @NonNull Instant at) {
-        Row through = ServerMachines.shellRecord(ServerMachines.recordsOf(server));
-        if (through == null || !Objects.equals(through.get(HostModel.ID), server.get(HostModel.ID))) {
-            return;
+        State told = told(server, at);
+        if (told != null) {
+            keep(server, told, at);
+        }
+    }
+
+    /**
+     * Tells a machine's sshd where {@link #due}, through the record it is driven through alone; records nothing
+     * ({@link #keep}).
+     *
+     * @return what the machine answered, null where it was not asked or gave no answer
+     */
+    public static @Nullable State told(@NonNull Row server, @NonNull Instant at) {
+        if (!drives(server)) {
+            return null;
         }
         List<String> wanted = ProtectedVisitors.ranges();
         State before = stateOf(server);
-        if (!due(before, wanted, at)) {
-            return;
-        }
-        State after = asked(server, wanted, before, at);
-        if (after != null) {
-            HostPreflight.recordKeyed(server, Map.of(KEY, toMap(after)), at);
-        }
+        return due(before, wanted, at) ? asked(server, wanted, before, at) : null;
+    }
+
+    /** Records what a machine answered on the record given, without saving it. */
+    public static void keep(@NonNull Row server, @NonNull State told, @NonNull Instant at) {
+        HostPreflight.recordKeyed(server, Map.of(KEY, toMap(told)), at);
+    }
+
+    /** @return whether the record is the one its machine is driven through, which alone keeps its state */
+    public static boolean drives(@NonNull Row server) {
+        Row through = ServerMachines.shellRecord(ServerMachines.recordsOf(server));
+        return through != null && Objects.equals(through.get(HostModel.ID), server.get(HostModel.ID));
     }
 
     /** @return whether the machine is asked now: never asked, other ranges, a refusal past its wait, or a look due */

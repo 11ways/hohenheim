@@ -3,10 +3,12 @@ package be.elevenways.hohenheim.server.security;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.typed.eval.Truth;
@@ -847,16 +849,23 @@ public final class BanService {
      * lookup ever happens on this path. A v6 target is judged as its whole
      * /64: one protected address inside the range vetoes the range.
      *
-     * @return a refusal reason, or null when the IP may be banned
+     * @return a refusal reason for the log, or null when the IP may be banned
      */
     public static @Nullable String protectionProblem(@NonNull String ip) {
+        Microcopy refusal = protection(ip);
+        return refusal == null ? null : HohenheimViolations.textOf(refusal);
+    }
+
+    /** @return {@link #protectionProblem} as words for whoever reads it, null when the IP may be banned */
+    public static @Nullable Microcopy protection(@NonNull String ip) {
         if (ip.isBlank()) {
-            return "empty ip";
+            return HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_empty");
         }
         String key = normalizeBanTarget(ip);
         int slash = key == null ? -1 : key.indexOf('/');
         byte[] address = IpLiterals.parse(slash < 0 ? key : key.substring(0, slash));
-        return address == null ? "not a literal IP address" : ProtectedVisitors.refusal(address);
+        return address == null ? HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_not_literal")
+            : ProtectedVisitors.refusal(address);
     }
 
     // Per-IP refusal-log throttle so a scanning loop cannot flood the log.

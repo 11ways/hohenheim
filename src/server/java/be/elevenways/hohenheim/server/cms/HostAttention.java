@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.DataDirectory;
+import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
 import be.elevenways.hohenheim.server.files.ServedFolders;
@@ -174,12 +175,10 @@ public final class HostAttention {
                 if (!HostPreflight.STATUS_WARN.equals(HostPreflight.storedCheckStatus(server, check))) {
                     return;
                 }
-                items.add(item(AttentionSeverity.WARNING, "server",
+                items.add(serverItem(AttentionSeverity.WARNING, "server",
                     HohenheimMicrocopy.ATTENTION_TITLE.of(title)
                         .withArg("host", String.valueOf((Object) server.get(HostModel.NAME))),
-                    HostPreflight.storedFinding(server, check),
-                    CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
-                    openServer(server))
+                    HostPreflight.storedFinding(server, check), server)
                     .about(AttentionSubject.host(id), null));
             });
         }
@@ -198,10 +197,10 @@ public final class HostAttention {
                 continue;
             }
             int id = server.get(HostModel.ID);
+            RouteTarget page = serverPage(server);
             ServerProgramCheck.neededNow(server, stored.missing()).forEach((program, uses) -> items.add(
-                programItem(program, uses, ServerPrograms.nameOf(server),
-                    CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id), openServer(server))
-                    .about(AttentionSubject.host(id), null)));
+                programItem(program, uses, ServerPrograms.nameOf(server), page,
+                    page == null ? null : openServer(server)).about(AttentionSubject.host(id), null)));
         }
         for (KeptRow kept : ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID)) {
             ServerProgramCheck.Stored stored = kept.readable() ? ServerProgramCheck.storedOf(kept) : null;
@@ -220,9 +219,9 @@ public final class HostAttention {
 
     /** @return the item of one missing program something needs on the server named {@code server} */
     private static @NonNull AttentionItem programItem(@NonNull ServerProgram program, @NonNull List<ProgramUse> uses,
-                                                      @NonNull String server, @NonNull RouteTarget target,
-                                                      @NonNull Microcopy action) {
-        return item(AttentionSeverity.WARNING, "server",
+                                                      @NonNull String server, @Nullable RouteTarget target,
+                                                      @Nullable Microcopy action) {
+        return new AttentionItem(AttentionSeverity.WARNING, "server",
             HohenheimMicrocopy.HOST_PROGRAM.of("missing_title").withArg("program", program.command())
                 .withArg("server", server),
             (program.installedBy().installs()
@@ -315,12 +314,9 @@ public final class HostAttention {
             if (severity == null) {
                 continue;
             }
-            int id = server.get(HostModel.ID);
-            items.add(item(severity, "hard-drive",
+            items.add(serverItem(severity, "hard-drive",
                 HohenheimMicrocopy.ATTENTION_TITLE.of("host_disk").withArg("name", server.get(HostModel.NAME)),
-                reading.space().fillWords(),
-                CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
-                openServer(server)));
+                reading.space().fillWords(), server));
         }
     }
 
@@ -357,10 +353,22 @@ public final class HostAttention {
      */
     static @NonNull AttentionItem troubleItem(@NonNull Row server, UsageTrouble.@NonNull Finding finding,
                                               @NonNull Map<String, Microcopy> names, @NonNull Instant now) {
-        return item(finding.severity(), finding.rule().icon(), UsageTrouble.title(finding, server, names, now),
-            UsageTrouble.detail(finding, server, now),
-            CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, (int) server.get(HostModel.ID)),
-            openServer(server));
+        return serverItem(finding.severity(), finding.rule().icon(), UsageTrouble.title(finding, server, names, now),
+            UsageTrouble.detail(finding, server, now), server);
+    }
+
+    /** @return an item about a server that opens its page, or leads nowhere where this node serves none */
+    private static @NonNull AttentionItem serverItem(@NonNull AttentionSeverity severity, @NonNull String icon,
+                                                     @NonNull Microcopy title, @Nullable Microcopy detail,
+                                                     @NonNull Row server) {
+        RouteTarget page = serverPage(server);
+        return new AttentionItem(severity, icon, title, detail, page, page == null ? null : openServer(server));
+    }
+
+    /** @return a server's page, null on a node without the Servers list (HohenheimPanel), where it has no route */
+    private static @Nullable RouteTarget serverPage(@NonNull Row server) {
+        return HohenheimRoles.hostWorkloadsEnabled()
+            ? CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, (int) server.get(HostModel.ID)) : null;
     }
 
     /** @return the action of a line that opens the server it is about, by its name */
@@ -387,10 +395,8 @@ public final class HostAttention {
             // The system mirror with one half only or a failed half: one error of its own, its arrays none each.
             SystemMirror.Trouble mirrorTrouble = SystemMirror.trouble(server);
             if (mirrorTrouble != null) {
-                items.add(item(mirrorTrouble.severity(), "hard-drive", HohenheimMicrocopy.ATTENTION_TITLE
-                    .of("mirror_trouble").withArg("name", server.get(HostModel.NAME)), mirrorTrouble.words(),
-                    CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, (int) server.get(HostModel.ID)),
-                    openServer(server)));
+                items.add(serverItem(mirrorTrouble.severity(), "hard-drive", HohenheimMicrocopy.ATTENTION_TITLE
+                    .of("mirror_trouble").withArg("name", server.get(HostModel.NAME)), mirrorTrouble.words(), server));
             }
             if (reading == null) {
                 continue;
@@ -410,22 +416,18 @@ public final class HostAttention {
                 if (spoken.covers(device) || SystemMirror.covers(mirror, device)) {
                     continue;
                 }
-                items.add(item(severity, "hard-drive",
+                items.add(serverItem(severity, "hard-drive",
                     HohenheimMicrocopy.ATTENTION_TITLE.of("storage_trouble").withArg("device", device.label())
                         .withArg("name", server.get(HostModel.NAME)),
-                    device.words(),
-                    CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
-                    openServer(server)));
+                    device.words(), server));
             }
         }
         for (DiskPools.Trouble trouble : DiskPools.troubled(servers)) {
-            items.add(item(trouble.severity(), "hard-drive",
+            items.add(serverItem(trouble.severity(), "hard-drive",
                 HohenheimMicrocopy.ATTENTION_TITLE.of("storage_trouble")
                     .withArg("device", HohenheimMicrocopy.DISK_POOL.of("pool_label").withArg("name", trouble.name()))
                     .withArg("name", trouble.server().get(HostModel.NAME)),
-                trouble.words(),
-                CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, (int) trouble.server().get(HostModel.ID)),
-                openServer(trouble.server())));
+                trouble.words(), trouble.server()));
         }
     }
 
@@ -467,15 +469,12 @@ public final class HostAttention {
                     || !NetworkSubnets.runningOut(reading.intValue())) {
                 continue;
             }
-            int id = server.get(HostModel.ID);
             int free = reading.intValue();
-            items.add(item(free > 0 ? AttentionSeverity.WARNING : AttentionSeverity.ERROR, "network-wired",
+            items.add(serverItem(free > 0 ? AttentionSeverity.WARNING : AttentionSeverity.ERROR, "network-wired",
                 HohenheimMicrocopy.ATTENTION_TITLE.of(free > 0 ? "networks_running_out" : "networks_exhausted")
                     .withArg("name", server.get(HostModel.NAME)),
                 HohenheimMicrocopy.ATTENTION_DETAIL.of("networks_left").withArg("free", free)
-                    .withArg("setting", HohenheimSettings.Networks.ADDRESS_RANGE.getPath()),
-                CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
-                openServer(server)));
+                    .withArg("setting", HohenheimSettings.Networks.ADDRESS_RANGE.getPath()), server));
         }
     }
 
@@ -627,12 +626,11 @@ public final class HostAttention {
             if (server == null) {
                 return;
             }
-            items.add(item(AttentionSeverity.WARNING, "folder-tree",
+            items.add(serverItem(AttentionSeverity.WARNING, "folder-tree",
                 HohenheimMicrocopy.ATTENTION_TITLE.of("served_folders_unsettled")
                     .withArg("host", String.valueOf((Object) server.get(HostModel.NAME))),
                 HohenheimMicrocopy.ATTENTION_DETAIL.of("served_folders_unsettled")
-                    .withArg("since", unsettled.since()).withArg("why", unsettled.why()),
-                CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, serverId), openServer(server))
+                    .withArg("since", unsettled.since()).withArg("why", unsettled.why()), server)
                 .about(AttentionSubject.host(serverId), null));
         });
     }

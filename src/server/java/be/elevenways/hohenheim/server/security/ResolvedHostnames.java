@@ -1,10 +1,13 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.net.InetAddress;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -31,6 +34,9 @@ abstract class ResolvedHostnames {
         return addresses;
     };
 
+    /** How long resolved addresses count as today's: the security sweep's hour. */
+    static final Duration RESOLVED_FOR = Duration.ofHours(1);
+
     /** DNS seam so tests never hit real DNS. */
     interface Resolver {
         /** @throws Exception when resolution fails (previous addresses stay protected) */
@@ -44,8 +50,8 @@ abstract class ResolvedHostnames {
     // Flat snapshot the request and ban paths read; swapped atomically after a refresh.
     private volatile Set<String> resolvedKeys = Set.of();
 
-    // Whether a refresh ran in this process: before one, an empty snapshot is not known to be empty.
-    private volatile boolean refreshed;
+    // When this process last resolved them: before that, an empty snapshot is not known to be empty.
+    private volatile @Nullable Instant refreshedAt;
 
     /**
      * The hostnames to keep resolved, read from their own home.
@@ -63,11 +69,13 @@ abstract class ResolvedHostnames {
     }
 
     /**
-     * The resolved protection keys (v4 address or v6 {@code <network>/64}) of every hostname, resolving once
-     * first where this process never did: never from a request or ban path, only from background work.
+     * The resolved protection keys (v4 address or v6 {@code <network>/64}) of every hostname, resolving first where
+     * this process did not within {@link #RESOLVED_FOR} (no sweep runs without the firewall role): never from a
+     * request or ban path, only from background work.
      */
     public final @NonNull Set<String> keys() {
-        if (!this.refreshed) {
+        Instant at = this.refreshedAt;
+        if (at == null || !Now.instant().isBefore(at.plus(RESOLVED_FOR))) {
             this.refresh();
         }
         return this.resolvedKeys;
@@ -120,7 +128,7 @@ abstract class ResolvedHostnames {
             snapshot.addAll(entry.getValue());
         }
         this.resolvedKeys = Set.copyOf(snapshot);
-        this.refreshed = true;
+        this.refreshedAt = Now.instant();
     }
 
     /** Test seam: replace the DNS resolver (null restores the real one). */
@@ -132,6 +140,6 @@ abstract class ResolvedHostnames {
     final void resetForTests() {
         this.keysByHost.clear();
         this.resolvedKeys = Set.of();
-        this.refreshed = false;
+        this.refreshedAt = null;
     }
 }

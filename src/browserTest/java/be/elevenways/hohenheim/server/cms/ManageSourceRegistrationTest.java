@@ -10,11 +10,11 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StackModel;
-import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.NodeRoles;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.registry.Registry;
@@ -24,7 +24,6 @@ import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.server.page.CmsRecordSources;
-import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.data.RecordSourceRegistry;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -193,12 +192,7 @@ class ManageSourceRegistrationTest extends HohenheimTestBase {
      */
     @Test
     void everyCodedKindIsReadAlikeOnEveryRoleSetALiveHostRuns() {
-        Set<Role> booted = EnumSet.noneOf(Role.class);
-        for (Role role : Role.values()) {
-            if (HohenheimRoles.enabled(role)) {
-                booted.add(role);
-            }
-        }
+        Set<Role> booted = NodeRoles.declared();
         List<RecordSourceRegistry.Entry> registered = RecordSourceRegistry.INSTANCE.snapshot();
         List<Registry.Entry<Panel>> panels = PanelRegistry.snapshot();
         int appId = saved(InstanceModel.class, row -> {
@@ -276,7 +270,7 @@ class ManageSourceRegistrationTest extends HohenheimTestBase {
                 }
             }
         } finally {
-            roles(booted);
+            NodeRoles.declare(booted);
             PanelRegistry.restoreSnapshot(panels);
             RecordSourceRegistry.INSTANCE.restoreSnapshot(registered);
             deriveFrameworkDefaults();
@@ -309,7 +303,7 @@ class ManageSourceRegistrationTest extends HohenheimTestBase {
      */
     private static void replayBoot(Set<Role> enabled, List<RecordSourceRegistry.Entry> registered,
                                    List<Registry.Entry<Panel>> panels) {
-        roles(enabled);
+        NodeRoles.declare(enabled);
         List<RecordSourceRegistry.Entry> others = new ArrayList<>();
         for (RecordSourceRegistry.Entry entry : registered) {
             if (!HohenheimIds.PRODUCT.namespace().equals(entry.source().modelId().getNamespace())) {
@@ -334,14 +328,6 @@ class ManageSourceRegistrationTest extends HohenheimTestBase {
         RoleGatedKindReads.declare();
         CmsRecordSources.ensureRegistered(admin);
         CmsRecordSources.ensureRegistered(manage);
-    }
-
-    /** Declare the node's role set and snapshot it, the way a boot's settings load does. */
-    private static void roles(Set<Role> enabled) {
-        for (Role role : Role.values()) {
-            Zenit.SETTINGS_VALUES.setValue(role.setting(), enabled.contains(role));
-        }
-        HohenheimRoles.capture();
     }
 
     /** @return the id of a row of the model saved with what {@code fill} sets */

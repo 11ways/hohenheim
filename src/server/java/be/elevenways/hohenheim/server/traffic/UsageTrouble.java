@@ -368,6 +368,36 @@ public final class UsageTrouble {
         return usage;
     }
 
+    /**
+     * The sshd's share of {@link #settle} alone, for a Hohenheim that reads no server every minute (KeepSshPenalties):
+     * told where due, its answer recorded, judged and alerted; every other finding stays as stored.
+     *
+     * AIDEV-NOTE: the row is read again after the ask, a shell call of up to a minute: its capabilities column is
+     * written whole, so the row the ask started from would write back what a heartbeat or a check stored meanwhile.
+     */
+    public static void settleSsh(int serverId, @NonNull Instant at) {
+        HostModel hosts = Models.get(HostModel.class);
+        Row asked = hosts.find().noCache().where(HostModel.ID.eq(serverId)).first();
+        SshPenalties.State told = asked == null ? null : SshPenalties.told(asked, at);
+        Row server = told == null ? null : hosts.find().noCache().where(HostModel.ID.eq(serverId)).first();
+        if (server == null) {
+            return;
+        }
+        SshPenalties.keep(server, told, at);
+        List<Finding> before = storedOf(server);
+        List<Finding> found = new ArrayList<>();
+        judgeSsh(server, found);
+        Finding ssh = found.isEmpty() ? null : found.getFirst();
+        for (Finding other : before) {
+            if (other.rule() != Rule.SSH_PENALTIES) {
+                found.add(other);
+            }
+        }
+        record(server, found, at);
+        hosts.save(server);
+        moveLatch(HostAlerts.of(server), Rule.SSH_PENALTIES, ssh, before, server, at);
+    }
+
     /** @return what the server is in trouble by now, judged from its reading, its kept levels and its last judgement */
     public static @NonNull Judgement judge(@NonNull Row server, HostReadings.@NonNull Usage usage) {
         Instant at = usage.measuredAt();
@@ -816,9 +846,17 @@ public final class UsageTrouble {
         HostPreflight.recordKeyed(server, Map.of(KEY, stored), at);
     }
 
-    /** @return what the server is in trouble by now: its stored findings while its reading is one of now */
+    /**
+     * @return what the server is in trouble by now: its stored findings while its reading is one of now, and its
+     *         sshd's, which no reading measures, until the machine answers otherwise
+     */
     public static @NonNull List<Finding> of(@NonNull Row server) {
-        return HostReadings.freshUsageOf(server) == null ? List.of() : storedOf(server);
+        List<Finding> stored = storedOf(server);
+        if (stored.isEmpty() || HostReadings.freshUsageOf(server) != null) {
+            return stored;
+        }
+        return stored.stream()
+            .filter(finding -> finding.rule() == Rule.SSH_PENALTIES && SshPenalties.drives(server)).toList();
     }
 
     /** @return the server's findings of one rule now */
@@ -885,14 +923,24 @@ public final class UsageTrouble {
                 latches.forget(rule.subject(""), about, null);
                 continue;
             }
-            Finding finding = bySubject.get(rule.subject(""));
-            Finding held = before.stream().filter(was -> was.subject().equals(rule.subject(""))).findFirst()
-                .orElse(null);
-            Strain strain = finding == null ? Strain.CLEAR : Strain.ofToken(finding.state());
-            latches.judge(rule.subject(""), strain, Strain::ofToken, about,
-                finding == null ? null : () -> alarm(finding, server, Map.of(), at),
-                () -> new HostAlerts.Alarm(rule.cleared, cleared(rule, server, held), null));
+            moveLatch(latches, rule, bySubject.get(rule.subject("")), before, server, at);
         }
+    }
+
+    /**
+     * Moves the latch of a rule with one subject to its finding, alerting a real move.
+     *
+     * @param finding the rule's finding now, null for none
+     * @param before  the findings the server held before, which the rule's leaving names
+     */
+    private static void moveLatch(HostAlerts.@NonNull Latches latches, @NonNull Rule rule, @Nullable Finding finding,
+                                  @NonNull List<Finding> before, @NonNull Row server, @NonNull Instant at) {
+        Finding held = before.stream().filter(was -> was.subject().equals(rule.subject(""))).findFirst().orElse(null);
+        Strain strain = finding == null ? Strain.CLEAR : Strain.ofToken(finding.state());
+        latches.judge(rule.subject(""), strain, Strain::ofToken, Alerts.about(HostModel.MODEL_ID,
+                server.get(HostModel.ID)),
+            finding == null ? null : () -> alarm(finding, server, Map.of(), at),
+            () -> new HostAlerts.Alarm(rule.cleared, cleared(rule, server, held), null));
     }
 
     /**

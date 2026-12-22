@@ -4957,6 +4957,18 @@
     "text": "Vervalt",
     "scope": "hohenheim_field"
   },
+  "ban_refusal_empty": {"text": "er is geen adres opgegeven", "scope": "violations"},
+  "ban_refusal_not_literal": {"text": "dit is geen IP-adres", "scope": "violations"},
+  "ban_refusal_loopback": {"text": "een loopbackadres", "scope": "violations"},
+  "ban_refusal_private": {"text": "een privéadres", "scope": "violations"},
+  "ban_refusal_own": {"text": "een van de eigen adressen van deze installatie", "scope": "violations"},
+  "ban_refusal_own_range": {"text": "bevat een van de eigen adressen van deze installatie", "scope": "violations"},
+  "ban_refusal_never_ban": {"text": "op de lijst van nooit te verbannen adressen (security.never_ban)", "scope": "violations"},
+  "ban_refusal_never_ban_range": {"text": "bevat een adres op de lijst van nooit te verbannen adressen (security.never_ban)", "scope": "violations"},
+  "ban_refusal_never_ban_name": {"text": "op de lijst van nooit te verbannen adressen (security.never_ban, opgeloste hostnaam)", "scope": "violations"},
+  "ban_refusal_never_ban_name_range": {"text": "bevat een adres op de lijst van nooit te verbannen adressen (security.never_ban, opgeloste hostnaam)", "scope": "violations"},
+  "ban_refusal_linked": {"text": "het adres van een gekoppelde server", "scope": "violations"},
+  "ban_refusal_linked_range": {"text": "bevat het adres van een gekoppelde server", "scope": "violations"},
   "ban_ip_refused": {
     "text": "Dit IP-adres kan niet verbannen worden: {$reason}",
     "scope": "violations"
@@ -25931,6 +25943,7 @@
   "set_local_network_name": [{"text": "Een naam op een lokaal netwerk zetten", "scope": "hohenheim"}, {"text": "{$actor} zette een naam op {$subject}", "scope": "hohenheim", "target": "happened"}],
   "local_network_answer": {"text": "{$actor} zette namen aan voor {$subject}", "scope": "hohenheim", "target": "happened"},
   "local_network_name_add": {"text": "{$actor} voegde een naam toe aan {$subject}", "scope": "hohenheim", "target": "happened"},
+  "keep_ssh_penalties": [{"text": "SSH zeggen welke adressen nooit verbannen worden", "scope": "hohenheim", "target": "task_label"}, {"text": "De SSH van elke server gezegd welke adressen Hohenheim nooit verbant, zodat mislukte aanmeldingen ze nooit buitensluiten; op een Hohenheim die apps draait, doet de lezing van elke minuut dit", "scope": "hohenheim", "target": "task_description"}],
   "keep_local_networks": [{"text": "De lokale netwerken bijhouden", "scope": "hohenheim", "target": "task_label"}, {"text": "Het lokale netwerk van elke server bijgehouden, en die waar namen aanstaan gelezen en beantwoord", "scope": "hohenheim", "target": "task_description"}],
   "keep_shared_folder_access": [{"text": "De toegang van de gedeelde mappen juist houden", "scope": "hohenheim", "target": "task_label"}, {"text": "Elke gedeelde map zet recht wat een schrijver sinds haar laatste blik anders instelde of erheen verplaatste: haar groep en de rechten van die groep", "scope": "hohenheim", "target": "task_description"}],
   "ln_read_failed": {"text": "{$server} antwoordde niet toen zijn netwerk gelezen werd; wat u ziet, werd eerder gelezen.", "scope": "local_network"},

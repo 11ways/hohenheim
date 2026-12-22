@@ -116,6 +116,18 @@ class NeverBanHostnamesTest {
         NeverBanHostnames.INSTANCE.refresh();
         assertThat(BanService.protectionProblem("203.0.113.81")).contains("never_ban");
         assertThat(BanService.protectionProblem("203.0.113.80")).isNull();
+
+        // The operator's address changes on a node whose firewall role is off, so no sweep resolves it: what the
+        // servers' sshd is told follows it once the sweep's hour has passed, and asks DNS no sooner.
+        NeverBanHostnames.INSTANCE.setResolver(hostname -> List.of("203.0.113.82"));
+        assertThat(ProtectedVisitors.ranges()).contains("203.0.113.81/32").doesNotContain("203.0.113.82/32");
+        Duration offset = Now.offset();
+        try {
+            Now.setOffset(offset.plus(ResolvedHostnames.RESOLVED_FOR).plusMinutes(1));
+            assertThat(ProtectedVisitors.ranges()).contains("203.0.113.82/32").doesNotContain("203.0.113.81/32");
+        } finally {
+            Now.setOffset(offset);
+        }
     }
 
     @Test

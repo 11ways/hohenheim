@@ -6,13 +6,17 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduledTask;
 import be.elevenways.zenit.common.task.TaskContext;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.net.InetAddress;
 import java.net.NetworkInterface;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
@@ -23,7 +27,12 @@ import java.util.List;
  */
 public class UpdateSystemIpAddresses extends ScheduledTask {
 
+    /** How long discovered addresses count as today's: this task's own hour. */
+    private static final Duration DISCOVERED_FOR = Duration.ofHours(1);
+
     private static volatile List<String> localAddresses = List.of();
+
+    private static volatile @Nullable Instant discoveredAt;
 
     @Override
     public @NonNull Identifier id() {
@@ -90,6 +99,7 @@ public class UpdateSystemIpAddresses extends ScheduledTask {
         addresses.add("::1");
 
         localAddresses = List.copyOf(addresses);
+        discoveredAt = Now.instant();
         Blast.log("TASK: UpdateSystemIpAddresses found", addresses.size(), "addresses");
     }
 
@@ -98,14 +108,16 @@ public class UpdateSystemIpAddresses extends ScheduledTask {
     }
 
     /**
-     * The local addresses, discovered now when no run has filled the list yet.
+     * The local addresses, discovered now when no run has within {@link #DISCOVERED_FOR}: none runs without the proxy
+     * and firewall roles, and a server's sshd is told them there too.
      *
      * AIDEV-NOTE: the scheduled boot run is asynchronous, so a reader that must not see an empty list (the own-IP ban
      * guard before enforcement starts, "Points here" on the first Addresses render) asks through this. A failed
      * enumeration is logged and leaves the list as it was.
      */
     public static @NonNull List<String> ensureDiscovered() {
-        if (localAddresses.isEmpty()) {
+        Instant at = discoveredAt;
+        if (at == null || !Now.instant().isBefore(at.plus(DISCOVERED_FOR))) {
             try {
                 discover();
             } catch (RuntimeException e) {

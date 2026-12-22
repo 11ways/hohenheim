@@ -5,7 +5,6 @@ import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
-import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HostnameAuthority;
@@ -17,7 +16,6 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.cms.common.panel.PanelEntry;
-import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -285,16 +283,11 @@ class TenantHostnameIsolationTest extends HohenheimHttpTestBase {
      */
     @Test
     void theDelegatedPanelOffersNoTierTheNodeHasSwitchedOff() {
-        Set<Role> booted = EnumSet.noneOf(Role.class);
-        for (Role role : Role.values()) {
-            if (HohenheimRoles.enabled(role)) {
-                booted.add(role);
-            }
-        }
+        Set<Role> booted = NodeRoles.declared();
         AccessContext ctx = AccessContext.of(TenantConduits.stubFor(alice));
         try {
             // 1. The full node: every projection is declared and the overview lists instances.
-            roles(EnumSet.allOf(Role.class));
+            NodeRoles.declare(EnumSet.allOf(Role.class));
             assertThat(slugsOf(ManagePanel.declareEntries()))
                 .as("step 1: a full node projects the instance tier")
                 .contains("instances", "databases", "instance-databases");
@@ -307,7 +300,7 @@ class TenantHostnameIsolationTest extends HohenheimHttpTestBase {
             // 2. The starfleet shape: proxy/DNS/firewall on, every workload tier off. The
             //    instance, database and instance-database projections have no route, the
             //    overview offers no instance list, and the proxy tier's own peers stay.
-            roles(EnumSet.of(Role.PROXY, Role.DNS, Role.FIREWALL));
+            NodeRoles.declare(EnumSet.of(Role.PROXY, Role.DNS, Role.FIREWALL));
             List<String> appliance = slugsOf(ManagePanel.declareEntries());
             assertThat(appliance)
                 .as("step 2: every workload-tier projection is absent with its role off")
@@ -322,7 +315,7 @@ class TenantHostnameIsolationTest extends HohenheimHttpTestBase {
                 .isEmpty();
 
             // 3. DNS off drops the record authoring peer and nothing else of the proxy tier.
-            roles(EnumSet.of(Role.PROXY));
+            NodeRoles.declare(EnumSet.of(Role.PROXY));
             List<String> proxyOnly = slugsOf(ManagePanel.declareEntries());
             assertThat(proxyOnly)
                 .as("step 3: no DNS authoring without the DNS role")
@@ -331,7 +324,7 @@ class TenantHostnameIsolationTest extends HohenheimHttpTestBase {
                 .as("step 3: the proxy tier is untouched")
                 .contains("domains");
         } finally {
-            roles(booted);
+            NodeRoles.declare(booted);
         }
     }
 
@@ -376,14 +369,6 @@ class TenantHostnameIsolationTest extends HohenheimHttpTestBase {
             found.addAll(instanceSources(widget.children()));
         }
         return found;
-    }
-
-    /** Declare the node's role set and snapshot it, the way a boot's settings load does. */
-    private static void roles(Set<Role> enabled) {
-        for (Role role : Role.values()) {
-            Zenit.SETTINGS_VALUES.setValue(role.setting(), enabled.contains(role));
-        }
-        HohenheimRoles.capture();
     }
 
     private static Integer site(String name, String slug) {

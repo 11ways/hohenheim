@@ -4957,6 +4957,18 @@
     "text": "Expires",
     "scope": "hohenheim_field"
   },
+  "ban_refusal_empty": {"text": "no address was given", "scope": "violations"},
+  "ban_refusal_not_literal": {"text": "not a literal IP address", "scope": "violations"},
+  "ban_refusal_loopback": {"text": "loopback address", "scope": "violations"},
+  "ban_refusal_private": {"text": "private address", "scope": "violations"},
+  "ban_refusal_own": {"text": "one of this installation's own addresses", "scope": "violations"},
+  "ban_refusal_own_range": {"text": "contains one of this installation's own addresses", "scope": "violations"},
+  "ban_refusal_never_ban": {"text": "on the security.never_ban allowlist", "scope": "violations"},
+  "ban_refusal_never_ban_range": {"text": "contains an address on the security.never_ban allowlist", "scope": "violations"},
+  "ban_refusal_never_ban_name": {"text": "on the security.never_ban allowlist (resolved hostname)", "scope": "violations"},
+  "ban_refusal_never_ban_name_range": {"text": "contains an address on the security.never_ban allowlist (resolved hostname)", "scope": "violations"},
+  "ban_refusal_linked": {"text": "the address of a linked server", "scope": "violations"},
+  "ban_refusal_linked_range": {"text": "contains the address of a linked server", "scope": "violations"},
   "ban_ip_refused": {
     "text": "This IP cannot be banned: {$reason}",
     "scope": "violations"
@@ -25931,6 +25943,7 @@
   "set_local_network_name": [{"text": "Set a name on a local network", "scope": "hohenheim"}, {"text": "{$actor} set a name on {$subject}", "scope": "hohenheim", "target": "happened"}],
   "local_network_answer": {"text": "{$actor} switched names on for {$subject}", "scope": "hohenheim", "target": "happened"},
   "local_network_name_add": {"text": "{$actor} added a name to {$subject}", "scope": "hohenheim", "target": "happened"},
+  "keep_ssh_penalties": [{"text": "Tell SSH which addresses are never banned", "scope": "hohenheim", "target": "task_label"}, {"text": "The SSH of every server told which addresses Hohenheim never bans, so failed logins never lock them out; on a Hohenheim that runs apps, its minute reading does this", "scope": "hohenheim", "target": "task_description"}],
   "keep_local_networks": [{"text": "Keep the local networks", "scope": "hohenheim", "target": "task_label"}, {"text": "Every server's local network kept, and those answering names read and answered", "scope": "hohenheim", "target": "task_description"}],
   "keep_shared_folder_access": [{"text": "Keep the shared folders' access right", "scope": "hohenheim", "target": "task_label"}, {"text": "Each shared folder puts right what a writer set otherwise or moved in since its last look: its group and the group's rights", "scope": "hohenheim", "target": "task_description"}],
   "ln_read_failed": {"text": "{$server} did not answer when its network was read; what is shown was read before.", "scope": "local_network"},
