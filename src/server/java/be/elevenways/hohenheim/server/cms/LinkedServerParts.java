@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.ClusterCodes;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
@@ -384,13 +385,8 @@ public final class LinkedServerParts {
         if (OWN_KEY.equals(key)) {
             return ownRow();
         }
-        UUID id;
-        try {
-            id = UUID.fromString(key);
-        } catch (IllegalArgumentException malformed) {
-            return null;
-        }
-        Row linked = LinkedServers.byId(id);
+        UUID id = Uuids.canonical(key);
+        Row linked = id == null ? null : LinkedServers.byId(id);
         return linked == null ? null : rowOf(linked);
     }
 

@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.spamservice.client.ManagedClient;
 import be.elevenways.spamservice.client.ManagedClientInput;
 import be.elevenways.spamservice.client.SpamserviceClient;
@@ -219,7 +220,7 @@ public final class SpamserviceClientsResource {
             .icon(Icon.of("users"))
             .reads(ResourceReads.<ManagedClient>typed(ManagedClient::id)
                 .load((key, access) -> {
-                    UUID id = SpamserviceRemoteStore.uuidOrNull(key);
+                    UUID id = Uuids.canonicalIgnoringCase(key);
                     return id == null ? null : SpamserviceRemoteStore.require(clients).client(id.toString());
                 })
                 .values(SpamserviceClientsResource::values)

@@ -70,9 +70,11 @@ class SpamserviceClientKeysPagingTest {
         assertThat(keys.reads().load().apply(UUID.randomUUID() + "~" + last, AccessContext.anonymous()))
             .as("step 2: a key under another client's address is absent").isNull();
 
-        // 3. A malformed parent on the create link is no prefill, not an exception.
-        assertThat(SpamserviceClientKeysResource.createDefaults("not-a-uuid"))
-            .as("step 3: a malformed scope prefills nothing").doesNotContainKey("client_id");
+        // 3. A malformed parent on the create link is no prefill, not an exception; a shortened id is malformed too.
+        for (String malformed : List.of("not-a-uuid", "1-2-3-4-5")) {
+            assertThat(SpamserviceClientKeysResource.createDefaults(malformed))
+                .as("step 3: a malformed scope prefills nothing: " + malformed).doesNotContainKey("client_id");
+        }
 
         // 4. ... and a well-formed one prefills the typed client id.
         assertThat(SpamserviceClientKeysResource.createDefaults(clientId))

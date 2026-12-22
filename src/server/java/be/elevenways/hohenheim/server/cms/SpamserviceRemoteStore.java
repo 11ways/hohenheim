@@ -336,15 +336,6 @@ final class SpamserviceRemoteStore {
         return value == null ? "" : String.valueOf(value);
     }
 
-    /** @return the UUID, or null when the text is not one */
-    static @Nullable UUID uuidOrNull(@NonNull String raw) {
-        try {
-            return UUID.fromString(raw.trim());
-        } catch (IllegalArgumentException invalid) {
-            return null;
-        }
-    }
-
     /** @return a remote map as the {@code name}/{@code value} rows of a two-column table, each value as text */
     static @NonNull List<Map<String, Object>> nameValueRows(@NonNull Map<String, Object> values) {
         return values.entrySet().stream().map(entry -> Map.<String, Object>of(

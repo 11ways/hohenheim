@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.outside;
 
+import be.elevenways.protoblast.common.util.Uuids;
+
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -276,13 +278,6 @@ public final class CheckWire {
 
     /** @return a thing's id from its target key, null for an own address */
     static @Nullable UUID thingOf(@NonNull String key) {
-        if (!key.startsWith("thing:")) {
-            return null;
-        }
-        try {
-            return UUID.fromString(key.substring("thing:".length()));
-        } catch (IllegalArgumentException unreadable) {
-            return null;
-        }
+        return key.startsWith("thing:") ? Uuids.canonical(key.substring("thing:".length())) : null;
     }
 }

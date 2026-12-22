@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.spamservice.client.CreatedClientKey;
 import be.elevenways.spamservice.client.ManagedClient;
 import be.elevenways.spamservice.client.ManagedClientKey;
@@ -334,7 +335,7 @@ public final class SpamserviceClientKeysResource {
             // Outside a client the list asks the service nothing, as the unscoped list always did.
             .list(ResourceList.store(table, SpamserviceRemoteStore.nothing(FIELDS),
                     SpamserviceRemoteStore.pagesUnder(ID, clients, (client, parentKey, applied, access) -> {
-                        UUID clientId = SpamserviceRemoteStore.uuidOrNull(String.valueOf(parentKey));
+                        UUID clientId = Uuids.canonicalIgnoringCase(String.valueOf(parentKey));
                         return clientId != null
                             ? client.keys(clientId.toString(), applied.page(), applied.schema().pageSize())
                             : new PageResult<>(List.of(), applied.page(), applied.schema().pageSize(), 0);
@@ -384,7 +385,7 @@ public final class SpamserviceClientKeysResource {
     /** @param parent the create link's parent key; a malformed one is no prefill, never an exception */
     static @NonNull Map<String, Object> createDefaults(@Nullable String parent) {
         Map<String, Object> values = new LinkedHashMap<>();
-        UUID clientId = parent != null ? SpamserviceRemoteStore.uuidOrNull(parent) : null;
+        UUID clientId = parent != null ? Uuids.canonicalIgnoringCase(parent) : null;
         if (clientId != null) {
             values.put("client_id", clientId);
         }
@@ -404,8 +405,8 @@ public final class SpamserviceClientKeysResource {
             String named = key.trim();
             return named.isEmpty() ? null : SpamserviceRemoteStore.found(clients, client -> client.key(named));
         }
-        UUID clientId = SpamserviceRemoteStore.uuidOrNull(key.substring(0, separator));
-        UUID keyId = SpamserviceRemoteStore.uuidOrNull(key.substring(separator + 1));
+        UUID clientId = Uuids.canonicalIgnoringCase(key.substring(0, separator));
+        UUID keyId = Uuids.canonicalIgnoringCase(key.substring(separator + 1));
         if (clientId == null || keyId == null) {
             return null;
         }
@@ -419,7 +420,7 @@ public final class SpamserviceClientKeysResource {
      */
     static @NonNull SecretResult<String> mint(@NonNull SpamserviceClient client, @NonNull String clientId,
                                               @Nullable String name, @Nullable Object key, boolean enabled) {
-        UUID parsed = SpamserviceRemoteStore.uuidOrNull(clientId);
+        UUID parsed = Uuids.canonicalIgnoringCase(clientId);
         CreatedClientKey created = created(client, parsed != null ? parsed.toString() : clientId, name, key);
         turnedOff(client, created, enabled);
         return new SecretResult<>(created.clientId() + "~" + created.id(), Secret.of(created.key()));

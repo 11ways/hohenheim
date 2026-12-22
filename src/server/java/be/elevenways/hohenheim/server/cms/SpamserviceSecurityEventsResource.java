@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.spamservice.client.SecurityEventEntry;
 import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
@@ -108,7 +109,7 @@ public final class SpamserviceSecurityEventsResource {
             .icon(Icon.of("shield-halved"))
             .reads(ResourceReads.<SecurityEventEntry>typed(SecurityEventEntry::id)
                 .load((key, access) -> {
-                    UUID id = SpamserviceRemoteStore.uuidOrNull(key);
+                    UUID id = Uuids.canonicalIgnoringCase(key);
                     return id == null ? null : SpamserviceRemoteStore.require(clients).securityEvent(id.toString());
                 })
                 .values(SpamserviceSecurityEventsResource::values)

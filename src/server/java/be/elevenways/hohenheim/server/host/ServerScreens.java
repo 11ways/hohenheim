@@ -9,11 +9,14 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.KeyedRegistry;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -337,12 +340,8 @@ public final class ServerScreens {
 
         /** @return the member a token names, null for none or one this build does not know */
         static @Nullable Unmade ofToken(@Nullable Object token) {
-            for (Unmade unmade : values()) {
-                if (unmade.token().equals(token)) {
-                    return unmade;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), Unmade::token, Texts.stringOrNull(token),
+                "screen refusal", "a server's screen");
         }
 
         /** @return why, the server named */
@@ -638,11 +637,7 @@ public final class ServerScreens {
     /** @return the account that chose what the screen of the server's machine shows, null when none was kept */
     public static @Nullable UUID chosenBy(@NonNull Row server) {
         Map<?, ?> kept = stored(machineOf(server).keeper(), CHOSEN_KEY);
-        try {
-            return kept != null && kept.get("by") instanceof String by ? UUID.fromString(by) : null;
-        } catch (IllegalArgumentException unreadable) {
-            return null;
-        }
+        return kept == null ? null : Uuids.canonical(Texts.stringOrNull(kept.get("by")));
     }
 
     // -- the helper's read ---------------------------------------------------------------------------------------------
@@ -1208,14 +1203,8 @@ public final class ServerScreens {
         if (kept == null) {
             return Asked.NEVER;
         }
-        Answer answer = null;
-        if (kept.get("answer") instanceof String word) {
-            for (Answer each : Answer.values()) {
-                if (each.name().equals(word)) {
-                    answer = each;
-                }
-            }
-        }
+        Answer answer = StoredEnum.fromStored(Answer.values(), Answer::name, Texts.stringOrNull(kept.get("answer")),
+            "screen answer", "a server's screen");
         Instant answered = null;
         if (kept.get("answered_at") instanceof String stamp) {
             try {

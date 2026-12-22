@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.spamservice.client.PageResult;
 import be.elevenways.spamservice.client.SpamWordEntry;
 import be.elevenways.spamservice.client.SpamWordInput;
@@ -146,7 +147,7 @@ public final class SpamserviceWordsResource {
             .icon(Icon.of("book"))
             .reads(ResourceReads.<SpamWordEntry>typed(SpamWordEntry::id)
                 .load((key, access) -> {
-                    UUID id = SpamserviceRemoteStore.uuidOrNull(key);
+                    UUID id = Uuids.canonicalIgnoringCase(key);
                     return id == null ? null : SpamserviceRemoteStore.require(clients).spamWord(id.toString());
                 })
                 .values(SpamserviceWordsResource::values)

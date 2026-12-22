@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.proxy;
 
 import be.elevenways.hohenheim.model.AccessRuleModel;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -86,7 +87,7 @@ public record SignedLinkKeys(@Nullable Made current, @Nullable Made old) {
                                        @Nullable String untilKey) {
         String secret = Texts.trimmedOrNull(data.get(secretKey));
         if (secret == null) return null;
-        return new Made(secret, instant(data.get(madeAtKey)), account(data.get(madeByKey)),
+        return new Made(secret, instant(data.get(madeAtKey)), Uuids.canonical(Texts.trimmedOrNull(data.get(madeByKey))),
             untilKey == null ? null : instant(data.get(untilKey)));
     }
 
@@ -106,16 +107,6 @@ public record SignedLinkKeys(@Nullable Made current, @Nullable Made old) {
         try {
             return Instant.parse(text);
         } catch (DateTimeException unreadable) {
-            return null;
-        }
-    }
-
-    private static @Nullable UUID account(@Nullable Object stored) {
-        String text = Texts.trimmedOrNull(stored);
-        if (text == null) return null;
-        try {
-            return UUID.fromString(text);
-        } catch (IllegalArgumentException unreadable) {
             return null;
         }
     }
