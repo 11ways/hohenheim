@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.outside;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import java.util.Locale;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -114,12 +115,7 @@ public enum CheckFailure {
 
     /** @return the failure a token names, null for none */
     public static @Nullable CheckFailure forToken(@Nullable String token) {
-        for (CheckFailure failure : values()) {
-            if (failure.token().equals(token)) {
-                return failure;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), failure -> failure.token().equals(token));
     }
 
     /** @return the failure a counted status stands for, its old 5RF count included; null for an answer's status */

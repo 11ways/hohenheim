@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.cluster;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -99,11 +100,6 @@ public enum CarriedCallRefusal {
         if (words == null) {
             return null;
         }
-        for (CarriedCallRefusal refusal : values()) {
-            if (refusal.message("").key().equals(words.key())) {
-                return refusal;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), refusal -> refusal.message("").key().equals(words.key()));
     }
 }

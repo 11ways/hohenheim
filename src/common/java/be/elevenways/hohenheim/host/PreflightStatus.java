@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.ui.BadgeVariant;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -71,11 +72,8 @@ public enum PreflightStatus {
      * reads as FAIL rather than as an optional or a pass.
      */
     public static @NonNull PreflightStatus fromToken(@Nullable String token) {
-        for (PreflightStatus status : values()) {
-            if (status.token.equals(token)) {
-                return status;
-            }
-        }
-        return FAIL;
+        PreflightStatus known = StoredEnum.fromStored(values(), status -> status.token, token,
+            "check status", "a server's checks");
+        return known != null ? known : FAIL;
     }
 }

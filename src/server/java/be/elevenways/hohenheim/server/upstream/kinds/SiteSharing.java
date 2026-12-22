@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.site.ProtectPath;
 import be.elevenways.hohenheim.site.SiteFileSuggestions;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.cms.common.resource.ChildList;
 import be.elevenways.zenit.cms.common.resource.RelatedList;
 import be.elevenways.zenit.common.data.DataProvider;
@@ -20,9 +21,11 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.ListField;
 import be.elevenways.zenit.common.orm.field.MapEntries;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.StringMapField;
 import be.elevenways.zenit.common.orm.model.Schema;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.validation.ValidationContext;
 import be.elevenways.zenit.common.validation.ValidationResult;
 import be.elevenways.zenit.server.http.OriginComparator;
@@ -86,10 +89,9 @@ public final class SiteSharing {
 
         /** @return the member a stored token spells; nobody for none or one this build does not know */
         public static @NonNull Readers of(@Nullable Object token) {
-            for (Readers each : values()) {
-                if (each.token.equals(token)) return each;
-            }
-            return NOBODY;
+            Readers known = StoredEnum.fromStored(values(), each -> each.token, Texts.stringOrNull(token),
+                "sharing readers", "a site's settings");
+            return known != null ? known : NOBODY;
         }
     }
 
@@ -122,10 +124,7 @@ public final class SiteSharing {
 
         /** @return the member a stored token spells, null for one this build does not know */
         public static @Nullable Keep of(@Nullable Object token) {
-            for (Keep each : values()) {
-                if (each.token.equals(token)) return each;
-            }
-            return null;
+            return BlastCollection.first(values(), each -> each.token.equals(token));
         }
 
         private @NonNull Microcopy label() {

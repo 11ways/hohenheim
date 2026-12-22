@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.constateur.words.BenchWords;
 import be.elevenways.constateur.Outcome;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.ui.BadgeVariant;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -85,12 +86,8 @@ public enum SpeedOutcome {
 
     /** @return the outcome of a stored key; one this build does not know is outcome unknown, logged once */
     public static @NonNull SpeedOutcome ofKey(@Nullable String key) {
-        for (SpeedOutcome outcome : values()) {
-            if (outcome.key.equals(key)) {
-                return outcome;
-            }
-        }
-        BenchWords.unknownMember(SpeedOutcome.class, key);
-        return OUTCOME_UNKNOWN;
+        SpeedOutcome known = StoredEnum.fromStored(values(), outcome -> outcome.key, key,
+            "speed outcome", "a speed run");
+        return known != null ? known : OUTCOME_UNKNOWN;
     }
 }

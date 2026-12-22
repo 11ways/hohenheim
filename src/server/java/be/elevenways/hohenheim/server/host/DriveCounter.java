@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -51,11 +52,6 @@ public enum DriveCounter {
 
     /** @return the counter an attribute id is, null for one that judges nothing */
     public static @Nullable DriveCounter ofAttribute(int attribute) {
-        for (DriveCounter counter : values()) {
-            if (counter.attribute == attribute) {
-                return counter;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), counter -> counter.attribute == attribute);
     }
 }

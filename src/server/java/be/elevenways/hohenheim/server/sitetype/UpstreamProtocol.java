@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.sitetype;
 
+import be.elevenways.protoblast.common.util.BlastCollection;
+
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -52,12 +54,11 @@ public enum UpstreamProtocol {
             return HTTP1;
         }
         String token = String.valueOf(value).trim();
-        for (UpstreamProtocol protocol : values()) {
-            if (protocol.token.equals(token)) {
-                return protocol;
-            }
+        UpstreamProtocol known = BlastCollection.first(values(), protocol -> protocol.token.equals(token));
+        if (known == null) {
+            throw new IllegalArgumentException("Unknown upstream_protocol '" + token + "'");
         }
-        throw new IllegalArgumentException("Unknown upstream_protocol '" + token + "'");
+        return known;
     }
 
     /**

@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.*;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
@@ -97,12 +98,7 @@ public class InstanceSnapshotModel extends Model {
 
         /** @return the member stored under this key, null for a blank or unknown one */
         public static @Nullable Status parse(@Nullable String key) {
-            for (Status status : values()) {
-                if (status.key.equals(key)) {
-                    return status;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), status -> status.key, key, "snapshot status", "a snapshot");
         }
     }
 

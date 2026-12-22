@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.spamservice;
 
+import be.elevenways.protoblast.common.util.BlastCollection;
+
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -68,12 +70,12 @@ enum SpamserviceDatabaseEnvironment {
             throw new IllegalStateException("The nested Spamservice declares no " + MANIFEST_ATTRIBUTE
                 + "; it predates the settings contract, so build Hohenheim against a current spamservice-server");
         }
-        for (SpamserviceDatabaseEnvironment environment : values()) {
-            if (declared.equals(environment.declaration)) {
-                return environment;
-            }
+        SpamserviceDatabaseEnvironment known = BlastCollection.first(values(),
+            environment -> declared.equals(environment.declaration));
+        if (known == null) {
+            throw new IllegalStateException("The nested Spamservice declares an unknown database environment '"
+                + declared + "'; update Hohenheim before deploying it");
         }
-        throw new IllegalStateException("The nested Spamservice declares an unknown database environment '"
-            + declared + "'; update Hohenheim before deploying it");
+        return known;
     }
 }

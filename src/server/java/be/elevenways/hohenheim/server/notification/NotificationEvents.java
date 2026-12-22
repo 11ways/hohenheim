@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -216,11 +217,7 @@ public enum NotificationEvents {
      * @return the member, or null when the token is not part of this vocabulary
      */
     public static @Nullable NotificationEvents byToken(@Nullable String token) {
-        for (NotificationEvents event : values()) {
-            if (event.token.equals(token)) {
-                return event;
-            }
-        }
-        return null;
+        return StoredEnum.fromStored(values(), event -> event.token, token,
+            "notification event", "a notification channel");
     }
 }

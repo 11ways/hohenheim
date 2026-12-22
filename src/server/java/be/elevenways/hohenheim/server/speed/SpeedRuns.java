@@ -11,6 +11,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.protoblast.server.process.RunningProcess;
 import be.elevenways.constateur.RunSummary;
 import be.elevenways.constateur.words.BenchWords;
@@ -23,6 +24,7 @@ import be.elevenways.constateur.ResultFile;
 import be.elevenways.constateur.RunResult;
 import be.elevenways.constateur.Scratch;
 import be.elevenways.constateur.Watchdog;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -33,6 +35,7 @@ import be.elevenways.zenit.common.orm.lease.RunClaims;
 import be.elevenways.zenit.common.orm.model.ModelChanges;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.live.LiveServer;
 import be.elevenways.zenit.server.operation.CarriedOperations;
@@ -201,13 +204,7 @@ public final class SpeedRuns {
 
         /** @return the skip a stored key names; one this build does not know is null, logged once */
         public static @Nullable Skip ofKey(@Nullable String key) {
-            for (Skip skip : values()) {
-                if (skip.key.equals(key)) {
-                    return skip;
-                }
-            }
-            BenchWords.unknownMember(Skip.class, key);
-            return null;
+            return StoredEnum.fromStored(values(), Skip::key, key, "speed run skip", "a speed run");
         }
     }
 
@@ -1071,12 +1068,7 @@ public final class SpeedRuns {
 
     /** @return the skip a refusal of {@link #open} names, or null for another refusal */
     public static @Nullable Skip skipOf(SpeedProgram.@NonNull Refused refused) {
-        for (Skip skip : Skip.values()) {
-            if (refused.key().equals("speed_skip_" + BenchWords.token(skip.key()))) {
-                return skip;
-            }
-        }
-        return null;
+        return BlastCollection.first(Skip.values(), skip -> skip.words().key().equals(refused.key()));
     }
 
     /** @return the runs of a machine, newest first, at most {@code limit}, whole: for tests and one run's detail */
@@ -1277,13 +1269,9 @@ public final class SpeedRuns {
 
         /** @return the state a kept key names; one this build does not know reads as waiting, logged once */
         public static @NonNull FamilyState ofKey(@Nullable Object key) {
-            for (FamilyState state : values()) {
-                if (state.key.equals(key)) {
-                    return state;
-                }
-            }
-            BenchWords.unknownMember(FamilyState.class, String.valueOf(key));
-            return WAITING;
+            FamilyState known = StoredEnum.fromStored(values(), FamilyState::key, Texts.stringOrNull(key),
+                "speed family state", "a speed run");
+            return known != null ? known : WAITING;
         }
     }
 

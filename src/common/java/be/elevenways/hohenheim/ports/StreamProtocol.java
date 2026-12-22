@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.ports;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -70,11 +71,7 @@ public enum StreamProtocol {
 
     /** @return the protocol a stored token names, null for one this vocabulary does not know (fail closed) */
     public static @Nullable StreamProtocol ofToken(@Nullable Object token) {
-        for (StreamProtocol protocol : values()) {
-            if (protocol.token().equals(token == null ? null : String.valueOf(token).trim())) {
-                return protocol;
-            }
-        }
-        return null;
+        String named = token == null ? null : String.valueOf(token).trim();
+        return BlastCollection.first(values(), protocol -> protocol.token().equals(named));
     }
 }

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.cluster;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -77,11 +78,8 @@ public enum LinkFailure {
         if (token == null) {
             return null;
         }
-        for (LinkFailure failure : values()) {
-            if (failure.token.equals(token)) {
-                return failure;
-            }
-        }
-        return BAD_ANSWER;
+        LinkFailure known = StoredEnum.fromStored(values(), failure -> failure.token, token,
+            "link failure", "a linked server");
+        return known != null ? known : BAD_ANSWER;
     }
 }

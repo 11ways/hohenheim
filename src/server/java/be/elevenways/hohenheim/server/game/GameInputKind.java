@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.game;
 
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -45,11 +46,6 @@ public enum GameInputKind {
 
     /** @return the kind of this token, null for none */
     public static @Nullable GameInputKind forToken(@Nullable String token) {
-        for (GameInputKind input : values()) {
-            if (input.token.equals(token)) {
-                return input;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), input -> input.token.equals(token));
     }
 }

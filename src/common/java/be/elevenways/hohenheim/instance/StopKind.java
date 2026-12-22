@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -68,17 +69,6 @@ public enum StopKind {
 
     /** @return the matching kind, or null when unknown (fail closed, never a default) */
     public static @Nullable StopKind forToken(@Nullable String token) {
-
-        if (token == null) {
-            return null;
-        }
-
-        for (StopKind kind : values()) {
-            if (kind.token.equals(token)) {
-                return kind;
-            }
-        }
-
-        return null;
+        return BlastCollection.first(values(), kind -> kind.token.equals(token));
     }
 }

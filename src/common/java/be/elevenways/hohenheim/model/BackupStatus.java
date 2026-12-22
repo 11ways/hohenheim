@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.model;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.zenit.common.orm.field.EnumField;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.ui.ColorHue;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -71,12 +72,7 @@ public enum BackupStatus {
 
     /** @return the member stored under this key, null for a blank or unknown one */
     public static @Nullable BackupStatus parse(@Nullable String key) {
-        for (BackupStatus status : values()) {
-            if (status.key.equals(key)) {
-                return status;
-            }
-        }
-        return null;
+        return StoredEnum.fromStored(values(), status -> status.key, key, "backup status", "a backup");
     }
 
     /** @return whether a ledger row in {@code status} naming {@code key} holds an artifact a restore may read */

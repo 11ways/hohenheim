@@ -23,6 +23,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.behaviour.SoftDeleteBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.*;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -969,13 +970,10 @@ public class InstanceModel extends Model {
 
     /** @return why no restart followed the stored stoppage; NONE when none is stored or the key is unknown */
     public static HohenheimActivityAction.@NonNull RestartWithheld restartWithheldOf(@NonNull Row row) {
-        String stored = row.get(RESTART_WITHHELD);
-        for (HohenheimActivityAction.RestartWithheld withheld : HohenheimActivityAction.RestartWithheld.values()) {
-            if (keyOf(withheld).equals(stored)) {
-                return withheld;
-            }
-        }
-        return HohenheimActivityAction.RestartWithheld.NONE;
+        HohenheimActivityAction.RestartWithheld known = StoredEnum.fromStored(
+            HohenheimActivityAction.RestartWithheld.values(), InstanceModel::keyOf, row.get(RESTART_WITHHELD),
+            "restart withheld reason", "an app");
+        return known != null ? known : HohenheimActivityAction.RestartWithheld.NONE;
     }
 
     /** @return the {@link #RESTART_WITHHELD} key of one reason */

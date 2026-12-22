@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.outside;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -56,11 +57,6 @@ public enum CheckFamily {
 
     /** @return the family a token names, null for none */
     public static @Nullable CheckFamily forToken(@Nullable String token) {
-        for (CheckFamily family : values()) {
-            if (family.token.equals(token)) {
-                return family;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), family -> family.token.equals(token));
     }
 }

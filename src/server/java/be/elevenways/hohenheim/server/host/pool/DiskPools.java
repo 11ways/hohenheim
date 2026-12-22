@@ -47,6 +47,7 @@ import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.lease.Lease;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.orm.lease.Leases;
@@ -169,12 +170,7 @@ public final class DiskPools {
 
         /** @return the state a stored token names, null for one this build does not know */
         public static @Nullable State ofToken(@Nullable String token) {
-            for (State state : values()) {
-                if (state.token().equals(token)) {
-                    return state;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), State::token, token, "disk pool state", "a disk pool");
         }
     }
 

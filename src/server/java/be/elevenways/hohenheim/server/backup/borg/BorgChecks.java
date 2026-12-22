@@ -13,7 +13,9 @@ import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -101,12 +103,8 @@ public final class BorgChecks {
         }
 
         static @Nullable Kind of(@Nullable Object token) {
-            for (Kind kind : values()) {
-                if (kind.token.equals(token)) {
-                    return kind;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), kind -> kind.token, Texts.stringOrNull(token),
+                "Borg check kind", "a check's attempt");
         }
     }
 
@@ -122,12 +120,8 @@ public final class BorgChecks {
         }
 
         static @Nullable Verdict of(@Nullable Object token) {
-            for (Verdict verdict : values()) {
-                if (verdict.token.equals(token)) {
-                    return verdict;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), verdict -> verdict.token, Texts.stringOrNull(token),
+                "Borg check verdict", "a check that ran");
         }
     }
 
@@ -145,12 +139,8 @@ public final class BorgChecks {
         }
 
         static @Nullable Unfinished of(@Nullable Object token) {
-            for (Unfinished unfinished : values()) {
-                if (unfinished.token.equals(token)) {
-                    return unfinished;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), unfinished -> unfinished.token, Texts.stringOrNull(token),
+                "Borg check outcome", "a check's attempt");
         }
     }
 

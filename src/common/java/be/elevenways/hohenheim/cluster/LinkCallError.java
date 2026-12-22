@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.cluster;
 
+import be.elevenways.protoblast.common.util.BlastCollection;
+
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -43,11 +45,6 @@ public enum LinkCallError {
 
     /** @return the member an answer's token names, null for none or one this build does not declare */
     public static @Nullable LinkCallError byToken(@Nullable Object token) {
-        for (LinkCallError error : values()) {
-            if (error.token.equals(token)) {
-                return error;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), error -> error.token.equals(token));
     }
 }

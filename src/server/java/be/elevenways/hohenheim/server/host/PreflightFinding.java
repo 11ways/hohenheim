@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
+import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -190,12 +192,8 @@ public enum PreflightFinding {
 
     /** @return the member stored as this token, or null for a token this build does not know */
     public static @Nullable PreflightFinding ofToken(@Nullable Object token) {
-        for (PreflightFinding finding : values()) {
-            if (finding.token().equals(token)) {
-                return finding;
-            }
-        }
-        return null;
+        return StoredEnum.fromStored(values(), PreflightFinding::token, Texts.stringOrNull(token),
+            "check finding", "a server's checks");
     }
 
     /**

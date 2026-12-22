@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -80,12 +81,7 @@ public final class HostProbe {
 
         /** @return the member stored as this token, or null for a token this build does not know */
         public static @Nullable FailureKind ofToken(@Nullable String token) {
-            for (FailureKind kind : values()) {
-                if (kind.token.equals(token)) {
-                    return kind;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), kind -> kind.token, token, "probe failure", "a server");
         }
 
         /**

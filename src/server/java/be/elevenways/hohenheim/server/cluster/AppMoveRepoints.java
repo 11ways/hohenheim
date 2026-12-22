@@ -16,6 +16,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.typed.Tree;
 import be.elevenways.protoblast.common.typed.TypedFormatException;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -115,12 +116,11 @@ final class AppMoveRepoints {
 
         /** @throws TypedFormatException for a change this build does not know */
         static @NonNull AddressChange of(@NonNull String token, @NonNull String path) {
-            for (AddressChange change : values()) {
-                if (change.token().equals(token)) {
-                    return change;
-                }
+            AddressChange known = BlastCollection.first(values(), change -> change.token().equals(token));
+            if (known == null) {
+                throw new TypedFormatException(path, "an unknown address change '" + token + "'");
             }
-            throw new TypedFormatException(path, "an unknown address change '" + token + "'");
+            return known;
         }
     }
 

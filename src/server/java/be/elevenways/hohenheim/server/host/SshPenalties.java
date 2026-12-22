@@ -6,7 +6,9 @@ import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -118,12 +120,8 @@ public final class SshPenalties {
 
         /** @return the member a stored token names, null for one this build does not know */
         static @Nullable Sshd ofToken(@Nullable Object token) {
-            for (Sshd sshd : values()) {
-                if (sshd.token.equals(token)) {
-                    return sshd;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), sshd -> sshd.token, Texts.stringOrNull(token),
+                "SSH penalties state", "a server's penalties");
         }
     }
 

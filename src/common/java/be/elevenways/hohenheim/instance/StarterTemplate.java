@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.instance;
 
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -45,11 +46,6 @@ public enum StarterTemplate {
 
     /** @return the starter seeded under this family name, null for any other */
     public static @Nullable StarterTemplate ofFamily(@NonNull String familyName) {
-        for (StarterTemplate starter : values()) {
-            if (starter.familyName.equals(familyName)) {
-                return starter;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), starter -> starter.familyName.equals(familyName));
     }
 }

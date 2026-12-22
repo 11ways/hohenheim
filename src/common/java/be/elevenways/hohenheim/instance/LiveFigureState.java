@@ -1,8 +1,11 @@
 package be.elevenways.hohenheim.instance;
 
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.ui.BadgeVariant;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.Objects;
 
 /**
  * Where a service's live figure stands: read from its last answer, unanswered by its last probe, not asked because
@@ -47,11 +50,6 @@ public enum LiveFigureState {
 
     /** @return the state a wire token names; an unknown or absent one is {@link #WAITING}, which claims nothing */
     public static @NonNull LiveFigureState forToken(@Nullable Object token) {
-        for (LiveFigureState state : values()) {
-            if (state.token.equals(token)) {
-                return state;
-            }
-        }
-        return WAITING;
+        return Objects.requireNonNullElse(BlastCollection.first(values(), state -> state.token.equals(token)), WAITING);
     }
 }

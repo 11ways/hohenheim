@@ -4,6 +4,8 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.orm.field.EnumField;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
+import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -72,12 +74,9 @@ public enum GuestNameServerChoice {
 
     /** @return the member a settings map stores as {@code token}; LEAVE for a missing or unknown one */
     public static @NonNull GuestNameServerChoice fromToken(@Nullable Object token) {
-        for (GuestNameServerChoice choice : values()) {
-            if (choice.token.equals(token)) {
-                return choice;
-            }
-        }
-        return LEAVE;
+        GuestNameServerChoice known = StoredEnum.fromStored(values(), choice -> choice.token, Texts.stringOrNull(token),
+            "guest name server choice", "a guest's settings");
+        return known != null ? known : LEAVE;
     }
 
     /** @return the choice a machine's settings declare under {@link #SETTING} */

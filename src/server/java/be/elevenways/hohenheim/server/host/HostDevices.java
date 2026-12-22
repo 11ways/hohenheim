@@ -26,9 +26,11 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -133,12 +135,8 @@ public final class HostDevices {
 
         /** @return the member a token names, null for one this build does not know */
         public static @Nullable ServerHold ofToken(@Nullable Object token) {
-            for (ServerHold hold : values()) {
-                if (hold.token().equals(token)) {
-                    return hold;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), ServerHold::token, Texts.stringOrNull(token),
+                "device hold", "a server's devices");
         }
 
         /** @return why the server keeps it, the server named */

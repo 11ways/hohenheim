@@ -2,8 +2,8 @@ package be.elevenways.hohenheim.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -285,16 +285,7 @@ public enum DeviceType {
 
     /** @return the member stored as {@code token}, or null when it is no member */
     public static @Nullable DeviceType parse(@Nullable Object token) {
-        if (token == null) {
-            return null;
-        }
-        String text = token.toString();
-        for (DeviceType type : values()) {
-            if (type.token.equals(text)) {
-                return type;
-            }
-        }
-        return null;
+        return token == null ? null : BlastCollection.first(values(), type -> type.token.equals(token.toString()));
     }
 
     /**

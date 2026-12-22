@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.dns;
 
 import be.elevenways.hohenheim.model.DnsPeerModel;
 import be.elevenways.hohenheim.net.Hostnames;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -59,12 +60,7 @@ public final class DnsTsig {
                 return null;
             }
             String key = Hostnames.stripTrailingDots(value.trim().toLowerCase(Locale.ROOT));
-            for (Algorithm algorithm : values()) {
-                if (algorithm.key.equals(key)) {
-                    return algorithm;
-                }
-            }
-            return null;
+            return BlastCollection.first(values(), algorithm -> algorithm.key.equals(key));
         }
     }
 

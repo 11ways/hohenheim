@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.zenit.common.orm.field.StoredEnum;
+
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -53,11 +55,8 @@ public enum GuestResolver {
 
     /** @return the member a stored key names, {@link #UNREAD} for none or one no member has */
     public static @NonNull GuestResolver of(@Nullable String key) {
-        for (GuestResolver resolver : values()) {
-            if (resolver.key.equals(key)) {
-                return resolver;
-            }
-        }
-        return UNREAD;
+        GuestResolver known = StoredEnum.fromStored(values(), resolver -> resolver.key, key,
+            "guest resolver", "an app");
+        return known != null ? known : UNREAD;
     }
 }

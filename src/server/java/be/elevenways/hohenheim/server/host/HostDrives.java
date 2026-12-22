@@ -13,6 +13,7 @@ import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.RecordReadLines;
@@ -102,12 +103,7 @@ public final class HostDrives {
 
         /** @return the member a stored token names, null for one this build does not know */
         public static @Nullable Holds ofToken(@Nullable String token) {
-            for (Holds holds : values()) {
-                if (holds.token().equals(token)) {
-                    return holds;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), Holds::token, token, "drive use", "a server's drives");
         }
     }
 

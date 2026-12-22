@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.network;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.field.EnumField;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
+import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -84,12 +86,9 @@ public enum NetworkWayOut {
 
     /** @return the member stored as {@code token}; NONE for a missing or unknown one */
     public static @NonNull NetworkWayOut fromToken(@Nullable Object token) {
-        for (NetworkWayOut way : values()) {
-            if (way.token.equals(token)) {
-                return way;
-            }
-        }
-        return NONE;
+        NetworkWayOut known = StoredEnum.fromStored(values(), way -> way.token, Texts.stringOrNull(token),
+            "network way out", "a network");
+        return known != null ? known : NONE;
     }
 
     /** @return the field over this vocabulary, NONE by default */

@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.model;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -80,12 +81,7 @@ public enum HostMode {
 
     /** The member a stored token names, or null for a null, blank or unknown token. */
     public static @Nullable HostMode parse(@Nullable String token) {
-        for (HostMode mode : values()) {
-            if (mode.token.equals(token)) {
-                return mode;
-            }
-        }
-        return null;
+        return StoredEnum.fromStored(values(), mode -> mode.token, token, "server mode", "a server");
     }
 
     /**

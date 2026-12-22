@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.source;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -55,14 +56,6 @@ public enum WebhookOutcome {
 
     /** @return the outcome a stored action token names, or null for a delivery still being decided */
     public static @Nullable WebhookOutcome ofToken(@Nullable String token) {
-        if (token == null) {
-            return null;
-        }
-        for (WebhookOutcome outcome : values()) {
-            if (outcome.token.equals(token)) {
-                return outcome;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), outcome -> outcome.token.equals(token));
     }
 }

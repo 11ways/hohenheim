@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
+import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -41,12 +43,8 @@ public enum SnapshotPause {
 
     /** @return the member a backup's summary stored, null for none or one this build does not know */
     public static @Nullable SnapshotPause forToken(@Nullable Object token) {
-        for (SnapshotPause pause : values()) {
-            if (pause.token.equals(token)) {
-                return pause;
-            }
-        }
-        return null;
+        return StoredEnum.fromStored(values(), pause -> pause.token, Texts.stringOrNull(token),
+            "snapshot pause", "a backup's summary");
     }
 
     /** @return how an app whose package declares {@code declared} (null: says nothing) is held still */

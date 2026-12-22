@@ -4,6 +4,7 @@ import be.elevenways.hawkeye.common.customelement.AttributeToken;
 import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.site.SiteHostnamesCell;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.cms.common.resource.HealthTone;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.common.Zenit;
@@ -68,12 +69,7 @@ final class ToldFacts {
 
     /** @return the tone a token names, null for one this build does not know */
     static @Nullable HealthTone toneOf(@Nullable Object token) {
-        for (HealthTone tone : HealthTone.values()) {
-            if (tone.token().equals(token)) {
-                return tone;
-            }
-        }
-        return null;
+        return BlastCollection.first(HealthTone.values(), tone -> tone.token().equals(token));
     }
 
     /** @return a state line as a told document holds it; its certificate name and link, the reader's, left out */

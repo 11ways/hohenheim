@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.protoblast.common.value.Percent;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.widget.common.data.UsageData;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -94,12 +95,8 @@ public enum DiskFill implements HostAlerts.Judged {
 
     /** @return the member a stored token names; a token this build does not know fails closed as critical */
     public static @NonNull DiskFill ofToken(@NonNull String token) {
-        for (DiskFill fill : values()) {
-            if (fill.token().equals(token)) {
-                return fill;
-            }
-        }
-        return CRITICAL;
+        DiskFill known = StoredEnum.fromStored(values(), DiskFill::token, token, "disk fill", "a server's alert");
+        return known != null ? known : CRITICAL;
     }
 
     /** @return the severity an attention item about this disk raises, null when it raises none */

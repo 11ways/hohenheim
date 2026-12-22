@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -101,12 +102,11 @@ public enum ImageOrigin {
         if (key == null || key.isBlank()) {
             return CATALOG;
         }
-        for (ImageOrigin origin : values()) {
-            if (origin.key.equals(key)) {
-                return origin;
-            }
+        ImageOrigin known = BlastCollection.first(values(), origin -> origin.key.equals(key));
+        if (known == null) {
+            throw new IllegalArgumentException("Unknown image origin key: " + key);
         }
-        throw new IllegalArgumentException("Unknown image origin key: " + key);
+        return known;
     }
 
     /** @return the origin a kind's settings declare under {@link #SETTING}; throws by name for an unknown key */

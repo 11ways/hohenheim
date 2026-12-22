@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.ports;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -43,12 +44,8 @@ public enum PortPurpose {
 
     /** @return the purpose a port name declares; an unknown name is {@link #OTHER}, which carries no SRV record */
     public static @NonNull PortPurpose forName(@Nullable String name) {
-        for (PortPurpose purpose : values()) {
-            if (purpose.token().equals(name)) {
-                return purpose;
-            }
-        }
-        return OTHER;
+        PortPurpose known = BlastCollection.first(values(), purpose -> purpose.token().equals(name));
+        return known != null ? known : OTHER;
     }
 
     /** @return the purpose in words */

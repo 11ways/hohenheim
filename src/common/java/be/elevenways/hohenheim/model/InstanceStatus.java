@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.model;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -193,12 +194,7 @@ public enum InstanceStatus {
      * @return the member storing exactly this token, or null for an unknown token
      */
     public static @Nullable InstanceStatus forToken(@Nullable String token) {
-        for (InstanceStatus status : values()) {
-            if (status.token.equals(token)) {
-                return status;
-            }
-        }
-        return null;
+        return StoredEnum.fromStored(values(), status -> status.token, token, "app status", "an app");
     }
 
     /** The tokens of every member the predicate accepts, in declaration order. */

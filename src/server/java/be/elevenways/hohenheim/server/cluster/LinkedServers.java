@@ -26,6 +26,7 @@ import be.elevenways.protoblast.common.i18n.wording.Wording.RecentDay;
 import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
@@ -208,12 +209,7 @@ public final class LinkedServers {
 
         /** @return the member a token names, null for one this build does not declare */
         public static @Nullable Removal byToken(@Nullable String token) {
-            for (Removal removal : values()) {
-                if (removal.token.equals(token)) {
-                    return removal;
-                }
-            }
-            return null;
+            return BlastCollection.first(values(), removal -> removal.token.equals(token));
         }
     }
 

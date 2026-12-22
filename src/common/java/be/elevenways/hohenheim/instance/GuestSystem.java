@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.field.EnumField;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
+import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -68,12 +70,9 @@ public enum GuestSystem {
 
     /** @return the member stored as {@code token}; UNSTATED for a missing or unknown one, which states nothing */
     public static @NonNull GuestSystem fromToken(@Nullable Object token) {
-        for (GuestSystem system : values()) {
-            if (system.token.equals(token)) {
-                return system;
-            }
-        }
-        return UNSTATED;
+        GuestSystem known = StoredEnum.fromStored(values(), system -> system.token, Texts.stringOrNull(token),
+            "guest system", "a guest's settings");
+        return known != null ? known : UNSTATED;
     }
 
     /** @return the system a machine's settings state under {@link #SETTING} */

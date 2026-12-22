@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.field.EnumField;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -99,12 +100,7 @@ public enum DelegationVerdict {
 
     /** The member behind a stored token, or null for anything this build does not declare. */
     public static @Nullable DelegationVerdict forToken(@Nullable String token) {
-        for (DelegationVerdict verdict : values()) {
-            if (verdict.token.equals(token)) {
-                return verdict;
-            }
-        }
-        return null;
+        return StoredEnum.fromStored(values(), verdict -> verdict.token, token, "delegation verdict", "a DNS zone");
     }
 
     /** @return the more severe of the two, the declaration order being the severity order */

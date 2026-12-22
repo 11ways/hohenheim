@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.security.SecretShapes;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -95,12 +96,7 @@ public final class DynamicDnsService {
 
         /** @return the member a word names, null for a word none of them is */
         public static @Nullable Status forWord(@Nullable String word) {
-            for (Status status : values()) {
-                if (status.word.equals(word)) {
-                    return status;
-                }
-            }
-            return null;
+            return BlastCollection.first(values(), status -> status.word.equals(word));
         }
     }
 

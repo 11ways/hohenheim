@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.value.Percent;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -207,12 +208,8 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
 
         /** @return the member a stored token names, null for none or one this build does not know */
         public static @Nullable NotKnown ofToken(@Nullable String token) {
-            for (NotKnown reason : values()) {
-                if (reason.token().equals(token)) {
-                    return reason;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), NotKnown::token, token,
+                "unknown health reason", "a server's drives");
         }
     }
 

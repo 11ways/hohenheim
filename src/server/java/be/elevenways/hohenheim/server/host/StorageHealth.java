@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -74,11 +75,8 @@ public enum StorageHealth implements HostAlerts.Judged {
 
     /** @return the member a stored token names; a token this build does not know fails closed as degraded */
     public static @NonNull StorageHealth ofToken(@Nullable String token) {
-        for (StorageHealth health : values()) {
-            if (health.token().equals(token)) {
-                return health;
-            }
-        }
-        return DEGRADED;
+        StorageHealth known = StoredEnum.fromStored(values(), StorageHealth::token, token,
+            "storage health", "a server's storage");
+        return known != null ? known : DEGRADED;
     }
 }

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -42,12 +43,7 @@ public enum HttpsChoice {
 
     /** @return the choice an HTTPS entry holds, null for a value this vocabulary does not know */
     public static @Nullable HttpsChoice ofToken(@Nullable String token) {
-        for (HttpsChoice choice : values()) {
-            if (choice.token().equals(token)) {
-                return choice;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), choice -> choice.token().equals(token));
     }
 
     /** Whether the step asks for a certificate chain and its private key. */

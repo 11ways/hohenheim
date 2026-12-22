@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.traffic.common.StatusClass;
 import be.elevenways.zenit.traffic.common.TrafficHit;
@@ -84,18 +85,12 @@ public final class DnsTraffic {
 
         /** @return the outcome a counted status stands for, by the statuses table's key; null for none */
         public static @Nullable Outcome ofStatus(@NonNull String status) {
-            for (Outcome each : values()) {
-                if (String.valueOf(each.status).equals(status)) return each;
-            }
-            return null;
+            return BlastCollection.first(values(), each -> String.valueOf(each.status).equals(status));
         }
 
         /** @return the outcome a token names, null for none */
         public static @Nullable Outcome forToken(@NonNull String token) {
-            for (Outcome each : values()) {
-                if (each.token().equals(token)) return each;
-            }
-            return null;
+            return BlastCollection.first(values(), each -> each.token().equals(token));
         }
     }
 

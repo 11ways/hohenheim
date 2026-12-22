@@ -29,6 +29,8 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.server.LevelTotals;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
@@ -171,12 +173,8 @@ public final class UsageTrouble {
 
         /** @return the member a stored token names; one this build does not know fails closed as an error */
         public static @NonNull Strain ofToken(@NonNull String token) {
-            for (Strain strain : values()) {
-                if (strain.token().equals(token)) {
-                    return strain;
-                }
-            }
-            return ERROR;
+            Strain known = StoredEnum.fromStored(values(), Strain::token, token, "strain", "a server's alert");
+            return known != null ? known : ERROR;
         }
     }
 
@@ -245,12 +243,8 @@ public final class UsageTrouble {
 
         /** @return the rule a stored token names, null for one this build does not know */
         static @Nullable Rule ofToken(@Nullable Object token) {
-            for (Rule rule : values()) {
-                if (rule.token.equals(token)) {
-                    return rule;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), rule -> rule.token, Texts.stringOrNull(token),
+                "usage alert rule", "a usage alert");
         }
     }
 

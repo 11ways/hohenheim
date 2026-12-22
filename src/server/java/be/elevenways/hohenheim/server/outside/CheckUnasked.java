@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.outside;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -43,11 +44,6 @@ public enum CheckUnasked {
 
     /** @return the reason a token names, null for none or one this build does not know */
     public static @Nullable CheckUnasked forToken(@Nullable Object token) {
-        for (CheckUnasked reason : values()) {
-            if (reason.token().equals(token)) {
-                return reason;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), reason -> reason.token().equals(token));
     }
 }

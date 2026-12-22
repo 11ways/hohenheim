@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.instance;
 
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -52,15 +53,6 @@ public enum VariableKind {
 
     /** @return the member stored as {@code token}, or null when it is no member (a writer refuses it) */
     public static @Nullable VariableKind parse(@Nullable Object token) {
-        if (token == null) {
-            return null;
-        }
-        String text = token.toString();
-        for (VariableKind kind : values()) {
-            if (kind.token.equals(text)) {
-                return kind;
-            }
-        }
-        return null;
+        return token == null ? null : BlastCollection.first(values(), kind -> kind.token.equals(token.toString()));
     }
 }

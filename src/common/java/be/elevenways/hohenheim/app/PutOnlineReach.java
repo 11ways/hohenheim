@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.app;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -91,12 +92,7 @@ public enum PutOnlineReach {
 
     /** @return the reach a route names, null for a token this vocabulary does not know */
     public static @Nullable PutOnlineReach ofToken(@Nullable String token) {
-        for (PutOnlineReach reach : values()) {
-            if (reach.token().equals(token)) {
-                return reach;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), reach -> reach.token().equals(token));
     }
 
     /**

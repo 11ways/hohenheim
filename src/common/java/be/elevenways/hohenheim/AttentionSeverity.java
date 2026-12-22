@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim;
 
 import be.elevenways.hawkeye.common.annotation.HawkeyeGlobal;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.cms.common.resource.HealthTone;
 import be.elevenways.zenit.common.ui.BadgeVariant;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -77,11 +78,10 @@ public enum AttentionSeverity {
      *         instead of rendering an item the stylesheet cannot tint
      */
     public static @NonNull AttentionSeverity of(@NonNull String key) {
-        for (AttentionSeverity severity : values()) {
-            if (severity.key.equals(key)) {
-                return severity;
-            }
+        AttentionSeverity known = BlastCollection.first(values(), severity -> severity.key.equals(key));
+        if (known == null) {
+            throw new IllegalArgumentException("Unknown attention severity: " + key);
         }
-        throw new IllegalArgumentException("Unknown attention severity: " + key);
+        return known;
     }
 }

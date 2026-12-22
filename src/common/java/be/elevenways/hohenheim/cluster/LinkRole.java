@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.cluster;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -37,11 +38,6 @@ public enum LinkRole {
 
     /** @return the member a stored token names, null for a token this build does not declare */
     public static @Nullable LinkRole byToken(@Nullable String token) {
-        for (LinkRole role : values()) {
-            if (role.token.equals(token)) {
-                return role;
-            }
-        }
-        return null;
+        return StoredEnum.fromStored(values(), role -> role.token, token, "link role", "a linked server");
     }
 }

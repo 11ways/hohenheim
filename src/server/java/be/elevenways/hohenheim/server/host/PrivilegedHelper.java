@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.server.cli.HostInstallerCommand;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -1281,12 +1282,7 @@ public final class PrivilegedHelper {
 
         /** @return the member a probe printed, null for anything else (the machine did not answer) */
         public static @Nullable Probed of(@NonNull String printed) {
-            for (Probed probed : values()) {
-                if (probed.name().equalsIgnoreCase(printed.trim())) {
-                    return probed;
-                }
-            }
-            return null;
+            return BlastCollection.first(values(), probed -> probed.name().equalsIgnoreCase(printed.trim()));
         }
     }
 

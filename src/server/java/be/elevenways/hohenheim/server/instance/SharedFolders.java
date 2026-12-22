@@ -33,6 +33,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationTold;
@@ -1506,12 +1507,9 @@ public final class SharedFolders {
 
         /** @return the member a stored value names */
         static @NonNull LeftReason of(@NonNull String stored) {
-            for (LeftReason reason : values()) {
-                if (reason.name().equals(stored)) {
-                    return reason;
-                }
-            }
-            return NOT_REMOVED;
+            LeftReason known = StoredEnum.fromStored(values(), LeftReason::name, stored,
+                "left reason", "a folder's release");
+            return known != null ? known : NOT_REMOVED;
         }
     }
 

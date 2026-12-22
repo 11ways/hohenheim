@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.cluster;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -84,12 +85,8 @@ public enum JoinRefusal {
 
     /** @return the member a token names, {@link #UNREADABLE} for one this build does not declare */
     public static @NonNull JoinRefusal byToken(@NonNull String token) {
-        for (JoinRefusal refusal : values()) {
-            if (refusal.token.equals(token)) {
-                return refusal;
-            }
-        }
-        return UNREADABLE;
+        JoinRefusal known = BlastCollection.first(values(), refusal -> refusal.token.equals(token));
+        return known != null ? known : UNREADABLE;
     }
 
     /**

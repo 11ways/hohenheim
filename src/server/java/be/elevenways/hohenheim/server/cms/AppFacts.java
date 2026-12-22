@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Source;
 import be.elevenways.hohenheim.site.SiteHostnamesCell;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.common.Zenit;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -140,11 +141,6 @@ record AppFacts(@NonNull Source source, int id, @NonNull String name, @NonNull M
     }
 
     private static @Nullable Source sourceOf(@NonNull String token) {
-        for (Source source : Source.values()) {
-            if (source.token().equals(token)) {
-                return source;
-            }
-        }
-        return null;
+        return BlastCollection.first(Source.values(), source -> source.token().equals(token));
     }
 }

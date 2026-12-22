@@ -19,6 +19,7 @@ import be.elevenways.protoblast.common.http.UserAgent;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
@@ -116,10 +117,7 @@ public final class SiteAccessLogPage implements RecordTab.Rendered<Row> {
 
         /** @return the choice a token spells, today for none (the tab's opening range) */
         static @NonNull When of(@Nullable String token) {
-            for (When each : values()) {
-                if (each.token.equals(token)) return each;
-            }
-            return TODAY;
+            return Objects.requireNonNullElse(BlastCollection.first(values(), each -> each.token.equals(token)), TODAY);
         }
     }
 

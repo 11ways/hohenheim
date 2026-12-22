@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.field.EnumField;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
+import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -128,12 +130,9 @@ public enum GuestNetworkMode {
 
     /** @return the member stamped on a guest as {@code token} by its driver, every member included; HIDDEN otherwise */
     public static @NonNull GuestNetworkMode fromStamp(@Nullable Object token) {
-        for (GuestNetworkMode mode : values()) {
-            if (mode.token.equals(token)) {
-                return mode;
-            }
-        }
-        return HIDDEN;
+        GuestNetworkMode known = StoredEnum.fromStored(values(), mode -> mode.token, Texts.stringOrNull(token),
+            "guest network mode", "a guest's stamp");
+        return known != null ? known : HIDDEN;
     }
 
     /** @return the mode a machine's settings declare under {@link #SETTING} */

@@ -9,6 +9,7 @@ import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.activity.ActivityAction;
 import be.elevenways.zenit.common.orm.activity.ActivityActions;
 import be.elevenways.zenit.common.orm.activity.ActivitySeverity;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.history.HistoryVisibility;
 import be.elevenways.zenit.common.orm.activity.FactShape;
 import be.elevenways.zenit.common.orm.field.EnumField;
@@ -352,12 +353,9 @@ public enum HohenheimActivityAction implements ActivityAction {
 
         /** @return the words of a stored token, null for one no member stores */
         static @Nullable Microcopy labelOf(@NonNull String token) {
-            for (ObservedWorkload observed : values()) {
-                if (observed.token().equals(token)) {
-                    return observed.label();
-                }
-            }
-            return null;
+            ObservedWorkload known = StoredEnum.fromStored(values(), ObservedWorkload::token, token,
+                "observed workload", "an activity entry");
+            return known == null ? null : known.label();
         }
     }
 

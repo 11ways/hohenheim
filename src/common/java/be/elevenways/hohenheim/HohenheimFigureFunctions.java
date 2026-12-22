@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.channel.ChannelLinks;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.ui.BadgeVariant;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -217,7 +218,8 @@ public final class HohenheimFigureFunctions {
             }
             case SILENT -> NOT_ANSWERING;
             case NOT_RUNNING -> {
-                InstanceStatus status = InstanceStatus.forToken(String.valueOf(((Map<?, ?>) figure).get(STATUS_KEY)));
+                InstanceStatus status = InstanceStatus.forToken(
+                    Texts.stringOrNull(((Map<?, ?>) figure).get(STATUS_KEY)));
                 yield status == null ? CHECKING : status.label();
             }
             case WAITING -> CHECKING;

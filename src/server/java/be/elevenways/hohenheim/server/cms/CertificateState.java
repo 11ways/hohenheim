@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.WordedState;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.common.ui.BadgeVariant;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -76,11 +77,10 @@ enum CertificateState implements WordedState {
      * @throws IllegalArgumentException for a token no state carries
      */
     static @NonNull CertificateState ofToken(@NonNull String token) {
-        for (CertificateState state : values()) {
-            if (state.token.equals(token)) {
-                return state;
-            }
+        CertificateState known = BlastCollection.first(values(), state -> state.token.equals(token));
+        if (known == null) {
+            throw new IllegalArgumentException("No certificate state " + token);
         }
-        throw new IllegalArgumentException("No certificate state " + token);
+        return known;
     }
 }

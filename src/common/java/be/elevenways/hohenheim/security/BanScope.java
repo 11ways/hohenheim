@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.security;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
@@ -107,13 +108,7 @@ public enum BanScope {
         if (token == null || token.isBlank()) {
             return WEB;
         }
-        String trimmed = token.trim();
-        for (BanScope scope : values()) {
-            if (scope.token.equals(trimmed)) {
-                return scope;
-            }
-        }
-        return null;
+        return StoredEnum.fromStored(values(), scope -> scope.token, token.trim(), "ban scope", "a ban");
     }
 
     /**

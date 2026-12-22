@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.ui.BadgeVariant;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -78,14 +80,8 @@ public enum InstallMediaFetchState {
 
     /** @return the member stored as {@code token}; null and unknown tokens read as {@link #FAILED} */
     public static @NonNull InstallMediaFetchState of(@Nullable Object token) {
-        if (token != null) {
-            String text = token.toString();
-            for (InstallMediaFetchState state : values()) {
-                if (state.token.equals(text)) {
-                    return state;
-                }
-            }
-        }
-        return FAILED;
+        InstallMediaFetchState known = StoredEnum.fromStored(values(), state -> state.token,
+            Texts.stringOrNull(token), "install media fetch state", "an install medium");
+        return known != null ? known : FAILED;
     }
 }

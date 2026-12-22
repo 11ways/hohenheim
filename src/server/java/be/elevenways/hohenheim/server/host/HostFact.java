@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.widget.common.data.UsageData;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -104,11 +105,6 @@ public enum HostFact {
 
     /** @return the member stored under this key, or null for a key this build does not know */
     public static @Nullable HostFact ofToken(@Nullable String token) {
-        for (HostFact fact : values()) {
-            if (fact.token().equals(token)) {
-                return fact;
-            }
-        }
-        return null;
+        return StoredEnum.fromStored(values(), HostFact::token, token, "server fact", "a server's facts");
     }
 }

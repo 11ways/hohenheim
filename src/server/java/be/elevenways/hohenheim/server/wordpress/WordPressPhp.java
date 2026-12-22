@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.wordpress;
 
+import be.elevenways.protoblast.common.util.BlastCollection;
+
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -75,14 +77,6 @@ public enum WordPressPhp {
 
     /** @return the matching member, or null when no member carries this version (fail closed) */
     public static @Nullable WordPressPhp forVersion(@Nullable String version) {
-        if (version == null) {
-            return null;
-        }
-        for (WordPressPhp php : values()) {
-            if (php.version.equals(version)) {
-                return php;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), php -> php.version.equals(version));
     }
 }

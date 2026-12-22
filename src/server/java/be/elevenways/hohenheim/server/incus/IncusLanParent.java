@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.incus;
 
 import be.elevenways.hohenheim.server.host.PreflightFinding;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -81,12 +82,7 @@ public final class IncusLanParent {
 
         /** @return the member whose daemon value this is, or null */
         public static @Nullable NicType ofToken(@Nullable Object token) {
-            for (NicType type : values()) {
-                if (type.token.equals(token)) {
-                    return type;
-                }
-            }
-            return null;
+            return BlastCollection.first(values(), type -> type.token.equals(token));
         }
     }
 

@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.field.EnumField;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
+import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -65,12 +67,9 @@ public enum GuestDrivers {
 
     /** @return the member stored as {@code token}; VIRTIO for a missing or unknown one, the daemon's own default */
     public static @NonNull GuestDrivers fromToken(@Nullable Object token) {
-        for (GuestDrivers drivers : values()) {
-            if (drivers.token.equals(token)) {
-                return drivers;
-            }
-        }
-        return VIRTIO;
+        GuestDrivers known = StoredEnum.fromStored(values(), drivers -> drivers.token, Texts.stringOrNull(token),
+            "guest drivers", "a guest's settings");
+        return known != null ? known : VIRTIO;
     }
 
     /** @return the drivers a machine's settings declare under {@link #SETTING} */

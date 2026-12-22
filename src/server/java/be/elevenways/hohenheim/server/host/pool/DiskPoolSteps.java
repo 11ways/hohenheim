@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.host.pool;
 import be.elevenways.hohenheim.model.DiskPoolJournalModel;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -108,12 +109,7 @@ public final class DiskPoolSteps {
 
         /** @return the phase a stored token names, null for one this build does not know */
         public static @Nullable Phase ofToken(@Nullable String token) {
-            for (Phase phase : values()) {
-                if (phase.token().equals(token)) {
-                    return phase;
-                }
-            }
-            return null;
+            return StoredEnum.fromStored(values(), Phase::token, token, "disk pool phase", "a disk pool's step");
         }
     }
 

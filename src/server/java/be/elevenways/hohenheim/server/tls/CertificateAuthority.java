@@ -12,6 +12,7 @@ import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -143,12 +144,9 @@ public final class CertificateAuthority {
             if (found == null || !found.find()) {
                 return null;
             }
-            for (Refusal refusal : Refusal.values()) {
-                if (refusal.name().equals(found.group(1))) {
-                    return new Refused(refusal, found.group(2));
-                }
-            }
-            return null;
+            Refusal refusal = StoredEnum.fromStored(Refusal.values(), Refusal::name, found.group(1),
+                "certificate refusal", "a certificate's stored failure");
+            return refusal == null ? null : new Refused(refusal, found.group(2));
         }
     }
 

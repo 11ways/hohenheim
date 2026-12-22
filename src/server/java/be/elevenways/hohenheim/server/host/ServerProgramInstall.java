@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -59,12 +60,7 @@ public final class ServerProgramInstall {
 
         /** @return the member printed as {@code token}, null for a word the arm does not print */
         static @Nullable Said ofToken(@NonNull String token) {
-            for (Said said : values()) {
-                if (said.token.equals(token)) {
-                    return said;
-                }
-            }
-            return null;
+            return BlastCollection.first(values(), said -> said.token.equals(token));
         }
     }
 

@@ -1,8 +1,8 @@
 package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -99,11 +99,6 @@ public enum PlacementRefusal {
 
     /** @return the member whose words these are, null for a refusal this vocabulary does not declare */
     public static @Nullable PlacementRefusal of(@NonNull Microcopy words) {
-        for (PlacementRefusal refusal : values()) {
-            if (refusal.text.key().equals(words.key())) {
-                return refusal;
-            }
-        }
-        return null;
+        return BlastCollection.first(values(), refusal -> refusal.text.key().equals(words.key()));
     }
 }

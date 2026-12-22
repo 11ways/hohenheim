@@ -12,6 +12,7 @@ import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.RecordReadLines;
@@ -144,12 +145,9 @@ public final class SystemMirror {
 
         /** @return the state a token names; one this build does not know fails closed as a failed half */
         static @NonNull State ofToken(@NonNull String token) {
-            for (State state : values()) {
-                if (state.token().equals(token)) {
-                    return state;
-                }
-            }
-            return HALF_FAILED;
+            State known = StoredEnum.fromStored(values(), State::token, token,
+                "system mirror state", "a server's alert");
+            return known != null ? known : HALF_FAILED;
         }
 
         /** @return how bad it is: the worst state of a mirror's arrays is the mirror's */
