@@ -18,8 +18,11 @@ import be.elevenways.zenit.server.security.SecurityEvents;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -169,6 +172,36 @@ public final class HohenheimSecurity {
             .withArg("event", labelOf(type));
     }
 
+    /** The event categories a reputation may ban over, in words, by the category itself. */
+    static final Map<String, Microcopy> CATEGORY_LABELS = Map.of(
+        "spam", HohenheimMicrocopy.SECURITY_EVENT_TYPE.of("category_spam"),
+        "auth", HohenheimMicrocopy.SECURITY_EVENT_TYPE.of("category_auth"),
+        "proxy", HohenheimMicrocopy.SECURITY_EVENT_TYPE.of("category_proxy"),
+        "ssh", HohenheimMicrocopy.SECURITY_EVENT_TYPE.of("category_ssh"),
+        "ws", HohenheimMicrocopy.SECURITY_EVENT_TYPE.of("category_ws"),
+        "http", HohenheimMicrocopy.SECURITY_EVENT_TYPE.of("category_http"),
+        "site", HohenheimMicrocopy.SECURITY_EVENT_TYPE.of("category_site"));
+
+    /**
+     * What tipped a ban over a shared reputation, in words: how many events were reported and of which categories, of
+     * those that still weigh something. The weighing itself is on the reputation page.
+     *
+     * @param words what makes text of a copy, in one language
+     */
+    static @NonNull String reputationCause(@NonNull ReputationScore score, @NonNull Function<Microcopy, String> words) {
+        long events = 0;
+        List<String> kinds = new ArrayList<>();
+        for (ReputationScore.CategoryScore category : score.categories()) {
+            if (category.net() > 0) {
+                events += category.events();
+                Microcopy label = CATEGORY_LABELS.get(category.category());
+                kinds.add(label == null ? category.category() : words.apply(label));
+            }
+        }
+        return words.apply(HohenheimMicrocopy.BAN_CAUSE.of("reputation").withArg("count", events)
+            .withArg("kinds", String.join(", ", kinds)));
+    }
+
     /** @return the event type in words: this application's label, else a description registered for it, else itself */
     private static @NonNull Microcopy labelOf(@Nullable String type) {
         Microcopy own = type == null ? null : EVENT_LABELS.get(type);
@@ -223,8 +256,12 @@ public final class HohenheimSecurity {
         acceptLocalEvent(event, SCORER);
     }
 
-    /** Testable local-scoring gate: positive signals remain analytics-only. */
+    /** Testable local-scoring gate: a positive signal never scores, a sign-in a site accepted forgives there. */
     static void acceptLocalEvent(@NonNull SecurityEvent event, @NonNull ThreatScorer scorer) {
+        String site = event.detail() == null ? null : event.detail().get(ThreatScorer.SITE_DETAIL);
+        if (SecurityEventTypes.AUTH_LOGIN_SUCCEEDED.equals(event.type()) && site != null) {
+            scorer.recordSignIn(event.remoteIp(), site);
+        }
         // Only literal IPs are scoreable ("local" and friends are never bannable).
         if (!SecurityEventTypes.DOMAIN_MISS.equals(event.type())
                 && !SecurityEventClassification.isPositive(event.type())

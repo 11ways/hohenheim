@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntSupplier;
@@ -35,8 +36,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * {@link #isOverThreshold} remains as a query for tests and metrics only.
  *
  * Only IPs that have scored are tracked; the per-IP ring buffer caps how many
- * score points can count, so a ban threshold above the buffer capacity
- * (2x threshold, min 64) is unreachable.
+ * events can count (2x the ban threshold, min 64).
  *
  * @author  Jelle De Loecker
  * @since   0.3.0
@@ -72,6 +72,9 @@ public final class ThreatScorer {
     public record Misses(@NonNull String actor, @NonNull List<String> names, long lastMs) {
     }
 
+    /** So the third probe bans, here and from the shared reputation: nobody asks for a password file by accident. */
+    public static final int PROBE_WEIGHT = 9;
+
     // AIDEV-NOTE: hardcoded per-type weights on purpose -- they become settings
     // when someone actually needs to tune them, not before. Unknown types use
     // the security.default_event_weight setting.
@@ -104,8 +107,7 @@ public final class ThreatScorer {
         Map.entry(SecurityEventTypes.CSRF_FAILURE, 2),
         Map.entry(SecurityEventTypes.PERMISSION_DENIED, 1),
         Map.entry(SecurityEventTypes.DOMAIN_MISS, 1),
-        // 9, so the third probe inside the window bans: nobody asks a site for its password file by accident.
-        Map.entry(SecurityEventTypes.PROBE, 9),
+        Map.entry(SecurityEventTypes.PROBE, PROBE_WEIGHT),
         Map.entry(SecurityEventTypes.SITE_LOGIN_FAILED, 3),
         // The outcome is unknown, so only bulk bans: the thirteenth inside the window, past what a phone app sends.
         Map.entry(SecurityEventTypes.SITE_LOGIN_ATTEMPT, 2),
@@ -116,6 +118,18 @@ public final class ThreatScorer {
         Map.entry(SecurityEventTypes.SSH_MAX_ATTEMPTS, 6),
         Map.entry(SecurityEventTypes.SSH_PROTOCOL_ABUSE, 4));
     private static final int WS_EVENT_WEIGHT = 2;
+
+    /**
+     * The signals of served sites, which no page load forgives: they only leave with the window.
+     *
+     * AIDEV-NOTE: a guesser that loads one good page per guess earned back what each guess cost and was never banned.
+     * A week of six servers' requests held no visitor these would ban (ruling 8, 2026-12-22).
+     */
+    private static final Set<String> STANDING = Set.of(SecurityEventTypes.PROBE,
+        SecurityEventTypes.SITE_LOGIN_FAILED, SecurityEventTypes.SITE_LOGIN_ATTEMPT);
+
+    /** The event detail naming the site (its hostname) a visitor's sign-in was seen at. */
+    public static final String SITE_DETAIL = "domain";
 
     // AIDEV-NOTE: a RATE_LIMITED refusal is worth what the REFUSING POLICY says it is, read
     // off the event's policy detail and keyed by the policies' own bucket names, never a
@@ -177,39 +191,57 @@ public final class ThreatScorer {
     /** When the table was last brought back under its cap; 0 before the first time. */
     private final AtomicLong evictedAt = new AtomicLong();
 
-    /**
-     * A ring buffer of score-point timestamps (slot value 0 means empty/forgiven), and a ring of the events behind
-     * them, one slot per event whatever its weight.
-     */
+    /** A ring of the events an actor scored, one slot each (at 0 means empty), with the points each still counts. */
     private static final class Entry {
-        final long[] pointTimestamps;
-        int head;
-        final long[] eventTimestamps;
-        final String[] eventTypes;
-        int eventHead;
+        final long[] at;
+        final String[] types;
+        /** The site a sign-in failed at, null for every other event. */
+        final String[] sites;
+        final int[] points;
         volatile long lastTouchMs;
         /** The names this actor asked for that nothing serves, with when it last did, least recent first. */
         final LinkedHashMap<String, Long> missedNames = new LinkedHashMap<>(16, 0.75f, true);
 
         Entry(int capacity) {
-            this.pointTimestamps = new long[capacity];
-            this.eventTimestamps = new long[capacity];
-            this.eventTypes = new String[capacity];
+            this.at = new long[capacity];
+            this.types = new String[capacity];
+            this.sites = new String[capacity];
+            this.points = new int[capacity];
         }
 
-        synchronized void addEvents(long now, String type, int events) {
+        synchronized void addEvents(long now, long windowStart, String type, @Nullable String site, int weight,
+                                    int events) {
             for (int i = 0; i < events; i++) {
-                eventTimestamps[eventHead] = now;
-                eventTypes[eventHead] = type;
-                eventHead = (eventHead + 1) % eventTimestamps.length;
+                int slot = this.slotToReuse(windowStart);
+                this.at[slot] = now;
+                this.types[slot] = type;
+                this.sites[slot] = site;
+                this.points[slot] = weight;
             }
+            this.lastTouchMs = now;
+        }
+
+        /** A slot out of the window, else a forgiven one, else the oldest: a forgiven event pushes out no other. */
+        private int slotToReuse(long windowStart) {
+            int chosen = 0;
+            for (int i = 0; i < this.at.length; i++) {
+                if (this.at[i] <= windowStart) {
+                    return i;
+                }
+                boolean forgiven = this.points[i] == 0;
+                boolean chosenForgiven = this.points[chosen] == 0;
+                if (forgiven != chosenForgiven ? forgiven : this.at[i] < this.at[chosen]) {
+                    chosen = i;
+                }
+            }
+            return chosen;
         }
 
         /** How many events of this type fell inside the window, capped at the ring's capacity. */
         synchronized int recentEventCount(long windowStart, String type) {
             int count = 0;
-            for (int i = 0; i < eventTimestamps.length; i++) {
-                if (eventTimestamps[i] > windowStart && Objects.equals(eventTypes[i], type)) {
+            for (int i = 0; i < this.at.length; i++) {
+                if (this.at[i] > windowStart && Objects.equals(this.types[i], type)) {
                     count++;
                 }
             }
@@ -236,40 +268,41 @@ public final class ThreatScorer {
             return names.isEmpty() ? null : new Misses(actor, List.copyOf(names), last);
         }
 
-        synchronized void addPoints(long now, int points) {
-            for (int i = 0; i < points; i++) {
-                pointTimestamps[head] = now;
-                head = (head + 1) % pointTimestamps.length;
-            }
-            lastTouchMs = now;
-        }
-
         synchronized int recentPointCount(long windowStart) {
             int count = 0;
-            for (long timestamp : pointTimestamps) {
-                if (timestamp > 0 && timestamp > windowStart) {
-                    count++;
+            for (int i = 0; i < this.at.length; i++) {
+                if (this.at[i] > windowStart) {
+                    count += this.points[i];
                 }
             }
             return count;
         }
 
-        /** Forgive the n oldest remaining points. */
+        /** Forgives the n oldest points a good answer may forgive. */
         synchronized void decay(int n) {
-            for (int k = 0; k < n; k++) {
-                int oldestIndex = -1;
-                long oldest = Long.MAX_VALUE;
-                for (int i = 0; i < pointTimestamps.length; i++) {
-                    long timestamp = pointTimestamps[i];
-                    if (timestamp > 0 && timestamp < oldest) {
-                        oldest = timestamp;
-                        oldestIndex = i;
+            int left = n;
+            while (left > 0) {
+                int oldest = -1;
+                for (int i = 0; i < this.at.length; i++) {
+                    if (this.points[i] > 0 && !STANDING.contains(this.types[i])
+                            && (oldest == -1 || this.at[i] < this.at[oldest])) {
+                        oldest = i;
                     }
                 }
-                if (oldestIndex == -1) {
+                if (oldest == -1) {
                     return;
                 }
-                pointTimestamps[oldestIndex] = 0;
+                int forgiven = Math.min(left, this.points[oldest]);
+                this.points[oldest] -= forgiven;
+                left -= forgiven;
+            }
+        }
+
+        synchronized void forgiveSignIns(String site) {
+            for (int i = 0; i < this.at.length; i++) {
+                if (SecurityEventTypes.SITE_LOGIN_FAILED.equals(this.types[i]) && site.equals(this.sites[i])) {
+                    this.points[i] = 0;
+                }
             }
         }
     }
@@ -352,7 +385,7 @@ public final class ThreatScorer {
         return ip;
     }
 
-    /** Record a good answer to an ordinary request: forgive some of this actor's oldest score points. */
+    /** Record a good answer to an ordinary request: forgive this actor's oldest points, never a standing one. */
     public void recordHit(String ip) {
         Entry entry = entries.get(keyFor(ip));
         if (entry == null) {
@@ -360,6 +393,14 @@ public final class ThreatScorer {
         }
         refreshSettings();
         entry.decay(decayPerHit);
+    }
+
+    /** Record a sign-in the site accepted: this actor's own failed ones at that site no longer count. */
+    public void recordSignIn(@NonNull String ip, @NonNull String site) {
+        Entry entry = entries.get(keyFor(ip));
+        if (entry != null) {
+            entry.forgiveSignIns(site);
+        }
     }
 
     /**
@@ -370,7 +411,7 @@ public final class ThreatScorer {
      */
     public int recordEvent(String ip, String type, int count) {
         int events = Math.max(1, count);
-        return record(ip, type, Math.max(1, weightOf(type)) * events, events);
+        return record(ip, type, null, Math.max(1, weightOf(type)), events);
     }
 
     /**
@@ -399,25 +440,25 @@ public final class ThreatScorer {
                             @Nullable Map<String, String> detail) {
         int weight = weightOf(type, detail);
         if (weight > 0) {
-            record(ip, type, weight, 1);
+            record(ip, type, detail == null ? null : detail.get(SITE_DETAIL), weight, 1);
         }
     }
 
-    private int record(String ip, String type, int points, int events) {
+    private int record(String ip, String type, @Nullable String site, int weight, int events) {
         refreshSettings();
         long now = clock.getAsLong();
 
         String key = keyFor(ip);
         Entry entry = entries.computeIfAbsent(key,
             k -> new Entry(Math.max(64, banThreshold * 2)));
-        entry.addPoints(now, Math.min(points, entry.pointTimestamps.length));
-        entry.addEvents(now, type, Math.min(events, entry.eventTimestamps.length));
+        long windowStart = now - windowSeconds * 1000L;
+        entry.addEvents(now, windowStart, type, SecurityEventTypes.SITE_LOGIN_FAILED.equals(type) ? site : null,
+            weight, Math.min(events, entry.at.length));
 
         if (entries.size() > MAX_ENTRIES) {
             evict(now);
         }
 
-        long windowStart = now - windowSeconds * 1000L;
         int score = entry.recentPointCount(windowStart);
         AutoBanTrigger trigger = this.autoBanTrigger;
         if (trigger != null && score > banThreshold) {

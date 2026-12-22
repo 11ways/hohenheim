@@ -1092,8 +1092,8 @@ public class HohenheimSettings {
             .build();
 
         public static final SettingDefinition<String> REPUTATION_BAN_CATEGORIES =
-                GROUP.buildSetting("reputation_ban_categories", String.class)
-            .defaultValue("spam,auth")
+                GROUP.buildSetting("reputation_ban_event_categories", String.class)
+            .defaultValue("spam,auth,proxy")
             .description("Comma-separated, case-insensitive behavioral event categories whose spamservice counts "
                 + "feed the reputation ban decision; dataset flags (vpn/hosting/tor/proxy) "
                 + "NEVER count")

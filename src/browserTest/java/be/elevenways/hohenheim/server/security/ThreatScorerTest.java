@@ -2,10 +2,12 @@ package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.zenit.common.security.KnownSecurityEvents;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
+import be.elevenways.zenit.server.security.SecurityEvent;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -203,9 +205,9 @@ class ThreatScorerTest {
     @Test
     void hugeCountsAreCappedByTheRingBuffer() {
         ThreatScorer scorer = newScorer();
-        // A million LOCAL occurrences must neither hang nor overflow: capacity caps the points.
+        // A million LOCAL occurrences must neither hang nor overflow: capacity caps the events counted.
         int score = scorer.recordEvent("10.0.3.1", "auth.lockout", 1_000_000);
-        assertThat(score).isEqualTo(Math.max(64, BAN_THRESHOLD * 2));
+        assertThat(score).isEqualTo(Math.max(64, BAN_THRESHOLD * 2) * scorer.weightOf("auth.lockout"));
         assertThat(scorer.isOverThreshold("10.0.3.1")).isTrue();
     }
 
@@ -315,5 +317,36 @@ class ThreatScorerTest {
         assertThat(raisedDefault.weightOf(SecurityEventTypes.PERMISSION_DENIED))
             .as("step 6: http.permission_denied keeps its explicit weight of 1 under a raised default")
             .isEqualTo(1);
+    }
+
+    @Test
+    void aPageLoadForgivesUnknownNamesButNeverASignalOfAServedSite() {
+        ThreatScorer scorer = newScorer();
+        String guesser = "198.51.100.31";
+        String person = "198.51.100.32";
+        Map<String, String> shop = Map.of(ThreatScorer.SITE_DETAIL, "shop.example");
+        Map<String, String> blog = Map.of(ThreatScorer.SITE_DETAIL, "blog.example");
+
+        // 1. A guesser loading a page after every guess keeps every point.
+        for (int guess = 0; guess < 9; guess++) {
+            scorer.recordEvent(guesser, SecurityEventTypes.SITE_LOGIN_FAILED, shop);
+            scorer.recordHit(guesser);
+        }
+        assertThat(scorer.scoreOf(guesser)).as("step 1").isEqualTo(27);
+
+        // 2. A sign-in the site accepts forgives that visitor's own failed ones there, not those at another site.
+        for (int wrong = 0; wrong < 3; wrong++) scorer.recordEvent(person, SecurityEventTypes.SITE_LOGIN_FAILED, shop);
+        scorer.recordEvent(person, SecurityEventTypes.SITE_LOGIN_FAILED, blog);
+        HohenheimSecurity.acceptLocalEvent(new SecurityEvent(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, person,
+            now.get(), shop), scorer);
+        assertThat(scorer.scoreOf(person)).as("step 2: only the blog's stands").isEqualTo(3);
+
+        // 3. Probes stand; unknown names are forgiven as before, and a flood of forgiven ones pushes no probe out.
+        scorer.recordEvent(person, SecurityEventTypes.PROBE, shop);
+        for (int miss = 0; miss < 200; miss++) {
+            scorer.recordMiss(person, "nobody-" + miss + ".example");
+            scorer.recordHit(person);
+        }
+        assertThat(scorer.scoreOf(person)).as("step 3").isEqualTo(12);
     }
 }

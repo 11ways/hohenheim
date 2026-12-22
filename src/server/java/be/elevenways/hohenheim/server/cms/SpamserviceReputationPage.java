@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.server.security.ReputationScore;
+import be.elevenways.hohenheim.server.security.ThreatScorer;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceUses;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -27,6 +28,7 @@ import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.result.ActionResult;
@@ -135,6 +137,7 @@ public final class SpamserviceReputationPage extends PanelPage {
         ReputationScore.Settings settings = scoreSettings();
         vars.put("threshold", settings.threshold());
         vars.put("positiveWeight", settings.positiveWeight());
+        vars.put("probeWeight", ThreatScorer.PROBE_WEIGHT);
         vars.put("net", 0L);
 
         SpamserviceClient client = this.clientSupplier.get();
@@ -176,7 +179,12 @@ public final class SpamserviceReputationPage extends PanelPage {
 
     private static ReputationScore weighted(ReputationDiagnostic diagnostic,
                                             ReputationScore.Settings settings) {
-        return ReputationScore.calculate(counts(categoryMap(diagnostic.events())),
+        Map<String, ReputationScore.Reported> negative = new LinkedHashMap<>();
+        categoryMap(diagnostic.events()).forEach((category, value) -> negative.put(category,
+            new ReputationScore.Reported(count(value), value instanceof Map<?, ?> line
+                && RawValues.map(line.get("types")).get(SecurityEventTypes.PROBE) instanceof Number probes
+                ? probes.longValue() : 0)));
+        return ReputationScore.weigh(negative,
             counts(categoryMap(diagnostic.positive())), settings);
     }
 

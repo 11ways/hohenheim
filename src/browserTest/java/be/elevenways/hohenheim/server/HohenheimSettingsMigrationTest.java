@@ -67,6 +67,18 @@ class HohenheimSettingsMigrationTest {
         assertThat(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED.getPath()).as("step 4: the toggle's path")
             .isEqualTo("hohenheim.ssl.letsencrypt_enabled");
 
+        // 4a. A stored ban category list that was the old default becomes the present one, once; a chosen one stays, and
+        //     so does the old default when a person stores it under the present name.
+        for (Map.Entry<String, String> stored : Map.of("reputation_ban_categories\":\"spam, auth", "spam,auth,proxy",
+                "reputation_ban_categories\":\"auth", "auth",
+                "reputation_ban_event_categories\":\"spam,auth", "spam,auth").entrySet()) {
+            Path one = this.root.resolve("settings/one.dry");
+            Files.writeString(one, "{\"hohenheim\":{\"security\":{\"" + stored.getKey() + "\"}}}");
+            RetiredConfiguration.adopt(this.root, this.root.resolve("home"), one);
+            assertThat(new DryFileSource(one).snapshot().get("hohenheim")).as("step 4a: " + stored.getKey())
+                .isEqualTo(Map.of("security", Map.of("reputation_ban_event_categories", stored.getValue())));
+        }
+
         // 4b. The retired comms file an existing deployment carries is adopted the same way, under notifications.*.
         Path oldComms = this.root.resolve("settings/comms.dry");
         Files.writeString(oldComms, "{\"channels\":{\"mail_transports\":\"hub://herald\"}}", StandardCharsets.UTF_8);

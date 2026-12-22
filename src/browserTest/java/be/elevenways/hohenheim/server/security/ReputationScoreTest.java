@@ -12,8 +12,8 @@ class ReputationScoreTest {
     @Test
     void positiveCreditCannotSpillAcrossCategories() {
         ReputationScore.Settings settings = ReputationScore.Settings.of(" Spam, AUTH ", 25, 10, true);
-        ReputationScore score = ReputationScore.calculate(
-            Map.of("SPAM", 25L, "auth", 1L), Map.of("AUTH", 100L), settings);
+        ReputationScore score = ReputationScore.weigh(
+            Map.of("SPAM", counted(25), "auth", counted(1)), Map.of("AUTH", 100L), settings);
 
         assertThat(score.net()).isEqualTo(25);
         assertThat(score.grossNegative()).isEqualTo(26);
@@ -26,8 +26,8 @@ class ReputationScoreTest {
     void giantAndNegativeValuesNeverWrap() {
         ReputationScore.Settings settings = ReputationScore.Settings.of(
             "spam,auth,http", 25, Integer.MAX_VALUE, true);
-        ReputationScore score = ReputationScore.calculate(
-            Map.of("spam", 25L, "auth", Long.MAX_VALUE, "http", Long.MAX_VALUE),
+        ReputationScore score = ReputationScore.weigh(
+            Map.of("spam", counted(25), "auth", counted(Long.MAX_VALUE), "http", counted(Long.MAX_VALUE)),
             Map.of("auth", Long.MAX_VALUE, "spam", -50L), settings);
 
         assertThat(score.grossNegative()).isEqualTo(Long.MAX_VALUE);
@@ -42,5 +42,9 @@ class ReputationScoreTest {
         assertThat(settings.threshold()).isEqualTo(1);
         assertThat(settings.positiveWeight()).isZero();
         assertThat(settings.enabled()).isTrue();
+    }
+
+    private static ReputationScore.Reported counted(long events) {
+        return new ReputationScore.Reported(events, 0);
     }
 }

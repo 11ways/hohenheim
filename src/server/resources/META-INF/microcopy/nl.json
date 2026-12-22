@@ -5258,10 +5258,16 @@
     "text": "Installatie",
     "scope": "spamservice"
   },
-  "reputation": {
-    "text": "Reputatie opzoeken",
-    "scope": "spamservice"
-  },
+  "reputation": [
+    {
+      "text": "Reputatie opzoeken",
+      "scope": "spamservice"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Gemeld door andere servers: 1 gebeurtenis ({$kinds})}}\n* {{Gemeld door andere servers: {$count :integer} gebeurtenissen ({$kinds})}}",
+      "scope": "ban_cause"
+    }
+  ],
   "disconnected": {
     "text": "Spamservice is niet verbonden. Configureer en start de lokale installatie om beheer te gebruiken.",
     "scope": "spamservice"
@@ -5683,7 +5689,7 @@
     "scope": "spamservice_reputation"
   },
   "weighted_explanation": {
-    "text": "Binnen de eigen categorie compenseert elke positieve gebeurtenis maximaal {$weight :number} negatieve gebeurtenissen. De huidige totale nettoscore is {$net :number}; Hohenheim verbant zodra die {$threshold :number} bereikt. Risicovlaggen uit datasets zijn alleen diagnostisch.",
+    "text": "Binnen de eigen categorie compenseert elke positieve gebeurtenis maximaal {$weight :number} negatieve gebeurtenissen, en een zoekpoging naar bestanden weegt {$probe :number}. De huidige totale nettoscore is {$net :number}; Hohenheim verbant zodra die {$threshold :number} bereikt. Risicovlaggen uit datasets zijn alleen diagnostisch.",
     "scope": "spamservice_reputation"
   },
   "formula": {
@@ -16009,8 +16015,8 @@
   "settings.hohenheim.security.nftables_ssh_ports.help": "Kommagescheiden TCP-poorten van de tweede nftables-banregel, waarin verbanningen wegens SSH-brute-force terechtkomen, apart gehouden zodat een SSH-aanvaller niet van websites en een webscanner niet van SSH geweerd wordt.",
   "settings.hohenheim.security.release_quarantine_days.label": "Quarantaine na vrijgave",
   "settings.hohenheim.security.release_quarantine_days.help": "Aantal dagen dat een vrijgegeven hostnaam voor zijn vorige eigenaar gereserveerd blijft, waarbij een claim door een andere eigenaar geweigerd wordt om een subdomeinovername te verhinderen; 0 schakelt de quarantaine uit.",
-  "settings.hohenheim.security.reputation_ban_categories.label": "Gebeurtenissoorten voor reputatiebans",
-  "settings.hohenheim.security.reputation_ban_categories.help": "Kommagescheiden, hoofdletterongevoelige lijst van spamservice-gebeurtenissoorten waarvan de tellingen meewegen in de beslissing tot een reputatieban; datasetvlaggen zoals vpn, hosting, tor en proxy tellen nooit mee.",
+  "settings.hohenheim.security.reputation_ban_event_categories.label": "Gebeurtenissoorten voor reputatiebans",
+  "settings.hohenheim.security.reputation_ban_event_categories.help": "Kommagescheiden, hoofdletterongevoelige lijst van spamservice-gebeurtenissoorten waarvan de tellingen meewegen in de beslissing tot een reputatieban; proxy staat voor het zoeken naar bestanden en onbekende namen. Wat de IP-datasets zeggen (VPN, hosting, Tor, een proxy) telt nooit mee.",
   "settings.hohenheim.security.reputation_ban_threshold.label": "Drempel voor reputatiebans",
   "settings.hohenheim.security.reputation_ban_threshold.help": "Gewogen netto aantal spamservice-gebeurtenissen over de ingestelde soorten waarbij een IP verbannen wordt; minimaal 1.",
   "settings.hohenheim.security.reputation_positive_event_weight.label": "Gewicht van positieve gebeurtenissen",
@@ -18063,6 +18069,13 @@
   ],
   "stop_forcing_https_toast": { "text": "HTTPS is niet langer verplicht; bezoekers bereiken de site via gewone HTTP", "scope": "site" },
   "stop_forcing_https_confirm": { "text": "Bezoekers bereiken de namen zonder werkend certificaat dan via gewone, onversleutelde HTTP. Verplicht HTTPS opnieuw zodra een certificaat werkt.", "scope": "site" },
+  "category_spam": {"text": "spam", "scope": "security_event_type"},
+  "category_auth": {"text": "mislukte aanmeldingen", "scope": "security_event_type"},
+  "category_proxy": {"text": "zoeken naar bestanden en onbekende namen", "scope": "security_event_type"},
+  "category_ssh": {"text": "mislukte SSH-aanmeldingen", "scope": "security_event_type"},
+  "category_ws": {"text": "geweigerde live verbindingen", "scope": "security_event_type"},
+  "category_http": {"text": "geweigerde verzoeken", "scope": "security_event_type"},
+  "category_site": {"text": "aanmeldpogingen op sites", "scope": "security_event_type"},
   "other_event": [
     {
       "text": ".match {$count :integer}\none {{1 beveiligingsgebeurtenis: {$event}}}\n* {{{$count :integer} beveiligingsgebeurtenissen: {$event}}}",
@@ -27404,7 +27417,7 @@
   "container_made_again_networks": {"text": "Zijn container is opnieuw gemaakt van de image die hij draaide, op de netwerken die hij nu heeft.", "scope": "instance"},
   "container_made_again_limits": {"text": "Zijn container is opnieuw gemaakt van de image die hij draaide, met de geheugen- en CPU-limieten die hij nu krijgt.", "scope": "instance"},
   "container_made_again_environment": {"text": "Zijn container is opnieuw gemaakt van de image die hij draaide, met zijn variabelen en databasewachtwoorden zoals ze nu zijn.", "scope": "instance"},
-  "container_started_without_new_image": {"text": "Hij is gestart op de image die hij al had, omdat zijn image niet gemaakt of opgehaald kon worden: {$reason}. Een wijziging van zijn image wordt opgenomen door een deploy zodra dat lukt.", "scope": "instance"},
+  "container_started_without_new_image": {"text": "Hij is gestart op de image die hij al had; een wijziging van zijn image wordt opgenomen door een deploy zodra die image gemaakt of opgehaald kan worden, wat nu mislukte: {$reason}", "scope": "instance"},
   "release_input_devices": {"text": "apparaten", "scope": "deployments"},
   "device_computes": [{"text": "Rekent", "scope": "hohenheim_field"}, {"text": "Voor een grafische kaart die een container deelt: geeft haar ook de deur waar de rekenprogramma's van haar maker door gaan (voor een AMD-kaart /dev/kfd, die meer van de kaart bereikt dan video afspelen). Standaard uit; alleen aangeboden waar die deur bewezen is. Het bereikt de app zoals de kaart.", "scope": "help"}],
   "device_given_twice": {"text": "{$app} houdt {$device} al", "scope": "violations"},

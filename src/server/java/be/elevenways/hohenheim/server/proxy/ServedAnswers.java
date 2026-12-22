@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.proxy;
 import be.elevenways.hohenheim.server.proxy.signal.RequestSignal.Answer;
 import be.elevenways.hohenheim.server.proxy.signal.RequestSignals;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
+import be.elevenways.hohenheim.server.security.ThreatScorer;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.server.security.SecurityEvents;
 import be.elevenways.zenit.server.security.SignedPathTokens;
@@ -16,7 +17,8 @@ import java.util.Map;
 
 /**
  * What a visitor's request earns once it is answered: a signal it set off is a security event, a good answer the site
- * gave to a request no signal watched forgives, and everything else counts for nothing.
+ * gave to a request no signal watched forgives what a good answer may forgive (never a signal's own points), and
+ * everything else counts for nothing.
  *
  * AIDEV-NOTE: judged at the exchange's completion, never at the route's choice. Forgiving there gave a password guesser
  * two points back for every guess, before the site had refused it. What each unusual answer is worth:
@@ -87,7 +89,7 @@ final class ServedAnswers {
         String type = judged.outcome().eventType();
         if (type != null) {
             Map<String, String> detail = new LinkedHashMap<>();
-            detail.put("domain", hostname);
+            detail.put(ThreatScorer.SITE_DETAIL, hostname);
             detail.put("path", SignedPathTokens.redactPath(asked.raw()));
             detail.put("status", String.valueOf(status));
             detail.put("signal", judged.signal().id().toString());

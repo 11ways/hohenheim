@@ -5258,10 +5258,16 @@
     "text": "Installation",
     "scope": "spamservice"
   },
-  "reputation": {
-    "text": "Reputation lookup",
-    "scope": "spamservice"
-  },
+  "reputation": [
+    {
+      "text": "Reputation lookup",
+      "scope": "spamservice"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Reported by other servers: 1 event ({$kinds})}}\n* {{Reported by other servers: {$count :integer} events ({$kinds})}}",
+      "scope": "ban_cause"
+    }
+  ],
   "disconnected": {
     "text": "Spamservice is not connected. Configure and start the local installation to use remote administration.",
     "scope": "spamservice"
@@ -5683,7 +5689,7 @@
     "scope": "spamservice_reputation"
   },
   "weighted_explanation": {
-    "text": "Within its own category, each positive event offsets up to {$weight :number} negative events. The current total net is {$net :number}; Hohenheim bans when it reaches {$threshold :number}. Dataset risk flags are diagnostic only.",
+    "text": "Within its own category, each positive event offsets up to {$weight :number} negative events, and a file probe weighs {$probe :number}. The current total net is {$net :number}; Hohenheim bans when it reaches {$threshold :number}. Dataset risk flags are diagnostic only.",
     "scope": "spamservice_reputation"
   },
   "formula": {
@@ -16009,8 +16015,8 @@
   "settings.hohenheim.security.nftables_ssh_ports.help": "Comma-separated TCP ports of the second nftables ban rule, the one SSH brute-force bans land in, kept apart so an SSH attacker is not blocked from websites and a web scanner is not blocked from SSH.",
   "settings.hohenheim.security.release_quarantine_days.label": "Release quarantine",
   "settings.hohenheim.security.release_quarantine_days.help": "Days a released hostname stays reserved for its former owner, refusing claims by a different owner to stop subdomain takeovers; 0 disables the quarantine.",
-  "settings.hohenheim.security.reputation_ban_categories.label": "Reputation ban categories",
-  "settings.hohenheim.security.reputation_ban_categories.help": "Comma-separated, case-insensitive spamservice event categories whose counts feed the reputation ban decision; dataset flags such as vpn, hosting, tor and proxy never count.",
+  "settings.hohenheim.security.reputation_ban_event_categories.label": "Reputation ban categories",
+  "settings.hohenheim.security.reputation_ban_event_categories.help": "Comma-separated, case-insensitive spamservice event categories whose counts feed the reputation ban decision; proxy stands for file probes and unknown names. What the IP datasets say (VPN, hosting, Tor, a proxy) never counts.",
   "settings.hohenheim.security.reputation_ban_threshold.label": "Reputation ban threshold",
   "settings.hohenheim.security.reputation_ban_threshold.help": "Weighted net spamservice event count across the configured categories at which an IP is banned; minimum 1.",
   "settings.hohenheim.security.reputation_positive_event_weight.label": "Positive event weight",
@@ -18063,6 +18069,13 @@
   ],
   "stop_forcing_https_toast": { "text": "HTTPS is no longer forced; visitors reach the site over plain HTTP", "scope": "site" },
   "stop_forcing_https_confirm": { "text": "Visitors will reach the names that have no working certificate over plain, unencrypted HTTP. Force HTTPS again once a certificate works.", "scope": "site" },
+  "category_spam": {"text": "spam", "scope": "security_event_type"},
+  "category_auth": {"text": "failed sign-ins", "scope": "security_event_type"},
+  "category_proxy": {"text": "file probes and unknown names", "scope": "security_event_type"},
+  "category_ssh": {"text": "failed SSH sign-ins", "scope": "security_event_type"},
+  "category_ws": {"text": "refused live connections", "scope": "security_event_type"},
+  "category_http": {"text": "refused requests", "scope": "security_event_type"},
+  "category_site": {"text": "sign-in attempts at sites", "scope": "security_event_type"},
   "other_event": [
     {
       "text": ".match {$count :integer}\none {{Set off 1 security event: {$event}}}\n* {{Set off {$count :integer} security events: {$event}}}",
@@ -27404,7 +27417,7 @@
   "container_made_again_networks": {"text": "Its container was made again from the image it ran, on the networks it has now.", "scope": "instance"},
   "container_made_again_limits": {"text": "Its container was made again from the image it ran, with the memory and CPU limits it is given now.", "scope": "instance"},
   "container_made_again_environment": {"text": "Its container was made again from the image it ran, with its variables and database passwords as they are now.", "scope": "instance"},
-  "container_started_without_new_image": {"text": "It was started on the image it already had, because its image could not be made or fetched: {$reason}. A change of its image is taken up by a deploy once that works.", "scope": "instance"},
+  "container_started_without_new_image": {"text": "It was started on the image it already had; a change of its image is taken up by a deploy once that image can be made or fetched, which failed now: {$reason}", "scope": "instance"},
   "release_input_devices": {"text": "devices", "scope": "deployments"},
   "device_computes": [{"text": "Computes", "scope": "hohenheim_field"}, {"text": "For a graphics card a container shares: also gives it the door its maker's compute programs go through (for an AMD card /dev/kfd, which reaches more of the card than playing video does). Off by default; offered only where that door is proven. It reaches the app as the card does.", "scope": "help"}],
   "device_given_twice": {"text": "{$app} holds {$device} already", "scope": "violations"},

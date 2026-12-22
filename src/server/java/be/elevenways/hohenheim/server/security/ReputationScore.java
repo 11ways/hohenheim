@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.spamservice.client.Reputation;
+import be.elevenways.zenit.common.security.SecurityEventTypes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.ToLongFunction;
 
 /** Immutable category-local weighted reputation calculation shared by enforcement and diagnostics. */
 public record ReputationScore(@NonNull List<CategoryScore> categories,
@@ -23,9 +25,31 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
         categories = List.copyOf(categories);
     }
 
-    /** One category's normalized inputs and net contribution. */
-    public record CategoryScore(@NonNull String category, long negative, long positive,
+    /**
+     * One category's normalized inputs and net contribution.
+     *
+     * @param events   how many negative events were reported
+     * @param negative what they weigh together ({@link Reported#weight()})
+     */
+    public record CategoryScore(@NonNull String category, long events, long negative, long positive,
                                 int positiveWeight, long appliedCredit, long net) {
+    }
+
+    /**
+     * The negative events reported in one category.
+     *
+     * @param probes how many of them were probes, 0 from a service that does not tell event types apart
+     */
+    public record Reported(long count, long probes) {
+
+        /**
+         * AIDEV-NOTE: an event weighs one, a probe what it weighs on the server that saw it. A server bans at the third
+         * probe and reports no more of that address, so counted as one each they would ban nowhere else.
+         */
+        long weight() {
+            return saturatingAdd(this.count, saturatingMultiply(Math.min(this.probes, this.count),
+                ThreatScorer.PROBE_WEIGHT - 1));
+        }
     }
 
     /** Immutable normalized policy settings captured once for one evaluation. */
@@ -52,19 +76,20 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
 
     public static @NonNull ReputationScore calculate(@NonNull Reputation reputation,
                                                       @NonNull Settings settings) {
-        Map<String, Long> negative = new LinkedHashMap<>();
-        reputation.events().forEach((category, events) ->
-            negative.put(category, events != null ? events.count() : 0));
+        Map<String, Reported> negative = new LinkedHashMap<>();
+        reputation.events().forEach((category, events) -> negative.put(category, events == null ? new Reported(0, 0)
+            : new Reported(events.count(), events.types().getOrDefault(SecurityEventTypes.PROBE, 0L))));
         Map<String, Long> positive = new LinkedHashMap<>();
         reputation.positive().forEach((category, events) ->
             positive.put(category, events != null ? events.count() : 0));
-        return calculate(negative, positive, settings);
+        return weigh(negative, positive, settings);
     }
 
-    public static @NonNull ReputationScore calculate(@NonNull Map<String, Long> negative,
-                                                      @NonNull Map<String, Long> positive,
-                                                      @NonNull Settings settings) {
-        Map<String, Long> normalizedNegative = normalizeCounts(negative);
+    public static @NonNull ReputationScore weigh(@NonNull Map<String, Reported> negative,
+                                                 @NonNull Map<String, Long> positive,
+                                                 @NonNull Settings settings) {
+        Map<String, Long> normalizedEvents = normalizeCounts(perCategory(negative, Reported::count));
+        Map<String, Long> normalizedNegative = normalizeCounts(perCategory(negative, Reported::weight));
         Map<String, Long> normalizedPositive = normalizeCounts(positive);
         List<CategoryScore> categoryScores = new ArrayList<>();
         long grossNegative = 0;
@@ -77,7 +102,8 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
             long availableCredit = saturatingMultiply(positiveCount, settings.positiveWeight());
             long contribution = availableCredit >= negativeCount ? 0 : negativeCount - availableCredit;
             long appliedCredit = negativeCount - contribution;
-            categoryScores.add(new CategoryScore(category, negativeCount, positiveCount,
+            categoryScores.add(new CategoryScore(category, normalizedEvents.getOrDefault(category, 0L),
+                negativeCount, positiveCount,
                 settings.positiveWeight(), appliedCredit, contribution));
             grossNegative = saturatingAdd(grossNegative, negativeCount);
             appliedPositiveCredit = saturatingAdd(appliedPositiveCredit, appliedCredit);
@@ -85,25 +111,6 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
         }
 
         return new ReputationScore(categoryScores, grossNegative, appliedPositiveCredit, net);
-    }
-
-    /** Compact summary first so BanService's 255-character persistence cap keeps the decision. */
-    public @NonNull String auditReason(@NonNull Settings settings, int windowDays) {
-        StringBuilder reason = new StringBuilder("spamservice reputation: net ")
-            .append(this.net).append(" >= threshold ").append(settings.threshold())
-            .append("; gross negative ").append(this.grossNegative)
-            .append("; applied positive credit ").append(this.appliedPositiveCredit)
-            .append("; window ").append(Math.max(0, windowDays)).append("d; categories: ");
-        for (int i = 0; i < this.categories.size(); i++) {
-            CategoryScore category = this.categories.get(i);
-            if (i > 0) {
-                reason.append(", ");
-            }
-            reason.append(category.category()).append('=').append(category.negative())
-                .append("-(").append(category.positive()).append('*')
-                .append(category.positiveWeight()).append(")=").append(category.net());
-        }
-        return reason.toString();
     }
 
     public boolean reaches(@NonNull Settings settings) {
@@ -121,6 +128,13 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
             }
         }
         return parsed;
+    }
+
+    private static @NonNull Map<String, Long> perCategory(@NonNull Map<String, Reported> reported,
+                                                          @NonNull ToLongFunction<Reported> read) {
+        Map<String, Long> counts = new LinkedHashMap<>();
+        reported.forEach((category, events) -> counts.put(category, read.applyAsLong(events)));
+        return counts;
     }
 
     private static @NonNull Map<String, Long> normalizeCounts(@NonNull Map<String, Long> counts) {

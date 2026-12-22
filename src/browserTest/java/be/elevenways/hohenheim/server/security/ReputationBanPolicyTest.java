@@ -1,7 +1,9 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.spamservice.client.Reputation;
+import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -42,6 +44,50 @@ class ReputationBanPolicyTest {
         return new Reputation(ip, flags, Map.of(), events, positive, 7);
     }
 
+    /** The score as one line: its totals, then every category's counts, credit and net. */
+    private static String told(ReputationScore score) {
+        StringBuilder line = new StringBuilder("net ").append(score.net()).append("; gross negative ")
+            .append(score.grossNegative()).append("; applied positive credit ").append(score.appliedPositiveCredit())
+            .append("; ");
+        score.categories().forEach(category -> line.append(category.category()).append('=')
+            .append(category.negative()).append("-(").append(category.positive()).append('*')
+            .append(category.positiveWeight()).append(")=").append(category.net()).append(' '));
+        return line.toString();
+    }
+
+    @Test
+    void threeProbesReportedByAnotherServerBanHereAtTheFirstRequest() {
+        Reputation probed = new Reputation("203.0.113.61", CLEAN, Map.of(), Map.of(
+            "proxy", new Reputation.CategoryEvents(3, 0L, Map.of("proxy.probe", 3L)),
+            "site", new Reputation.CategoryEvents(100, 0L, Map.of("site.login_attempt", 100L))), Map.of(), 7);
+        List<ReputationScore> scores = new ArrayList<>();
+        String shipped = HohenheimSettings.Security.REPUTATION_BAN_CATEGORIES.getDefaultValue();
+
+        // 1. Three probes ban under the shipped settings, on the first request; the sign-in attempts weigh nothing.
+        new ReputationBanPolicy(now::get, () -> true, () -> shipped, () -> 25, () -> 10, ip -> probed,
+            (ip, score) -> scores.add(score), Runnable::run).noteRequest("203.0.113.61");
+        assertThat(scores).as("step 1").singleElement().satisfies(score -> assertThat(score.net()).isEqualTo(27));
+
+        // 2. The reason counts the events, not their weight, and names their kind, in both languages.
+        ShippedCatalogs catalogs = new ShippedCatalogs();
+        assertThat(HohenheimSecurity.reputationCause(scores.getFirst(),
+            copy -> copy.resolve(LocaleChain.ofTags("en"), catalogs))).as("step 2")
+            .isEqualTo("Reported by other servers: 3 events (file probes and unknown names)");
+        assertThat(HohenheimSecurity.reputationCause(scores.getFirst(),
+            copy -> copy.resolve(LocaleChain.ofTags("nl"), catalogs))).as("step 2: Dutch")
+            .isEqualTo("Gemeld door andere servers: 3 gebeurtenissen (zoeken naar bestanden en onbekende namen)");
+
+        // 3. Two probes, and any number of sign-in attempts alone, ban nobody.
+        for (Map<String, Reputation.CategoryEvents> few : List.of(
+                Map.of("proxy", new Reputation.CategoryEvents(2, 0L, Map.of("proxy.probe", 2L))),
+                Map.of("site", probed.events().get("site")))) {
+            new ReputationBanPolicy(now::get, () -> true, () -> shipped, () -> 25, () -> 10,
+                ip -> new Reputation(ip, CLEAN, Map.of(), few, Map.of(), 7),
+                (ip, score) -> scores.add(score), Runnable::run).noteRequest("203.0.113.62");
+        }
+        assertThat(scores).as("step 3: only the first").hasSize(1);
+    }
+
     private ReputationBanPolicy newPolicy(String url, String key, String categories,
                                            int threshold,
                                            ReputationBanPolicy.ReputationLookup lookup) {
@@ -54,7 +100,7 @@ class ReputationBanPolicyTest {
         return new ReputationBanPolicy(now::get,
             () -> url != null && !url.isBlank() && key != null && !key.isBlank(),
             () -> categories, () -> threshold, () -> positiveWeight,
-            lookup, (ip, reason) -> bans.add(ip + "|" + reason), Runnable::run);
+            lookup, (ip, score) -> bans.add(ip + "|" + told(score)), Runnable::run);
     }
 
     @Test
@@ -67,12 +113,11 @@ class ReputationBanPolicyTest {
 
         assertThat(bans).hasSize(1);
         assertThat(bans.get(0)).startsWith("203.0.113.5|");
-        assertThat(bans.get(0)).contains("net 25 >= threshold 25")
-            .contains("gross negative 35")
+        assertThat(bans.get(0)).contains("net 25")
+            .contains("gross negative 35;")
             .contains("applied positive credit 10")
             .contains("spam=20-(0*10)=20")
-            .contains("auth=15-(1*10)=5")
-            .contains("window 7d");
+            .contains("auth=15-(1*10)=5");
     }
 
     @Test
@@ -180,7 +225,7 @@ class ReputationBanPolicyTest {
             categories::get, threshold::get, positiveWeight::get,
             ip -> reputation(ip, CLEAN, Map.of("spam", 20L), Map.of(
                 "spam", new Reputation.CategoryEvents(5, now.get()))),
-            (ip, reason) -> bans.add(ip + "|" + reason), jobs::add);
+            (ip, score) -> bans.add(ip + "|" + told(score)), jobs::add);
 
         policy.noteRequest("203.0.113.13");
         categories.set("auth");
@@ -192,7 +237,7 @@ class ReputationBanPolicyTest {
         assertThat(jobs).hasSize(2);
         jobs.get(0).run();
         assertThat(bans).singleElement().satisfies(reason -> assertThat(reason)
-            .contains("net 15 >= threshold 15")
+            .contains("net 15")
             .contains("spam=20-(5*1)=15")
             .doesNotContain("auth="));
     }
@@ -225,7 +270,7 @@ class ReputationBanPolicyTest {
             ip -> reputation(ip, CLEAN, Map.of("spam", 1L)));
         negative.noteRequest("203.0.113.31");
         assertThat(bans).hasSize(1);
-        assertThat(bans.get(0)).startsWith("203.0.113.31|").contains(">= threshold 1");
+        assertThat(bans.get(0)).startsWith("203.0.113.31|net 1;");
     }
 
     @Test
@@ -255,7 +300,7 @@ class ReputationBanPolicyTest {
                 drained.countDown();
                 return null;
             },
-            (ip, reason) -> bans.add(ip + "|" + reason), null);
+            (ip, score) -> bans.add(ip + "|" + told(score)), null);
 
         long before = countLookupWorkers();
         for (int i = 0; i < 500; i++) {
@@ -371,7 +416,7 @@ class ReputationBanPolicyTest {
                 .contains("auth=" + Long.MAX_VALUE + "-(" + Long.MAX_VALUE + "*" + Integer.MAX_VALUE + ")=0")
                 .contains("gross negative " + Long.MAX_VALUE)
                 .contains("positive credit " + Long.MAX_VALUE)
-                .contains("net " + Long.MAX_VALUE + " >= threshold 25"));
+                .contains("net " + Long.MAX_VALUE + ""));
     }
 
     @Test

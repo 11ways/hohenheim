@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.spamservice;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.hohenheim.model.SpamserviceUse;
+import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.hohenheim.server.security.SecurityReportEnv;
 import be.elevenways.protoblast.common.http.HttpMethod;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
@@ -498,7 +499,9 @@ public final class SpamserviceConnection {
             this.lastFailure = null;
             this.attempts = 0;
             if (this.sink == null) {
-                this.sink = SecurityEventSinks.installManagedRemote(target.address() + EVENTS_PATH, reporting);
+                // What this installation's own addresses set off is nobody's reputation: no other server may ban them.
+                this.sink = SecurityEventSinks.installManagedRemote(target.address() + EVENTS_PATH, reporting,
+                    event -> !ProtectedVisitors.protects(event.remoteIp()));
             } else {
                 this.sink.replace(target.address() + EVENTS_PATH, reporting);
             }

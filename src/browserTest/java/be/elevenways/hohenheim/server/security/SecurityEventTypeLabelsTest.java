@@ -7,6 +7,7 @@ import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -40,9 +41,11 @@ class SecurityEventTypeLabelsTest {
             .as("step 2: every core security event type carries a label")
             .containsAll(SecurityEventTypes.builtIns());
 
-        // 3. And every label it names is real copy, not a raw key.
+        // 3. And every label it names, and every category's, is real copy, not a raw key.
         List<String> missing = new ArrayList<>();
-        for (Map.Entry<String, Microcopy> label : labels.entrySet()) {
+        Map<String, Microcopy> worded = new LinkedHashMap<>(labels);
+        worded.putAll(HohenheimSecurity.CATEGORY_LABELS);
+        for (Map.Entry<String, Microcopy> label : worded.entrySet()) {
             for (String tag : List.of("en", "nl")) {
                 String resolved = label.getValue().resolve(LocaleChain.ofTags(tag), catalogs);
                 if (resolved.equals(label.getValue().key())) {

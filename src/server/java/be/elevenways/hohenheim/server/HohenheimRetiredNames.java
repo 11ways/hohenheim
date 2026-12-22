@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.server.security.ReputationScore;
 import be.elevenways.hohenheim.site.UnknownHostAnswer;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.zenit.delivery.DeliverySettings;
@@ -10,6 +11,8 @@ import be.elevenways.zenit.server.setting.RetiredName;
 import be.elevenways.zenit.server.setting.ServerSettings;
 
 import java.util.List;
+import java.util.Set;
+import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
  * The configuration names Hohenheim stopped reading, refused at every boot.
@@ -25,6 +28,26 @@ import java.util.List;
  */
 @BlastAutoLoad
 public final class HohenheimRetiredNames {
+
+    /**
+     * A ban category list that was the old default, spam and sign-ins, becomes the present default; any other stays.
+     *
+     * AIDEV-NOTE: this is why the setting changed its name. Under one name a stored "spam,auth" could be the old
+     * default or a person's later choice to leave probes out; the move runs once, so the choice stays.
+     */
+    private static final RetiredName.ValueTransform FORMER_BAN_CATEGORIES = new RetiredName.ValueTransform() {
+        @Override
+        public @NonNull String describe() {
+            return "the old default (spam,auth) becomes the present one, any other list stays as it is";
+        }
+
+        @Override
+        public RetiredName.@NonNull Converted convert(@NonNull Object old, RetiredName.@NonNull MoveContext context) {
+            boolean former = ReputationScore.parseCategories(String.valueOf(old)).equals(Set.of("spam", "auth"));
+            return new RetiredName.Converted.Value(former
+                ? HohenheimSettings.Security.REPUTATION_BAN_CATEGORIES.getDefaultValue() : old);
+        }
+    };
 
     /**
      * The old notifications settings file and environment prefix this host loaded by hand, and Hohenheim's own: each
@@ -46,6 +69,8 @@ public final class HohenheimRetiredNames {
             .implying(HohenheimSettings.Proxy.UNKNOWN_HOSTS, UnknownHostAnswer.FORWARD.storageKey()),
         RetiredName.movedSetting("hohenheim.database.path", ServerSettings.Database.URL)
             .converting(DatasourceFactory.SQLITE_FILE_URL),
+        RetiredName.movedSetting("hohenheim.security.reputation_ban_categories",
+                HohenheimSettings.Security.REPUTATION_BAN_CATEGORIES).converting(FORMER_BAN_CATEGORIES),
         RetiredName.setting("hohenheim.sftp.max_file_mb", "nothing: SFTP moves a file of any size, its spool "
             + "keeping the host's disk reserve free"));
 

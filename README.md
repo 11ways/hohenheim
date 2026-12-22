@@ -368,7 +368,7 @@ that wrapper):
         "auto_ban_ttl_hours":         24,
         "auto_ban_budget_per_hour":   50,  // global cap on automatic bans per sliding hour
         "default_event_weight":       1,
-        "reputation_ban_categories":  "spam,auth",
+        "reputation_ban_event_categories": "spam,auth,proxy",
         "reputation_ban_threshold":   25,
         "reputation_positive_event_weight": 10, // same-category negatives offset per positive
         "reputation_ttl_seconds":     300
@@ -802,6 +802,8 @@ is a new class):
 | posts to `/xmlrpc.php` | 200, which WordPress says to a right and a wrong password alike | `site.login_attempt` | 2 |
 | posts to either | 401 or 403 by the address's own access rule | `site.login_attempt` | 2 |
 
+A page load forgives none of these three; they only leave with the window. A
+sign-in the site accepts forgives that visitor's own failed ones at that site.
 So the third probe inside the window bans, the ninth failed sign-in, or the
 thirteenth sign-in whose outcome cannot be told. A site that serves such a file,
 fails (5xx) or redirects makes nobody a scanner. A GET of `/xmlrpc.php` counts
@@ -822,17 +824,25 @@ rolling reputation up per /64 server-side.
 **Reputation-informed banning.** While the spam service this Hohenheim uses
 (Settings, Abuse protection) answers, every not-banned client IP seen by the proxy is (asynchronously,
 throttled per IP, cached `reputation_ttl_seconds`) looked up against
-spamservice. For each category in `reputation_ban_categories` (event-type
+spamservice. For each category in `reputation_ban_event_categories` (event-type
 category = the prefix before the first dot: `spam`, `auth`, `http`, `ws`,
 `proxy`), the contribution is `max(0, negative count - positive count *
 reputation_positive_event_weight)`. The category contributions are summed,
 and a net score at or above `reputation_ban_threshold` creates a regular
 auto-ban row (the /64 for v6). Positive events only offset negatives in the
 SAME category, so an auth success cannot forgive spam; the default weight is
-10 and 0 disables positive credit. Event recency and dataset risk flags
+10 and 0 disables positive credit. A file probe weighs 9 instead of 1, as in
+the local score, so three probes seen by one server ban the address on every
+other at its first request there. `site` (sign-ins whose outcome cannot be
+told) and `http` are stored and readable but in no default. Nothing the
+server's own, linked or never-ban addresses do is reported. Event recency and dataset risk flags
 (vpn/hosting/tor/proxy) are NEVER ban signals -- only behavior reported by
 trusted clients counts. The lookup fails open: a slow or down spamservice
 never blocks a request and never bans anyone.
+
+**A lift holds.** After a person lifts a ban, no automatic ban of that address
+(in the same scope, web or SSH) is made for `auto_ban_ttl_hours`, whatever the
+score or the reputation says; a person banning it again ends that.
 
 **Safety rails.** Loopback, private/link-local ranges, the server's own
 addresses and every linked server (by its address in Servers, resolved in the

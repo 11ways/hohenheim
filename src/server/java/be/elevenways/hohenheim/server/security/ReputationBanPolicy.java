@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
@@ -22,8 +23,9 @@ import java.util.function.Supplier;
 /**
  * Reputation-informed banning: IPs that pass the proxy's ban check are looked
  * up (ASYNC, off the request path, throttled per IP) against Hohenheim's managed
- * Spamservice runtime, and banned when the weighted net behavioral event counts across
- * {@code security.reputation_ban_categories} reach
+ * Spamservice runtime, and banned when the weighted net behavioral event
+ * counts (a probe weighs more, {@link ReputationScore}) across
+ * {@code security.reputation_ban_event_categories} reach
  * {@code security.reputation_ban_threshold}. Dataset risk flags
  * (vpn/hosting/tor/proxy) are NEVER a ban signal -- only what trusted clients
  * actually reported counts. Fail-open by contract: a null reputation (down,
@@ -54,9 +56,9 @@ public final class ReputationBanPolicy {
         @Nullable Reputation lookup(@NonNull String ip);
     }
 
-    /** Ban seam: receives the IP and the human-readable reputation reason. */
+    /** Ban seam: receives the IP and the score that reached the threshold. */
     interface BanSink {
-        void ban(@NonNull String ip, @NonNull String reason);
+        void ban(@NonNull String ip, @NonNull ReputationScore score);
     }
 
     private final LongSupplier clock;
@@ -103,7 +105,8 @@ public final class ReputationBanPolicy {
         this.positiveWeightSource = () -> Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Security.REPUTATION_POSITIVE_EVENT_WEIGHT);
         this.lookupOverride = null;
-        this.banSink = (ip, reason) -> BanService.INSTANCE.autoBan(ip, "reputation", reason);
+        this.banSink = (ip, score) -> BanService.INSTANCE.autoBan(ip, "reputation",
+            HohenheimSecurity.reputationCause(score, HohenheimViolations::textOf));
         this.executor = this::enqueueLookup;
     }
 
@@ -214,7 +217,7 @@ public final class ReputationBanPolicy {
             if (!score.reaches(settings)) {
                 return;
             }
-            this.banSink.ban(ip, score.auditReason(settings, reputation.windowDays()));
+            this.banSink.ban(ip, score);
         } catch (RuntimeException e) {
             // The lookup contract is fail-open; anything else must not kill the job runner.
             Blast.log("SECURITY: reputation evaluation failed for", ip, "-", e.getMessage());

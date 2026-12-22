@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -300,6 +301,11 @@ public final class BanService {
             if (findActiveBan(bans, normalized, scope) != null) {
                 return;
             }
+            Duration ttl = autoBanTtl();
+            if (liftHolds(bans, normalized, scope, ttl)) {
+                logRefusalThrottled(ip, "a person lifted its last ban less than " + ttl.toHours() + " h ago");
+                return;
+            }
 
             long now = this.clock.getAsLong();
             int budget = configuredAutoBanBudget();
@@ -316,10 +322,8 @@ public final class BanService {
                 }
             } else {
                 try {
-                    int ttlHours = Zenit.SETTINGS_VALUES.getValue(
-                        HohenheimSettings.Security.AUTO_BAN_TTL_HOURS);
                     createBanNormalized(bans, normalized, reason, BanModel.SOURCE_AUTO,
-                        eventType, scope, Duration.ofHours(Math.max(1, ttlHours)), true);
+                        eventType, scope, ttl, true);
                     this.completedAutoBans.addLast(now);
                 } catch (RuntimeException e) {
                     Blast.log("BANS: auto-ban failed for", ip, "-", e.getMessage());
@@ -329,6 +333,27 @@ public final class BanService {
         if (exhaustedBudget > 0) {
             notifyBudgetExhausted(exhaustedBudget);
         }
+    }
+
+    /** @return how long an automatic ban lasts, which is as long as a person's lift holds one off */
+    private static @NonNull Duration autoBanTtl() {
+        return Duration.ofHours(Math.max(1,
+            Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.AUTO_BAN_TTL_HOURS)));
+    }
+
+    /**
+     * @return whether this actor's newest ban in the scope was lifted within {@code held}; only a person lifts, and a
+     *         ban a person made since is the newer one, which ends the hold
+     */
+    private static boolean liftHolds(@NonNull BanModel bans, @NonNull String normalized, @NonNull BanScope scope,
+                                     @NonNull Duration held) {
+        Row lifted = bans.find().where(BanModel.IP.eq(normalized))
+            .where(BanModel.LIFTED_AT.gt(Now.instant().minus(held)))
+            .all().stream().filter(row -> BanScope.fromToken(row.get(BanModel.SCOPE)) == scope)
+            .max(Comparator.comparingInt(row -> row.get(BanModel.ID))).orElse(null);
+        return lifted != null && bans.find().where(BanModel.IP.eq(normalized))
+            .where(BanModel.ID.gt(lifted.get(BanModel.ID))).all().stream()
+            .noneMatch(row -> BanScope.fromToken(row.get(BanModel.SCOPE)) == scope);
     }
 
     /** A full writer queue drops the ban (the actor keeps scoring and retries) and says so. */
@@ -848,7 +873,7 @@ public final class BanService {
         if (refusalLogTimes.size() > 4096) {
             refusalLogTimes.clear();
         }
-        Blast.log("BANS: over-threshold IP", ip, "is protected and stays UNENFORCED -", reason);
+        Blast.log("BANS: over-threshold IP", ip, "stays UNENFORCED -", reason);
     }
 
     private static @Nullable String truncate(@Nullable String value, int max) {

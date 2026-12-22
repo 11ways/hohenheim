@@ -524,27 +524,40 @@ class BanServiceTest {
     }
 
     @Test
-    void persistedReputationReasonKeepsTheDecisionSummaryBeforeTruncation() {
-        ReputationScore.Settings settings = ReputationScore.Settings.of(
-            "spam,auth,http,proxy,mail,forms", 25, Integer.MAX_VALUE, true);
-        ReputationScore score = ReputationScore.calculate(Map.of(
-            "spam", Long.MAX_VALUE, "auth", Long.MAX_VALUE, "http", Long.MAX_VALUE,
-            "proxy", Long.MAX_VALUE, "mail", Long.MAX_VALUE, "forms", Long.MAX_VALUE),
-            Map.of("auth", Long.MAX_VALUE), settings);
-        String reason = score.auditReason(settings, 7);
-        assertThat(reason.length()).isGreaterThan(255);
-
+    void aPersonsLiftHoldsUntilAnAutomaticBanWouldHaveEndedOrAPersonBansAgain() {
         BanService service = newService(false);
-        service.autoBan("192.0.2.70", "reputation", reason);
+        String ip = "192.0.2.70";
 
-        Row row = Models.get(BanModel.class).find()
-            .where(BanModel.IP.eq("192.0.2.70")).first();
-        assertThat(row).isNotNull();
-        assertThat(row.get(BanModel.REASON)).hasSize(255)
-            .startsWith("spamservice reputation: net " + Long.MAX_VALUE + " >= threshold 25")
-            .contains("gross negative " + Long.MAX_VALUE)
-            .contains("applied positive credit " + Long.MAX_VALUE)
-            .contains("window 7d");
+        // 1. After a person lifts the automatic ban, neither the scorer nor the reputation bans that address again.
+        service.autoBan(ip, "proxy.probe", "first");
+        service.lift(service.blockingNow(ip).getFirst(), "Test Admin");
+        service.autoBan(ip, "proxy.probe", "scorer");
+        service.autoBan(ip, "reputation", "reputation");
+        assertThat(service.blockingNow(ip)).as("step 1").isEmpty();
+
+        // 2. A person's new ban works, and its own lift holds the same way.
+        Row manual = service.createBan(ip, "again", BanModel.SOURCE_MANUAL, null, null);
+        assertThat(service.isBanned(ip)).as("step 2: banned").isTrue();
+        service.lift(manual, "Test Admin");
+        service.autoBan(ip, "reputation", "reputation");
+        assertThat(service.blockingNow(ip)).as("step 2: lifted holds").isEmpty();
+
+        // 3. A ban a person made and that ran out ends the hold: the next automatic ban is made.
+        Row brief = service.createBan(ip, "brief", BanModel.SOURCE_MANUAL, null, Duration.ofHours(1));
+        Models.get(BanModel.class).find().where(BanModel.ID.eq(brief.get(BanModel.ID)))
+            .assign(BanModel.EXPIRES_AT, Now.instant().minusSeconds(1)).updateAll();
+        service.deactivateExpired();
+        service.autoBan(ip, "reputation", "after");
+        assertThat(service.blockingNow(ip)).as("step 3").singleElement()
+            .satisfies(ban -> assertThat(ban.get(BanModel.REASON)).isEqualTo("after"));
+
+        // 4. A lift older than an automatic ban lasts (24 h) holds nothing.
+        Row late = service.blockingNow(ip).getFirst();
+        service.lift(late, "Test Admin");
+        Models.get(BanModel.class).find().where(BanModel.ID.eq(late.get(BanModel.ID)))
+            .assign(BanModel.LIFTED_AT, Now.instant().minus(Duration.ofHours(25))).updateAll();
+        service.autoBan(ip, "proxy.probe", "a day later");
+        assertThat(service.blockingNow(ip)).as("step 4").hasSize(1);
     }
 
     @Test
