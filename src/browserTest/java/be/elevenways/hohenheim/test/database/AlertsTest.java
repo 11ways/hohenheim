@@ -17,8 +17,10 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.cms.DatabaseParts;
 import be.elevenways.hohenheim.server.host.HostProbe;
+import be.elevenways.hohenheim.server.notification.AlertNotification;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -43,8 +45,12 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.delivery.server.transport.DsnOrigin;
 import be.elevenways.zenit.delivery.server.transport.TransportTypes;
 import be.elevenways.zenit.delivery.DeliveryChannel;
+import be.elevenways.zenit.notifications.AdHocRecipient;
 import be.elevenways.zenit.notifications.NotificationRecipient;
 import be.elevenways.zenit.delivery.DeliverySettings;
+import be.elevenways.zenit.delivery.envelope.ChatEnvelope;
+import be.elevenways.zenit.delivery.envelope.MailEnvelope;
+import be.elevenways.zenit.delivery.test.support.FakeTransport;
 import be.elevenways.zenit.delivery.server.DeliveryModel;
 import be.elevenways.zenit.notifications.server.NotificationDispatcher;
 import be.elevenways.zenit.notifications.server.NotificationInboxModel;
@@ -229,7 +235,8 @@ class AlertsTest {
             assertThat(body)
                 .contains("\"key\":\"hohenheim:cert_expiring\"")
                 .contains("\"event\":\"cert_expiring\"")
-                .contains("\"subject\":\"Expiring\"")
+                .contains("\"server\":\"" + LinkedServers.ownName() + "\"")
+                .contains("\"subject\":\"" + LinkedServers.ownName() + ": Expiring\"")
                 .contains("\"message\":\"cert x is old\"");
         } finally {
             receiver.close();
@@ -242,7 +249,7 @@ class AlertsTest {
         try {
             Row good = addChannel("good", NotificationChannelModel.FORMAT_GENERIC,
                 receiver.url("/t"), null);
-            boolean outcome = Alerts.testChannel(good, "Test", "hello");
+            boolean outcome = Alerts.testChannel(good, lit("Test"), lit("hello"));
             Row delivery = Models.get(DeliveryModel.class).find().first();
             assertThat(outcome)
                 .as("delivery row: " + (delivery == null ? "(none)"
@@ -251,10 +258,51 @@ class AlertsTest {
             assertThat(receiver.lastPath.get()).isEqualTo("/t");
 
             receiver.stop();
-            assertThat(Alerts.testChannel(good, "Test", "hello")).isFalse();
+            assertThat(Alerts.testChannel(good, lit("Test"), lit("hello"))).isFalse();
         } finally {
             receiver.stopQuietly();
         }
+    }
+
+    /** Who reads the alerts of several servers reads which one sent each: by mail and in a chat, in its language. */
+    @Test
+    void whatLeavesThisServerNamesIt() {
+        FakeTransport.install();
+        FakeTransport.reset();
+        Notifications.install(new NotificationDispatcher(Map.of(
+            DeliveryChannel.MAIL, List.of(TransportTypes.create("fake://ok", DsnOrigin.OPERATOR))), 1, true));
+        String own = LinkedServers.ownName();
+        Row mail = Models.get(NotificationChannelModel.class).createEmptyRow();
+        mail.set(NotificationChannelModel.NAME, "named-mail");
+        mail.set(NotificationChannelModel.KIND, NotificationChannelModel.KIND_MAIL);
+        mail.set(NotificationChannelModel.ADDRESS, "alerts@example.be");
+        Models.get(NotificationChannelModel.class).save(mail);
+        Microcopy subject = HohenheimMicrocopy.NOTIFICATION_CHANNEL.of("test_subject");
+        Microcopy text = HohenheimMicrocopy.NOTIFICATION_CHANNEL.of("test_body");
+
+        // 1. A channel's test is a mail that says where it comes from, before its subject and under its text.
+        assertThat(Alerts.testChannel(mail, subject, text)).as("step 1: sent").isTrue();
+        MailEnvelope tested = FakeTransport.sent().getLast().messageAs(MailEnvelope.class);
+        assertThat(tested.getSubject()).as("step 1: the subject").isEqualTo(own + ": Hohenheim test");
+        assertThat(tested.getTextBody()).as("step 1: the text").isEqualTo(
+            "If you can read this, the channel works.\n\nSent by Hohenheim on " + own + ".");
+
+        // 2. A channel that reads Dutch gets the whole of it in Dutch.
+        mail.set(NotificationChannelModel.LOCALE, "nl");
+        assertThat(Alerts.testChannel(mail, subject, text)).as("step 2: sent").isTrue();
+        MailEnvelope dutch = FakeTransport.sent().getLast().messageAs(MailEnvelope.class);
+        assertThat(dutch.getSubject()).as("step 2: the subject").isEqualTo(own + ": Hohenheim-test");
+        assertThat(dutch.getTextBody()).as("step 2: the text").isEqualTo(
+            "Als je dit kan lezen, werkt het kanaal.\n\nVerstuurd door Hohenheim op " + own + ".");
+
+        // 3. An alert without a text says its headline there, and a chat's title names the server too. A chat's route
+        //    is its own transport, so its envelope is read here and nothing is sent to Slack.
+        Alerts.send(NotificationEvents.BACKUP_FAILED, Alerts.INSTALLATION, lit("Backup failed"), null);
+        assertThat(FakeTransport.sent().getLast().messageAs(MailEnvelope.class).getTextBody())
+            .as("step 3: the mail").isEqualTo("Backup failed\n\nSent by Hohenheim on " + own + ".");
+        ChatEnvelope chat = new AlertNotification(NotificationEvents.BACKUP_FAILED.token(), Alerts.INSTALLATION,
+            lit("Backup failed"), null).toChat(new AdHocRecipient());
+        assertThat(chat.getTitle()).as("step 3: the chat").isEqualTo(own + ": Backup failed");
     }
 
     /**

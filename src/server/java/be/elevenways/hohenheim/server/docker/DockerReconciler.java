@@ -17,17 +17,26 @@ import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.util.PortProbe;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
+import be.elevenways.zenit.common.orm.datasource.DataSourceException;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -417,19 +426,46 @@ public final class DockerReconciler {
     // -- sweeping and persistence ---------------------------------------------
 
     /**
+     * What one sweep of every Docker server did.
+     *
+     * @param findings   per server whose findings were stored, what was found
+     * @param unrecorded per server whose sweep this Hohenheim did not finish for a reason of its own, why
+     */
+    public record Sweep(@NonNull Map<String, List<Finding>> findings, @NonNull Map<String, String> unrecorded) {
+    }
+
+    /**
      * Sweep every inventoried DOCKER server. A server whose daemon cannot be listed keeps
      * its PREVIOUS findings (a sweep that cannot see the truth reports nothing new,
      * the DockerReclaim rule) and the failure is logged. An Incus host is not swept and
      * is not probed: this sweep doubles as the Docker-tier heartbeat, and a host it
      * cannot address by construction is not a host it may report on.
+     *
+     * AIDEV-NOTE: only the daemon's own silence is told as a server that does not answer. Once it listed, a failure is
+     * this Hohenheim's (its database, its code numbers): Feeny was told unreachable 36 times in a week of 2026-12
+     * because storing its findings ran inside the same catch and its held numbers had run out.
      */
-    public static @NonNull Map<String, List<Finding>> sweepAll(@NonNull HostService servers) {
+    public static @NonNull Sweep sweepAll(@NonNull HostService servers) {
         servers.ensureLocal();
-        Map<String, List<Finding>> results = new LinkedHashMap<>();
+        Sweep sweep = new Sweep(new LinkedHashMap<>(), new LinkedHashMap<>());
         for (String serverName : servers.dockerNames()) {
+            DockerClient client;
+            Listing listing;
             try {
-                DockerClient client = servers.clientFor(serverName);
-                results.put(serverName, sweepHost(serverName, client));
+                client = servers.clientFor(serverName);
+                listing = Listing.of(client);
+            } catch (DataSourceException unread) {
+                // This Hohenheim's own database did not say how to reach it: no word about the server.
+                unrecorded(sweep, serverName, unread);
+                continue;
+            } catch (Exception unanswered) {
+                Blast.log("DOCKER RECONCILE: could not sweep server", serverName, "-", unanswered.getMessage());
+                HostProbe.recordFailure(serverName, HostProbe.classify(unanswered));
+                continue;
+            }
+            recorded(sweep, serverName, () -> sweep.findings().put(serverName, record(serverName, listing)));
+            recorded(sweep, serverName, () -> sweepReleasingClaims(serverName, listing.containers(), PortProbe::isFree));
+            recorded(sweep, serverName, () -> {
                 // The sweep IS a successful daemon contact: the scheduled reconcile
                 // doubles as the host heartbeat, so last_seen_at, the memory reading
                 // placement rations against, the disk reading and the free networks the
@@ -442,13 +478,33 @@ public final class DockerReconciler {
                     HostDevices.observe(server, null);
                     ServerScreens.observe(server);
                 }
-            } catch (Exception e) {
-                Blast.log("DOCKER RECONCILE: could not sweep server", serverName, "-", e.getMessage());
-                HostProbe.recordFailure(serverName,
-                    HostProbe.classify(e));
-            }
+            });
         }
-        return results;
+        return sweep;
+    }
+
+    /** Runs one part of an answering server's sweep; what fails is said, never told as a silence. */
+    private static void recorded(@NonNull Sweep sweep, @NonNull String serverName, @NonNull Runnable part) {
+        try {
+            part.run();
+        } catch (RuntimeException failed) {
+            unrecorded(sweep, serverName, failed);
+        }
+    }
+
+    private static void unrecorded(@NonNull Sweep sweep, @NonNull String serverName, @NonNull RuntimeException why) {
+        Blast.log("DOCKER RECONCILE: the sweep of", serverName, "was not finished here -", why.getMessage());
+        sweep.unrecorded().putIfAbsent(serverName, String.valueOf(why.getMessage()));
+    }
+
+    /** What one daemon listed. */
+    private record Listing(@NonNull List<Object> containers, @NonNull List<Object> volumes,
+                           @NonNull List<Object> networks) {
+
+        /** @throws IOException when the daemon cannot be listed */
+        static @NonNull Listing of(@NonNull DockerClient docker) throws IOException {
+            return new Listing(docker.listContainers(true), docker.listVolumes(), docker.listNetworks());
+        }
     }
 
     /**
@@ -482,12 +538,17 @@ public final class DockerReconciler {
      */
     public static @NonNull List<Finding> sweepHost(@NonNull String serverName,
                                                      @NonNull DockerClient docker) throws IOException {
-        List<Object> containers = docker.listContainers(true);
-        List<Finding> findings = classifyAll(
-            containers, docker.listVolumes(), docker.listNetworks(),
+        Listing listing = Listing.of(docker);
+        List<Finding> findings = record(serverName, listing);
+        sweepReleasingClaims(serverName, listing.containers(), PortProbe::isFree);
+        return findings;
+    }
+
+    /** Classifies and stores what a daemon listed. */
+    private static @NonNull List<Finding> record(@NonNull String serverName, @NonNull Listing listing) {
+        List<Finding> findings = classifyAll(listing.containers(), listing.volumes(), listing.networks(),
             new ModelRecords());
         store(serverName, findings);
-        sweepReleasingClaims(serverName, containers, PortProbe::isFree);
         return findings;
     }
 
@@ -603,24 +664,63 @@ public final class DockerReconciler {
         return new ReleasingSweep(released, retained);
     }
 
-    /** Replace one server's stored findings with this sweep's result. */
+    /**
+     * Makes one server's stored findings this sweep's result, in one transaction: a resource found again keeps its row
+     * and its code, a new one gets a row, one that is gone loses it.
+     *
+     * AIDEV-NOTE: never delete and insert the lot. Every sweep then gave every resource a new RF number, so a linked
+     * server spent its granted block of 100 within hours, and no RF code outlived the hour. A sweep that finds more
+     * new resources than there are numbers held stores them uncoded (mayWaitForCode); the next block codes them.
+     */
     public static void store(@NonNull String serverName, @NonNull List<Finding> findings) {
         ReconcileFindingModel model = Models.get(ReconcileFindingModel.class);
-        model.find().where(ReconcileFindingModel.SERVER_NAME.eq(serverName)).delete();
-        for (Finding finding : findings) {
-            Row row = model.createEmptyRow();
-            row.set(ReconcileFindingModel.SERVER_NAME, serverName);
-            row.set(ReconcileFindingModel.KIND, finding.kind());
-            row.set(ReconcileFindingModel.RESOURCE_NAME, finding.name());
-            row.set(ReconcileFindingModel.BUCKET, finding.bucket().token);
-            row.set(ReconcileFindingModel.EVIDENCE,
-                finding.evidence().name().toLowerCase(Locale.ROOT));
-            if (finding.owner() != null) {
-                row.set(ReconcileFindingModel.OWNER_MODEL, finding.owner().model().toString());
-                row.set(ReconcileFindingModel.OWNER_ID, finding.owner().id());
-            }
-            row.set(ReconcileFindingModel.DETAIL, finding.detail());
-            model.save(row);
+        RecordCodeBehaviour.mayWaitForCode(() -> {
+            model.getResolvedDatasource().withTransaction(transaction -> {
+                // A daemon may hold two networks of one name, so a name answers its rows one by one.
+                Map<List<Object>, Deque<Row>> known = new HashMap<>();
+                for (Row row : model.find().noCache().where(ReconcileFindingModel.SERVER_NAME.eq(serverName))
+                        .orderBy(ReconcileFindingModel.ID, SortOrder.ASC).all()) {
+                    known.computeIfAbsent(Arrays.asList(row.get(ReconcileFindingModel.KIND),
+                        row.get(ReconcileFindingModel.RESOURCE_NAME)), any -> new ArrayDeque<>()).add(row);
+                }
+                for (Finding finding : findings) {
+                    Deque<Row> rows = known.get(Arrays.<Object>asList(finding.kind(), finding.name()));
+                    Row row = rows == null ? null : rows.poll();
+                    boolean added = row == null;
+                    if (added) {
+                        row = model.createEmptyRow();
+                        row.set(ReconcileFindingModel.SERVER_NAME, serverName);
+                        row.set(ReconcileFindingModel.KIND, finding.kind());
+                        row.set(ReconcileFindingModel.RESOURCE_NAME, finding.name());
+                    }
+                    boolean changed = put(row, ReconcileFindingModel.BUCKET, finding.bucket().token);
+                    changed |= put(row, ReconcileFindingModel.EVIDENCE,
+                        finding.evidence().name().toLowerCase(Locale.ROOT));
+                    changed |= put(row, ReconcileFindingModel.OWNER_MODEL,
+                        finding.owner() == null ? null : finding.owner().model().toString());
+                    changed |= put(row, ReconcileFindingModel.OWNER_ID,
+                        finding.owner() == null ? null : finding.owner().id());
+                    changed |= put(row, ReconcileFindingModel.DETAIL, finding.detail());
+                    if (added || changed) {
+                        model.save(row);
+                    }
+                }
+                List<Integer> gone = new ArrayList<>();
+                known.values().forEach(rows -> rows.forEach(row -> gone.add(row.get(ReconcileFindingModel.ID))));
+                if (!gone.isEmpty()) {
+                    model.find().where(ReconcileFindingModel.ID.in(gone)).delete();
+                }
+            });
+            return null;
+        });
+    }
+
+    /** Sets a finding's value when it differs; @return whether it did */
+    private static boolean put(@NonNull Row row, @NonNull Field<String, ?> field, @Nullable String value) {
+        if (Objects.equals(row.get(field), value)) {
+            return false;
         }
+        row.set(field, value);
+        return true;
     }
 }

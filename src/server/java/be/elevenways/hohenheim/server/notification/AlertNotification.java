@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.notification;
 
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.notifications.Importance;
@@ -31,6 +33,9 @@ import java.util.Map;
  * AIDEV-NOTE: the inbox item's repeat key is the event and what the alert is about, never its wording: a host that
  * stops answering eight times is one item that says "8 times" (zenit-notifications folds it), and an archived item is
  * closed, so the next occurrence opens a new one.
+ *
+ * AIDEV-NOTE: whatever leaves this server names it ({@link #sentSubject}), here and never per alert: one reader hears
+ * several servers, and "local stopped answering" says nothing without its server. The panel's own inbox does not.
  *
  * @author  Jelle De Loecker
  * @since   0.2.0
@@ -91,22 +96,38 @@ public final class AlertNotification extends Notification {
             .setRepeatKey(this.event + ":" + this.about);
     }
 
-    @Override
-    public @Nullable ChatEnvelope toChat(@NonNull NotificationRecipient recipient) {
-        return new ChatEnvelope().setTitle(this.subject).setBody(this.message);
+    /**
+     * @return the headline as it leaves this server: the server's name before it, also where no catalog is loaded, as
+     *         a bare key would keep the headline itself from the reader
+     */
+    private @NonNull Microcopy sentSubject() {
+        return HohenheimMicrocopy.ALERT.of("sent_subject").withFallback("{$server}: {$subject}")
+            .withArg("server", LinkedServers.ownName()).withArg("subject", this.subject);
     }
 
-    /** The mail's subject is the alert's headline, its text what it means, both in the recipient's language. */
+    @Override
+    public @Nullable ChatEnvelope toChat(@NonNull NotificationRecipient recipient) {
+        return new ChatEnvelope().setTitle(this.sentSubject()).setBody(this.message);
+    }
+
+    /**
+     * The mail's subject is the alert's headline, its text what it means and which server sent it, both in the
+     * recipient's language.
+     */
     @Override
     public @Nullable MailEnvelope toMail(@NonNull NotificationRecipient recipient) {
-        return new MailEnvelope().setSubject(this.subject)
-            .setTextBody(this.message != null ? this.message : this.subject);
+        return new MailEnvelope().setSubject(this.sentSubject())
+            .setTextBody(HohenheimMicrocopy.ALERT.of("sent_text")
+                .withFallback("{$message}\n\nSent by Hohenheim on {$server}.")
+                .withArg("server", LinkedServers.ownName())
+                .withArg("message", this.message != null ? this.message : this.subject));
     }
 
     @Override
     public @Nullable WebhookEnvelope toWebhook(@NonNull NotificationRecipient recipient) {
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("subject", DeliveryTexts.plain(this.subject));
+        data.put("server", LinkedServers.ownName());
+        data.put("subject", DeliveryTexts.plain(this.sentSubject()));
         String message = DeliveryTexts.plain(this.message);
         data.put("message", message == null ? "" : message);
         return new WebhookEnvelope().setEvent(this.event).setData(data);

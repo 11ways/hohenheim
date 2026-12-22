@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.notification.Alerts;
@@ -75,7 +76,8 @@ class NotificationChannelTestToastTest {
 
         // 1. A chain whose only transport RELAYS: it took the message and promised to try.
         installWebhookTransport("fake://relay");
-        DeliveryOutcome handoff = Alerts.testChannelOutcome(channel, "Test", "hello");
+        DeliveryOutcome handoff = Alerts.testChannelOutcome(channel, Microcopy.literal("Test"),
+            Microcopy.literal("hello"));
         assertThat(handoff.sent()).as("a handoff still went out").isTrue();
         assertThat(handoff.delivered()).as("a relay proves no delivery").isFalse();
 
@@ -92,7 +94,8 @@ class NotificationChannelTestToastTest {
         // 4. A transport that owns the outcome still gets the plain delivered toast.
         Models.get(DeliveryModel.class).find().delete();
         installWebhookTransport("fake://ok");
-        DeliveryOutcome delivered = Alerts.testChannelOutcome(channel, "Test", "hello");
+        DeliveryOutcome delivered = Alerts.testChannelOutcome(channel, Microcopy.literal("Test"),
+            Microcopy.literal("hello"));
         assertThat(delivered.delivered()).as("a provider transport proves delivery").isTrue();
         assertThat(Models.get(DeliveryModel.class).find().first().get(DeliveryModel.STATUS))
             .as("a real delivery is recorded as sent").isEqualTo("sent");

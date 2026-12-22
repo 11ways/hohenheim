@@ -35,7 +35,7 @@ public enum SiteAvailability {
     /** Its app was never deployed: nothing it could have answered with. */
     NOT_DEPLOYED,
 
-    /** Its app's serving version is stopped: a stop someone asked for, or the moment a restart passes through. */
+    /** Its app's serving version is stopped: a stop someone asked for, or a crash settled before its restart. */
     STOPPED,
 
     /** Nothing can be said now: a deploy or start under way, no proxy in this process, no route, no evidence yet. */

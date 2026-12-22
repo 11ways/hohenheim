@@ -15739,6 +15739,8 @@
     "text": "App {$name} answers again at {$address}",
     "scope": "alert"
   },
+  "sent_subject": {"text": "{$server}: {$subject}", "scope": "alert"},
+  "sent_text": {"text": "{$message}\n\nSent by Hohenheim on {$server}.", "scope": "alert"},
   "site_recovered_body": {
     "text": "It did not answer for {$duration :duration style=hours precision=second}.",
     "scope": "alert"
@@ -23883,6 +23885,8 @@
   "down_body_family": {"text": ".match {$count :integer}\none {{{$askers} has had no answer from {$address} over {$family} since {$since :datetime style=numeric}: {$reason} Over {$other} it answers.}}\n* {{{$askers} have had no answer from {$address} over {$family} since {$since :datetime style=numeric}: {$reason} Over {$other} it answers.}}", "scope": "outside_check"},
   "still_body": {"text": ".match {$count :integer}\none {{{$askers} has had no answer from {$address} since {$since :datetime style=numeric}. This is the only reminder.}}\n* {{{$askers} have had no answer from {$address} since {$since :datetime style=numeric}. This is the only reminder.}}", "scope": "outside_check"},
   "again_body": {"text": "It could not be reached for {$duration :duration style=hours precision=second}.", "scope": "outside_check"},
+  "again_body_names": {"text": "{$address} could not be reached for up to {$duration :duration style=hours precision=second}.", "scope": "outside_check"},
+  "address_more": {"text": "{$address} and {$count :integer} other names", "scope": "outside_check"},
   "askers_one": {"text": "{$first}", "scope": "outside_check"},
   "askers_list": {"text": "{$first} and {$last}", "scope": "outside_check"},
   "thing_name": {"text": "Name", "scope": "watched_thing"},

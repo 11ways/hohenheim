@@ -31,11 +31,15 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -48,9 +52,10 @@ import java.util.UUID;
  * down_alerted_at (the once-only latch). No row is a site never seen answering. Every write is one hook-free
  * statement on that table, never on the site: no route reload, no recorded change, nothing a site save can write back
  * over; a write a stale reading could get wrong is guarded by the state it was read with. A STOPPED reading never
- * starts or advances an outage but keeps an alerted one open, because Restart and a crash's automatic restart pass
- * through stopped: an alerted outage a Restart fixes still sends "answers again", and a crash whose restart is refused
- * still alerts. An UNKNOWN reading (a deploy or start under way, no dial evidence yet) is no evidence either way: it
+ * starts or advances an outage but keeps an alerted one open, because a crash's automatic restart passes through
+ * stopped, and so does a stop that a start follows: an alerted outage they fix still sends "answers again", and a crash
+ * whose restart is refused still alerts. A Restart never writes stopped; its gap reads as the app does. An UNKNOWN
+ * reading (a deploy or start under way, no dial evidence yet) is no evidence either way: it
  * neither breaks a down run nor a run of answers, and the time keeps counting. "Two sweeps in a row" means two UP
  * readings with no DOWN reading between them. Only an UP reading, or the site leaving the watch (switched off,
  * trashed, its upstream no longer an app, its app never deployed), ends an alerted outage; leaving the watch deletes
@@ -72,6 +77,13 @@ import java.util.UUID;
  * history of outages; a long one reminds once, a day in (reminded_at), and a rise from one family failing to nothing
  * answering alerts once more.
  *
+ * AIDEV-NOTE: each hostname of a site is judged and latched on its own, but a round tells per ADDRESS ({@link #tell}):
+ * the names of one site that turned the same way for the same reason are one alert naming them all. Asks are spread
+ * over a round, so one outage reaches its names up to a round apart: an alert also names the site's names that fail
+ * alike but are not due yet and latches them AS TOLD in that moment ({@link #latched}), so what an alert named has
+ * its own rise, reminder and "again" like any told outage. A name is latched only by being named: never mark one as
+ * covered and leave its latch for later, or a rise or an answer in between is told to nobody. A name that answered
+ * twice waits for a told sibling whose first answer just came, at most {@link Alerts#DOWN_AFTER}.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -236,14 +248,22 @@ public final class SiteOutages {
      */
     private static boolean closed(@NonNull Row outage, @NonNull Instant endedAt, @NonNull Instant now) {
         String key = outage.get(SiteOutageModel.OPEN_KEY);
-        // Only an open row closes: a second sweeper that read it open before the first closed it finds it ended.
-        if (key == null || asRead(outage).and(SiteOutageModel.ENDED_AT.isNull())
-                .assign(SiteOutageModel.ENDED_AT, endedAt).assign(SiteOutageModel.OPEN_KEY, null).updateAll() == 0) {
+        if (key == null) {
             return false;
         }
-        opened(key, outage.get(SiteOutageModel.SITE_ID), outage.get(SiteOutageModel.WATCHED_THING_ID),
-            outage.get(SiteOutageModel.ADDRESS), now, outage.get(SiteOutageModel.REPORTED_AT));
-        return true;
+        boolean[] won = {false};
+        // Both or neither: a key closed and not opened again is one never seen answering, whose next outage nobody
+        // would be told of. Undone, the next answering round closes it.
+        outages().withTransaction(transaction -> {
+            // Only an open row closes: a second sweeper that read it open before the first closed it finds it ended.
+            won[0] = asRead(outage).and(SiteOutageModel.ENDED_AT.isNull()).assign(SiteOutageModel.ENDED_AT, endedAt)
+                .assign(SiteOutageModel.OPEN_KEY, null).updateAll() > 0;
+            if (won[0]) {
+                opened(key, outage.get(SiteOutageModel.SITE_ID), outage.get(SiteOutageModel.WATCHED_THING_ID),
+                    outage.get(SiteOutageModel.ADDRESS), now, outage.get(SiteOutageModel.REPORTED_AT));
+            }
+        });
+        return won[0];
     }
 
     /** An UP reading inside an alerted outage: the first one starts a run, the second in a row ends the outage. */
@@ -382,6 +402,7 @@ public final class SiteOutages {
             List<Row> sites = Models.get(SiteModel.class).find().where(SiteModel.ID.in(siteIds)).all();
             inside = SiteAvailability.of(sites, SiteAvailability.applicationsOf(sites), dispatcher);
         }
+        Turned turned = new Turned(new ArrayList<>(), new ArrayList<>(), new HashSet<>());
         for (CheckRule.Verdict verdict : verdicts) {
             CheckTarget target = targets.get(verdict.key());
             if (target == null) {
@@ -393,17 +414,59 @@ public final class SiteOutages {
                 continue;
             }
             try {
-                outsideStep(target, open.get(target.key()), verdict, now);
+                outsideStep(target, open.get(target.key()), verdict, now, turned);
             } catch (RuntimeException failed) {
                 // One target must never end the round for the rest.
                 Blast.log("SITE OUTAGES: could not judge", target.key(), "-", failed.getMessage());
             }
         }
+        tell(turned, now);
+    }
+
+    /** What a turn of a target tells. */
+    private enum Telling { DOWN, STILL, AGAIN }
+
+    /**
+     * One target's turn, told once the whole round is judged.
+     *
+     * @param outage the open row as the round read it
+     * @param since  when it stopped answering
+     * @param until  when it was first seen answering again, null while it fails
+     */
+    private record Turn(@NonNull Telling telling, @NonNull CheckTarget target, @NonNull Row outage,
+                        CheckRule.@NonNull Verdict verdict, @NonNull Instant since, @Nullable Instant until) {
+
+        /** @return what is told together: the names of one site that turned alike, else the target alone */
+        @NonNull List<@Nullable Object> together() {
+            if (!this.ofAddress()) {
+                return Arrays.asList(this.telling, this.target.key());
+            }
+            return this.telling == Telling.DOWN
+                ? Arrays.asList(this.telling, this.target.siteId(), this.verdict.family(), this.verdict.reason())
+                : Arrays.asList(this.telling, this.target.siteId());
+        }
+
+        /** @return whether the target is one hostname of a site */
+        boolean ofAddress() {
+            return this.target.clusterAddress() && this.target.siteId() != null;
+        }
+    }
+
+    /**
+     * What one round turned.
+     *
+     * @param turns     what is due to be told
+     * @param failing   every target seen answering before that fails in this round, told or not
+     * @param beginning the sites with a told name whose first answer came in this round
+     */
+    private record Turned(@NonNull List<Turn> turns, @NonNull List<Turn> failing,
+                             @NonNull Set<Integer> beginning) {
     }
 
     /** One target's move by its verdict and the open row it was read with (null: never seen answering). */
     private static void outsideStep(@NonNull CheckTarget target, @Nullable Row outage,
-                                    CheckRule.@NonNull Verdict verdict, @NonNull Instant now) {
+                                    CheckRule.@NonNull Verdict verdict, @NonNull Instant now,
+                                    @NonNull Turned turned) {
         Instant upSeen = outage == null ? null : outage.get(SiteOutageModel.UP_SEEN_AT);
         Instant downSince = outage == null ? null : outage.get(SiteOutageModel.DOWN_SINCE);
         Instant alerted = outage == null ? null : outage.get(SiteOutageModel.DOWN_ALERTED_AT);
@@ -415,7 +478,7 @@ public final class SiteOutages {
                     opened(target.key(), target.siteId(), target.thingId(),
                         target.siteId() == null ? null : target.shownAddress(), now, null);
                 } else if (alerted != null) {
-                    outsideAnswered(target, outage, upSeen, downSince, now);
+                    outsideAnswered(target, outage, verdict, upSeen, downSince, now, turned);
                 } else if (downSince != null) {
                     // Guarded by the start it read: a second sweeper's older answer never clears a newer outage.
                     unalerted(outage).and(SiteOutageModel.DOWN_SINCE.asRead(outage))
@@ -428,6 +491,8 @@ public final class SiteOutages {
                     return;
                 }
                 String family = verdict.family() == null ? null : verdict.family().token();
+                turned.failing().add(new Turn(Telling.DOWN, target, outage, verdict,
+                    downSince == null ? now : downSince, null));
                 if (downSince == null) {
                     // The reason is kept from the first failing round, so a list says what is wrong before it is told.
                     unalerted(outage).and(SiteOutageModel.DOWN_SINCE.isNull()).assign(SiteOutageModel.DOWN_SINCE, now)
@@ -435,16 +500,10 @@ public final class SiteOutages {
                         .assign(SiteOutageModel.REASON, verdict.reason() == null ? null : verdict.reason().token())
                         .assign(SiteOutageModel.DETAIL, verdict.detail()).updateAll();
                 } else if (alerted != null) {
-                    stillDown(target, outage, verdict, upSeen, downSince, now);
+                    stillDown(target, outage, verdict, upSeen, downSince, now, turned);
                 } else if (Duration.between(downSince, now).compareTo(Alerts.DOWN_AFTER) >= 0) {
-                    int won = asRead(outage).assign(SiteOutageModel.DOWN_ALERTED_AT, now)
-                        .assign(SiteOutageModel.FAMILY, family)
-                        .assign(SiteOutageModel.REASON, verdict.reason() == null ? null : verdict.reason().token())
-                        .assign(SiteOutageModel.DETAIL, verdict.detail())
-                        .assign(SiteOutageModel.ASKED_BY, String.join(", ", verdict.askers())).updateAll();
-                    if (won > 0) {
-                        Alerts.trySend(NotificationEvents.SITE_DOWN, aboutOutside(target),
-                            kindOf(target).down(target, verdict.family()), downBody(target, verdict, downSince));
+                    if (latched(asRead(outage), verdict, now)) {
+                        turned.turns().add(new Turn(Telling.DOWN, target, outage, verdict, downSince, null));
                     }
                 } else if (!Objects.equals(family, outage.get(SiteOutageModel.FAMILY))) {
                     unalerted(outage).assign(SiteOutageModel.FAMILY, family).updateAll();
@@ -453,12 +512,23 @@ public final class SiteOutages {
         }
     }
 
+    /** Latches an outage as told, with what the alert says of it; @return whether this sweeper took the latch */
+    private static boolean latched(@NonNull QueryBuilder<Row> guarded, CheckRule.@NonNull Verdict verdict,
+                                   @NonNull Instant now) {
+        return guarded.assign(SiteOutageModel.DOWN_ALERTED_AT, now)
+            .assign(SiteOutageModel.FAMILY, verdict.family() == null ? null : verdict.family().token())
+            .assign(SiteOutageModel.REASON, verdict.reason() == null ? null : verdict.reason().token())
+            .assign(SiteOutageModel.DETAIL, verdict.detail())
+            .assign(SiteOutageModel.ASKED_BY, String.join(", ", verdict.askers())).updateAll() > 0;
+    }
+
     /**
      * A failing round inside a told outage: it breaks a run of answers, a rise from one family to nothing answering
      * is told once more, and a day in the one reminder goes out; one guarded statement for all of it.
      */
     private static void stillDown(@NonNull CheckTarget target, @NonNull Row outage, CheckRule.@NonNull Verdict verdict,
-                                  @NonNull Instant upSeen, @NonNull Instant downSince, @NonNull Instant now) {
+                                  @NonNull Instant upSeen, @NonNull Instant downSince, @NonNull Instant now,
+                                  @NonNull Turned turned) {
         boolean breaks = upSeen.isAfter(downSince);
         boolean rises = outage.get(SiteOutageModel.FAMILY) != null && verdict.state() == CheckRule.State.NOTHING_ANSWERS;
         boolean reminds = outage.get(SiteOutageModel.REMINDED_AT) == null
@@ -483,36 +553,154 @@ public final class SiteOutages {
             return;
         }
         if (rises) {
-            Alerts.trySend(NotificationEvents.SITE_DOWN, aboutOutside(target), kindOf(target).down(target, null),
-                downBody(target, verdict, downSince));
+            turned.turns().add(new Turn(Telling.DOWN, target, outage, verdict, downSince, null));
         }
         if (reminds) {
-            Alerts.trySend(NotificationEvents.SITE_DOWN, aboutOutside(target), kindOf(target).still(target),
-                HohenheimMicrocopy.OUTSIDE_CHECK.of("still_body").withArg("count", verdict.askers().size())
-                    .withArg("askers", askersOf(verdict.askers())).withArg("address", target.shownAddress())
-                    .withArg("since", downSince));
+            turned.turns().add(new Turn(Telling.STILL, target, outage, verdict, downSince, null));
         }
     }
 
-    /** An answering round inside a told outage: the first starts a run, the second in a row closes the outage. */
-    private static void outsideAnswered(@NonNull CheckTarget target, @NonNull Row outage, @Nullable Instant upSeen,
-                                        @Nullable Instant downSince, @NonNull Instant now) {
+    /** An answering round inside a told outage: the first starts a run, the second in a row ends the outage. */
+    private static void outsideAnswered(@NonNull CheckTarget target, @NonNull Row outage,
+                                        CheckRule.@NonNull Verdict verdict, @Nullable Instant upSeen,
+                                        @Nullable Instant downSince, @NonNull Instant now,
+                                        @NonNull Turned turned) {
         if (downSince == null || upSeen == null || !upSeen.isAfter(downSince)) {
             asRead(outage).assign(SiteOutageModel.UP_SEEN_AT, now).updateAll();
+            if (target.clusterAddress() && target.siteId() != null) {
+                turned.beginning().add(target.siteId());
+            }
             return;
         }
-        if (!closed(outage, upSeen, now)) {
-            return;
-        }
-        Alerts.trySend(NotificationEvents.SITE_RECOVERED, aboutOutside(target), kindOf(target).again(target),
-            HohenheimMicrocopy.OUTSIDE_CHECK.of("again_body").withArg("duration", Duration.between(downSince, upSeen)));
+        turned.turns().add(new Turn(Telling.AGAIN, target, outage, verdict, downSince, upSeen));
     }
 
-    /** @return the alert's text: who asked, since when, why, and what its own server saw of it */
-    private static @NonNull Microcopy downBody(@NonNull CheckTarget target, CheckRule.@NonNull Verdict verdict,
-                                              @NonNull Instant since) {
-        return body(verdict.askers(), target.shownAddress(), since, verdict.reason(), verdict.detail(),
-            verdict.family(), verdict.itself() && target.siteId() != null, target.owner(), target.name());
+    /** Tells what the round turned, the names of one address that turned alike in one alert. */
+    private static void tell(@NonNull Turned turned, @NonNull Instant now) {
+        Map<List<@Nullable Object>, List<Turn>> together = new LinkedHashMap<>();
+        for (Turn turn : turned.turns()) {
+            try {
+                // An outage ends here, or a little later when another told name of its address answers only now; a
+                // sibling that comes and goes never holds it open past the bound.
+                if (turn.telling() == Telling.AGAIN && (turn.ofAddress()
+                        && turned.beginning().contains(turn.target().siteId())
+                        && Duration.between(Objects.requireNonNull(turn.until()), now).compareTo(Alerts.DOWN_AFTER) < 0
+                        || !closed(turn.outage(), Objects.requireNonNull(turn.until()), now))) {
+                    continue;
+                }
+                together.computeIfAbsent(turn.together(), any -> new ArrayList<>()).add(turn);
+            } catch (RuntimeException failed) {
+                Blast.log("SITE OUTAGES: could not close", turn.target().key(), "-", failed.getMessage());
+            }
+        }
+        for (List<Turn> turns : together.values()) {
+            try {
+                tellTogether(turns, turned.failing(), now);
+            } catch (RuntimeException failed) {
+                Blast.log("SITE OUTAGES: could not tell", turns.getFirst().target().key(), "-", failed.getMessage());
+            }
+        }
+    }
+
+    /** Sends the one alert of targets that turned alike, naming the names of the address it covers besides. */
+    private static void tellTogether(@NonNull List<Turn> turns, @NonNull List<Turn> failing, @NonNull Instant now) {
+        Turn first = turns.getFirst();
+        CheckTarget target = first.target();
+        Instant since = first.since();
+        Instant until = first.until();
+        for (Turn turn : turns) {
+            since = turn.since().isBefore(since) ? turn.since() : since;
+            until = until != null && turn.until() != null && turn.until().isAfter(until) ? turn.until() : until;
+        }
+        List<Turn> named = new ArrayList<>(turns);
+        named.addAll(alsoCovered(turns, failing, now));
+        Set<String> askers = new LinkedHashSet<>();
+        Set<String> details = new LinkedHashSet<>();
+        List<Microcopy> addresses = new ArrayList<>();
+        boolean itself = target.siteId() != null;
+        for (Turn turn : named) {
+            askers.addAll(turn.verdict().askers());
+            itself &= turn.verdict().itself();
+            addresses.add(Microcopy.literal(turn.target().shownAddress()));
+            if (turn.verdict().detail() != null) {
+                details.add(turn.verdict().detail());
+            }
+        }
+        CheckKind kind = kindOf(target);
+        CheckFamily family = first.verdict().family();
+        List<String> asked = List.copyOf(askers);
+        Microcopy subject = switch (first.telling()) {
+            case DOWN -> kind.down(target, family);
+            case STILL -> kind.still(target);
+            case AGAIN -> kind.again(target);
+        };
+        Microcopy text = switch (first.telling()) {
+            case DOWN -> body(asked, target.shownAddress(), since, first.verdict().reason(),
+                details.isEmpty() ? null : String.join(", ", details), family, itself, target.owner(), target.name());
+            case STILL -> HohenheimMicrocopy.OUTSIDE_CHECK.of("still_body").withArg("count", asked.size())
+                .withArg("askers", askersOf(asked)).withArg("address", target.shownAddress()).withArg("since", since);
+            case AGAIN -> HohenheimMicrocopy.OUTSIDE_CHECK.of(addresses.size() > 1 ? "again_body_names" : "again_body")
+                .withArg("duration", Duration.between(since, Objects.requireNonNull(until)));
+        };
+        if (addresses.size() > 1) {
+            // The same words said of several names: a subject counts them past two, the text names every one.
+            subject = addresses.size() == 2 ? subject.withArg("address", addresses)
+                : subject.withArg("address", HohenheimMicrocopy.OUTSIDE_CHECK.of("address_more")
+                    .withArg("address", target.shownAddress()).withArg("count", addresses.size() - 1));
+            text = text.withArg("address", addresses);
+        }
+        // About its first name, so two alerts of one address in one round never fold into one inbox item.
+        Alerts.trySend(first.telling() == Telling.AGAIN ? NotificationEvents.SITE_RECOVERED
+            : NotificationEvents.SITE_DOWN, aboutOutside(target), subject, text);
+    }
+
+    /**
+     * The names of the address an alert covers beside those due, each latched as told of it: for a down alert the
+     * ones that fail alike in this round and are not told yet, for the reminder the ones told before it that still
+     * fail.
+     */
+    private static @NonNull List<Turn> alsoCovered(@NonNull List<Turn> turns, @NonNull List<Turn> failing,
+                                                   @NonNull Instant now) {
+        Turn first = turns.getFirst();
+        if (first.telling() == Telling.AGAIN || !first.ofAddress()) {
+            return List.of();
+        }
+        Set<String> due = new HashSet<>();
+        turns.forEach(turn -> due.add(turn.target().key()));
+        List<Turn> covered = new ArrayList<>();
+        for (Turn other : failing) {
+            if (due.contains(other.target().key()) || !other.ofAddress()
+                    || !Objects.equals(other.target().siteId(), first.target().siteId())) {
+                continue;
+            }
+            try {
+                if (first.telling() == Telling.DOWN ? coveredDown(first, other, now) : coveredStill(first, other, now)) {
+                    covered.add(other);
+                }
+            } catch (RuntimeException unknown) {
+                // Whether it was latched is not known: named, it may be told twice; left out, it may be told never.
+                Blast.log("SITE OUTAGES: could not latch", other.target().key(), "-", unknown.getMessage());
+                covered.add(other);
+            }
+        }
+        return covered;
+    }
+
+    /** @return whether a down alert covers this failing name: it fails alike, is not told yet, and was latched now */
+    private static boolean coveredDown(@NonNull Turn first, @NonNull Turn other, @NonNull Instant now) {
+        // Not guarded by the start it read: its first failing round wrote that a moment ago, in this same round.
+        return other.outage().get(SiteOutageModel.DOWN_ALERTED_AT) == null && other.together().equals(first.together())
+            && latched(unalerted(other.outage()).and(SiteOutageModel.DOWN_SINCE.isNotNull()), other.verdict(), now);
+    }
+
+    /** @return whether a reminder covers this failing name: it was told of the same outage and is not reminded yet */
+    private static boolean coveredStill(@NonNull Turn first, @NonNull Turn other, @NonNull Instant now) {
+        Row outage = other.outage();
+        Instant told = first.outage().get(SiteOutageModel.DOWN_ALERTED_AT);
+        return outage.get(SiteOutageModel.DOWN_ALERTED_AT) != null && told != null && !other.since().isAfter(told)
+            && outage.get(SiteOutageModel.REMINDED_AT) == null
+            && asRead(outage).and(SiteOutageModel.REMINDED_AT.isNull()).assign(SiteOutageModel.REMINDED_AT, now)
+                .updateAll() > 0;
     }
 
     /**

@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.host.StorageHealthSource;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
+import be.elevenways.hohenheim.test.AlertMails;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
@@ -316,7 +317,7 @@ class DriveOutOfUseJourneyTest extends HohenheimHttpTestBase {
         for (OutgoingMessage sent : FakeTransport.sent()) {
             MailEnvelope mail = sent.messageAs(MailEnvelope.class);
             if (mail.getSubject().contains(name)) {
-                mails.add(mail.getSubject() + " | " + mail.getTextBody());
+                mails.add(AlertMails.subject(mail) + " | " + AlertMails.text(mail));
             }
         }
         return mails;

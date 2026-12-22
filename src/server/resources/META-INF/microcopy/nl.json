@@ -15739,6 +15739,8 @@
     "text": "App {$name} antwoordt weer op {$address}",
     "scope": "alert"
   },
+  "sent_subject": {"text": "{$server}: {$subject}", "scope": "alert"},
+  "sent_text": {"text": "{$message}\n\nVerstuurd door Hohenheim op {$server}.", "scope": "alert"},
   "site_recovered_body": {
     "text": "De app antwoordde {$duration :duration style=hours precision=second} niet.",
     "scope": "alert"
@@ -23883,6 +23885,8 @@
   "down_body_family": {"text": ".match {$count :integer}\none {{{$askers} kreeg geen antwoord van {$address} over {$family} sinds {$since :datetime style=numeric}: {$reason} Over {$other} antwoordt het wel.}}\n* {{{$askers} kregen geen antwoord van {$address} over {$family} sinds {$since :datetime style=numeric}: {$reason} Over {$other} antwoordt het wel.}}", "scope": "outside_check"},
   "still_body": {"text": ".match {$count :integer}\none {{{$askers} kreeg geen antwoord van {$address} sinds {$since :datetime style=numeric}. Dit is de enige herinnering.}}\n* {{{$askers} kregen geen antwoord van {$address} sinds {$since :datetime style=numeric}. Dit is de enige herinnering.}}", "scope": "outside_check"},
   "again_body": {"text": "Het was {$duration :duration style=hours precision=second} niet bereikbaar.", "scope": "outside_check"},
+  "again_body_names": {"text": "{$address} waren ten hoogste {$duration :duration style=hours precision=second} niet bereikbaar.", "scope": "outside_check"},
+  "address_more": {"text": "{$address} en {$count :integer} andere namen", "scope": "outside_check"},
   "askers_one": {"text": "{$first}", "scope": "outside_check"},
   "askers_list": {"text": "{$first} en {$last}", "scope": "outside_check"},
   "thing_name": {"text": "Naam", "scope": "watched_thing"},

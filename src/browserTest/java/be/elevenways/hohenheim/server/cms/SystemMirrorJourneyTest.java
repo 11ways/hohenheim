@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.host.SystemMirror;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.host.pool.SystemMirrorHalf;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.test.AlertMails;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
@@ -390,7 +391,7 @@ class SystemMirrorJourneyTest extends HohenheimHttpTestBase {
         for (OutgoingMessage sent : FakeTransport.sent()) {
             MailEnvelope mail = sent.messageAs(MailEnvelope.class);
             if (mail.getSubject().contains(name) && !mail.getSubject().contains(name + "-plain")) {
-                mails.add(mail.getSubject() + " | " + mail.getTextBody());
+                mails.add(AlertMails.subject(mail) + " | " + AlertMails.text(mail));
             }
         }
         return mails;

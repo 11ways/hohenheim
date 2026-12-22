@@ -22,9 +22,10 @@ import java.util.Map;
 
 /**
  * One persisted Docker-reconciler finding: how a container, volume or network on one
- * server was attributed. The scheduled reconciler REPLACES a server's findings each
- * sweep; the dashboard attention list reads the stored rows so no render ever probes
- * a daemon.
+ * server was attributed. The scheduled reconciler makes a server's findings its last
+ * sweep's: a resource found again keeps its row and its code, and a new one waits without a code while a linked
+ * server holds no number (it gets one with the next block its master grants). The dashboard attention list reads the
+ * stored rows so no render ever probes a daemon.
  */
 public class ReconcileFindingModel extends Model {
 
@@ -128,6 +129,6 @@ public class ReconcileFindingModel extends Model {
     @Override
     public Schema getSchema() { return SCHEMA; }
 
-    /** A derived cache every sweep rewrites: never recorded (it records nothing today either). */
+    /** A derived cache of the last sweep: never recorded (it records nothing today either). */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.untracked());
 }

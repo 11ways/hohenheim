@@ -173,7 +173,7 @@ public final class Alerts {
      *
      * @return true when the delivery went out
      */
-    public static boolean testChannel(@NonNull Row row, @NonNull String subject, @Nullable String message) {
+    public static boolean testChannel(@NonNull Row row, @NonNull Microcopy subject, @Nullable Microcopy message) {
         return testChannelOutcome(row, subject, message).sent();
     }
 
@@ -181,16 +181,15 @@ public final class Alerts {
      * The reason-carrying form of {@link #testChannel}, so the CMS test button
      * can name the failure instead of only reporting one.
      */
-    public static @NonNull DeliveryOutcome testChannelOutcome(@NonNull Row row, @NonNull String subject,
-                                                            @Nullable String message) {
+    public static @NonNull DeliveryOutcome testChannelOutcome(@NonNull Row row, @NonNull Microcopy subject,
+                                                            @Nullable Microcopy message) {
         NotificationRecipient recipient = recipientFor(row);
 
         if (recipient == null) {
             return DeliveryOutcome.failed("Channel row has no usable destination for its kind");
         }
         return Notifications.notifyNowWithReason(new AlertNotification("test", about(NotificationChannelModel.MODEL_ID,
-                row.get(NotificationChannelModel.ID)), Microcopy.literal(subject),
-            Microcopy.literalOrNull(message)), recipient);
+                row.get(NotificationChannelModel.ID)), subject, message), recipient);
     }
 
     private static boolean subscribes(@NonNull Row channel, @NonNull NotificationEvents event,

@@ -28,6 +28,10 @@ import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.task.ReapIncusControllers;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.code.CodeBlock;
+import be.elevenways.zenit.common.orm.code.CodeBlocks;
+import be.elevenways.zenit.common.orm.code.CodeNumbering;
+import be.elevenways.zenit.common.orm.code.RecordCodeModel;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -38,6 +42,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -387,6 +392,8 @@ class DockerReconcilerTest {
 
             List<Row> stored = Models.get(ReconcileFindingModel.class).find().all();
             assertThat(stored).hasSize(5);
+            String site7 = codesOf("local").get(ours("site-7"));
+            assertThat(site7).as("step 1: a finding has a code").startsWith("RF");
 
             // 2. Attention: one orphan item per server, one collision item for local;
             //    owned and foreign-known rows never surface.
@@ -415,8 +422,8 @@ class DockerReconcilerTest {
             assertThat(foreign.get(0).title().key()).isEqualTo("docker_foreign");
             assertThat(foreign.get(0).target()).as("the row leads to the findings list").isNotNull();
 
-            // 3. Re-sweeping local REPLACES its findings and clears its attention,
-            //    while edge-1's stored truth is untouched.
+            // 3. Re-sweeping local REPLACES its findings and clears its attention, while edge-1's stored truth is
+            //    untouched. What is found again is the same finding: its code outlives the sweep.
             DockerReconciler.store("local", List.of(
                 new Finding("container", ours("site-7"), Bucket.OWNED,
                     Evidence.OWNER_LABEL,
@@ -425,11 +432,139 @@ class DockerReconcilerTest {
             assertThat(after).hasSize(2);
             assertThat(after).extracting(row -> row.get(ReconcileFindingModel.SERVER_NAME))
                 .containsExactlyInAnyOrder("local", "edge-1");
+            assertThat(codesOf("local")).as("step 3: found again, named as before")
+                .isEqualTo(Map.of(ours("site-7"), site7));
             List<AttentionItem> remaining = new ArrayList<>();
             AttentionCollector.dockerFindings(remaining);
             assertThat(remaining).hasSize(1);
             assertThat(remaining.get(0).title().key()).isEqualTo("docker_orphans");
         });
+    }
+
+    /**
+     * A linked server numbers from the blocks its master grants: a sweep takes a number per NEW resource only, one
+     * that finds more than are held is stored whole, and the rest is numbered when the next block is held.
+     */
+    @Test
+    void aSweepBeyondTheHeldNumbersIsStoredWholeAndNumberedWithTheNextBlock() {
+        Db.run(datasource, () -> {
+            CodeNumbering numbering = CodeNumbering.SEAM.installed();
+            CodeNumbering.SEAM.install(any -> CodeNumbering.Source.GRANTED_BLOCKS);
+            try {
+                CodeBlocks.hold(datasource, "master", List.of(new CodeBlock("RF", 90_001, 90_003)));
+                List<Finding> five = new ArrayList<>();
+                for (String name : List.of("web-1", "web-2", "web-3", "web-4", "web-5")) {
+                    five.add(new Finding("container", name, Bucket.FOREIGN_UNRELATED, Evidence.NONE, null, null));
+                }
+
+                // 1. Five found with three numbers held: five stored, three numbered.
+                DockerReconciler.store("linked", five);
+                Map<String, String> first = codesOf("linked");
+                assertThat(first).as("step 1: every finding is stored, the last two without a number")
+                    .containsEntry("web-1", "RF90001").containsEntry("web-2", "RF90002")
+                    .containsEntry("web-3", "RF90003").containsEntry("web-4", null).containsEntry("web-5", null);
+
+                // 2. The next sweep finds the same five: the same three keep their numbers.
+                DockerReconciler.store("linked", five);
+                assertThat(codesOf("linked")).as("step 2: nothing moved").isEqualTo(first);
+
+                // 3. The master's next block arrives: the two get theirs at once, without a sweep.
+                CodeBlocks.hold(datasource, "master", List.of(new CodeBlock("RF", 90_101, 90_200)));
+                Map<String, String> numbered = codesOf("linked");
+                assertThat(numbered).as("step 3: the three as they were, the two numbered")
+                    .containsEntry("web-1", "RF90001").containsEntry("web-3", "RF90003");
+                assertThat(List.of(numbered.get("web-4"), numbered.get("web-5"))).as("step 3: from the new block")
+                    .containsExactlyInAnyOrder("RF90101", "RF90102");
+
+                // 4. One is gone and one is new: one number is taken, and the four kept theirs.
+                five.set(0, new Finding("container", "web-6", Bucket.FOREIGN_UNRELATED, Evidence.NONE, null, null));
+                DockerReconciler.store("linked", five);
+                Map<String, String> last = new HashMap<>(numbered);
+                last.remove("web-1");
+                last.put("web-6", "RF90103");
+                assertThat(codesOf("linked")).as("step 4: a number per new resource").isEqualTo(last);
+            } finally {
+                DockerReconciler.store("linked", List.of());
+                CodeNumbering.SEAM.restoreInstalled(numbering);
+            }
+        });
+    }
+
+    /**
+     * A server whose daemon answered was reached, whatever this Hohenheim then fails to keep of the sweep: only a
+     * daemon that does not answer is told as one.
+     */
+    @Test
+    void aSweepThatCannotBeStoredSaysNothingAgainstTheServer() {
+        Db.run(datasource, () -> {
+            FakeDockerDaemon daemon = new FakeDockerDaemon();
+            boolean[] answers = {true};
+            HostService servers = new HostService(datasource) {
+                @Override
+                public List<String> dockerNames() {
+                    return List.of(LOCAL_HOST_NAME);
+                }
+
+                @Override
+                public DockerClient clientFor(String name) {
+                    if (!answers[0]) {
+                        throw new IllegalStateException("connect: connection refused");
+                    }
+                    return new DockerClient(daemon);
+                }
+            };
+            CodeNumbering numbering = CodeNumbering.SEAM.installed();
+            try {
+                // 1. A sweep that is kept.
+                daemon.seedContainer("stray-web", Map.of());
+                DockerReconciler.Sweep kept = DockerReconciler.sweepAll(servers);
+                assertThat(kept.unrecorded()).as("step 1: recorded").isEmpty();
+                Map<String, String> before = codesOf(HostService.LOCAL_HOST_NAME);
+                assertThat(before).as("step 1: its finding").containsKey("stray-web");
+
+                // 2. The daemon lists one more, but its number cannot be read here: the sweep says so, the findings
+                //    stay the last whole sweep's, and the server, which answered, is in no trouble.
+                daemon.seedContainer("stray-db", Map.of());
+                CodeNumbering.SEAM.install(any -> {
+                    throw new IllegalStateException("the numbers cannot be read");
+                });
+                DockerReconciler.Sweep unkept = DockerReconciler.sweepAll(servers);
+                CodeNumbering.SEAM.restoreInstalled(numbering);
+                assertThat(unkept.unrecorded()).as("step 2: said of this Hohenheim").isEqualTo(
+                    Map.of(HostService.LOCAL_HOST_NAME, "the numbers cannot be read"));
+                assertThat(unkept.findings()).as("step 2: and claimed of nothing").isEmpty();
+                assertThat(codesOf(HostService.LOCAL_HOST_NAME)).as("step 2: the findings as they were")
+                    .isEqualTo(before);
+                Row server = Models.get(HostModel.class).findByName(HostService.LOCAL_HOST_NAME);
+                assertThat((String) server.get(HostModel.LAST_ERROR_KIND)).as("step 2: no trouble").isNull();
+                assertThat((Object) server.get(HostModel.UNANSWERED_SINCE)).as("step 2: no silence").isNull();
+
+                // 3. The daemon itself does not answer: that is the server's.
+                answers[0] = false;
+                assertThat(DockerReconciler.sweepAll(servers).unrecorded()).as("step 3: nothing of ours").isEmpty();
+                Row silent = Models.get(HostModel.class).findByName(HostService.LOCAL_HOST_NAME);
+                assertThat((String) silent.get(HostModel.LAST_ERROR_KIND)).as("step 3: unreachable")
+                    .isEqualTo(HostProbe.FailureKind.UNREACHABLE.token);
+            } finally {
+                CodeNumbering.SEAM.restoreInstalled(numbering);
+                DockerReconciler.store(HostService.LOCAL_HOST_NAME, List.of());
+                HostProbe.recordSuccess(HostService.LOCAL_HOST_NAME, null, null, null, null);
+            }
+        });
+    }
+
+    /** @return the code of each finding stored of the server by its resource's name, null for one without */
+    private static Map<String, String> codesOf(String server) {
+        Map<String, String> codes = new HashMap<>();
+        for (Row row : Models.get(ReconcileFindingModel.class).find().noCache()
+                .where(ReconcileFindingModel.SERVER_NAME.eq(server)).all()) {
+            Row code = new RecordCodeModel(datasource).find().noCache()
+                .where(RecordCodeModel.MODEL.eq(ReconcileFindingModel.MODEL_ID.toString()))
+                .where(RecordCodeModel.RECORD_KEY.eq(String.valueOf(row.get(ReconcileFindingModel.ID)))).first();
+            codes.put(row.get(ReconcileFindingModel.RESOURCE_NAME),
+                code == null ? null : code.get(RecordCodeModel.CODE));
+        }
+        return codes;
     }
 
     // -- the releasing-claim observer (daemon-free) ---------------------------
@@ -589,7 +724,7 @@ class DockerReconcilerTest {
                 .doesNotContain("sweep-incus");
 
             // 2. A full sweep leaves the incus host's stored verdict exactly as it was.
-            Map<String, List<Finding>> swept = DockerReconciler.sweepAll(servers);
+            Map<String, List<Finding>> swept = DockerReconciler.sweepAll(servers).findings();
             assertThat(swept.keySet())
                 .as("step 2: the sweep visited the docker host and skipped the incus one")
                 .doesNotContain("sweep-incus");

@@ -63,8 +63,8 @@ public class ReconcileDockerResources extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
-        Map<String, List<DockerReconciler.Finding>> results =
-            DockerReconciler.sweepAll(new HostService());
+        DockerReconciler.Sweep sweep = DockerReconciler.sweepAll(new HostService());
+        Map<String, List<DockerReconciler.Finding>> results = sweep.findings();
         for (Map.Entry<String, List<DockerReconciler.Finding>> entry : results.entrySet()) {
             long orphaned = entry.getValue().stream()
                 .filter(f -> f.bucket() == DockerReconciler.Bucket.ORPHANED).count();
@@ -83,6 +83,10 @@ public class ReconcileDockerResources extends ScheduledTask {
         } catch (RuntimeException unread) {
             // The findings above are stored either way; the next sweep looks again.
             Blast.log("DOCKER RECONCILE: kept releases not checked -", unread.getMessage());
+        }
+        if (!sweep.unrecorded().isEmpty()) {
+            // Not the servers' failure: the run failed here, and its history is where that is said.
+            throw new IllegalStateException("The Docker sweep was not finished for " + sweep.unrecorded());
         }
     }
 }

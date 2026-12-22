@@ -297,11 +297,11 @@ class SiteOutagesTest {
     }
 
     /**
-     * A stopped app never starts or advances an outage but keeps an alerted one open: a sweep inside a Restart, between
-     * its stop and its start, still lets "answers again" go out, a crash read at its settled stop whose restart is
-     * refused still alerts, and an app its operator stopped alerts only once a later start fails. Leaving the watch
-     * ends an outage silently, and deleting a site takes its outage with it. An app serving two sites names each
-     * address.
+     * A stopped app never starts or advances an outage but keeps an alerted one open: a crash read at its settled stop
+     * whose restart is refused still alerts, an app its operator stopped alerts only once a later start fails, and one
+     * stopped inside its outage keeps it. A sweep inside a Restart, between its halt and its start, still lets
+     * "answers again" go out. Leaving the watch ends an outage silently, and deleting a site takes its outage with it.
+     * An app serving two sites names each address.
      */
     @Test
     void aStopNeverStartsAnOutageButKeepsAnAlertedOneOpen() {
@@ -343,8 +343,9 @@ class SiteOutagesTest {
                 .as("step 1: the second its own")
                 .isEqualTo("App outage-restart stopped answering at outage-restart-b.outage.test");
 
-            // 2. Restart, the real operation, with a sweep between its stop and its start: the stopped moment keeps
-            //    the alerted outage, and the answers after the start send exactly one "answers again" per site.
+            // 2. Restart, the real operation, with a sweep between its halt and its start: a restart never writes
+            //    stopped, so the app reads down there as before it. The alerted outage is kept, and the answers after
+            //    the start send exactly one "answers again" per site.
             List<SiteAvailability> inside = new ArrayList<>();
             List<Instant> keptInside = new ArrayList<>();
             daemon.duringNextStart(() -> {
@@ -356,9 +357,9 @@ class SiteOutagesTest {
             OperationPipeline.invoke(OperationRequest.of(InstanceOperations.RESTART, CmsPlacementSurface.ADMIN_ACTION)
                 .caller(TestAccessContexts.allAllowed())
                 .subjects(List.of(Models.get(InstanceModel.class).findById(restarted)))).value();
-            assertThat(inside).as("step 2: the sweep ran inside the restart, at its stopped moment")
-                .containsExactly(SiteAvailability.STOPPED);
-            assertThat(keptInside.get(2)).as("step 2: the stopped moment keeps the alerted outage").isNotNull();
+            assertThat(inside).as("step 2: the sweep ran inside the restart, the app still down")
+                .containsExactly(SiteAvailability.DOWN);
+            assertThat(keptInside.get(2)).as("step 2: the moment between keeps the alerted outage").isNotNull();
             assertThat(keptInside.get(0)).as("step 2: and the observed up").isNotNull();
             probed(first, true);
             probed(second, true);
@@ -414,10 +415,17 @@ class SiteOutagesTest {
             assertThat(sent(NotificationEvents.SITE_DOWN) + sent(NotificationEvents.SITE_RECOVERED))
                 .as("step 5: and nothing said").isEqualTo(downBefore + recoveredBefore + 6);
 
-            // 6. Deleting a site inside its outage takes the outage with it.
-            assertThat(outage(crashSite)).as("step 6: the crashed app's site holds its outage").isNotNull();
+            // 6. Stopped inside its outage, the crashed app keeps it: a stop is no answer.
+            instances.stop(crashRelease);
+            SiteOutages.Observation atStop = SiteOutages.observe(dispatcher());
+            assertThat(atStop.readings().get(crashSite)).as("step 6: it reads stopped")
+                .isEqualTo(SiteAvailability.STOPPED);
+            SiteOutages.act(atStop);
+            assertThat(state(crashSite).get(2)).as("step 6: the alerted outage stays open").isNotNull();
+
+            // 7. Deleting a site inside its outage takes the outage with it.
             HardDeletes.byId(Models.get(SiteModel.class), crashSite);
-            assertThat(outage(crashSite)).as("step 6: the delete removed it").isNull();
+            assertThat(outage(crashSite)).as("step 7: the delete removed it").isNull();
         });
     }
 

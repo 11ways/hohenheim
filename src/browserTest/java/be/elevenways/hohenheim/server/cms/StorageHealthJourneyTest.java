@@ -9,7 +9,9 @@ import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.host.*;
+import be.elevenways.hohenheim.test.AlertMails;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -728,6 +730,12 @@ class StorageHealthJourneyTest {
                 assertThat(mails()).as("step 2: one mail between two writers, in Dutch, saying what and where")
                     .containsExactly(ADDRESS + " | ZFS-pool tank op " + HOST + ": Aangetast | Aangetast, 3 fouten"
                         + " geteld" + OPEN);
+                MailEnvelope whole = FakeTransport.sent().getFirst().messageAs(MailEnvelope.class);
+                assertThat(whole.getSubject()).as("step 2: as it leaves, the sending server first").isEqualTo(
+                    LinkedServers.ownName() + ": ZFS-pool tank op " + HOST + ": Aangetast");
+                assertThat(whole.getTextBody()).as("step 2: and named under the text, in the channel's language")
+                    .isEqualTo("Aangetast, 3 fouten geteld" + OPEN + "\n\nVerstuurd door Hohenheim op "
+                        + LinkedServers.ownName() + ".");
                 assertThat(items()).as("step 2: a warning that opens the host")
                     .containsExactly("warning ZFS pool tank on " + HOST + " needs attention | Degraded, 3 errors"
                         + " counted -> /admin/hosts/" + id + "/open");
@@ -910,7 +918,7 @@ class StorageHealthJourneyTest {
                 HostProbe.recordSuccess(HOST, null, ROOMY, null, null);
                 List<String> subjects = new ArrayList<>();
                 for (OutgoingMessage sent : FakeTransport.sent()) {
-                    subjects.add(sent.messageAs(MailEnvelope.class).getSubject());
+                    subjects.add(AlertMails.subject(sent.messageAs(MailEnvelope.class)));
                 }
                 assertThat(subjects).as("step 16: full, critical, roomy: three mails").hasSize(3);
                 assertThat(subjects.get(0)).as("step 16: full").startsWith("De schijf van " + HOST + " is voor 88");
@@ -1454,7 +1462,7 @@ class StorageHealthJourneyTest {
         List<String> mails = new ArrayList<>();
         for (OutgoingMessage sent : FakeTransport.sent()) {
             MailEnvelope mail = sent.messageAs(MailEnvelope.class);
-            mails.add(sent.route() + " | " + mail.getSubject() + " | " + mail.getTextBody());
+            mails.add(sent.route() + " | " + AlertMails.subject(mail) + " | " + AlertMails.text(mail));
         }
         return mails;
     }

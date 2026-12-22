@@ -480,6 +480,146 @@ class OutsideChecksJourneyTest {
     }
 
     /**
+     * The names of one site, each judged on its own, are told as the one address they are. Those that fail alike are
+     * one alert naming every one, the one that joins in the round that tells it included; one that fails for another
+     * reason is told apart. What an alert named was told: it has its own way back and its own rise. A recovery spread
+     * over two rounds is one alert, and a name that comes and goes holds it back two minutes at most.
+     */
+    @Test
+    void theNamesOfOneAddressAreToldTogetherAndNoneIsForgotten() {
+        this.offset = Now.offset();
+        Db.run(datasource, () -> {
+            String gobelijn = "Gobelijn";
+            Row jelly = ProxyTestSupport.setupSite("hohenheim:address", "Jellyfin", "outside-names",
+                Map.of("forward_host", "127.0.0.1", "forward_port", 9));
+            this.cleanup.add(() -> HardDeletes.row(Models.get(SiteModel.class), jelly));
+            Map<String, CheckAnswer> up = both(new CheckAnswer.Answered(200, 41_000));
+            CheckAnswer noAnswer = new CheckAnswer.Failed(CheckFailure.NO_ANSWER, null);
+            Map<String, CheckAnswer> silent = both(noAnswer);
+            Map<String, CheckAnswer> v6Fails = Map.of("ipv4", new CheckAnswer.Answered(200, 41_000), "ipv6", noAnswer);
+            Map<CheckTarget, Map<String, CheckAnswer>> seen = new LinkedHashMap<>();
+            List<CheckTarget> names = new ArrayList<>();
+            for (String name : List.of("films", "series", "music", "photos", "books", "kids", "sports")) {
+                ProxyTestSupport.addDomain(jelly, name + ".jelly.example.be", "exact", null, false);
+                names.add(ownTarget(gobelijn, "address:" + name + ".jelly.example.be"));
+                seen.put(names.getLast(), up);
+            }
+            CheckTarget films = names.get(0);
+            CheckTarget series = names.get(1);
+            CheckTarget music = names.get(2);
+            CheckTarget books = names.get(4);
+            CheckTarget kids = names.get(5);
+            CheckTarget sports = names.get(6);
+            int down = sent(NotificationEvents.SITE_DOWN);
+            int again = sent(NotificationEvents.SITE_RECOVERED);
+            Duration minute = Duration.ofMinutes(1);
+
+            // 1. Every name answers. Then five get no answer and sports no longer resolves, for two rounds: untold.
+            round(seen, gobelijn);
+            names.subList(0, 5).forEach(name -> seen.put(name, silent));
+            seen.put(sports, both(new CheckAnswer.Failed(CheckFailure.NO_NAME, null)));
+            round(seen, gobelijn);
+            later(minute);
+            round(seen, gobelijn);
+            assertThat(sent(NotificationEvents.SITE_DOWN)).as("step 1: nobody told yet").isEqualTo(down);
+
+            // 2. The third failing round tells the five, and kids, which failed alike for the first time just now:
+            //    ONE alert naming six; sports has its own, with its own reason.
+            later(minute);
+            seen.put(kids, silent);
+            round(seen, gobelijn);
+            assertThat(sent(NotificationEvents.SITE_DOWN)).as("step 2: two alerts for seven names").isEqualTo(down + 2);
+            assertThat(said(NotificationEvents.SITE_DOWN, films)).as("step 2: one names the six").isEqualTo(
+                "Jellyfin cannot be reached at films.jelly.example.be and 5 other names | Robbedoes and Kuifje have"
+                    + " had no answer from films.jelly.example.be, series.jelly.example.be, music.jelly.example.be,"
+                    + " photos.jelly.example.be, books.jelly.example.be and kids.jelly.example.be since THEN: nothing"
+                    + " answers there. On Gobelijn itself Jellyfin answers.");
+            assertThat(said(NotificationEvents.SITE_DOWN, sports)).as("step 2: sports apart, in its own item")
+                .isEqualTo("Jellyfin cannot be reached at sports.jelly.example.be | Robbedoes and Kuifje have had no"
+                    + " answer from sports.jelly.example.be since THEN: the name does not resolve. On Gobelijn itself"
+                    + " Jellyfin answers.");
+
+            // 3. The two minutes of kids itself pass: it was told, and is not told again.
+            later(minute);
+            round(seen, gobelijn);
+            later(minute);
+            round(seen, gobelijn);
+            assertThat(sent(NotificationEvents.SITE_DOWN)).as("step 3: named once").isEqualTo(down + 2);
+
+            // 4. Kids alone comes back: what was named as down is named as answering again.
+            seen.put(kids, up);
+            later(minute);
+            round(seen, gobelijn);
+            later(minute);
+            round(seen, gobelijn);
+            assertThat(sent(NotificationEvents.SITE_RECOVERED)).as("step 4: one again").isEqualTo(again + 1);
+            assertThat(said(NotificationEvents.SITE_RECOVERED, kids)).as("step 4: of kids alone")
+                .startsWith("Jellyfin can be reached again at kids.jelly.example.be | It could not be reached for ");
+
+            // 5. The rest answers, books a round later than the others: they wait for it, one alert names the six.
+            seen.replaceAll((name, answers) -> name.equals(books) ? silent : up);
+            later(minute);
+            round(seen, gobelijn);
+            seen.put(books, up);
+            later(minute);
+            round(seen, gobelijn);
+            assertThat(sent(NotificationEvents.SITE_RECOVERED)).as("step 5: books only just answers")
+                .isEqualTo(again + 1);
+            later(minute);
+            round(seen, gobelijn);
+            assertThat(sent(NotificationEvents.SITE_RECOVERED)).as("step 5: one alert").isEqualTo(again + 2);
+            assertThat(said(NotificationEvents.SITE_RECOVERED, films)).as("step 5: naming what recovered, and for how"
+                + " long at most").startsWith("Jellyfin can be reached again at films.jelly.example.be and 5 other"
+                + " names | films.jelly.example.be, series.jelly.example.be, music.jelly.example.be,"
+                + " photos.jelly.example.be, books.jelly.example.be and sports.jelly.example.be could not be reached"
+                + " for up to 8m");
+
+            // 6. IPv6 alone fails for films, and for series from the round that tells it: one alert names both. A
+            //    round later nothing answers at series: that is told, as for any name told of one family.
+            seen.put(films, v6Fails);
+            for (int round = 0; round < 3; round++) {
+                later(minute);
+                seen.put(series, round < 2 ? up : v6Fails);
+                round(seen, gobelijn);
+            }
+            assertThat(sent(NotificationEvents.SITE_DOWN)).as("step 6: one alert").isEqualTo(down + 3);
+            assertThat(said(NotificationEvents.SITE_DOWN, films)).as("step 6: of both names").isEqualTo(
+                "Jellyfin cannot be reached over IPv6 | Robbedoes and Kuifje have had no answer from"
+                    + " films.jelly.example.be and series.jelly.example.be over IPv6 since THEN: nothing answers there."
+                    + " Over IPv4 it answers.");
+            seen.put(series, silent);
+            later(minute);
+            round(seen, gobelijn);
+            assertThat(sent(NotificationEvents.SITE_DOWN)).as("step 6: the rise is told").isEqualTo(down + 4);
+            assertThat(said(NotificationEvents.SITE_DOWN, series)).as("step 6: of series alone")
+                .startsWith("Jellyfin cannot be reached at series.jelly.example.be | ");
+
+            // 7. Music goes down too, later than that alert: its own. Then the three come back a round apart each:
+            //    films is told after two minutes of answers whoever still comes, the other two together.
+            seen.put(music, silent);
+            for (int round = 0; round < 3; round++) {
+                later(minute);
+                round(seen, gobelijn);
+            }
+            assertThat(sent(NotificationEvents.SITE_DOWN)).as("step 7: music apart").isEqualTo(down + 5);
+            for (CheckTarget back : List.of(films, series, music)) {
+                assertThat(sent(NotificationEvents.SITE_RECOVERED)).as("step 7: none told yet").isEqualTo(again + 2);
+                seen.put(back, up);
+                later(minute);
+                round(seen, gobelijn);
+            }
+            assertThat(sent(NotificationEvents.SITE_RECOVERED)).as("step 7: films waits no longer").isEqualTo(again + 3);
+            assertThat(said(NotificationEvents.SITE_RECOVERED, films)).as("step 7: films alone")
+                .startsWith("Jellyfin can be reached again at films.jelly.example.be | ");
+            later(minute);
+            round(seen, gobelijn);
+            assertThat(sent(NotificationEvents.SITE_RECOVERED)).as("step 7: the other two").isEqualTo(again + 4);
+            assertThat(said(NotificationEvents.SITE_RECOVERED, series)).as("step 7: in one alert")
+                .startsWith("Jellyfin can be reached again at series.jelly.example.be and music.jelly.example.be | ");
+        });
+    }
+
+    /**
      * A single server asks itself: its own address at its own listener, and what an administrator's assistant adds by
      * watch_set, a web address asked from outside and a thing that reports in over HTTP; the round counts one hit per
      * target and one per asker; it costs a fixed number of statements whatever the number of addresses; a thing that
@@ -1033,6 +1173,23 @@ class OutsideChecksJourneyTest {
         return verdict;
     }
 
+    /** One round over several names, each seen alike by the two outside askers, the owner asking itself too. */
+    private static void round(Map<CheckTarget, Map<String, CheckAnswer>> seen, String owner) {
+        Map<String, Map<String, CheckAnswer>> itself = new HashMap<>();
+        Map<String, Map<String, CheckAnswer>> outside = new HashMap<>();
+        outside.put("thing:status.example.be", both(new CheckAnswer.Answered(200, 9_000)));
+        seen.forEach((target, answers) -> {
+            itself.put(target.key(), Map.of(CheckRule.ANY, new CheckAnswer.Answered(200, 3_000)));
+            outside.put(target.key(), answers);
+        });
+        List<CheckRule.Sighting> sightings = List.of(new CheckRule.Sighting(owner, itself.keySet(), itself),
+            new CheckRule.Sighting("Robbedoes", Set.of(), outside), new CheckRule.Sighting("Kuifje", Set.of(), outside));
+        Map<String, Map<String, int[]>> tallies = CheckRule.tallies(sightings);
+        List<CheckRule.Verdict> verdicts = new ArrayList<>();
+        seen.keySet().forEach(target -> verdicts.add(CheckRule.judge(target.key(), sightings, tallies)));
+        SiteOutages.outside(CheckTargets.here(owner), verdicts, null);
+    }
+
     /** @return what an outside asker saw of the target, and of status.example.be, which answered it over both */
     private static CheckRule.Sighting sighting(String asker, CheckTarget target, Map<String, CheckAnswer> seen) {
         return new CheckRule.Sighting(asker, Set.of(), Map.of(target.key(), seen, "thing:status.example.be",
@@ -1123,6 +1280,13 @@ class OutsideChecksJourneyTest {
             .where(NotificationInboxModel.REPEAT_KEY.eq(event.token() + ":"
                 + Alerts.about(SiteOutageModel.MODEL_ID, target.key())))
             .first();
+    }
+
+    /** @return the newest alert of the event about the target as "subject | text", its start said as THEN */
+    private static String said(NotificationEvents event, CheckTarget target) {
+        Row item = Objects.requireNonNull(item(event, target), event + " of " + target.key());
+        return item.get(NotificationInboxModel.TITLE) + " | " + ((String) item.get(NotificationInboxModel.BODY))
+            .replaceFirst("since .*?: ", "since THEN: ");
     }
 
     private static String words(Microcopy words) {

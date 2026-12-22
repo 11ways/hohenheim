@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
@@ -497,7 +498,7 @@ class ApplicationReleaseContractTest {
                     assertThat(delivered).as("step 3: one failed-deploy alert reached the channel").hasSize(1);
                     assertThat(delivered.get(0)).as("step 3: the alert is the failed-deploy event in its own copy")
                         .contains("\"event\":\"deploy_failed\"")
-                        .contains("\"subject\":\"deploy_failed_subject\"");
+                        .contains("\"subject\":\"" + LinkedServers.ownName() + ": deploy_failed_subject\"");
                 } finally {
                     ApplicationReleases.destroyFor(applicationId);
                     channels.delete(channel.get(NotificationChannelModel.ID));

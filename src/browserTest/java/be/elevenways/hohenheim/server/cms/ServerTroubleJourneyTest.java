@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.host.StorageHealth;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
+import be.elevenways.hohenheim.test.AlertMails;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
@@ -546,8 +547,8 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
         List<String> mails = new ArrayList<>();
         for (OutgoingMessage sent : FakeTransport.sent()) {
             MailEnvelope mail = sent.messageAs(MailEnvelope.class);
-            String text = mail.getTextBody() == null ? "" : mail.getTextBody().strip();
-            mails.add(sent.route() + " | " + mail.getSubject() + (text.isEmpty() ? "" : " | " + text));
+            String text = AlertMails.text(mail).strip();
+            mails.add(sent.route() + " | " + AlertMails.subject(mail) + (text.isEmpty() ? "" : " | " + text));
         }
         FakeTransport.reset();
         return mails;
@@ -557,7 +558,7 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
     private static List<String> subjects() {
         List<String> subjects = new ArrayList<>();
         for (OutgoingMessage sent : FakeTransport.sent()) {
-            subjects.add(sent.messageAs(MailEnvelope.class).getSubject());
+            subjects.add(AlertMails.subject(sent.messageAs(MailEnvelope.class)));
         }
         FakeTransport.reset();
         return subjects;

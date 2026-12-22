@@ -19,7 +19,6 @@ import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.i18n.Locale;
 import be.elevenways.zenit.common.setting.ContentLocales;
 import be.elevenways.zenit.common.ui.Languages;
-import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -37,7 +36,6 @@ import be.elevenways.zenit.cms.common.resource.RowSave;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.FilterSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
-import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.edit.Array;
 import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldFormEntryDefaults;
@@ -59,7 +57,6 @@ import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
-import be.elevenways.zenit.common.routing.RouteLocales;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationHandlers;
@@ -148,14 +145,10 @@ public final class NotificationChannelParts {
     static {
         OperationHandlers.attach(TEST).handle(call -> {
             Row row = call.subject();
-            // Outbound copy has no requesting user to follow: it speaks the server's default locale, like every
-            // other alert.
-            LocaleChain locales = LocaleChain.of(RouteLocales.get().getDefaultLocale());
+            // Told in the channel's language, like every other alert, never in the asker's.
             DeliveryOutcome outcome = Alerts.testChannelOutcome(row,
-                HohenheimMicrocopy.NOTIFICATION_CHANNEL.of("test_subject")
-                    .resolve(locales, Zenit.getMessageResolver()),
-                HohenheimMicrocopy.NOTIFICATION_CHANNEL.of("test_body")
-                    .resolve(locales, Zenit.getMessageResolver()));
+                HohenheimMicrocopy.NOTIFICATION_CHANNEL.of("test_subject"),
+                HohenheimMicrocopy.NOTIFICATION_CHANNEL.of("test_body"));
             History.event(Models.get(NotificationChannelModel.class), row.get(NotificationChannelModel.ID),
                 Change.fact(HohenheimActivityAction.TESTED));
             return outcome;
