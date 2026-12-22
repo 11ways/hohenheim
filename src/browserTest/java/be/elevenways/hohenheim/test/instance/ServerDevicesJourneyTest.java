@@ -262,12 +262,14 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .doesNotContain("devices: ");
 
             // 1a. A server without Incus names its cards from its own id database (lspci): the card its database
-            //     knows by that name, one it does not by its numbers with words saying no name is known.
+            //     knows by that name, one it does not by its numbers with words saying no name is known. Every
+            //     function of a card's slot is read there too, so a card with a sound output says so.
             String dockerRead = admin.call("read", Map.of("codes", List.of(McpCalls.code(HostModel.MODEL_ID,
                 dockerHostId, operator)))).text();
             assertThat(dockerRead).as("step 1a: the Docker server's read: " + dockerRead)
                 .contains("device pci:0000:00:02.0: Graphics card, CoffeeLake-S GT2 [UHD Graphics 630], at 00:02.")
-                .contains("device pci:0000:01:00.0: Graphics card, 1002:731f (no name known), at 01:00. Held by: Free");
+                .contains("device pci:0000:01:00.0: Graphics card, with its sound output, 1002:731f (no name known), at"
+                    + " 01:00. Held by: Free");
 
             // 2. A virtual machine says once that it cannot keep a card apart, by tool and on its page; the office
             //    machine's page lists its devices under its drives, with no such sentence.
@@ -420,8 +422,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .assign(InstanceModel.STARTED_AT, null).updateAll();
             assertThat(admin.call("read", Map.of("codes", List.of(dockerCode))).text())
                 .as("step 4a: every holder of the card, and which one computes")
-                .contains("device pci:0000:01:00.0: Graphics card, 1002:731f (no name known), at 01:00. Held by: "
-                    + PREFIX + "jelly and " + PREFIX + "amp (computing)");
+                .contains("device pci:0000:01:00.0: Graphics card, with its sound output, 1002:731f (no name known), at"
+                    + " 01:00. Held by: " + PREFIX + "jelly and " + PREFIX + "amp (computing)");
             assertThat(adminGet("/admin/hosts/" + dockerHostId + "/page/overview").body())
                 .as("step 4a: its page links both holders, the one computing said so")
                 .contains(PREFIX + "amp").contains("(computing)");
@@ -796,8 +798,14 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 "required", "false"));
             int unreadId = nativeSnapshot(office, vmId, "hib-rd1-unread", withKey, snapshots);
             Map<String, Object> configBefore = new LinkedHashMap<>(configOf(office, vmId));
-            office.daemon.unreadAfterNextRestore = 1;
-            office.daemon.onUnreadDefinition = () -> Now.setOffset(Now.offset().plus(InstanceDevices.CONVERGE_WITHIN));
+            // Two reads fail: the count of the server's pool a restore asks for first (only logged), then the check's.
+            AtomicInteger unread = new AtomicInteger();
+            office.daemon.unreadAfterNextRestore = 2;
+            office.daemon.onUnreadDefinition = () -> {
+                if (unread.incrementAndGet() == 2) {
+                    Now.setOffset(Now.offset().plus(InstanceDevices.CONVERGE_WITHIN));
+                }
+            };
             List<String> unchecked;
             try {
                 unchecked = OperationTold.around(() -> {
@@ -1042,11 +1050,11 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                     + lambikName + "'s restart");
             assertThat(adminGet("/admin/hosts/" + lambikId + "/page/overview").body()).as("step 5: the band")
                 .contains("must restart before " + PREFIX + "win gets its graphics card")
-                .contains("its built-in screen then belongs to " + PREFIX + "win. Nothing restarts by itself.")
-                .contains("Restart " + lambikName);
+                .contains("its built-in screen then belongs to " + PREFIX + "win. Nothing restarts by itself.");
 
             // 5a. Board screen 3 and 4 in the journey's browser: the app's Devices tab leads with the band saying its
-            //     card waits for Lambik's restart and that Lambik's page asks for it; that page draws its band.
+            //     card waits for Lambik's restart and that Lambik's page asks for it; that page draws its band, and its
+            //     More menu, whose rows are drawn as it opens, offers the restart by Lambik's name.
             page.setViewportSize(1500, 900);
             navigateToApp("/admin/instances/" + winId + "/page/devices");
             waitForHydration();
@@ -1062,6 +1070,9 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             waitForHydration();
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/devices-server-restart.png"))
                 .setFullPage(true));
+            page.locator(".cms-record-toolbar pl-dropdown-menu-trigger pl-button").first().click();
+            BoundedAssertions.assertThat(page.locator(".pl-dropdown-menu-content__popup:visible"))
+                .containsText("Restart " + lambikName);
 
             // 6. The restart, asked: what it means names the apps and the order they come back in; a non-operator is
             //    refused by tool; the operator's power with Lambik's code restarts it through the helper and answers
@@ -2243,7 +2254,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .containsText("We could not confirm the result. Reload and check what changed before continuing.");
             BoundedAssertions.assertThat(range).hasCount(0);
             assertThat(dropped.get()).as("step 6d: one write, no retry").isEqualTo(1);
-            assertThat(lambik.calls).noneMatch(call -> call.startsWith("screen-bright"));
+            assertThat(lambik.calls).as("step 6d: opening the page writes nothing, the value refused in 6c included")
+                .noneMatch(call -> call.startsWith("screen-bright"));
             page.unroute(lane);
             page.reload();
             waitForHydration();
