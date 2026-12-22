@@ -121,11 +121,15 @@ import be.elevenways.zenit.common.orm.code.RecordCodeModel;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.migration.FrozenModel;
+import be.elevenways.zenit.common.orm.model.GlobalModelHooks;
 import be.elevenways.zenit.common.orm.model.Model;
+import be.elevenways.zenit.common.orm.model.ModelHook;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.peer.MasterWord;
 import be.elevenways.zenit.common.peer.PeerModelSyncModel;
@@ -137,6 +141,8 @@ import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.Accountability;
+import be.elevenways.zenit.common.security.AccountabilityOrigin;
 import be.elevenways.zenit.common.security.CredentialPresets;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.security.SystemPrincipal;
@@ -696,10 +702,11 @@ class LinkedServersJourneyTest {
                 + " for new sites; this server gets more from its master when that answers.");
             assertThat(kuifje.ask("counts")).as("step 4c: nothing written").isEqualTo(full);
 
-            // 4d. The master answers again: Kuifje's minute check brings a new block, and a site is made.
+            // 4d. The master answers again: Kuifje's minute check brings a new block, granted as asked for with
+            //     Kuifje's key and not from a browser, and a site is made.
             assertThat(kuifje.ask("mend")).isEqualTo("ok");
-            assertThat(kuifje.ask("probe")).as("step 4d: Kuifje reaches its master")
-                .startsWith("rows Robbedoes|managed_by|reachable|");
+            assertThat(originsOf(CodeGrantModel.MODEL_ID, kuifje, "probe", "rows Robbedoes|managed_by|reachable|"))
+                .as("step 4d: the grant's origin").containsOnly(AccountabilityOrigin.API.token());
             assertThat(kuifje.ask("left S")).as("step 4d: a new block").isNotEqualTo("left 0");
             after("site ", kuifje.ask("site after-the-block"));
             settle(kuifje);
@@ -3375,6 +3382,13 @@ class LinkedServersJourneyTest {
             assertThat(kuifje.ask("rows")).as("step 8: Kuifje still holds the link")
                 .startsWith("rows Robbedoes|managed_by|");
             assertThat(kuifje.ask("remove-master")).isEqualTo("removed " + LinkedServers.Removal.LEFT.token());
+            // Removed on Kuifje with its master up: the master forgets the link as well, recorded as asked with
+            // Kuifje's key and not from a browser.
+            add(codeOf(kuifje.ask("offer")));
+            assertThat(originsOf(LinkedServerModel.MODEL_ID, kuifje, "remove-master",
+                "removed " + LinkedServers.Removal.LEFT.token())).as("step 8: the origin of the master's own removal")
+                .containsExactly(AccountabilityOrigin.API.token());
+            assertThat(LinkedServers.all()).as("step 8: removed on Kuifje, forgotten here too").isEmpty();
 
             // 9. One link is made at a time. Two joins reach Kuifje at the same instant, each with a valid code of
             //    its own: exactly one links a master, the other is refused in words. A join Robbedoes never
@@ -3868,6 +3882,33 @@ class LinkedServersJourneyTest {
         return OperationPipeline.invoke(OperationRequest.of(LinkedServerParts.REMOVE, CmsPlacementSurface.ADMIN_ACTION)
             .caller(TestAccessContexts.allAllowed())
             .subjectKeys(List.of(String.valueOf((Object) row.get(LinkedServerModel.ID))))).value();
+    }
+
+    /**
+     * Has the linked server do what {@code ask} says, its answer starting with {@code answered}.
+     *
+     * @return the origin each write and removal of the model's rows on this master was attributed to meanwhile
+     */
+    private static List<String> originsOf(Identifier model, ForkedHohenheim server, String ask, String answered)
+            throws Exception {
+        List<String> origins = new CopyOnWriteArrayList<>();
+        ModelHook<SaveToDatasource> written = context -> noteOrigin(origins, model, context.getModel());
+        ModelHook<RemoveFromDatasource> removed = context -> noteOrigin(origins, model, context.getModel());
+        GlobalModelHooks.addBeforeWriteHook(written);
+        GlobalModelHooks.addBeforeRemoveHook(removed);
+        try {
+            assertThat(server.ask(ask)).as(ask).startsWith(answered);
+        } finally {
+            GlobalModelHooks.removeBeforeWriteHook(written);
+            GlobalModelHooks.removeBeforeRemoveHook(removed);
+        }
+        return List.copyOf(origins);
+    }
+
+    private static void noteOrigin(List<String> origins, Identifier model, @Nullable Model written) {
+        if (written != null && model.equals(written.getModelId())) {
+            origins.add(Accountability.current().origin().token());
+        }
     }
 
     /** @return the one linked server of the master */

@@ -34,6 +34,7 @@ import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.JsonResult;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.AccountabilityOrigin;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.PermissionChecker;
@@ -258,8 +259,8 @@ public final class ClusterHandlers {
             if (row == null || asker == null) {
                 return unknownKey(conduit);
             }
-            ExecutionIdentity.run(ExecutionIdentity.caller(AccessContext.detached(asker),
-                CallerChannel.ofRequest(conduit)), () -> LinkedServers.left(row));
+            ExecutionIdentity.run(ExecutionIdentity.caller(AccessContext.detached(asker), linkOf(conduit)),
+                () -> LinkedServers.left(row));
             return new JsonResult<>(Map.of("left", true));
         });
     }
@@ -301,11 +302,16 @@ public final class ClusterHandlers {
         }
         AccessContext caller = masterCaller(row);
         try {
-            return ExecutionIdentity.supply(ExecutionIdentity.caller(caller, CallerChannel.ofRequest(conduit)),
+            return ExecutionIdentity.supply(ExecutionIdentity.caller(caller, linkOf(conduit)),
                 () -> call.answer(row, caller));
         } catch (DomainRefusal refused) {
             return refusal(conduit, refused.reason());
         }
+    }
+
+    /** @return the channel of a call a linked server made with its key: no browser made it */
+    private static @NonNull CallerChannel linkOf(@NonNull Conduit conduit) {
+        return CallerChannel.ofRequest(conduit, AccountabilityOrigin.API);
     }
 
     /** @return the caller a call of this server's master is read as: a LinkedInstallPrincipal of the one reader */
@@ -371,7 +377,7 @@ public final class ClusterHandlers {
         // and the grant is void until the add records that server.
         List<CodeBlock> blocks = asker == null ? ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.CLUSTER_JOIN,
             () -> ClusterCodes.grantJoining(granted, wants)) : ExecutionIdentity.supply(ExecutionIdentity.caller(
-            AccessContext.detached(asker), CallerChannel.ofRequest(conduit)), () -> ClusterCodes.grant(granted, wants));
+            AccessContext.detached(asker), linkOf(conduit)), () -> ClusterCodes.grant(granted, wants));
         return new JsonResult<>(Map.of("blocks", ClusterCodes.blocksOnWire(blocks)));
     }
 
