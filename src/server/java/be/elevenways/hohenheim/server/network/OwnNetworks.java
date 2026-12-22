@@ -1211,6 +1211,8 @@ public final class OwnNetworks {
             settleNamesAfterCommit(id, null);
         }
         if (!Models.get(NetworkMemberModel.class).findOf(id).isEmpty()) {
+            // What is no longer chosen goes before the write, so a range the machine refuses can be taken off.
+            VpnReaches.dropUnchosen(network);
             applyRefusing(network);
             followGateway(network, context.getAttribute(GATEWAY_WAS) instanceof Integer was ? was : null);
         }
@@ -2219,6 +2221,10 @@ public final class OwnNetworks {
                 swept.add(new Swept(named, true, List.of(named), List.of(), List.of(), List.of()));
             } catch (IOException | RuntimeException unrepairable) {
                 List<String> errors = new ArrayList<>(List.of(named + ": " + unrepairable.getMessage()));
+                if (standsWithoutRanges(state, machine)) {
+                    swept.add(new Swept(named, true, List.of(named), List.of(), List.of(), List.copyOf(errors)));
+                    continue;
+                }
                 List<String> stopped = new ArrayList<>();
                 for (OwnNetworkState.Member member : state.members()) {
                     try {
@@ -2232,6 +2238,23 @@ public final class OwnNetworks {
             }
         }
         return List.copyOf(swept);
+    }
+
+    /**
+     * @return whether the machine keeps the network apart as it did before it reached anything over the VPN: a range
+     *         that could not be written opens nothing, so its apps run on without it. False when that cannot be read
+     */
+    private static boolean standsWithoutRanges(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) {
+        if (state.reaches().isEmpty()) {
+            return false;
+        }
+        OwnNetworkState apart = state.withoutRanges();
+        try {
+            return machine.policy().isEnforcedOwn(apart.bridge(), apart.forwardRules(), apart.inputRules())
+                && apart.routeHolds(machine.shell().read("ip rule show", "the rules of " + apart.bridge()));
+        } catch (IOException | RuntimeException unread) {
+            return false;
+        }
     }
 
     // -- the names --------------------------------------------------------------

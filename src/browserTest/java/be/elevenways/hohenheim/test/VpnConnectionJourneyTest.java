@@ -28,11 +28,14 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.network.LocalNetworkListener;
 import be.elevenways.hohenheim.server.network.LocalNetworks;
+import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
+import be.elevenways.hohenheim.server.security.NftRunner;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
 import be.elevenways.hohenheim.server.task.PollVpnNames;
 import be.elevenways.hohenheim.server.util.Json;
@@ -1190,6 +1193,7 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
 
             // 3. Two chosen, the network not ticked: a group, a key and one policy each, no VPN network; the app is
             //    given the gateway role and carries exactly those two ranges.
+            OwnNetworkState apart = OwnNetworks.stateOf(networks.findById(networkId));
             before = vpn.requests().size();
             reach(networkId, office + "," + printer);
             Row reaching = networks.findById(networkId);
@@ -1220,6 +1224,33 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 "ct state established,related accept");
             assertThat(VpnReaches.reachedBy(networkId)).as("step 3: no trouble").hasSize(2)
                 .allMatch(each -> each.trouble() == null);
+
+            // 3b. Its machine writes none of it and still keeps the network apart as before: nothing opened, so the
+            //     sweep leaves its apps running and says why. With its rules gone as well it counts as open. Written,
+            //     the server's helper takes the ruleset and the kernel lists it as Hohenheim compares it.
+            DestinationKernel kernel = new DestinationKernel().listingChains();
+            WorkloadNetworkPolicy.overrideForTest(kernel.policy());
+            machine.refusal = "the ruleset is refused";
+            try {
+                kernel.policy().applyOwn(apart.bridge(), apart.forwardRules(), apart.inputRules());
+                OwnNetworks.Swept kept = sweptOf(apart);
+                assertThat(kept.enforced()).as("step 3b: THE ASSERTION, it stands without its ranges").hasSize(1);
+                assertThat(kept.errors()).as("step 3b: said").singleElement().asString()
+                    .contains("the ruleset is refused");
+                kernel.clear();
+                assertThat(sweptOf(apart).enforced()).as("step 3b: open").isEmpty();
+                OwnNetworkState whole = OwnNetworks.stateOf(reaching);
+                kernel.policy().applyOwn(whole.bridge(), whole.forwardRules(), whole.inputRules());
+                assertThat(kernel.policy().isEnforcedOwn(whole.bridge(), whole.forwardRules(), whole.inputRules()))
+                    .as("step 3b: written and read back").isTrue();
+                NftRunner.Result handed = HostFixtures.helperApplies(kernel.applied().getLast());
+                assertThat(handed.stderr()).as("step 3b: THE ASSERTION, the helper hands it to nft")
+                    .doesNotContain("hohenheim-helper: refused");
+                assertThat(handed.exitCode()).as("step 3b: nor refuses it by its exit").isNotIn(77, 64);
+            } finally {
+                machine.refusal = null;
+                WorkloadNetworkPolicy.overrideForTest(null);
+            }
 
             // 4. A round with everything in place writes nothing and leaves the app. A new network may not lie across
             //    a range that is reached.
@@ -1327,6 +1358,12 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             VpnWayIns.overrideWorkloadsForTest(null);
             OwnNetworks.overrideForTest(null);
         }
+    }
+
+    /** @return what one sweep of the networks says of this one, no app really stopped */
+    private static OwnNetworks.Swept sweptOf(OwnNetworkState network) {
+        return OwnNetworks.sweep(app -> { }).stream()
+            .filter(swept -> swept.network().contains("(" + network.bridge() + ")")).findFirst().orElseThrow();
     }
 
     /**

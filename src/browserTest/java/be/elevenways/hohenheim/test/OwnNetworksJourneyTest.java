@@ -1432,7 +1432,11 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 Map<String, Object> nothing = new HashMap<>(Map.of("code", networkCode));
                 nothing.put("vpn_reaches", null);
                 vpn.accept("cs1-another-token");
+                int written = machine.applied.size();
                 assertThat(admin.call("network_set", nothing).error()).as("step 7f.3: taken off").isFalse();
+                assertThat(List.copyOf(machine.applied.subList(written, machine.applied.size())))
+                    .as("step 7f.3: THE ASSERTION, the save itself writes it without the range").isNotEmpty()
+                    .allMatch(each -> each.reaches().isEmpty());
                 assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).as("step 7f.3: settled").isTrue();
                 assertThat(routesOf(networkId, near)).as("step 7f.3: the first app's went").isNull();
                 assertThat(routesOf(networkId, later)).as("step 7f.3: the second app's went").isNull();

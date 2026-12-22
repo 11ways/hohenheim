@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.util.List;
 
 /**
@@ -23,8 +24,15 @@ public final class StillNetworkMachine implements OwnNetworks.Applier {
     /** What the machine is on itself. */
     public volatile List<NetworkSubnets.Used> used = List.of();
 
+    /** Why it writes no network now, null while it does. */
+    public volatile @Nullable String refusal;
+
     @Override
-    public void apply(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) {
+    public void apply(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) throws IOException {
+        String refused = this.refusal;
+        if (refused != null) {
+            throw new IOException(refused);
+        }
     }
 
     @Override

@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
@@ -430,6 +431,23 @@ public final class HostFixtures {
         return helperText().replace("@VOLUME_ROOT@", volumeRoot).replace("@AREA_ROOTS@", "")
             .replace("@POOL_DRIVES@", "").replace("@POOL_CONTROLLERS@", "").replace("@POOL_FAST@", "")
             .replace("@PROGRAM_PACKAGES@", programs) + "\n";
+    }
+
+    /**
+     * Hands a ruleset to the helper's nft-apply without root, as PID 1 of namespaces of its own (its start asks for
+     * PID 1's mount namespace): one it takes goes on to nft, which fails for want of privilege.
+     *
+     * @return the helper's answer, exit 77 for a ruleset it refuses before nft reads it
+     */
+    public static NftRunner.@NonNull Result helperApplies(@NonNull String ruleset) throws IOException {
+        Path helper = Files.createTempFile("hohenheim-helper", ".sh");
+        try {
+            Files.writeString(helper, helperFor(helper.getParent().toString()));
+            return NftRunner.Result.of(List.of("unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount",
+                "--mount-proc", "bash", helper.toString(), "nft-apply"), ruleset, 20);
+        } finally {
+            Files.delete(helper);
+        }
     }
 
     /**

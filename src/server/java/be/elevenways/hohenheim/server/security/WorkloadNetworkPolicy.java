@@ -522,10 +522,19 @@ public final class WorkloadNetworkPolicy {
         for (Chain chain : written) {
             for (String rule : chain.rules()) {
                 ruleset.append("add rule ").append(prefix).append(' ').append(chain.name())
-                    .append(' ').append(rule.replace("\"", "")).append('\n');
+                    .append(' ').append(asSent(rule)).append('\n');
             }
         }
         return ruleset.toString();
+    }
+
+    /**
+     * A rule as it is sent, from how the kernel lists it: without the quotes around a name, and {@code !=} as nft's
+     * other word for it. The privileged helper refuses both characters, and with them the whole ruleset
+     * (VpnConnectionJourneyTest hands it a network's); nft reads the two alike.
+     */
+    private static @NonNull String asSent(@NonNull String rule) {
+        return rule.replace("\"", "").replace(" != ", " ne ");
     }
 
     /**

@@ -254,9 +254,11 @@ public final class DestinationKernel implements NftRunner {
                 }
             }
             case "flush chain" -> this.chains.computeIfPresent(name, (chain, rules) -> new ArrayList<>());
-            // nft takes an interface name bare (the ruleset is written without quotes) and lists it quoted.
+            // nft takes an interface name bare (the ruleset is written without quotes) and lists it quoted, and lists
+            // the word "ne" as "!=".
             case "add rule" -> this.chains.computeIfAbsent(name, chain -> new ArrayList<>())
-                .add(words[5].replaceAll("\\b([io]ifname) ([^\\s\"{]+)", "$1 \"$2\""));
+                .add(words[5].replaceAll("\\b([io]ifname) (ne )?([^\\s\"{]+)", "$1 $2\"$3\"")
+                    .replace(" ne ", " != "));
             case "delete chain" -> {
                 this.chains.remove(name);
                 this.hooks.remove(name);

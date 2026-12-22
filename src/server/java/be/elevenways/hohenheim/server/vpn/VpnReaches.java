@@ -367,10 +367,11 @@ public final class VpnReaches {
     }
 
     /**
-     * Takes the ranges of what is no longer chosen, whatever the VPN answers, so its members' routes go in the same
-     * round; the access policy waits for the VPN, kept by its id.
+     * Takes the ranges of what is no longer chosen, whatever the VPN answers: as its save writes the network to its
+     * machine, and in each round, so its members' routes go in the same one; the access policy waits for the VPN,
+     * kept by its id.
      */
-    static void dropUnchosen(@NonNull Row network) {
+    public static void dropUnchosen(@NonNull Row network) {
         Map<String, Place> places = placesOf(network);
         if (places.keySet().retainAll(NetworkModel.vpnReachesOf(network))) {
             keepRanges(network, places);

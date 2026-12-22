@@ -55,6 +55,12 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         reaches = List.copyOf(reaches);
     }
 
+    /** @return this network as it is when it reaches nothing over the VPN */
+    @NonNull OwnNetworkState withoutRanges() {
+        return new OwnNetworkState(this.networkId, this.name, this.label, this.block, this.wayOut,
+            this.gatewayInstanceId, this.members, this.ending, this.forwarder, this.wayIn, this.resolvers, List.of());
+    }
+
     /** The bridge's offset in its block: the gateway and name server of its members. */
     public static final int GATEWAY_OFFSET = 1;
 
