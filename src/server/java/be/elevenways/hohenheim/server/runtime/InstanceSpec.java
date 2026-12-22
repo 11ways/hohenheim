@@ -131,7 +131,8 @@ import java.util.Map;
  *                      to its daemon; a driver or flavour that has no such switch refuses it by name
  * @param networkCards  the cards it has on networks of one's own its operator added it to (NetworkMemberModel), each
  *                      with its fixed address: the one that takes its network's way out is its main card, the others
- *                      extra; a driver reads them, so the guest's settings never name a network
+ *                      extra; a driver reads them, so the guest's settings never name a network. Filled for a create
+ *                      and a port update alone (OwnNetworks): a spec as resolved carries none
  * @param importedNameServer the name server written into an imported machine before its first start, null to leave
  *                      its own; a driver that writes no guest file ignores it
  */

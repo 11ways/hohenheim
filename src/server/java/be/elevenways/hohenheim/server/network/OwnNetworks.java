@@ -112,7 +112,13 @@ import java.util.regex.Pattern;
  */
 public final class OwnNetworks {
 
-    /** What a network's state is written to: its machine's daemons and kernel, and its apps' cards there. */
+    /**
+     * What a network's state is written to: its machine's daemons and kernel, and its apps' cards there.
+     *
+     * AIDEV-NOTE: a call that writes an app's cards is handed them, read from its member rows by its caller, which
+     * keeps on those rows what it handed over and no more: an app's resolved spec carries no cards (only a create's
+     * does, {@link #cardsFor}), so nothing here may look for them there.
+     */
     public interface Applier {
 
         /** Writes the network to its machine, idempotently, and reads its rules back. */
@@ -128,28 +134,34 @@ public final class OwnNetworks {
          * Changes one app's card on its workload at once: {@code was} null gives it the card it joins with, null
          * {@code now} takes it off; see InstanceRuntime.changeCard.
          *
-         * @param was the card as the member rows gave it, null for a card the app joins with
+         * @param was   the card as the member rows gave it, null for a card the app joins with
+         * @param after every card the app has once the change is made ({@link OwnNetworks#changeCard})
          * @return what setting the card up inside its guest did that its operator is told
          */
-        @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was, @Nullable NetworkCard now)
-            throws IOException;
+        @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was, @Nullable NetworkCard now,
+                                             @NonNull List<NetworkCard> after) throws IOException;
 
         /**
          * Sets one app's managed cards up inside its guest again as its member rows declare them, after a name on one
          * of its networks changed; see InstanceRuntime.settleCards.
          *
+         * @param cards every card the app has, as its member rows declare them
          * @return what setting them up inside its guest did, which its member rows keep
          */
-        default @NonNull GuestCardOutcome settleCards(int instanceId) throws IOException {
+        default @NonNull GuestCardOutcome settleCards(int instanceId, @NonNull List<NetworkCard> cards)
+                throws IOException {
             return GuestCardOutcome.NONE;
         }
 
         /**
          * Brings the ranges one running app sends over its cards level with its member rows, without a restart, after
          * what one of its networks reaches over the VPN changed; see InstanceRuntime.settleRoutes.
+         *
+         * @param cards every card the app has, as its member rows declare them, each with its routes
          */
-        default @NonNull GuestCardOutcome settleRoutes(int instanceId) throws IOException {
-            return this.settleCards(instanceId);
+        default @NonNull GuestCardOutcome settleRoutes(int instanceId, @NonNull List<NetworkCard> cards)
+                throws IOException {
+            return this.settleCards(instanceId, cards);
         }
 
         /**
@@ -456,7 +468,8 @@ public final class OwnNetworks {
      * inside its guest again, and it becomes managed only when its operator turns {@code manages_card} on (the manage
      * path), which the by-hand words say. Written past the member hook, which refuses an operator's turning it off.
      *
-     * @param cards the cards the set-up was asked of
+     * @param cards the cards the set-up was asked of, never one its workload was not handed; a card the outcome says
+     *              nothing was written for ({@link GuestCardOutcome#leftAsFound}) keeps the ranges its row says
      */
     public static void cardsSetUp(int instanceId, @NonNull Collection<NetworkCard> cards,
                                   @NonNull GuestCardOutcome outcome) {
@@ -636,7 +649,7 @@ public final class OwnNetworks {
             Models.get(NetworkMemberModel.class).getResolvedDatasource().afterCommit(() -> {
                 for (Map.Entry<String, NetworkCard> card : cards) {
                     try {
-                        applier().changeCard(instanceId, card.getValue(), null);
+                        changeCard(instanceId, card.getValue(), null);
                     } catch (IOException | RuntimeException failed) {
                         Blast.log("OWN NETWORK: the trashed app", instanceId, "kept its card on network", card.getKey(),
                             "-", failed.getMessage());
@@ -1220,7 +1233,7 @@ public final class OwnNetworks {
             }
             NetworkCard card = state.cardOf(member);
             try {
-                applier().changeCard(member.instanceId(), card, card);
+                changeCard(member.instanceId(), card, card);
             } catch (IOException | RuntimeException failed) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_card_change_failed")
                     .withArg("app", appName(member.instanceId())).withArg("network", state.name())
@@ -1250,7 +1263,7 @@ public final class OwnNetworks {
             return;
         }
         try {
-            applier().changeCard(instanceId, state.cardOf(member), null);
+            changeCard(instanceId, state.cardOf(member), null);
         } catch (IOException | RuntimeException failed) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_detach_failed")
                 .withArg("app", appName(instanceId)).withArg("network", state.name())
@@ -1276,7 +1289,7 @@ public final class OwnNetworks {
             return;
         }
         try {
-            remember(member, card, applier().changeCard(instanceId, null, card));
+            remember(member, card, changeCard(instanceId, null, card));
         } catch (IOException | RuntimeException failed) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_attach_failed")
                 .withArg("app", appName(instanceId)).withArg("network", state.name())
@@ -1297,12 +1310,27 @@ public final class OwnNetworks {
         }
         NetworkCard card = state.cardOf(member);
         try {
-            remember(member, card, applier().changeCard(instanceId, card.withManaged(false), card));
+            remember(member, card, changeCard(instanceId, card.withManaged(false), card));
         } catch (IOException | RuntimeException failed) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_manage_failed")
                 .withArg("app", appName(instanceId)).withArg("network", state.name())
                 .withArg("reason", GuestCardRefused.reasonOf(failed)));
         }
+    }
+
+    /**
+     * Changes one card on an app's workload at once ({@link Applier#changeCard}), handing over every card the app has
+     * after it: its member rows' (a joining row is written already, a leaving one still there) with this one changed.
+     */
+    private static @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
+                                                        @Nullable NetworkCard now) throws IOException {
+        String bridge = (was != null ? was : Objects.requireNonNull(now)).bridge();
+        List<NetworkCard> after = cardsOf(instanceId);
+        after.removeIf(card -> card.bridge().equals(bridge));
+        if (now != null) {
+            after.add(now);
+        }
+        return applier().changeCard(instanceId, was, now, List.copyOf(after));
     }
 
     /** {@link #cardsSetUp} of one member's card. */
@@ -1332,8 +1360,9 @@ public final class OwnNetworks {
         Models.get(NetworkMemberModel.class).getResolvedDatasource().afterCommit(() -> {
             for (int app : apps) {
                 try {
-                    GuestCardOutcome outcome = applier().settleCards(app);
-                    cardsSetUp(app, cardsOf(app).stream().filter(NetworkCard::setUpInside).toList(), outcome);
+                    List<NetworkCard> cards = List.copyOf(cardsOf(app));
+                    GuestCardOutcome outcome = applier().settleCards(app, cards);
+                    cardsSetUp(app, cards.stream().filter(NetworkCard::setUpInside).toList(), outcome);
                 } catch (IOException | RuntimeException failed) {
                     Blast.log("OWN NETWORK: the names of network", networkId, "were not written inside app", app,
                         "-", failed.getMessage());
@@ -2030,27 +2059,14 @@ public final class OwnNetworks {
          * AIDEV-NOTE: an app in the trash (a database's kept engine, {@link #leaveForTrash}) resolves through its
          * stored row, which {@link InstanceService#resolve} refuses: its card is taken off its stopped container all
          * the same, by its kind's runtime and its stored settings' handle.
-         *
-         * AIDEV-NOTE: the cards the workload holds after the change are its member rows' (the resolve reads them, the
-         * joining row already written and the leaving one still there) with this card changed, which a guest set up
-         * from inside writes there.
          */
         @Override
         public @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
-                                                    @Nullable NetworkCard now) throws IOException {
+                                                    @Nullable NetworkCard now, @NonNull List<NetworkCard> after)
+                throws IOException {
             if (Models.get(InstanceModel.class).findById(instanceId) != null) {
                 InstanceService.Resolved resolved = new InstanceService().resolve(instanceId);
-                String bridge = (was != null ? was : Objects.requireNonNull(now)).bridge();
-                List<NetworkCard> after = new ArrayList<>();
-                for (NetworkCard card : resolved.spec().networkCards()) {
-                    if (!card.bridge().equals(bridge)) {
-                        after.add(card);
-                    }
-                }
-                if (now != null) {
-                    after.add(now);
-                }
-                return resolved.runtime().changeCard(resolved.spec().handle(), was, now, List.copyOf(after));
+                return resolved.runtime().changeCard(resolved.spec().handle(), was, now, after);
             }
             Row stored = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
             InstanceKindHandler kind = stored == null ? null : InstanceKinds.handlerOf(stored);
@@ -2058,25 +2074,27 @@ public final class OwnNetworks {
                 return GuestCardOutcome.NONE;
             }
             return kind.runtimeFor(HostModel.canonicalNameOf(stored.get(InstanceModel.HOST_ID))).changeCard(
-                kind.specFor(instanceId, InstanceModel.settingsOf(stored)).handle(), was, now, List.of());
+                kind.specFor(instanceId, InstanceModel.settingsOf(stored)).handle(), was, now, after);
         }
 
         @Override
-        public @NonNull GuestCardOutcome settleCards(int instanceId) throws IOException {
+        public @NonNull GuestCardOutcome settleCards(int instanceId, @NonNull List<NetworkCard> cards)
+                throws IOException {
             if (Models.get(InstanceModel.class).findById(instanceId) == null) {
-                return GuestCardOutcome.NONE;
+                return GuestCardOutcome.untouched(cards);
             }
             InstanceService.Resolved resolved = new InstanceService().resolve(instanceId);
-            return resolved.runtime().settleCards(resolved.spec().handle(), resolved.spec().networkCards());
+            return resolved.runtime().settleCards(resolved.spec().handle(), cards);
         }
 
         @Override
-        public @NonNull GuestCardOutcome settleRoutes(int instanceId) throws IOException {
+        public @NonNull GuestCardOutcome settleRoutes(int instanceId, @NonNull List<NetworkCard> cards)
+                throws IOException {
             if (Models.get(InstanceModel.class).findById(instanceId) == null) {
-                return GuestCardOutcome.NONE;
+                return GuestCardOutcome.untouched(cards);
             }
             InstanceService.Resolved resolved = new InstanceService().resolve(instanceId);
-            return resolved.runtime().settleRoutes(resolved.spec().handle(), resolved.spec().networkCards());
+            return resolved.runtime().settleRoutes(resolved.spec().handle(), cards);
         }
     }
 

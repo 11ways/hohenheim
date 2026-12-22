@@ -110,6 +110,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Pattern;
 
@@ -440,12 +441,15 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             //     carries none. Nothing changed, nothing is done again. A guest that refuses is said in words, keeps
             //     what it held on its row and is tried again; taken off, both lose it.
             Row reaching = Models.get(NetworkModel.class).findById(networkId);
-            Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
-                .assign(NetworkModel.VPN_REACH_RANGES, "own1net/own1res=10.47.0.0/16").updateAll();
+            reach(networkId, "own1net/own1res=10.47.0.0/16");
             machine.settled.clear();
             VpnRoutes.keep(new TaskBatch());
             assertThat(machine.applied.getLast().reaches()).as("step 4a: the server's table").containsExactly("10.47.0.0/16");
             assertThat(machine.settled).as("step 4a: the gate alone is set up again, not restarted").containsExactly(gate);
+            Map<Integer, List<NetworkCard.Route>> toTheOffice = Map.of(networkId,
+                List.of(new NetworkCard.Route("10.47.0.0/16", state.wayInAddress())));
+            assertThat(machine.routesHeld(gate)).as("step 4a: THE ASSERTION, handed its card with the route, though it"
+                + " joined before the range was chosen").isEqualTo(toTheOffice);
             assertThat(OwnNetworks.cardsFor(gate).getFirst().routes()).as("step 4a: the gate's own route")
                 .containsExactly(new NetworkCard.Route("10.47.0.0/16", state.wayInAddress()));
             assertThat(OwnNetworks.cardsFor(web).getFirst().routes()).as("step 4a: the web app's is the table's").isEmpty();
@@ -456,8 +460,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(machine.settled).as("step 4a: a round with nothing new does nothing").containsExactly(gate);
             assertThat(machine.applied).as("step 4a: nor on the server").hasSize(applies);
 
-            Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
-                .assign(NetworkModel.VPN_REACH_RANGES, "own1net/own1res=10.48.0.0/16").updateAll();
+            reach(networkId, "own1net/own1res=10.48.0.0/16");
             machine.settleRefusal = "the guest is busy";
             TaskBatch refusedRound = new TaskBatch();
             VpnRoutes.keep(refusedRound);
@@ -469,13 +472,85 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             VpnRoutes.keep(new TaskBatch());
             assertThat(VpnRoutes.troublesOf(networkId)).as("step 4a: tried again").isEmpty();
 
-            Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
-                .assign(NetworkModel.VPN_REACH_RANGES, reaching.get(NetworkModel.VPN_REACH_RANGES)).updateAll();
+            reach(networkId, reaching.get(NetworkModel.VPN_REACH_RANGES));
             VpnRoutes.keep(new TaskBatch());
             assertThat(machine.applied.getLast().reaches()).as("step 4a: gone from the server's table").isEmpty();
             assertThat(OwnNetworks.cardsFor(gate).getFirst().routes()).as("step 4a: gone from the gate").isEmpty();
+            assertThat(machine.routesHeld(gate)).as("step 4a: THE ASSERTION, handed its card without the route")
+                .isEqualTo(Map.of(networkId, List.of()));
             assertThat((String) Models.get(NetworkMemberModel.class).findPair(networkId, gate)
                 .get(NetworkMemberModel.VPN_ROUTES)).as("step 4a: and from its row").isNull();
+            machine.settled.clear();
+
+            times.step("4a2");
+            // 4a2. An app on two networks is handed the cards of both, each with its own routes, by whatever changes
+            //      one of them, as its guest keeps only what it is handed: joining the second, a range of either, a
+            //      name on either, a range taken off and leaving. Its rows say what it was handed and no more: a name
+            //      set up again in a workload that takes no route with it (a Docker app's) leaves them as they were,
+            //      so the next round still gives the range.
+            String annexName = "annex-" + tag;
+            McpHttpSession.Answer annexMade = admin.call("network_set", Map.of("server", incusCode, "name", annexName));
+            assertThat(annexMade.error()).as("step 4a2: " + annexMade.text()).isFalse();
+            Row annex = Objects.requireNonNull(Models.get(NetworkModel.class).find()
+                .where(NetworkModel.NAME.eq(annexName)).first(), "step 4a2: the second network");
+            int annexId = annex.get(NetworkModel.ID);
+            cleanUp.push(() -> {
+                HardDeletes.where(Models.get(NetworkMemberModel.class), NetworkMemberModel.NETWORK_ID.eq(annexId));
+                HardDeletes.byId(Models.get(NetworkModel.class), annexId);
+            });
+            String annexCode = McpCalls.code(NetworkModel.MODEL_ID, annexId, operator);
+            NetworkCard.Route overAnnex = new NetworkCard.Route("10.49.0.0/16",
+                OwnNetworks.stateOf(annex).wayInAddress());
+            reach(networkId, "own1net/own1res=10.47.0.0/16");
+            VpnRoutes.keep(new TaskBatch());
+            McpHttpSession.Answer both = admin.call("network_app_set", Map.of("network", annexCode, "label", "gate",
+                "app", gateCode));
+            assertThat(both.error()).as("step 4a2: " + both.text()).isFalse();
+            assertThat(machine.routesHeld(gate)).as("step 4a2: THE ASSERTION, the join leaves it the first network's")
+                .isEqualTo(Map.of(networkId, toTheOffice.get(networkId), annexId, List.of()));
+
+            machine.settled.clear();
+            reach(annexId, "own2net/own2res=10.49.0.0/16");
+            VpnRoutes.keep(new TaskBatch());
+            assertThat(machine.settled).as("step 4a2: set up once").containsExactly(gate);
+            assertThat(machine.routesHeld(gate)).as("step 4a2: THE ASSERTION, both cards with their routes")
+                .isEqualTo(Map.of(networkId, toTheOffice.get(networkId), annexId, List.of(overAnnex)));
+            assertThat(routesOf(networkId, gate)).as("step 4a2: the first one's row").isEqualTo("10.47.0.0/16");
+            assertThat(routesOf(annexId, gate)).as("step 4a2: the second one's row").isEqualTo("10.49.0.0/16");
+
+            reach(networkId, "own1net/own1res=10.48.0.0/16");
+            machine.namesElsewhere = true;
+            assertThat(admin.call("network_app_set", Map.of("network", annexCode, "label", "gate", "new_name",
+                "gate2")).error()).as("step 4a2: renamed").isFalse();
+            machine.namesElsewhere = false;
+            assertThat(routesOf(networkId, gate)).as("step 4a2: THE ASSERTION, no route written, none kept as given")
+                .isEqualTo("10.47.0.0/16");
+            NetworkCard.Route moved = new NetworkCard.Route("10.48.0.0/16", state.wayInAddress());
+            VpnRoutes.keep(new TaskBatch());
+            assertThat(machine.routesHeld(gate)).as("step 4a2: so the round gives it")
+                .isEqualTo(Map.of(networkId, List.of(moved), annexId, List.of(overAnnex)));
+            assertThat(routesOf(networkId, gate)).as("step 4a2: and then its row says it").isEqualTo("10.48.0.0/16");
+
+            machine.held.clear();
+            assertThat(admin.call("network_app_set", Map.of("network", annexCode, "label", "gate2", "new_name",
+                "gate")).error()).as("step 4a2: and back").isFalse();
+            assertThat(machine.routesHeld(gate)).as("step 4a2: THE ASSERTION, a name changes on one, both are set up")
+                .isEqualTo(Map.of(networkId, List.of(moved), annexId, List.of(overAnnex)));
+
+            reach(annexId, null);
+            VpnRoutes.keep(new TaskBatch());
+            assertThat(machine.routesHeld(gate)).as("step 4a2: THE ASSERTION, the range taken off, the other's stays")
+                .isEqualTo(Map.of(networkId, List.of(moved), annexId, List.of()));
+            assertThat(routesOf(annexId, gate)).as("step 4a2: gone from its row").isNull();
+
+            assertThat(admin.call("network_app_set", Map.of("network", annexCode, "label", "gate", "remove", true))
+                .error()).as("step 4a2: off the second").isFalse();
+            assertThat(machine.changed.getLast().now()).as("step 4a2: its card taken off").isNull();
+            assertThat(machine.routesHeld(gate)).as("step 4a2: THE ASSERTION, it keeps the first with its route")
+                .isEqualTo(Map.of(networkId, List.of(moved)));
+            reach(networkId, reaching.get(NetworkModel.VPN_REACH_RANGES));
+            VpnRoutes.keep(new TaskBatch());
+            assertThat(HardDeletes.byId(Models.get(NetworkModel.class), annexId)).as("step 4a2: taken down").isTrue();
             machine.settled.clear();
 
             times.step("4b");
@@ -1287,6 +1362,8 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 assertThat(writes(vpn, asked)).as("step 7f.1: its group, its key and one way out").containsExactly(
                     "POST /groups", "POST /setup-keys", "POST /policies");
                 assertThat(routesOf(networkId, near)).as("step 7f.1: the app's route").isEqualTo("192.168.10.0/24");
+                assertThat(machine.routesHeld(near)).as("step 7f.1: THE ASSERTION, handed to it with its card")
+                    .isEqualTo(Map.of(networkId, List.of(new NetworkCard.Route("192.168.10.0/24", wayInAddress))));
                 assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "later", "app",
                     McpCalls.code(InstanceModel.MODEL_ID, later, operator))).error()).as("step 7f.1: joined").isFalse();
                 assertThat(machine.changed.getLast().now().routes()).as("step 7f.1: with its join")
@@ -2002,8 +2079,8 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(records(zone, name)).as("step 8: its names, the added one too").isEmpty();
             assertThat(Models.get(NetworkNameModel.class).findOfNetworks(List.of(networkId)))
                 .as("step 8: its added names go with it").isEmpty();
-            assertThat(machine.removed).as("step 8: only the temporary network and then this one lost their parts")
-                .containsExactly(healthyId, networkId);
+            assertThat(machine.removed).as("step 8: only the temporary networks and then this one lost their parts")
+                .containsExactly(annexId, healthyId, networkId);
         } finally {
             times.print();
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
@@ -2082,6 +2159,12 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
     private static WayOutWatch.Watched watchOf(String network, List<Integer> restarts) {
         return WayOutWatch.sweep(restarts::add).stream().filter(watch -> watch.network().equals(network))
             .findFirst().orElseThrow();
+    }
+
+    /** Sets what a network reaches over the VPN as a round of the VPN writes it, null for nothing. */
+    private static void reach(int networkId, @Nullable String ranges) {
+        Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
+            .assign(NetworkModel.VPN_REACH_RANGES, ranges).updateAll();
     }
 
     /** @return the ranges an app on a network was last given a route to, null for none */
@@ -2177,6 +2260,12 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         private final List<Change> changed = new ArrayList<>();
         private final List<Integer> settled = new CopyOnWriteArrayList<>();
 
+        /** The cards each app was last handed, by app: all its workload holds, as a guest keeps no other. */
+        private final Map<Integer, List<NetworkCard>> held = new ConcurrentHashMap<>();
+
+        /** Whether a name's settle writes nothing in the workload, as a Docker app's names are its daemon's. */
+        private volatile boolean namesElsewhere;
+
         /** The guest's own file the next card given says it changed, null for none. */
         private volatile @Nullable String guestFile;
 
@@ -2210,15 +2299,18 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
 
         @Override
         public synchronized @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
-                                                                 @Nullable NetworkCard now) throws IOException {
+                                                                 @Nullable NetworkCard now,
+                                                                 @NonNull List<NetworkCard> after) throws IOException {
             this.changed.add(new Change(instanceId, was, now));
             boolean setsUp = now != null && now.managed() && (was == null || !was.managed());
             if (setsUp && this.byHand) {
                 if (was != null) {
                     throw new IOException("the agent inside does not answer");
                 }
+                this.held.put(instanceId, after);
                 return GuestCardOutcome.BY_HAND;
             }
+            this.held.put(instanceId, after);
             return was == null && now != null ? new GuestCardOutcome(this.guestFile, this.upAtNextStart)
                 : setsUp ? new GuestCardOutcome(null, List.of()) : GuestCardOutcome.NONE;
         }
@@ -2227,11 +2319,19 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         private volatile @Nullable String settleRefusal;
 
         @Override
-        public @NonNull GuestCardOutcome settleCards(int instanceId) throws IOException {
+        public @NonNull GuestCardOutcome settleCards(int instanceId, @NonNull List<NetworkCard> cards)
+                throws IOException {
+            return this.namesElsewhere ? GuestCardOutcome.untouched(cards) : this.settleRoutes(instanceId, cards);
+        }
+
+        @Override
+        public @NonNull GuestCardOutcome settleRoutes(int instanceId, @NonNull List<NetworkCard> cards)
+                throws IOException {
             if (this.settleRefusal != null) {
                 throw new IOException(this.settleRefusal);
             }
             this.settled.add(instanceId);
+            this.held.put(instanceId, cards);
             return this.settleOutcome;
         }
 
@@ -2240,6 +2340,13 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                                                      @NonNull OwnNetworkMachine machine) {
             this.probed.add(state.name());
             return this.probe;
+        }
+
+        /** @return the routes of each card an app was last handed, by the card's network */
+        Map<Integer, List<NetworkCard.Route>> routesHeld(int app) {
+            Map<Integer, List<NetworkCard.Route>> routes = new HashMap<>();
+            this.held.getOrDefault(app, List.of()).forEach(card -> routes.put(card.networkId(), card.routes()));
+            return routes;
         }
 
         synchronized OwnNetworkState last() {

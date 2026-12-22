@@ -65,7 +65,7 @@ public final class PrivateNamesWorld {
 
         @Override
         public @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
-                                                    @Nullable NetworkCard now) {
+                                                    @Nullable NetworkCard now, @NonNull List<NetworkCard> after) {
             return GuestCardOutcome.NONE;
         }
     };

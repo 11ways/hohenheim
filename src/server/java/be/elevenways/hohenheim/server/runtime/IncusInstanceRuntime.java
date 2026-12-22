@@ -2414,6 +2414,9 @@ public final class IncusInstanceRuntime
      * AIDEV-NOTE: a managed card leaving is brought down and its files removed BEFORE its device goes, as ifupdown
      * needs the device to take it down; a device edit the daemon then refuses sets the card up again from the cards
      * the guest still holds, so a failure leaves the card working, in a container and a VM alike (W2b).
+     *
+     * AIDEV-NOTE: a virtual machine's OTHER managed card Hohenheim never set up there (one joined before W2) stays its
+     * operator's here too, as a settle leaves it ({@link #settleCards}).
      */
     @Override
     public @NonNull GuestCardOutcome changeCard(@NonNull String handle, @Nullable NetworkCard was,
@@ -2435,17 +2438,18 @@ public final class IncusInstanceRuntime
                     + "'");
             }
             NetworkCard given = byHand && now != null ? now.withManaged(false) : now;
-            IncusGuestCards.Plan plan = state == ContainerState.ABSENT || byHand ? null
-                : this.guestCards.judge(handle, after, machine);
+            boolean judged = state != ContainerState.ABSENT && !byHand;
+            List<NetworkCard> held = judged && machine ? this.othersAsFound(handle, named, after) : after;
+            IncusGuestCards.Plan plan = judged ? this.guestCards.judge(handle, held, machine) : null;
             if (plan != null && now == null) {
-                this.guestCards.apply(plan, state == ContainerState.RUNNING, this.macsOf(handle, after));
+                this.guestCards.apply(plan, state == ContainerState.RUNNING, this.macsOf(handle, held));
             }
             Object[] before = {null};
             try {
                 this.editCard(handle, key, was, given, before);
             } catch (IOException | RuntimeException failed) {
                 if (plan != null && now == null) {
-                    this.restoreLeaving(handle, was, after, machine, state == ContainerState.RUNNING);
+                    this.restoreLeaving(handle, was, held, machine, state == ContainerState.RUNNING);
                 }
                 throw failed;
             }
@@ -2458,7 +2462,7 @@ public final class IncusInstanceRuntime
             }
             try {
                 return this.guestCards.apply(plan, status(handle).state() == ContainerState.RUNNING,
-                    this.macsOf(handle, after));
+                    this.macsOf(handle, held));
             } catch (IOException | RuntimeException failed) {
                 this.putBackDevice(handle, key, before[0]);
                 throw failed;
@@ -2469,6 +2473,18 @@ public final class IncusInstanceRuntime
             }
             return GuestCardOutcome.NONE;
         }
+    }
+
+    /** @return {@code after}, each card but {@code changed} managed only where Hohenheim set it up in the machine before */
+    private @NonNull List<NetworkCard> othersAsFound(@NonNull String handle, @NonNull NetworkCard changed,
+                                                     @NonNull List<NetworkCard> after) throws IOException {
+        List<NetworkCard> asFound = this.guestCards.setUpBefore(handle, after);
+        List<NetworkCard> held = new ArrayList<>();
+        for (int index = 0; index < after.size(); index++) {
+            boolean itself = after.get(index).bridge().equals(changed.bridge());
+            held.add(itself ? after.get(index) : asFound.get(index));
+        }
+        return held;
     }
 
     /** The one read-modify-write of a definition {@link #changeCard} makes; {@code before} receives the held device. */

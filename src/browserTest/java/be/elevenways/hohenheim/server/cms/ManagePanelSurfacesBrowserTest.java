@@ -265,6 +265,16 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
     private static final String SWITCH = " kind=zenitforms:control/boolean input=toggle required=false"
         + " readonly=false options= binding=";
 
+    /** The limits on one visitor an address's settings offer, in their order, each at its place in the form. */
+    private static final List<String> VISITOR_LIMITS = List.of("limit_at_once at=%d" + NUMBER,
+        "limit_per_minute at=%d" + NUMBER, "crawler_limit_at_once at=%d" + NUMBER,
+        "crawler_limit_per_minute at=%d" + NUMBER, "stricter_countries at=%d kind=zenitforms:form/array input=text"
+            + " required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false,unordered");
+
+    /** Where {@link #VISITOR_LIMITS} start in the make form of each kind of address that has them. */
+    private static final Map<String, Integer> VISITOR_LIMITS_AT = Map.of("hohenheim:address", 14,
+        "hohenheim:dev_namespace", 1, "hohenheim:instance", 7, "hohenheim:static", 12);
+
     /**
      * The settings other waves added to the template forms' kinds, by variant: guest options, pools, imports, the
      * start order (start_order, start_wait_seconds), a container's swap limit and declared capabilities, a machine's
@@ -381,6 +391,25 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
         Map.of(sites, 8, sites + ".sel", 8, sites + ".trash", 8, sites + ".site", 6, sites + ".disabled", 6,
                 sites + ".trash.trashed.sel", 6).forEach((site, at) -> stored.addedTab(site,
             SurfaceFact.parse("tab migrate at=" + at + " landing=false view=false")));
+        // An address limits what one visitor asks of it: five settings of every kind that answers requests.
+        String trashed = sites + ".trash.trashed.sel";
+        for (String form : List.of(sites, sites + ".sel", sites + ".trash", sites + ".site", sites + ".disabled",
+                trashed)) {
+            boolean edited = List.of(sites + ".site", sites + ".disabled", trashed).contains(form);
+            for (String view : edited ? List.of("CREATE", "EDIT") : List.of("CREATE")) {
+                VISITOR_LIMITS_AT.forEach((kind, from) -> {
+                    // The edit form of a kind with fields of its own before them has one field more there.
+                    int first = view.equals("EDIT") && from > 1 ? from + 1 : from;
+                    // A trashed address is read only.
+                    boolean closed = view.equals("EDIT") && form.equals(trashed);
+                    for (int at = 0; at < VISITOR_LIMITS.size(); at++) {
+                        String limit = VISITOR_LIMITS.get(at).formatted(first + at);
+                        stored.addedControl(form, SurfaceFact.parse("control " + view + "%20settings[" + kind
+                            + "]/settings." + (closed ? limit.replace("readonly=false", "readonly=true") : limit)));
+                    }
+                });
+            }
+        }
         String templates = ADMIN + "." + TEMPLATES + ".operator";
         for (String form : List.of(templates, templates + ".approved", templates + ".unapproved",
                 templates + ".sel")) {

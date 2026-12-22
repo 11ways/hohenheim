@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.network.PortReach;
 import be.elevenways.hohenheim.server.ports.PortHolders;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
@@ -581,7 +582,9 @@ public final class PortPublications {
      * @throws IOException         the daemon's refusal, the workload running on with what it still publishes
      */
     static void updateInPlace(InstanceService.@NonNull Resolved resolved, int instanceId) throws IOException {
-        InstanceSpec spec = ensureClaimed(resolved, instanceId);
+        // With its cards on networks of one's own: the driver leaves the address of the one that is its connection.
+        InstanceSpec spec = ensureClaimed(resolved, instanceId)
+            .withNetworkCards(OwnNetworks.cardsHeldBy(instanceId));
         InstanceStatus after;
         try {
             PortReach.apply(resolved, instanceId, spec);

@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -64,11 +65,18 @@ public final class VpnWayInKind implements InstanceKindHandler {
     /** The name the client gives itself in the VPN. */
     public static final StringField HOSTNAME = SETTINGS_SCHEMA.addField(StringField.builder().name("hostname").build());
 
-    /** The network's block, whose members' packets it carries; stored only beside {@link #REACHES}. */
-    public static final StringField BLOCK = SETTINGS_SCHEMA.addField(StringField.builder().name("block").build());
+    /**
+     * The network's block, whose members' packets it carries; stored only beside {@link #REACHES}.
+     *
+     * AIDEV-NOTE: these two are written by VpnWayIns alone from what the network reaches, so they are in the app's read
+     * and in no form a person types in, as a release's recorded facts are (ReleaseKind).
+     */
+    public static final StringField BLOCK = SETTINGS_SCHEMA.addField(StringField.builder().name("block")
+        .visibleIn(EditView.DETAIL).build());
 
     /** The ranges it carries its members' packets to, separated by blanks; none stored makes the netstack client. */
-    public static final StringField REACHES = SETTINGS_SCHEMA.addField(StringField.builder().name("reaches").build());
+    public static final StringField REACHES = SETTINGS_SCHEMA.addField(StringField.builder().name("reaches")
+        .visibleIn(EditView.DETAIL).build());
 
     /**
      * What runs before the client of a way in that carries its members, as measured: its own chain, first in the

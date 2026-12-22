@@ -4232,13 +4232,17 @@ public final class DockerInstanceRuntime
      * nothing to rewrite, as a container holds no raw socket and no address of its own choosing (ContainerHardening
      * keeps NET_RAW and NET_ADMIN off a member; only a network's way out holds NET_ADMIN, GatewayRole, whose card
      * forwards others' packets, so its own address is the one it is not held to). Its connection is its create's.
+     *
+     * AIDEV-NOTE: a leaving card's routes are written over BEFORE it goes: a range another network of the app's leads to
+     * as well moves there first, and a refusal leaves the app on the network its row still says it is on, its routes put
+     * back.
      */
     @Override
     public @NonNull GuestCardOutcome changeCard(@NonNull String handle, @Nullable NetworkCard was,
                                                 @Nullable NetworkCard now, @NonNull List<NetworkCard> after)
             throws IOException {
-        if (was != null && now != null || now != null && now.takesWayOut()) {
-            return GuestCardOutcome.NONE;
+        if (now != null && (was != null || now.takesWayOut())) {
+            return GuestCardOutcome.untouched(List.of(now));
         }
         Map<String, Object> container;
         try {
@@ -4268,10 +4272,22 @@ public final class DockerInstanceRuntime
             return GuestCardOutcome.NONE;
         }
         if (was != null && networks.containsKey(was.dockerNetwork())) {
-            this.docker.disconnectContainerFromNetwork(was.dockerNetwork(), handle, true);
-            // The card's own routes went with it; a range another network of the app's leads to as well stays reached.
             if (!was.routes().isEmpty() && after.stream().anyMatch(card -> !card.routes().isEmpty())) {
                 this.writeRoutes(handle, after);
+            }
+            try {
+                this.docker.disconnectContainerFromNetwork(was.dockerNetwork(), handle, true);
+            } catch (IOException | RuntimeException refused) {
+                if (!was.routes().isEmpty()) {
+                    List<NetworkCard> held = new ArrayList<>(after);
+                    held.add(was);
+                    try {
+                        this.writeRoutes(handle, held);
+                    } catch (IOException | RuntimeException unrouted) {
+                        refused.addSuppressed(unrouted);
+                    }
+                }
+                throw refused;
             }
         }
         return GuestCardOutcome.NONE;

@@ -151,9 +151,10 @@ public final class VpnRoutes {
             return card.routes().isEmpty() ? null : OwnNetworks.routesByHandWords(card);
         }
         try {
-            GuestCardOutcome outcome = OwnNetworks.applier().settleRoutes(app);
-            OwnNetworks.cardsSetUp(app, OwnNetworks.cardsOf(app).stream()
-                .filter(each -> each.setUpInside() || !onIncus(app)).toList(), outcome);
+            List<NetworkCard> cards = List.copyOf(OwnNetworks.cardsOf(app));
+            GuestCardOutcome outcome = OwnNetworks.applier().settleRoutes(app, cards);
+            OwnNetworks.cardsSetUp(app, cards.stream().filter(each -> each.setUpInside() || !onIncus(app)).toList(),
+                outcome);
             batch.succeeded();
             return outcome.leftAsFound().contains(card.guestName()) && !card.routes().isEmpty()
                 ? OwnNetworks.routesByHandWords(card) : null;

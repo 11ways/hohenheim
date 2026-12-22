@@ -43,9 +43,10 @@ final class CardRoutes {
                 writes.append(replace(card, route, named)).append(" || exit 1\n");
             }
         }
-        return "for r in $(ip route show proto " + PROTOCOL + " 2>/dev/null | cut -d' ' -f1); do\n"
+        // Written before anything is taken away: a write that fails leaves the member every range it had.
+        return writes + "for r in $(ip route show proto " + PROTOCOL + " 2>/dev/null | cut -d' ' -f1); do\n"
             + "  case '" + wanted + "' in *\" $r \"*) ;; *) ip route del \"$r\" proto " + PROTOCOL
-            + " 2>/dev/null || true ;; esac\ndone\n" + writes;
+            + " 2>/dev/null || true ;; esac\ndone\n";
     }
 
     /** @return the command writing one route, as the script runs it and as an ifupdown stanza keeps it */

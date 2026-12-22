@@ -37,7 +37,8 @@ public final class StillNetworkMachine implements OwnNetworks.Applier {
     }
 
     @Override
-    public @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was, @Nullable NetworkCard now) {
+    public @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was, @Nullable NetworkCard now,
+                                                @NonNull List<NetworkCard> after) {
         return GuestCardOutcome.NONE;
     }
 }

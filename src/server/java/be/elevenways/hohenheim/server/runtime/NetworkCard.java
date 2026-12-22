@@ -18,7 +18,8 @@ import java.util.regex.Pattern;
  * network laid over that bridge a container joins, its fixed address there, the network's own address (its gateway
  * and name server) and whether it takes the network's way out.
  *
- * AIDEV-NOTE: built by OwnNetworks from the member rows at every resolve, so a driver never reads a row; the card
+ * AIDEV-NOTE: built by OwnNetworks from the member rows at every create and handed over with every change of a card, so
+ * a driver never reads a row (a resolved spec carries none); the card
  * that takes the way out is the guest's main card, every other one is an extra card that never becomes its default
  * route. An extra card has a name of its own inside an Incus guest ({@link #guestName}), which the guest's own network
  * configuration names (IncusGuestCards), so it is the same at every start.

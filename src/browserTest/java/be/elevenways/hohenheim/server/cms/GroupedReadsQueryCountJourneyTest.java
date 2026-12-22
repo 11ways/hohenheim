@@ -1161,7 +1161,7 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
         }
 
         @Override
-        public GuestCardOutcome changeCard(int instanceId, NetworkCard was, NetworkCard now) {
+        public GuestCardOutcome changeCard(int instanceId, NetworkCard was, NetworkCard now, List<NetworkCard> after) {
             return GuestCardOutcome.NONE;
         }
     }

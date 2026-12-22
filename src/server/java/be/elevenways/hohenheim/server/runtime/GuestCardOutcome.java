@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.runtime;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -14,8 +15,9 @@ import java.util.List;
  * @param byHand           whether nothing was set up inside the guest, which Hohenheim cannot reach there (a virtual
  *                         machine whose agent does not answer, or a system other than Linux): its operator sets the
  *                         card up by hand
- * @param leftAsFound      the names inside the guest of managed cards nothing was written for, as their operator set
- *                         them up before Hohenheim did (a virtual machine that joined before W2)
+ * @param leftAsFound      the names inside the guest of cards nothing was written for: their operator set them up
+ *                         before Hohenheim did (a virtual machine that joined before W2), or the change asked writes
+ *                         nothing in this workload ({@link #untouched})
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -38,7 +40,12 @@ public record GuestCardOutcome(@Nullable String guestFileChanged, @NonNull List<
         this(guestFileChanged, upAtNextStart, false, List.of());
     }
 
-    /** @return this outcome, naming the managed cards nothing was written for */
+    /** @return an outcome that wrote nothing for any of {@code cards}: what their rows say they hold stays as it is */
+    public static @NonNull GuestCardOutcome untouched(@NonNull Collection<NetworkCard> cards) {
+        return NONE.leaving(cards.stream().map(NetworkCard::guestName).toList());
+    }
+
+    /** @return this outcome, naming the cards nothing was written for */
     public @NonNull GuestCardOutcome leaving(@NonNull List<String> asFound) {
         return new GuestCardOutcome(this.guestFileChanged, this.upAtNextStart, this.byHand, asFound);
     }

@@ -157,8 +157,9 @@ public interface InstanceRuntime {
      * become the workload's connection is no change here: it is the workload's next start's (InstanceResize).
      *
      * @param was   the card as the member rows gave it, which names the device; null for a card it joins with
-     * @param after every card the workload holds once the change is made, which a driver that sets a guest's own
-     *              network up from inside (IncusGuestCards) writes there
+     * @param after every card the workload holds once the change is made, the others of its networks among them: a
+     *              driver that sets a guest's own network up from inside (IncusGuestCards) writes these there and
+     *              takes every other card of Hohenheim's out of it, and a Docker app's routes are made exactly theirs
      * @return what setting the card up inside the guest did that its operator is told
      * @throws IOException when the daemon refuses, or the guest's card cannot be set up inside it (nothing of the
      *                     change is then left on the workload)
@@ -171,13 +172,13 @@ public interface InstanceRuntime {
 
     /**
      * Sets the workload's managed cards up inside it again as {@code cards} declare them (a member of one of its
-     * networks joined, left or was renamed); a driver that sets no card up from inside has nothing to do.
+     * networks joined, left or was renamed); a driver that sets no card up from inside writes nothing and says so.
      *
      * @throws IOException when the guest cannot be set up, nothing of it changed
      */
     default @NonNull GuestCardOutcome settleCards(@NonNull String handle, @NonNull List<NetworkCard> cards)
             throws IOException {
-        return GuestCardOutcome.NONE;
+        return GuestCardOutcome.untouched(cards);
     }
 
     /**
