@@ -207,11 +207,14 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
             assertThat(admission(betaId)).as("step 10: admitted").isEqualTo(HostModel.ADMISSION_ADMITTED);
 
             // 11. The image cleanup answers what it removed and reclaimed, a count of none said as 0, and why a host
-            //     it left alone was left: beta runs no stack (brief F27: "started", the outcome only in the log).
+            //     it left alone was left: beta runs no stack (brief F27: "started", the outcome only in the log), and
+            //     gamma, whose connection is refused before its daemon is asked (its SSH store cannot be written
+            //     here), is said and ends nobody else's cleanup.
             McpHttpSession.Answer images = admin.call("image_cleanup", Map.of());
             assertThat(images.error()).as("step 11: " + images.text()).isFalse();
             assertThat(images.text()).as("step 11: THE ASSERTION, what it removed and reclaimed, and each host")
                 .containsPattern("Image cleanup removed \\d+ images? and reclaimed [0-9.,]+ ?\\S+; on each host: ")
+                .contains(gammaName + " not finished as Hohenheim could not reach its Docker daemon")
                 .contains(HostModel.nameOf(betaId) + " left alone as it runs no stack")
                 .doesNotContain("started");
 

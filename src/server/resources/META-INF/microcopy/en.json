@@ -6000,7 +6000,7 @@
     "scope": "stack"
   },
   "image_sweep_unreachable": {
-    "text": "{$name} left alone as its Docker daemon did not answer",
+    "text": "{$name} not finished as Hohenheim could not reach its Docker daemon",
     "scope": "stack"
   },
   "deploy_queued": [

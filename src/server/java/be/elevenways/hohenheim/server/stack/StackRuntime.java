@@ -502,8 +502,8 @@ public class StackRuntime {
      *
      * @param minimumAge images younger than this are kept
      * @param includeUnattributed also remove images carrying no reference at all
-     * @return one sweep per host, in host order: what it removed, or why it was left alone (a daemon that cannot be
-     *         reached is logged and said, never failing the sweep of the others)
+     * @return one sweep per host, in host order: what it removed, or why it was left alone or not finished (a daemon
+     *         that cannot be connected to or does not answer is logged and said, never failing the others' sweep)
      */
     public @NonNull List<Sweep> reclaimImages(@NonNull Duration minimumAge, boolean includeUnattributed) {
         Map<String, Set<String>> referencesByServer = scoped(this::declaredImagesByHost);
@@ -519,37 +519,43 @@ public class StackRuntime {
         Instant now = Now.instant();
 
         for (String serverName : servers) {
-            DockerReclaim.Outcome runtime = this.reclaimRuntimeImages(serverName, minimumAge, now);
-            Set<String> references = referencesByServer.get(serverName);
+            sweeps.add(this.sweepOn(serverName, referencesByServer.get(serverName), minimumAge, includeUnattributed,
+                now));
+        }
+        return sweeps;
+    }
+
+    /** @param references the images its stacks declare, null for a host running no stack */
+    private @NonNull Sweep sweepOn(@NonNull String serverName, @Nullable Set<String> references,
+                                   @NonNull Duration minimumAge, boolean includeUnattributed, @NonNull Instant now) {
+        DockerReclaim.Outcome runtime = null;
+        try {
+            runtime = this.reclaimRuntimeImages(serverName, minimumAge, now);
             if (references == null) {
-                sweeps.add(new Sweep(serverName, null, SweepSkip.NO_STACK, runtime));
-                continue;
+                return new Sweep(serverName, null, SweepSkip.NO_STACK, runtime);
             }
             if (deployInFlightOn(serverName)) {
                 Blast.log("STACK: image reclaim skipped on server", serverName, "- deploy in flight");
-                sweeps.add(new Sweep(serverName, null, SweepSkip.DEPLOYING, runtime));
-                continue;
+                return new Sweep(serverName, null, SweepSkip.DEPLOYING, runtime);
             }
-            try {
-                DockerReclaim reclaim = new DockerReclaim(
-                    this.clientFor.apply(serverName), minimumAge, includeUnattributed,
-                    () -> deployInFlightOn(serverName));
-                sweeps.add(new Sweep(serverName, reclaim.reclaimImages(references, now), null, runtime));
-            } catch (IOException e) {
-                Blast.log("STACK: image reclaim failed on server", serverName, "-", e.getMessage());
-                sweeps.add(new Sweep(serverName, null, SweepSkip.UNREACHABLE, runtime));
-            }
+            DockerReclaim reclaim = new DockerReclaim(this.daemonOf(serverName), minimumAge, includeUnattributed,
+                () -> deployInFlightOn(serverName));
+            return new Sweep(serverName, reclaim.reclaimImages(references, now), null, runtime);
+        } catch (IOException e) {
+            Blast.log("STACK: image reclaim failed on server", serverName, "-", e.getMessage());
+            return new Sweep(serverName, null, SweepSkip.UNREACHABLE, runtime);
         }
-        return sweeps;
     }
 
     /**
      * The second pass on one host: its built runtime images that no runtime image's recipe and no release there keep.
      *
-     * @return what it removed; null on a host that runs no Docker, or whose daemon did not answer (logged)
+     * @return what it removed; null on a host that runs no Docker
+     * @throws IOException when its daemon cannot be connected to or does not answer
      */
     private DockerReclaim.@Nullable Outcome reclaimRuntimeImages(@NonNull String serverName,
-                                                                 @NonNull Duration minimumAge, @NonNull Instant now) {
+                                                                 @NonNull Duration minimumAge, @NonNull Instant now)
+            throws IOException {
         RuntimeImageBuilds.Kept kept = scoped(() -> {
             Row server = Models.get(HostModel.class).findByName(serverName);
             return server == null || !HostModel.runsDocker(server) ? null : RuntimeImageBuilds.keptOn(serverName);
@@ -557,12 +563,22 @@ public class StackRuntime {
         if (kept == null) {
             return null;
         }
+        return new DockerReclaim(this.daemonOf(serverName), minimumAge, false, null)
+            .reclaimRepositories(RuntimeImageBuilds.REPOSITORY, kept.references(), kept.imageIds(), now);
+    }
+
+    /**
+     * AIDEV-NOTE: a host with no pinned key, no client key or an SSH store that cannot be written refuses unchecked
+     * (HostKeys), before its daemon is asked anything. Between hosts that is one more host left alone: thrown on, it
+     * ended the cleanup of every other host, the nightly one included (2026-12-16 to 2026-12-22).
+     *
+     * @throws IOException when Hohenheim cannot connect to the host's daemon
+     */
+    private @NonNull DockerClient daemonOf(@NonNull String serverName) throws IOException {
         try {
-            return new DockerReclaim(this.clientFor.apply(serverName), minimumAge, false, null)
-                .reclaimRepositories(RuntimeImageBuilds.REPOSITORY, kept.references(), kept.imageIds(), now);
-        } catch (IOException e) {
-            Blast.log("STACK: runtime image reclaim failed on server", serverName, "-", e.getMessage());
-            return null;
+            return this.clientFor.apply(serverName);
+        } catch (RuntimeException refused) {
+            throw new IOException(HohenheimViolations.reasonOf(refused), refused);
         }
     }
 
@@ -616,7 +632,7 @@ public class StackRuntime {
         /** A stack deploys there now, and the pull may be under way. */
         DEPLOYING("image_sweep_deploying"),
 
-        /** Its Docker daemon did not answer. */
+        /** Its Docker daemon could not be connected to, or did not answer, maybe after part of its images went. */
         UNREACHABLE("image_sweep_unreachable");
 
         private final String key;

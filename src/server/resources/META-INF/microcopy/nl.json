@@ -6000,7 +6000,7 @@
     "scope": "stack"
   },
   "image_sweep_unreachable": {
-    "text": "{$name} ongemoeid omdat zijn Docker-daemon niet antwoordde",
+    "text": "{$name} niet afgewerkt omdat Hohenheim zijn Docker-daemon niet kon bereiken",
     "scope": "stack"
   },
   "deploy_queued": [
