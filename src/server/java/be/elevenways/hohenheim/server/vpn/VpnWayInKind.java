@@ -22,15 +22,23 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
  * The instance kind of a network's way in: a NetBird client in its own netstack that the VPN's devices reach the
  * network's block through, at the block's way-in address, made and removed by its network alone ({@link VpnWayIns}).
  *
+ * AIDEV-NOTE: two shapes, by what its network reaches ({@link #REACHES}). Nothing: the netstack client below, which
+ * carries nothing a member starts. A range: a client with its own tunnel device, user-space WireGuard (the kernel's
+ * wants NET_RAW), given exactly the gateway role (GatewayRole.holds) and {@link #CARRY} before the client starts, as
+ * NetBird writes neither its forward rules nor its masquerade (measured on Daystrom 2026-12-22: 7 of 7 kinds of member
+ * reached the range, the app reached no other, and with the tunnel down nothing left by another way).
+ *
  * AIDEV-NOTE: measured on Daystrom 2026-12-06 (NetBird 0.84.1): the client in netstack mode ({@code
  * NB_USE_NETSTACK_MODE}) routes a network's range and masquerades it with every capability dropped and no tun
- * device, so it runs under {@link ContainerHardening#STRICT} and needs no hardening exception. Its own way out is
+ * device, so it runs under {@link ContainerHardening#STRICT} and needs no hardening exception
+ * (the other shape is that same profile, plus the role). Its own way out is
  * {@link Egress#OPEN}, which refuses private destinations: the VPN's management and relay must be at addresses of
  * the internet. The setup key rides the secret lane ({@code NB_SETUP_KEY}), never the settings.
  *
@@ -55,6 +63,34 @@ public final class VpnWayInKind implements InstanceKindHandler {
 
     /** The name the client gives itself in the VPN. */
     public static final StringField HOSTNAME = SETTINGS_SCHEMA.addField(StringField.builder().name("hostname").build());
+
+    /** The network's block, whose members' packets it carries; stored only beside {@link #REACHES}. */
+    public static final StringField BLOCK = SETTINGS_SCHEMA.addField(StringField.builder().name("block").build());
+
+    /** The ranges it carries its members' packets to, separated by blanks; none stored makes the netstack client. */
+    public static final StringField REACHES = SETTINGS_SCHEMA.addField(StringField.builder().name("reaches").build());
+
+    /**
+     * What runs before the client of a way in that carries its members, as measured: its own chain, first in the
+     * forward hook, lets in what comes from the VPN (NetBird's rules decide on it), and of what leaves lets through
+     * answers and the block's packets to the ranges, into the tunnel alone; those leave as the app's own address. A
+     * rule that cannot be written ends it, so the app never runs open.
+     */
+    static final String CARRY = """
+        set -e
+        iptables -t mangle -N HOHENHEIM 2>/dev/null || iptables -t mangle -F HOHENHEIM
+        iptables -t mangle -C FORWARD -j HOHENHEIM 2>/dev/null || iptables -t mangle -I FORWARD -j HOHENHEIM
+        iptables -t mangle -A HOHENHEIM -i wt0 -j RETURN
+        iptables -t mangle -A HOHENHEIM ! -o wt0 -j DROP
+        iptables -t mangle -A HOHENHEIM -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+        for range in $HOHENHEIM_REACHES; do
+            iptables -t mangle -A HOHENHEIM -s "$HOHENHEIM_BLOCK" -d "$range" -j RETURN
+        done
+        iptables -t mangle -A HOHENHEIM -j DROP
+        iptables -t nat -C POSTROUTING -s "$HOHENHEIM_BLOCK" -o wt0 -j MASQUERADE 2>/dev/null \\
+            || iptables -t nat -A POSTROUTING -s "$HOHENHEIM_BLOCK" -o wt0 -j MASQUERADE
+        exec /usr/local/bin/netbird-entrypoint.sh
+        """;
 
     @Override
     public @NonNull Identifier typeId() { return ID; }
@@ -92,10 +128,18 @@ public final class VpnWayInKind implements InstanceKindHandler {
             settings.get(InstanceKindFields.ENVIRONMENT_VARIABLES)));
         env.put("NB_MANAGEMENT_URL", String.valueOf(settings.get(MANAGEMENT.getName())));
         env.put("NB_HOSTNAME", String.valueOf(settings.get(HOSTNAME.getName())));
-        env.put("NB_USE_NETSTACK_MODE", "true");
+        boolean carries = settings.get(REACHES.getName()) instanceof String reaches && !reaches.isBlank();
+        if (carries) {
+            env.put("NB_WG_KERNEL_DISABLED", "true");
+            env.put("HOHENHEIM_BLOCK", String.valueOf(settings.get(BLOCK.getName())));
+            env.put("HOHENHEIM_REACHES", String.valueOf(settings.get(REACHES.getName())));
+        } else {
+            env.put("NB_USE_NETSTACK_MODE", "true");
+        }
         return ContainerSettings.spec(instanceId, IMAGE, settings, defaultFootprintMb(settings),
                 ContainerHardening.STRICT)
             .env(env)
+            .entrypoint(carries ? List.of("/bin/sh", "-c", CARRY) : null)
             .build();
     }
 

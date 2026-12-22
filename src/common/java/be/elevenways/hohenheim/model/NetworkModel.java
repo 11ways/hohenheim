@@ -29,6 +29,7 @@ import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -38,7 +39,8 @@ import java.util.Map;
  *
  * AIDEV-NOTE: the block and the bridge are chosen once, when it is made, and never change: every member's address and
  * the bridge both engines share hang on them (OwnNetworks). The VPN tick acts only while the VPN connection opens
- * networks (VpnWayIns); the ids of what that made in the VPN are kept here, written by VpnWayIns alone.
+ * networks (VpnWayIns), and so does what it reaches over it; the ids of what that made in the VPN are kept
+ * here, written by VpnWayIns and VpnReaches alone.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -136,6 +138,24 @@ public class NetworkModel extends Model {
         .name("vpn_nameserver_group").build());
 
     /**
+     * What the network's apps reach over the VPN: the ids NetBird gave the resources a person chose, separated by
+     * commas; null for nothing. Independent of {@link #VPN}, which lets the VPN's devices in: one app serves both.
+     */
+    public static final StringField VPN_REACHES = SCHEMA.addField(StringField.builder().name("vpn_reaches")
+        .nullable(true).label(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_reaches")).build());
+
+    /**
+     * The chosen resources a route leads to now, each {@code network/resource=range} as the VPN last said it, written
+     * by VpnReaches alone; one that is gone, or whose range may not be reached, is not among them.
+     */
+    public static final StringField VPN_REACH_RANGES = SCHEMA.addField(StringField.builder().name("vpn_reach_ranges")
+        .nullable(true).build());
+
+    /** The ids NetBird gave the access policies from the way in's group to those resources, separated by commas. */
+    public static final StringField VPN_REACH_POLICIES = SCHEMA.addField(StringField.builder()
+        .name("vpn_reach_policies").nullable(true).build());
+
+    /**
      * Whether Hohenheim restarts the way out through an app once it established that nothing leaves through it while
      * it runs (WayOutWatch); on by default, as the coordinator ruled: such an app already passes nothing.
      */
@@ -167,9 +187,13 @@ public class NetworkModel extends Model {
     /** What VpnWayIns keeps of the VPN and what WayOutWatch observes are no one's change: no activity line. */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
         .except(VPN_GROUP, VPN_SETUP_KEY, VPN_NETWORK, VPN_RESOURCE, VPN_ROUTER, VPN_NAMESERVER_GROUP,
-            WAY_OUT_UNANSWERED, WAY_OUT_UNANSWERED_SINCE, WAY_OUT_RESTARTED_AT, WAY_OUT_TOLD_AT));
+            VPN_REACH_RANGES, VPN_REACH_POLICIES, WAY_OUT_UNANSWERED, WAY_OUT_UNANSWERED_SINCE,
+            WAY_OUT_RESTARTED_AT, WAY_OUT_TOLD_AT));
 
-    /** @return the columns holding what Hohenheim made in the VPN for a network, in the order they are made */
+    /**
+     * @return the columns holding the one id each of what Hohenheim made in the VPN for a network, in the order they
+     *         are made; {@link #VPN_REACH_POLICIES} holds several beside them
+     */
     public static @NonNull List<StringField> vpnMade() {
         return List.of(VPN_GROUP, VPN_SETUP_KEY, VPN_NETWORK, VPN_RESOURCE, VPN_ROUTER, VPN_NAMESERVER_GROUP);
     }
@@ -201,6 +225,25 @@ public class NetworkModel extends Model {
     public static @NonNull List<String> resolversOf(@NonNull Row network) {
         List<String> own = LocalNetworkModel.listOf(network.get(RESOLVERS));
         return own.isEmpty() ? DEFAULT_RESOLVERS : own;
+    }
+
+    /**
+     * @return what a person chose the network's apps reach over the VPN, in order; empty for nothing: ids as stored, and
+     *         in a write not judged yet names too, which hold spaces, so a comma alone parts them
+     */
+    public static @NonNull List<String> vpnReachesOf(@NonNull Row network) {
+        String chosen = network.get(VPN_REACHES);
+        return chosen == null ? List.of() : Arrays.stream(chosen.split(",")).map(String::trim)
+            .filter(each -> !each.isEmpty()).distinct().toList();
+    }
+
+    /**
+     * @return the ranges the network's apps reach over the VPN now, each once as {@code address/prefix}: what its way
+     *         in carries and its members are given a route to
+     */
+    public static @NonNull List<String> vpnReachRangesOf(@NonNull Row network) {
+        return LocalNetworkModel.listOf(network.get(VPN_REACH_RANGES)).stream()
+            .map(each -> each.substring(each.indexOf('=') + 1)).distinct().toList();
     }
 
     private static final Noun NOUN = new Noun(Map.of(

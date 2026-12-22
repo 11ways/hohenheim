@@ -1,9 +1,10 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimSettings;
-import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.NetworkModel;
@@ -17,14 +18,21 @@ import be.elevenways.hohenheim.server.dns.DnsAudience;
 import be.elevenways.hohenheim.server.dns.DnsForwarder;
 import be.elevenways.hohenheim.server.dns.DnsResponder;
 import be.elevenways.hohenheim.server.dns.DnsServer;
+import be.elevenways.hohenheim.server.docker.GatewayRole;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.network.LocalNetworkListener;
 import be.elevenways.hohenheim.server.network.LocalNetworks;
+import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
+import be.elevenways.hohenheim.server.network.OwnNetworkState;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
 import be.elevenways.hohenheim.server.task.PollVpnNames;
@@ -34,6 +42,8 @@ import be.elevenways.hohenheim.server.vpn.VpnConnections;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
 import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
+import be.elevenways.hohenheim.server.vpn.VpnReaches;
+import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.network.LocalNetworkWorld;
@@ -51,6 +61,7 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.history.ActionModel;
@@ -68,6 +79,7 @@ import be.elevenways.zenit.server.orm.command.Commands;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -99,6 +111,7 @@ import static be.elevenways.hohenheim.test.FakeNetbird.object;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * The one VPN connection and the tools that replace mcp-netbird, against a NetBird in this process answering the
@@ -115,7 +128,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * says nothing new over five minutes of tasks; on, one group of Hohenheim's names exactly the sites of a reached local
  * network an operator's own group does not take, passes on the names under them it does not hold without a circle,
  * follows a site added and removed, writes nothing from a list it cannot trust, is made again only after its id
- * answers 404, and is deleted by its id when switched off, on the master alone.
+ * answers 404, and is deleted by its id when switched off, on the master alone. A fourth journey chooses what a
+ * network's apps reach over the VPN, beside and without its tick, until each part is taken away by id.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -1102,6 +1116,283 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             HostFixtures.remove(kumulusId);
             HostFixtures.remove(merlinId);
             HostFixtures.remove(olderId);
+        }
+    }
+
+    /**
+     * What a network's apps reach over the VPN: chosen from what the VPN holds, refused in words, one policy and one
+     * app for it whatever the tick says, kept to what the VPN says each round, and taken away by id.
+     */
+    @Test
+    void aNetworksAppsReachExactlyTheRangesChosenOverTheVpn() throws Exception {
+        String office = FakeNetbird.RESOURCE;
+        String site = "cs1netsite0000000001";
+        String siteResources = "/networks/" + site + "/resources";
+        String printer = "cs1resprinter0000001";
+        String named = "cs1resnamed000000001";
+        String everything = "cs1reseverything0001";
+        String homely = "cs1reshomely00000001";
+        NetworkModel networks = Models.get(NetworkModel.class);
+        int server = HostFixtures.admittedIncusHost("vr2-incus-" + Long.toHexString(System.nanoTime()));
+        ReachMachine machine = new ReachMachine();
+        ReachWayIns wayIns = new ReachWayIns();
+        Integer networkId = null;
+        OwnNetworks.overrideForTest(machine);
+        VpnWayIns.overrideWorkloadsForTest(wayIns);
+        try (FakeNetbird vpn = FakeNetbird.start()) {
+            vpn.hold("/networks", object("id", site, "name", "Site", "routers", List.of(), "resources",
+                List.of(printer, named, everything, homely)));
+            vpn.hold(siteResources, object("id", printer, "type", "host", "name", "Printer", "address", "10.60.0.5/32",
+                "enabled", true));
+            vpn.hold(siteResources, object("id", named, "type", "domain", "name", "Wiki", "address",
+                "wiki.example.test", "enabled", true));
+            vpn.hold(siteResources, object("id", everything, "type", "subnet", "name", "Everything", "address",
+                "0.0.0.0/0", "enabled", true));
+            vpn.hold(siteResources, object("id", homely, "type", "subnet", "name", "Home", "address", "10.61.0.0/16",
+                "enabled", true));
+            VpnConnections.save(FakeNetbird.ADDRESS, Secret.of(FakeNetbird.TOKEN), null, true, null);
+            settle();
+            Row made = networks.createEmptyRow();
+            made.set(NetworkModel.SERVER_ID, server);
+            made.set(NetworkModel.NAME, "vr2-lab");
+            networks.save(made);
+            networkId = made.get(NetworkModel.ID);
+            settle();
+
+            // 1. The choices are the VPN's resources with an IPv4 range; one named by a name is not offered.
+            assertThat(VpnReaches.choices(networks.findById(networkId))).as("step 1: the choices")
+                .extracting(VpnReaches.Choice::id, VpnReaches.Choice::network, VpnReaches.Choice::range)
+                .containsExactlyInAnyOrder(tuple(office, "Office", "192.168.10.0/24"),
+                    tuple(printer, "Site", "10.60.0.5/32"), tuple(everything, "Site", "0.0.0.0/0"),
+                    tuple(homely, "Site", "10.61.0.0/16"));
+
+            // 2. Refused in words, nothing stored and nothing written: what the VPN does not hold, a name, the whole
+            //    internet, a range the server is on itself, and the network's own block.
+            machine.used = List.of(new NetworkSubnets.Used(IpRanges.Range.of("10.61.4.0", 24),
+                Microcopy.literal("the local network")));
+            Map<String, Object> home = vpn.held(siteResources, homely);
+            int before = vpn.requests().size();
+            for (Map.Entry<String, String> refused : Map.of("cs1resnowhere0000001", "vpn_reach_unknown",
+                    named, "vpn_reach_unknown", everything, "vpn_lan_range_refused",
+                    homely, "vpn_reach_overlaps").entrySet()) {
+                assertThat(refusalOf(networkId, refused.getKey())).as("step 2: " + refused.getKey())
+                    .isEqualTo(refused.getValue());
+            }
+            home.put("address", networks.findById(networkId).get(NetworkModel.SUBNET));
+            assertThat(refusalOf(networkId, homely)).as("step 2: its own block").isEqualTo("vpn_reach_overlaps");
+            home.put("address", "10.61.0.0/16");
+            machine.used = List.of();
+            assertThat(networks.findById(networkId).get(NetworkModel.VPN_REACHES))
+                .as("step 2: nothing stored").isNull();
+            assertThat(writes(vpn, before)).as("step 2: nothing written").isEmpty();
+
+            // 3. Two chosen, the network not ticked: a group, a key and one policy each, no VPN network; the app is
+            //    given the gateway role and carries exactly those two ranges.
+            before = vpn.requests().size();
+            reach(networkId, office + "," + printer);
+            Row reaching = networks.findById(networkId);
+            assertThat(writes(vpn, before)).as("step 3: exactly these made").containsExactly("POST /groups",
+                "POST /setup-keys", "POST /policies", "POST /policies");
+            assertThat(NetworkModel.vpnReachRangesOf(reaching)).as("step 3: the ranges")
+                .containsExactly("192.168.10.0/24", "10.60.0.5/32");
+            List<String> policies = List.of(((String) reaching.get(NetworkModel.VPN_REACH_POLICIES)).split(","));
+            assertThat(Json.stringify(vpn.last("POST", "/policies").body())).as("step 3: from its group, one way")
+                .contains("\"sources\":[\"" + reaching.get(NetworkModel.VPN_GROUP) + "\"]")
+                .contains("\"bidirectional\":false")
+                .contains("\"destinationResource\":{\"id\":\"" + printer + "\",\"type\":\"host\"}");
+            int app = Objects.requireNonNull(VpnWayIns.wayInOf(networkId));
+            assertThat(wayIns.deployed).as("step 3: deployed once").containsExactly(app);
+            InstanceSpec spec = specOf(app);
+            assertThat(spec.env()).as("step 3: its own tunnel").containsEntry("NB_WG_KERNEL_DISABLED", "true")
+                .containsEntry("HOHENHEIM_BLOCK", reaching.get(NetworkModel.SUBNET))
+                .containsEntry("HOHENHEIM_REACHES", "192.168.10.0/24 10.60.0.5/32")
+                .doesNotContainKey("NB_USE_NETSTACK_MODE");
+            assertThat(spec.entrypoint()).as("step 3: its rules before the client").startsWith("/bin/sh", "-c");
+            assertThat(GatewayRole.holds(app)).as("step 3: the role").isTrue();
+            assertThat(VpnReaches.reachedBy(networkId)).as("step 3: no trouble").hasSize(2)
+                .allMatch(each -> each.trouble() == null);
+
+            // 4. A round with everything in place writes nothing and leaves the app. A new network may not lie across
+            //    a range that is reached.
+            before = vpn.requests().size();
+            VpnWayIns.keepAll();
+            assertThat(writes(vpn, before)).as("step 4: nothing written").isEmpty();
+            assertThat(wayIns.deployed).as("step 4: the app left as it is").hasSize(1);
+            Row across = networks.createEmptyRow();
+            across.set(NetworkModel.SERVER_ID, server);
+            across.set(NetworkModel.NAME, "vr2-across");
+            across.set(NetworkModel.SUBNET, "192.168.10.0/24");
+            assertThat(keyOf(catchThrowable(() -> networks.save(across)))).as("step 4: across a reached range")
+                .isEqualTo("network_subnet_taken");
+
+            // 5. The tick is independent: on, only what lets devices in is made; off, only that is deleted. The app
+            //    and the policies stay through both.
+            before = vpn.requests().size();
+            tickReaching(networkId, true);
+            String net = networks.findById(networkId).get(NetworkModel.VPN_NETWORK);
+            assertThat(writes(vpn, before)).as("step 5: ticked").containsExactly("POST /networks",
+                "POST /networks/" + net + "/resources", "POST /networks/" + net + "/routers", "POST /dns/nameservers");
+            String names = networks.findById(networkId).get(NetworkModel.VPN_NAMESERVER_GROUP);
+            before = vpn.requests().size();
+            tickReaching(networkId, false);
+            assertThat(writes(vpn, before)).as("step 5: unticked").containsExactly("DELETE /dns/nameservers/" + names,
+                "DELETE /networks/" + net);
+            assertThat(wayIns.deployed).as("step 5: the app stays").hasSize(1);
+            assertThat(wayIns.destroyed).as("step 5: the app stays").isEmpty();
+
+            // 6. The VPN says another range: the app is made again for it, the policy stays. It grows over what the
+            //    server is on: its policy and its range go, said in words, the other keeps both.
+            Map<String, Object> printing = vpn.held(siteResources, printer);
+            printing.put("address", "10.60.1.0/24");
+            before = vpn.requests().size();
+            VpnWayIns.keepAll();
+            assertThat(writes(vpn, before)).as("step 6: the policy stays").isEmpty();
+            assertThat(NetworkModel.vpnReachRangesOf(networks.findById(networkId))).as("step 6: the new range")
+                .containsExactly("192.168.10.0/24", "10.60.1.0/24");
+            assertThat(wayIns.deployed).as("step 6: made again").containsExactly(app, app);
+            machine.used = List.of(new NetworkSubnets.Used(IpRanges.Range.of("10.60.4.0", 24),
+                Microcopy.literal("the local network")));
+            printing.put("address", "10.60.0.0/16");
+            before = vpn.requests().size();
+            VpnWayIns.keepAll();
+            assertThat(writes(vpn, before)).as("step 6: only its policy goes")
+                .containsExactly("DELETE /policies/" + policies.get(1));
+            assertThat(NetworkModel.vpnReachRangesOf(networks.findById(networkId))).as("step 6: only its range goes")
+                .containsExactly("192.168.10.0/24");
+            assertThat(VpnReaches.reachedBy(networkId).get(1).trouble()).as("step 6: said")
+                .extracting(Microcopy::key).isEqualTo("vpn_reach_overlaps");
+
+            // 7. A list that leaves out what stands changes nothing; the resource really gone loses its range and its
+            //    policy, keeps its place in the choice, and the app carries nothing: no role, the netstack client.
+            vpn.answerInstead("/networks", List.of());
+            before = vpn.requests().size();
+            VpnWayIns.keepAll();
+            vpn.answerTruly("/networks");
+            assertThat(writes(vpn, before)).as("step 7: nothing written on a wrong list").isEmpty();
+            assertThat(NetworkModel.vpnReachRangesOf(networks.findById(networkId))).as("step 7: its range stays")
+                .containsExactly("192.168.10.0/24");
+            vpn.held("/networks", FakeNetbird.NETWORK).put("resources", List.of());
+            vpn.remove("/networks/" + FakeNetbird.NETWORK + "/resources", office);
+            before = vpn.requests().size();
+            VpnWayIns.keepAll();
+            assertThat(deletes(vpn, before)).as("step 7: its policy").containsExactly("/policies/" + policies.get(0));
+            Row emptied = networks.findById(networkId);
+            assertThat((String) emptied.get(NetworkModel.VPN_REACHES)).as("step 7: the choice stays")
+                .isEqualTo(office + "," + printer);
+            assertThat(emptied.get(NetworkModel.VPN_REACH_RANGES)).as("step 7: no range").isNull();
+            assertThat(GatewayRole.holds(app)).as("step 7: no role").isFalse();
+            assertThat(specOf(app).env()).as("step 7: the netstack client")
+                .containsEntry("NB_USE_NETSTACK_MODE", "true");
+
+            // 8. Another chosen and the first two taken off: the choice is made smaller without asking for what is
+            //    gone. The connection's switch off deletes all of it by id and keeps the choice; nothing is carried.
+            before = vpn.requests().size();
+            reach(networkId, homely);
+            assertThat(writes(vpn, before)).as("step 8: one policy").containsExactly("POST /policies");
+            Row last = networks.findById(networkId);
+            before = vpn.requests().size();
+            VpnConnections.save(FakeNetbird.ADDRESS, null, null, false, null);
+            settle();
+            assertThat(writes(vpn, before)).as("step 8: the policy first, then its key and its group").containsExactly(
+                "DELETE /policies/" + last.get(NetworkModel.VPN_REACH_POLICIES),
+                "DELETE /setup-keys/" + last.get(NetworkModel.VPN_SETUP_KEY),
+                "DELETE /groups/" + last.get(NetworkModel.VPN_GROUP));
+            Row closed = networks.findById(networkId);
+            assertThat((String) closed.get(NetworkModel.VPN_REACHES)).as("step 8: the choice stays").isEqualTo(homely);
+            assertThat(closed.get(NetworkModel.VPN_REACH_RANGES)).as("step 8: no range").isNull();
+            assertThat(wayIns.destroyed).as("step 8: the app went").containsExactly(app);
+
+            // 9. On again it is made again; with the connection gone, a round leaves no range and no app.
+            VpnConnections.save(FakeNetbird.ADDRESS, null, null, true, null);
+            settle();
+            assertThat(NetworkModel.vpnReachRangesOf(networks.findById(networkId))).as("step 9: on again")
+                .containsExactly("10.61.0.0/16");
+            forgetTheConnection();
+            VpnWayIns.keepAll();
+            assertThat(networks.findById(networkId).get(NetworkModel.VPN_REACH_RANGES)).as("step 9: no range").isNull();
+            assertThat(VpnWayIns.wayInOf(networkId)).as("step 9: no app").isNull();
+        } finally {
+            forgetTheConnection();
+            if (networkId != null) HardDeletes.byId(networks, networkId);
+            VpnWayIns.overrideWorkloadsForTest(null);
+            OwnNetworks.overrideForTest(null);
+        }
+    }
+
+    /** Saves what a network's apps reach, as a person's choice, and waits for the round it asks. */
+    private static void reach(int networkId, String ids) {
+        Row row = Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId));
+        row.set(NetworkModel.VPN_REACHES, ids);
+        Models.get(NetworkModel.class).save(row);
+        settle();
+    }
+
+    private static void tickReaching(int networkId, boolean ticked) {
+        Row row = Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId));
+        row.set(NetworkModel.VPN, ticked);
+        Models.get(NetworkModel.class).save(row);
+        settle();
+    }
+
+    /** @return the key of the words a choice is refused in */
+    private static String refusalOf(int networkId, String ids) {
+        return keyOf(catchThrowable(() -> reach(networkId, ids)));
+    }
+
+    private static String keyOf(Throwable refused) {
+        assertThat(refused).isInstanceOf(Violations.class);
+        return ((Violations) refused).all().getFirst().message().key();
+    }
+
+    /** @return the spec a way in's row makes its container of */
+    @SuppressWarnings("unchecked")
+    private static InstanceSpec specOf(int app) {
+        Row row = Objects.requireNonNull(Models.get(InstanceModel.class).findById(app));
+        return new VpnWayInKind().specFor(app, (Map<String, Object>) (Object) row.get(InstanceModel.SETTINGS));
+    }
+
+    /** A machine that writes nothing and uses the blocks a step says. */
+    private static final class ReachMachine implements OwnNetworks.Applier {
+
+        private volatile List<NetworkSubnets.Used> used = List.of();
+
+        @Override
+        public void apply(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) {
+        }
+
+        @Override
+        public void remove(int networkId, @NonNull OwnNetworkMachine machine) {
+        }
+
+        @Override
+        public @NonNull List<NetworkSubnets.Used> used(@NonNull OwnNetworkMachine machine) {
+            return this.used;
+        }
+
+        @Override
+        public @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
+                                                    @Nullable NetworkCard now) {
+            return GuestCardOutcome.NONE;
+        }
+    }
+
+    /** Way ins that run once deployed and leave no row once destroyed. */
+    private static final class ReachWayIns implements VpnWayIns.Workloads {
+
+        private final List<Integer> deployed = new CopyOnWriteArrayList<>();
+        private final List<Integer> destroyed = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void deploy(int instanceId) {
+            this.deployed.add(instanceId);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+        }
+
+        @Override
+        public void destroy(int instanceId) {
+            this.destroyed.add(instanceId);
+            InstanceRowCleanup.delete(instanceId);
         }
     }
 

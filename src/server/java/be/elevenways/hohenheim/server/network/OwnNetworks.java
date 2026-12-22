@@ -1029,21 +1029,22 @@ public final class OwnNetworks {
      * @throws Violations on the addresses field, naming what a given block overlaps
      */
     public static @NonNull String blockFor(@NonNull Row server, @Nullable String given) {
-        List<NetworkSubnets.Used> used = new ArrayList<>();
-        for (Row other : Models.get(NetworkModel.class).find().all()) {
-            IpRanges.Range block = OwnNetworkState.blockOf(other.get(NetworkModel.SUBNET));
-            if (block != null) {
-                used.add(new NetworkSubnets.Used(block, HohenheimMicrocopy.VIOLATIONS.of("block_used_by_network")
-                    .withArg("name", String.valueOf((Object) other.get(NetworkModel.NAME)))));
-            }
-        }
+        List<NetworkSubnets.Used> used;
         try {
-            used.addAll(applier().used(OwnNetworkMachine.of(server)));
+            used = usedOn(server);
         } catch (IOException | RuntimeException unread) {
             throw Violations.ofField(NetworkModel.SUBNET.getName(), given,
                 HohenheimMicrocopy.VIOLATIONS.of("network_machine_unread")
                     .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
                     .withArg("reason", String.valueOf(unread.getMessage())));
+        }
+        // What a network reaches over the VPN is routed inside its members, so no new block may lie across it.
+        for (Row other : Models.get(NetworkModel.class).find().all()) {
+            for (String reached : NetworkModel.vpnReachRangesOf(other)) {
+                used.add(new NetworkSubnets.Used(Objects.requireNonNull(AccessRuleModel.parseNetwork(reached)),
+                    HohenheimMicrocopy.VIOLATIONS.of("block_used_by_reach")
+                        .withArg("name", String.valueOf((Object) other.get(NetworkModel.NAME)))));
+            }
         }
         if (given != null && !given.isBlank()) {
             IpRanges.Range block = OwnNetworkState.blockOf(given.trim());
@@ -1076,6 +1077,42 @@ public final class OwnNetworks {
                 HohenheimMicrocopy.VIOLATIONS.of("network_range_full").withArg("range", IpLiterals.cidr(range)));
         }
         return IpLiterals.cidr(room.first());
+    }
+
+    /** @return the blocks of every network of one's own and what the server's machine uses, each with what uses it */
+    private static @NonNull List<NetworkSubnets.Used> usedOn(@NonNull Row server) throws IOException {
+        List<NetworkSubnets.Used> used = new ArrayList<>();
+        for (Row other : Models.get(NetworkModel.class).find().all()) {
+            IpRanges.Range block = OwnNetworkState.blockOf(other.get(NetworkModel.SUBNET));
+            if (block != null) {
+                used.add(new NetworkSubnets.Used(block, HohenheimMicrocopy.VIOLATIONS.of("block_used_by_network")
+                    .withArg("name", String.valueOf((Object) other.get(NetworkModel.NAME)))));
+            }
+        }
+        used.addAll(applier().used(OwnNetworkMachine.of(server)));
+        return used;
+    }
+
+    /**
+     * What a range the VPN leads to would hide from the apps of a network on that server (VpnReaches): a network of
+     * one's own, or anything the server's machine is on itself.
+     *
+     * @param block the network's own block, which a network not stored yet has too
+     * @return the first block the range overlaps, null when it overlaps none
+     * @throws IOException when what the machine uses could not be read
+     */
+    public static NetworkSubnets.@Nullable Used usedWithin(@NonNull Row server, @Nullable String block,
+                                                           IpRanges.@NonNull Range range) throws IOException {
+        IpRanges.Range own = OwnNetworkState.blockOf(block);
+        if (own != null && overlaps(own, range)) {
+            return new NetworkSubnets.Used(own, HohenheimMicrocopy.OWN_NETWORK.of("net_own_block"));
+        }
+        for (NetworkSubnets.Used used : usedOn(server)) {
+            if (overlaps(used.range(), range)) {
+                return used;
+            }
+        }
+        return null;
     }
 
     private static boolean overlaps(IpRanges.@NonNull Range one, IpRanges.@NonNull Range other) {

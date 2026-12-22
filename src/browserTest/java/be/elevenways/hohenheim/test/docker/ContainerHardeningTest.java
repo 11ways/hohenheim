@@ -1,6 +1,14 @@
 package be.elevenways.hohenheim.test.docker;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.InstanceRowCleanup;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
+import be.elevenways.hohenheim.server.vpn.VpnWayIns;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
+import be.elevenways.hohenheim.server.docker.GatewayRole;
+import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -738,6 +746,54 @@ class ContainerHardeningTest {
      * needs its own positive anchor, which step 1 and 2 already are: without them a policy
      * that refused EVERYTHING would look identical.
      */
+    /**
+     * A network's way in is given the gateway role by its network's ranges alone: none reached, the baseline and
+     * nothing else; a range reached, the capability, the tunnel device and the settings beside the same baseline,
+     * whatever its own settings say.
+     */
+    @Test
+    void aWayInHoldsTheGatewayRoleOnlyWhileItsNetworkReachesARange() {
+        NetworkModel networks = Models.get(NetworkModel.class);
+        Row network = networks.createEmptyRow();
+        network.set(NetworkModel.SERVER_ID, HostFixtures.admittedIncusHost("hhreach" + System.nanoTime()));
+        network.set(NetworkModel.NAME, "hhreach" + Long.toHexString(System.nanoTime()));
+        network.set(NetworkModel.SUBNET, "10.213.7.0/24");
+        networks.save(network);
+        int networkId = network.get(NetworkModel.ID);
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        try {
+            OwnedInstances.inScopeUnchecked(VpnWayIns.SOURCE, NetworkModel.MODEL_ID, networkId, () -> {
+                app.set(InstanceModel.NAME, "vpn-way-in-" + networkId);
+                app.set(InstanceModel.KIND, VpnWayInKind.ID.toString());
+                app.set(InstanceModel.HOST_ID, HostModel.localHostId());
+                app.set(InstanceModel.SETTINGS, new LinkedHashMap<>());
+                InstanceModel.saveConfiguration(app);
+            });
+            Map<String, Object> carrying = Map.of(VpnWayInKind.BLOCK.getName(), "10.213.7.0/24",
+                VpnWayInKind.REACHES.getName(), "10.47.0.0/16");
+            for (boolean reaches : new boolean[] {false, true, false}) {
+                networks.find().where(NetworkModel.ID.eq(networkId)).assign(NetworkModel.VPN_REACH_RANGES,
+                    reaches ? "cs1net/cs1res=10.47.0.0/16" : null).updateAll();
+                InstanceSpec spec = new VpnWayInKind().specFor(app.get(InstanceModel.ID), carrying);
+                Map<String, Object> body = new LinkedHashMap<>(Map.of("Image", spec.image(), "Entrypoint",
+                    spec.entrypoint(), "Labels", spec.ownerLabels()));
+                ContainerHardening.applyTo(body, spec.hardening(), null);
+                Map<?, ?> made = (Map<?, ?>) body.get("HostConfig");
+                String step = reaches ? "a range reached: " : "nothing reached: ";
+                assertThat(made.get("CapDrop")).as(step + "the baseline").isEqualTo(List.of("ALL"));
+                assertThat(made.get("SecurityOpt")).as(step + "the baseline").isEqualTo(List.of("no-new-privileges"));
+                assertThat(made.get("CapAdd")).as(step + "the capability")
+                    .isEqualTo(reaches ? List.of(GatewayRole.CAPABILITY) : null);
+                assertThat(GatewayRole.heldBy(made)).as(step + "the whole role").isEqualTo(reaches);
+                assertThat(made.containsKey("Devices")).as(step + "the tunnel device").isEqualTo(reaches);
+                assertThat(made.containsKey("Sysctls")).as(step + "the settings").isEqualTo(reaches);
+            }
+        } finally {
+            if (app.get(InstanceModel.ID) != null) InstanceRowCleanup.delete(app.get(InstanceModel.ID));
+            HardDeletes.byId(networks, networkId);
+        }
+    }
+
     @Test
     void aStackServiceDeclaresOneCapabilityAndNeverAnEscape() throws IOException {
         LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET),

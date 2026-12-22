@@ -103,10 +103,12 @@ public class VpnConnectionModel extends Model {
         .build());
 
     /**
-     * Whether a network ticked "Reachable over the VPN" is opened to it: off, a tick writes nothing to the VPN.
+     * Whether what a network asks of the VPN is written to it, ticked "Reachable over the VPN" or reaching something
+     * over it: off, neither writes anything.
      *
-     * AIDEV-NOTE: off by default, as SEND_PRIVATE_NAMES: what a tick makes in the VPN (a setup key, a network with
-     * its routing peer and range, a nameserver group) is written only once an operator switched this on.
+     * AIDEV-NOTE: off by default, as SEND_PRIVATE_NAMES: what is made in the VPN for them (a group, a setup key, a
+     * network with its routing peer and range, a nameserver group, access to what was chosen) is written only once an
+     * operator switched this on.
      */
     public static final BooleanField OPEN_NETWORKS = SCHEMA.addField(BooleanField.builder("open_networks")
         .defaultValue(false)

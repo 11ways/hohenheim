@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.migration.M025_SandboxesAndComputers;
 import be.elevenways.hohenheim.migration.M026_GuestAndNetworkNames;
 import be.elevenways.hohenheim.migration.M027_SpeedMeasurements;
 import be.elevenways.hohenheim.migration.M028_KnownAddresses;
+import be.elevenways.hohenheim.migration.M029_UnansweredServers;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -90,8 +91,11 @@ class HohenheimBaselineSnapshotTest {
             M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
             M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new,
             M023_KeptDatabases::new, M024_RemoteFoldersAndRoutedLans::new, M025_SandboxesAndComputers::new,
-            M026_GuestAndNetworkNames::new, M027_SpeedMeasurements::new, M028_KnownAddresses::new);
+            M026_GuestAndNetworkNames::new, M027_SpeedMeasurements::new, M028_KnownAddresses::new,
+            M029_UnansweredServers::new);
         new MigrationRunner(datasource, migrations).migrate().requireSuccess();
+        new MigrationRunner(datasource, migrations)
+            .rollback(MigrationKey.of(new M029_UnansweredServers())).requireSuccess();
         new MigrationRunner(datasource, migrations)
             .rollback(MigrationKey.of(new M028_KnownAddresses())).requireSuccess();
         new MigrationRunner(datasource, migrations)

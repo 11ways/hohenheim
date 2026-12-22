@@ -406,7 +406,8 @@ public final class ContainerHardening {
         "Cmd", "the command override an authority declares; running a command inside an"
             + " already-capability-bounded container buys nothing this policy bounds.",
         "Entrypoint", "the entrypoint override of a workload's files sibling (a sleep in the workload's own image, so"
-            + " file verbs run as its user while it is stopped); replacing the program run inside an"
+            + " file verbs run as its user while it is stopped) and of a network's way in that carries its"
+            + " members (its rules written before its client starts); replacing the program run inside an"
             + " already-capability-bounded container buys nothing Cmd does not.",
         "WorkingDir", "the application's declared working directory inside its existing"
             + " container filesystem; this adds no host mount or privilege, and every"

@@ -708,12 +708,8 @@ public final class VpnLanRoute {
      * then the group.
      */
     private static void closeObjects(@NonNull NetbirdApi api, @NonNull Row connection) {
-        for (String policy : words(connection.get(VpnConnectionModel.LAN_POLICIES), ",")) {
-            if (NetbirdApi.isId(policy)) {
-                api.deleteGone("/policies/" + policy);
-            }
-        }
-        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_POLICIES, null);
+        VpnPolicies.remove(api, words(connection.get(VpnConnectionModel.LAN_POLICIES), ","),
+            ids -> VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_POLICIES, ids));
         String network = connection.get(VpnConnectionModel.LAN_NETWORK);
         if (NetbirdApi.isId(network)) {
             // NetBird deletes a network's resources and routers with it (measured on 0.84.1).
@@ -894,11 +890,7 @@ public final class VpnLanRoute {
         api.confirmOmission("/groups", group, lists.groups().keySet());
         api.confirmOmission("/networks", network, lists.networks().keySet());
         List<String> policyIds = words(connection.get(VpnConnectionModel.LAN_POLICIES), ",");
-        api.confirmOmissions("/policies", policyIds, policies.keySet());
-        for (String id : policyIds) {
-            Map<?, ?> policy = policies.get(id);
-            if (policy != null) NetbirdApi.requireCompletePolicy(policy);
-        }
+        VpnPolicies.confirm(api, policyIds, policies);
         Map<?, ?> standing = network == null ? null : lists.networks().get(network);
         if (standing != null && standing.get("name") instanceof String given && !given.isBlank()
                 && !given.equals(named)) {
@@ -948,7 +940,9 @@ public final class VpnLanRoute {
                 "metric", 9999, "masquerade", true, "enabled", true)));
             VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_ROUTER, router);
         }
-        keepPolicies(api, policies, policyIds, connection, named, resources, sources);
+        VpnPolicies.keep(api, policies, policyIds, named, resources.stream()
+                .map(id -> new VpnPolicies.Destination(id, VpnPolicies.SUBNET)).toList(), sources,
+            ids -> VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_POLICIES, ids));
     }
 
     /**
@@ -1025,56 +1019,6 @@ public final class VpnLanRoute {
      */
     static @NonNull String resourceNameOf(@NonNull String range, @NonNull Row server) {
         return range + " via " + ServerPrograms.nameOf(server);
-    }
-
-    /**
-     * Keeps one access policy per resource from the groups named; any of Hohenheim's that no longer reads so is deleted
-     * and all are made again, and with no group named none stands.
-     *
-     * @param standing the policies the VPN holds, by id; each of Hohenheim's they leave out is confirmed gone
-     */
-    private static void keepPolicies(@NonNull NetbirdApi api, @NonNull Map<String, Map<?, ?>> standing,
-                                     @NonNull List<String> ours, @NonNull Row connection, @NonNull String named,
-                                     @NonNull List<String> resources, @NonNull List<String> sources) {
-        Set<String> wanted = new LinkedHashSet<>(resources);
-        boolean kept = !sources.isEmpty() && ours.size() == resources.size();
-        for (String id : ours) {
-            Map<?, ?> policy = standing.get(id);
-            String leadsTo = policy == null ? null : leadsTo(policy, sources);
-            kept &= leadsTo != null && wanted.remove(leadsTo);
-        }
-        if (kept) {
-            return;
-        }
-        for (String id : ours) {
-            api.deleteGone("/policies/" + id);
-        }
-        VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_POLICIES, null);
-        List<String> made = new ArrayList<>();
-        if (!sources.isEmpty()) {
-            for (String resource : resources) {
-                Map<String, Object> rule = body("name", named, "enabled", true, "action", "accept",
-                    "bidirectional", false, "protocol", "all", "sources", sources,
-                    "destinationResource", body("id", resource, "type", "subnet"));
-                made.add(madeId(api.post("/policies", body("name", named, "description", "Kept by Hohenheim",
-                    "enabled", true, "rules", List.of(rule)))));
-                // Stored as each is made, so a round failing half-way never leaves one of Hohenheim's unknown.
-                VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_POLICIES, joined(made));
-            }
-        }
-    }
-
-    /** @return the resource a policy of one enabled rule from exactly these groups leads to, null when it is not so */
-    private static @Nullable String leadsTo(@NonNull Map<?, ?> policy, @NonNull List<String> sources) {
-        if (!Boolean.TRUE.equals(policy.get("enabled")) || !(policy.get("rules") instanceof List<?> rules)
-                || rules.size() != 1 || !(rules.getFirst() instanceof Map<?, ?> rule)
-                || !Boolean.TRUE.equals(rule.get("enabled"))
-                || !Set.copyOf(NetbirdApi.ids(rule.get("sources"))).equals(Set.copyOf(sources))
-                || !(rule.get("destinationResource") instanceof Map<?, ?> destination)
-                || !(destination.get("id") instanceof String resource)) {
-            return null;
-        }
-        return resource;
     }
 
     // -- the server -----------------------------------------------------------------------------------------------------

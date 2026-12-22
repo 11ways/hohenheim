@@ -26,6 +26,8 @@ import java.util.Map;
  * @param handle        the runtime resource name, e.g. {@code hohenheim-instance-7}
  * @param image         image reference (repo[:tag] resolved by the caller)
  * @param command       command override, or null to keep the image's default
+ * @param entrypoint    the program run instead of the image's own entrypoint, or null to keep that; a Docker workload's
+ *                      alone, declared by a kind of Hohenheim's own and never by an app's author
  * @param workdir       working directory override, or null to keep the image's default
  * @param home          where a command run inside the workload starts and what it sees as HOME (the run user's
  *                      home), or null for whatever the runtime gives its default user; never applied at create, so
@@ -136,6 +138,7 @@ import java.util.Map;
 public record InstanceSpec(@NonNull String handle,
                            @NonNull String image,
                            @Nullable List<String> command,
+                           @Nullable List<String> entrypoint,
                            @NonNull Map<String, String> env,
                            @NonNull Map<String, String> volumes,
                            @NonNull Map<String, String> binds,
@@ -181,6 +184,7 @@ public record InstanceSpec(@NonNull String handle,
      */
     public InstanceSpec {
         command = command == null ? null : List.copyOf(command);
+        entrypoint = entrypoint == null ? null : List.copyOf(entrypoint);
         env = copyOrdered(env);
         volumes = copyOrdered(volumes);
         binds = copyOrdered(binds);
@@ -246,6 +250,7 @@ public record InstanceSpec(@NonNull String handle,
         private final @NonNull Map<String, String> ownerLabels;
 
         private @Nullable List<String> command;
+        private @Nullable List<String> entrypoint;
         private @NonNull Map<String, String> env = Map.of();
         private @NonNull Map<String, String> volumes = Map.of();
         private @NonNull Map<String, String> binds = Map.of();
@@ -291,6 +296,12 @@ public record InstanceSpec(@NonNull String handle,
         /** @param command null keeps the image's own default */
         public @NonNull Builder command(@Nullable List<String> command) {
             this.command = command;
+            return this;
+        }
+
+        /** @param entrypoint what runs instead of the image's own entrypoint, null keeps that */
+        public @NonNull Builder entrypoint(@Nullable List<String> entrypoint) {
+            this.entrypoint = entrypoint;
             return this;
         }
 
@@ -480,7 +491,7 @@ public record InstanceSpec(@NonNull String handle,
         }
 
         public @NonNull InstanceSpec build() {
-            return new InstanceSpec(this.handle, this.image, this.command, this.env,
+            return new InstanceSpec(this.handle, this.image, this.command, this.entrypoint, this.env,
                 this.volumes, this.binds, this.publications, this.limits, this.hardening,
                 this.ownerLabels, this.cloudInitUserData, this.imageFingerprint,
                 this.imageOrigin, this.secureBoot, this.guestAgent, this.tmpfs,
@@ -498,7 +509,7 @@ public record InstanceSpec(@NonNull String handle,
     public @NonNull InstanceSpec withNetworkCards(@NonNull List<NetworkCard> cards) {
         GuestNetworkMode mode = NetworkCard.mainOf(cards) != null ? GuestNetworkMode.NETWORK
             : this.networkMode == GuestNetworkMode.NETWORK ? GuestNetworkMode.HIDDEN : this.networkMode;
-        return new InstanceSpec(this.handle, this.image, this.command, this.env, this.volumes,
+        return new InstanceSpec(this.handle, this.image, this.command, this.entrypoint, this.env, this.volumes,
             this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
@@ -530,7 +541,7 @@ public record InstanceSpec(@NonNull String handle,
                 + this.publications.size() + " publications but " + claimed.size()
                 + " were claimed");
         }
-        return new InstanceSpec(this.handle, this.image, this.command, this.env, this.volumes,
+        return new InstanceSpec(this.handle, this.image, this.command, this.entrypoint, this.env, this.volumes,
             this.binds, List.copyOf(claimed), this.limits, this.hardening,
             this.ownerLabels, this.cloudInitUserData, this.imageFingerprint, this.imageOrigin,
             this.secureBoot, this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
@@ -542,7 +553,7 @@ public record InstanceSpec(@NonNull String handle,
 
     /** A copy carrying the record's pinned resolved image identity. */
     public @NonNull InstanceSpec withImageFingerprint(@Nullable String fingerprint) {
-        return new InstanceSpec(this.handle, this.image, this.command, this.env, this.volumes,
+        return new InstanceSpec(this.handle, this.image, this.command, this.entrypoint, this.env, this.volumes,
             this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, fingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
@@ -554,7 +565,7 @@ public record InstanceSpec(@NonNull String handle,
 
     /** A copy made from this image instead: an image id the daemon holds, which a create never pulls. */
     public @NonNull InstanceSpec withImage(@NonNull String image) {
-        return new InstanceSpec(this.handle, image, this.command, this.env, this.volumes,
+        return new InstanceSpec(this.handle, image, this.command, this.entrypoint, this.env, this.volumes,
             this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
@@ -569,7 +580,7 @@ public record InstanceSpec(@NonNull String handle,
      * named volumes before its kind mounted host folders reaches them, to move or remove them.
      */
     public @NonNull InstanceSpec withVolumes(@NonNull Map<String, String> named) {
-        return new InstanceSpec(this.handle, this.image, this.command, this.env, named,
+        return new InstanceSpec(this.handle, this.image, this.command, this.entrypoint, this.env, named,
             this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
@@ -581,7 +592,7 @@ public record InstanceSpec(@NonNull String handle,
 
     /** A copy whose daemon leaves (or no longer leaves) its start to Hohenheim, as its server's start order says. */
     public @NonNull InstanceSpec withControllerStarts(boolean starts) {
-        return new InstanceSpec(this.handle, this.image, this.command, this.env, this.volumes,
+        return new InstanceSpec(this.handle, this.image, this.command, this.entrypoint, this.env, this.volumes,
             this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
@@ -592,7 +603,7 @@ public record InstanceSpec(@NonNull String handle,
 
     /** A copy made on this pool instead: the spec under which a guest lands on another server's default pool. */
     public @NonNull InstanceSpec withStoragePool(@Nullable String pool) {
-        return new InstanceSpec(this.handle, this.image, this.command, this.env, this.volumes,
+        return new InstanceSpec(this.handle, this.image, this.command, this.entrypoint, this.env, this.volumes,
             this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
@@ -604,7 +615,7 @@ public record InstanceSpec(@NonNull String handle,
 
     /** A copy holding these data disks: the spec of a restore whose disks were recorded after it was resolved. */
     public @NonNull InstanceSpec withDataDisksGb(@NonNull Map<String, Integer> disks) {
-        return new InstanceSpec(this.handle, this.image, this.command, this.env, this.volumes,
+        return new InstanceSpec(this.handle, this.image, this.command, this.entrypoint, this.env, this.volumes,
             this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
@@ -620,7 +631,7 @@ public record InstanceSpec(@NonNull String handle,
      * pseudo-terminal (nobody attaches to it).
      */
     public @NonNull InstanceSpec asOneShot(@NonNull List<String> command, @NonNull Map<String, String> env) {
-        return new InstanceSpec(this.handle, this.image, command, env, this.volumes,
+        return new InstanceSpec(this.handle, this.image, command, null, env, this.volumes,
             this.binds, List.of(), this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, null, this.rootDiskGb,
@@ -644,7 +655,7 @@ public record InstanceSpec(@NonNull String handle,
         // Nor its addresses on networks of one's own: the stand-in is hidden as a guest without them is.
         GuestNetworkMode mode = this.networkMode == GuestNetworkMode.NETWORK ? GuestNetworkMode.HIDDEN
             : this.networkMode;
-        return new InstanceSpec(standInHandle, this.image, this.command, this.env, this.volumes,
+        return new InstanceSpec(standInHandle, this.image, this.command, this.entrypoint, this.env, this.volumes,
             this.binds, List.of(), this.limits, this.hardening, this.ownerLabels,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,

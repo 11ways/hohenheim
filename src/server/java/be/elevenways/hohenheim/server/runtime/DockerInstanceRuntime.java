@@ -3786,6 +3786,9 @@ public final class DockerInstanceRuntime
             containerSpec.put("NetworkingConfig",
                 Map.of("EndpointsConfig", Map.of(network, Map.of())));
         }
+        if (spec.entrypoint() != null && !spec.entrypoint().isEmpty()) {
+            containerSpec.put("Entrypoint", spec.entrypoint());
+        }
         if (spec.command() != null && !spec.command().isEmpty()) {
             containerSpec.put("Cmd", spec.command());
         }

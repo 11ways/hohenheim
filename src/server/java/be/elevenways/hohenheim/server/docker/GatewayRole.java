@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -19,8 +20,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * THE one home of what a Docker app is given because it IS the way out of a network of one's own (Through an app):
- * the capability, the device and the network settings a VPN client needs to pass the network's packets on. The
+ * THE one home of what a Docker app is given because it IS the way out of a network of one's own (Through an app), or
+ * the network's way in while it carries what its members send into the VPN (VpnReaches): the capability, the device and
+ * the network settings a VPN client needs to pass the network's packets on. The
  * hardening policy stamps them from that fact, the runtime judges a made container against them, and the network's
  * read says them; none of them is declarable by an app's author.
  *
@@ -65,14 +67,15 @@ public final class GatewayRole {
 
     /**
      * @return whether the app is given the role now: a Docker container app (made by Docker in one container) that is
-     *         the way out of a network it is on; with no datasource to ask there is no fact, so no role
+     *         the way out of a network it is on, or the way in of a network whose apps reach a range over the VPN
+     *         ({@link VpnWayIns#carriesMembers}); with no datasource to ask there is no fact, so no role
      */
     public static boolean holds(@Nullable Integer instanceId) {
         if (instanceId == null || !Models.get(InstanceModel.class).resolvesDatasource()) {
             return false;
         }
         Row app = Models.get(InstanceModel.class).findById(instanceId);
-        return app != null && givenTo(app) && OwnNetworks.isWayOut(instanceId);
+        return app != null && (givenTo(app) && OwnNetworks.isWayOut(instanceId) || VpnWayIns.carriesMembers(app));
     }
 
     /** @return whether the role reaches this app's kind: one Docker makes in one container, as its devices are given */
