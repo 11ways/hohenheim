@@ -202,20 +202,24 @@ class AccessLogTest {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.DOMAIN_MISSES_TO_FILE, true);
         Integer threshold = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.DOMAIN_MISS_THRESHOLD);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.DOMAIN_MISS_THRESHOLD, 1);
+        List<String> frontKeys = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.TRUSTED_PROXY_KEYS);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.TRUSTED_PROXY_KEYS, List.of("scan-front"));
         ProxyServer own = ProxyTestSupport.startProxy();
         try {
             int port = ProxyTestSupport.httpPort(own);
 
             // Step 1: a request for a name nobody serves crosses the (lowered) threshold and lands one line in the
-            // original's fail2ban format.
-            ProxyTestSupport.rawRequest(port, "nobody-serves.scan.test", "/wp-login.php", "User-Agent: scanner/2");
+            // original's fail2ban format. It comes from outside: a visitor of this host's own network is never judged.
+            ProxyTestSupport.rawRequest(port, "nobody-serves.scan.test", "/wp-login.php", "User-Agent: scanner/2",
+                "X-Hohenheim-Key: scan-front", "X-Real-IP: 203.0.113.171");
             List<String> lines = awaitLines(logFile, 1);
             assertThat(lines.get(0)).as("step 1: the jail's failregex matches the line")
-                .matches("^.*DOMAIN_MISS ip=\\S+ domain=nobody-serves\\.scan\\.test path=/wp-login\\.php "
+                .matches("^.*DOMAIN_MISS ip=203\\.0\\.113\\.171 domain=nobody-serves\\.scan\\.test path=/wp-login\\.php "
                     + "user_agent=\"scanner/2\"$");
         } finally {
             own.stop();
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.DOMAIN_MISS_THRESHOLD, threshold);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.TRUSTED_PROXY_KEYS, frontKeys);
         }
     }
 
