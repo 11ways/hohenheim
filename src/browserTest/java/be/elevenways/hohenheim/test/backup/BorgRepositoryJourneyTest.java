@@ -1792,8 +1792,9 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(attached.error()).as("setup: attached, " + attached.text()).isFalse();
             int storageId = Objects.requireNonNull(named(name)).get(BackupTargetModel.ID);
             HostFixtures.setVolumeRootKind(HostModel.localHostId(), HostFixtures.btrfs());
-            // A restore as a new app places it: the local server measured, as a live one is.
-            HostFixtures.makeLocalPlaceable(2048);
+            // A restore as a new app places it: the local server measured, as a live one is, with room for the app, a
+            // database and a restored copy of each.
+            HostFixtures.makeLocalPlaceable(4096);
             int app = dockerApp("bg2-app-" + tag, storageId);
             apps.add(app);
             InstanceVolumes.declare(app, "data", "/data", null, false);
