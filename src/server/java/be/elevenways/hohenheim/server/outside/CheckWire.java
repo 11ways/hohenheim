@@ -1,7 +1,5 @@
 package be.elevenways.hohenheim.server.outside;
 
-import be.elevenways.protoblast.common.util.Uuids;
-
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -14,7 +12,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 
 /**
  * The shapes of the {@code ask} call on the wire: the targets a master has a server ask, what that server saw, and the
@@ -274,10 +271,5 @@ public final class CheckWire {
 
     private static @Nullable Integer number(@Nullable Object value) {
         return value instanceof Number number ? number.intValue() : null;
-    }
-
-    /** @return a thing's id from its target key, null for an own address */
-    static @Nullable UUID thingOf(@NonNull String key) {
-        return key.startsWith("thing:") ? Uuids.canonical(key.substring("thing:".length())) : null;
     }
 }
