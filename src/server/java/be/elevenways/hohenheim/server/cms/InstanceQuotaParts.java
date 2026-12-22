@@ -48,6 +48,7 @@ import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.AccountRows;
 import be.elevenways.zenit.auth.server.SubjectLookup;
 import be.elevenways.zenit.common.data.DataItem;
 import be.elevenways.zenit.common.edit.FieldOption;
@@ -213,11 +214,10 @@ public final class InstanceQuotaParts {
      */
     private static @NonNull List<FieldOption<String>> ownerOptions(@Nullable EditContext context) {
         Map<String, String> owners = new LinkedHashMap<>();
-        for (Row user : Models.get(UserModel.class).find().orderBy(UserModel.ID, SortOrder.ASC).all()) {
-            DataItem item = SubjectLookup.userItem(user);
-            if (item != null) {
-                owners.putIfAbsent(item.value(), HohenheimAccess.labelSubjects(item.value()));
-            }
+        for (Row user : Models.get(UserModel.class).find().where(AccountRows.personCriteria())
+                .orderBy(UserModel.ID, SortOrder.ASC).all()) {
+            String subject = new SubjectTag(GrantSubjectType.USER, user.get(UserModel.ID)).token();
+            owners.putIfAbsent(subject, HohenheimAccess.labelSubjects(subject));
         }
         // The reader names a declared role; the label shown is the subject's own all the same (labelSubjects).
         AccessContext reader = context != null ? context.accessContext() : AccessContext.anonymous();
