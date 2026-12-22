@@ -65,35 +65,38 @@
 # the other bundles re-measured.
 # 2026-12-18 raised: zenitforms.js +31130 raw: a template input reading its own id links its template (protoblast),
 # so the carried field the Borg form uses and the item-list and operand config fields ship (+18 KB); other +13 KB.
-cms.app.js.raw=1711184 measured=1629699
-cms.app.js.gzip=531239 measured=505941
-cms.hohenheim.js.raw=1241060 measured=1181961
-cms.hohenheim.js.gzip=333747 measured=317854
-cms.js.raw=2759135 measured=2627747
-cms.js.gzip=938340 measured=893657
-cms.plumage-calendar.js.raw=198958 measured=189483
-cms.plumage-calendar.js.gzip=59923 measured=57069
-cms.plumage-chart.js.raw=116699 measured=111141
-cms.plumage-chart.js.gzip=37889 measured=36084
-cms.plumage-media.js.raw=135355 measured=128909
-cms.plumage-media.js.gzip=42116 measured=40110
-cms.plumage-nav-menu-editor.js.raw=68824 measured=65546
-cms.plumage-nav-menu-editor.js.gzip=19810 measured=18866
-cms.plumage.js.raw=2543811 measured=2422677
-cms.plumage.js.gzip=687255 measured=654528
+# 2026-12-22: zenit-notifications' inbox narrows by kind in a pl-select, so two modules reach plumage's select and
+# icon classes and the splitter puts them, with about 216 kB of glyph data, in the shared start-up file: cms.app.js raw
+# 1629699 -> 1901927 while cms.plumage.js fell 2422677 -> 2227189. The rest is the framework work since 2026-12-18.
+cms.app.js.raw=1997024 measured=1901927
+cms.app.js.gzip=623208 measured=593531
+cms.hohenheim.js.raw=1244310 measured=1185057
+cms.hohenheim.js.gzip=334727 measured=318787
+cms.js.raw=2787987 measured=2655225
+cms.js.gzip=948955 measured=903766
+cms.plumage-calendar.js.raw=199416 measured=189920
+cms.plumage-calendar.js.gzip=60085 measured=57223
+cms.plumage-chart.js.raw=118196 measured=112567
+cms.plumage-chart.js.gzip=38266 measured=36443
+cms.plumage-media.js.raw=136413 measured=129917
+cms.plumage-media.js.gzip=42296 measured=40281
+cms.plumage-nav-menu-editor.js.raw=68828 measured=65550
+cms.plumage-nav-menu-editor.js.gzip=19790 measured=18847
+cms.plumage.js.raw=2338549 measured=2227189
+cms.plumage.js.gzip=620028 measured=590502
 cms.zenit3d.js.raw=3880 measured=3695
 cms.zenit3d.js.gzip=1955 measured=1861
-cms.zenitauth.js.raw=431737 measured=411178
-cms.zenitauth.js.gzip=122120 measured=116304
-cms.zenitcms.js.raw=1221960 measured=1163771
-cms.zenitcms.js.gzip=324327 measured=308882
-cms.zenitforms.js.raw=666287 measured=634559
-cms.zenitforms.js.gzip=181703 measured=173050
+cms.zenitauth.js.raw=439597 measured=418663
+cms.zenitauth.js.gzip=124040 measured=118133
+cms.zenitcms.js.raw=1242222 measured=1183068
+cms.zenitcms.js.gzip=329440 measured=313752
+cms.zenitforms.js.raw=659894 measured=628470
+cms.zenitforms.js.gzip=182015 measured=173347
 cms.zenitkvm.js.raw=9700 measured=9238
 cms.zenitkvm.js.gzip=4123 measured=3926
 cms.zenitmedia.js.raw=34282 measured=32649
 cms.zenitmedia.js.gzip=12059 measured=11484
-cms.zenitnotifications.js.raw=107373 measured=102260
-cms.zenitnotifications.js.gzip=31408 measured=29912
-cms.zenitwidget.js.raw=134176 measured=127786
-cms.zenitwidget.js.gzip=40771 measured=38829
+cms.zenitnotifications.js.raw=115189 measured=109703
+cms.zenitnotifications.js.gzip=33730 measured=32123
+cms.zenitwidget.js.raw=135206 measured=128767
+cms.zenitwidget.js.gzip=41190 measured=39228
