@@ -23473,7 +23473,7 @@
     "scope": "storage_health"
   },
   "not_known_since": {
-    "text": "Niet bekend: {$reason}; laatst gelezen op {$read :datetime style=numeric}",
+    "text": "Niet bekend, laatst gelezen op {$read :datetime style=numeric}: {$reason}",
     "scope": "storage_health"
   },
   "reason_timeout": {
@@ -24414,8 +24414,8 @@
   "app_restored_from_trash": {"text": "{$name} is terug uit de prullenbak, gestopt; rol ze opnieuw uit om ze weer te laten draaien. Wat haar verwijdering meenam, blijft weg: haar container, haar databasekoppelingen en haar planningen; haar adressen blijven uitgeschakeld tot u ze inschakelt.", "scope": "instance"},
   "app_trash": {"text": "Prullenbak", "scope": "app_list"},
   "backup_last_failed": {"text": "Laatste backup mislukt", "scope": "database_overview"},
-  "backup_last_failed_detail": {"text": "{$at :datetime style=numeric}: {$reason}; de laatste geslaagde backup is van {$good :datetime style=numeric}", "scope": "database_overview"},
-  "backup_last_failed_never": {"text": "{$at :datetime style=numeric}: {$reason}; er is nog geen backup van gelukt", "scope": "database_overview"},
+  "backup_last_failed_detail": {"text": "{$at :datetime style=numeric}; de laatste geslaagde backup is van {$good :datetime style=numeric}. Waarom hij mislukte: {$reason}", "scope": "database_overview"},
+  "backup_last_failed_never": {"text": "{$at :datetime style=numeric}; er is nog geen backup van gelukt. Waarom hij mislukte: {$reason}", "scope": "database_overview"},
   "mcp_tool_app_restore": {"text": "Haalt een app (AP12) gestopt uit de prullenbak; alleen beheerders. Wat haar verwijdering meenam, blijft weg: haar container, haar databasekoppelingen en haar planningen; haar adressen blijven uitgeschakeld tot u ze inschakelt. Rol ze uit om ze weer te laten draaien. Geweigerd voor een app die niet in de prullenbak zit, of een die een ander record maakte.", "scope": "hohenheim"},
   "mcp_code_app_restore": {"text": "De app in de prullenbak (AP12) om terug te halen.", "scope": "hohenheim"},
   "add_path_lead": {"scope": "instance_device", "text": "Het pad ervan op {$server}."},
@@ -25976,8 +25976,8 @@
   "root_disk_lost_below_use": {"text": "De pool {$pool} is de grens van de hoofdschijf van deze app kwijt, die nu {$used :bytes} bevat, meer dan haar grootte van {$size :bytes}: ze houdt geen grens, want de kleinste die zou standhouden is {$smallest :bytes}. Bewaar die grootte of meer", "scope": "violations"},
   "root_disk_daemon_failed": {"text": "Incus deed het niet: {$said}", "scope": "violations"},
   "root_disk_too_slow": {"text": "De server antwoordde niet binnen {$bound :duration style=hours precision=exact}", "scope": "violations"},
-  "root_disk_put_back": {"text": "{$reason}; de hoofdschijf houdt opnieuw {$previous}, zoals voor het bewaren", "scope": "violations"},
-  "root_disk_undo_failed": {"text": "{$reason}; de grootte terugzetten mislukte ook ({$failed}): Incus houdt nu {$incus} voor de hoofdschijf van deze app, terwijl haar instellingen {$record} houden", "scope": "violations"},
+  "root_disk_put_back": {"text": "De hoofdschijf houdt opnieuw {$previous}, zoals voor het bewaren. De reden: {$reason}", "scope": "violations"},
+  "root_disk_undo_failed": {"text": "De grootte kon niet teruggezet worden ({$failed}): Incus houdt nu {$incus} voor de hoofdschijf van deze app, terwijl haar instellingen {$record} houden. Waarom de wijziging mislukte: {$reason}", "scope": "violations"},
   "root_disk_size_of": {"text": ".match {$set :string}\nyes {{een grootte van {$size :bytes}}}\nno {{geen grootte}}\n* {{wat niet gelezen kon worden}}", "scope": "violations"},
   "root_disk_restore_below": {"text": "Wat teruggezet wordt bevat {$used :bytes}, meer dan de hoofdschijf van deze app van {$size :bytes} met wat ruimte extra kan houden: verhoog haar grootte eerst tot minstens {$smallest :bytes} en zet dan opnieuw terug", "scope": "violations"},
   "root_disk_holds_other": {"text": "{$reason}: Incus houdt nu {$incus} voor de hoofdschijf van deze app, terwijl haar instellingen {$record} houden", "scope": "violations"},
@@ -26674,8 +26674,8 @@
   "ddns_state_column": {"text": "Toestand", "scope": "server"},
   "ddns_read_label": {"text": "Houdt {$name} ({$type}) bij, {$code}", "scope": "server"},
   "ddns_read_value": {"text": "{$state}. Meldt aan {$url}", "scope": "server"},
-  "ddns_state_stopped": {"text": "Gestopt ({$answer}): {$reason}; hij meldt opnieuw zodra zijn naam, manier, updateadres, gebruikersnaam of token gewijzigd is", "scope": "server"},
-  "ddns_state_unconfirmed": {"text": "Niet bevestigd sinds {$since :datetime style=numeric}: {$reason}; opnieuw geprobeerd {$next :datetime style=numeric}", "scope": "server"},
+  "ddns_state_stopped": {"text": "Gestopt ({$answer}) tot zijn naam, manier, updateadres, gebruikersnaam of token gewijzigd is. De reden: {$reason}", "scope": "server"},
+  "ddns_state_unconfirmed": {"text": "Niet bevestigd sinds {$since :datetime style=numeric}, opnieuw geprobeerd {$next :datetime style=numeric}: {$reason}", "scope": "server"},
   "ddns_state_confirmed": {"text": "Bevestigd {$at :datetime style=numeric} ({$answer}); het geldende adres is {$address}", "scope": "server"},
   "ddns_state_confirmed_unnamed": {"text": "Bevestigd {$at :datetime style=numeric} ({$answer}); het updateadres noemde geen adres", "scope": "server"},
   "ddns_state_waiting": {"text": "Nog niet gemeld; de eerste melding vertrekt binnen een minuut", "scope": "server"},

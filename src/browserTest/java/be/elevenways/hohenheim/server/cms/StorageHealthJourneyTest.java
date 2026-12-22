@@ -804,8 +804,8 @@ class StorageHealthJourneyTest {
                 assertThat(tooOld).as("step 8: the pool read, the drive not").hasSize(2)
                     .startsWith("ZFS pool tank: Healthy");
                 assertThat(tooOld.get(1)).as("step 8: why, and when it was last read")
-                    .startsWith("Drive sda: Not known: the privileged helper on this server is missing or too old to"
-                        + " read it; last read ");
+                    .startsWith("Drive sda: Not known, last read ")
+                    .endsWith(": the privileged helper on this server is missing or too old to read it");
                 assertThat((Object) hosts.findById(id).get(HostModel.LAST_ERROR_KIND)).as("step 8: it answered")
                     .isNull();
 
@@ -894,7 +894,7 @@ class StorageHealthJourneyTest {
                     stale.add(fact.label() + ": " + fact.value());
                 }
                 assertThat(stale.get(0)).as("step 15: no health from an old reading")
-                    .startsWith("ZFS pool tank: Not known: no newer reading; last read ");
+                    .startsWith("ZFS pool tank: Not known, last read ").endsWith(": no newer reading");
                 assertThat(stale.get(1)).as("step 15: the trouble stays")
                     .startsWith("Drive sdb: Failing, as last read ").endsWith("; not read now: no newer reading");
                 assertThat(stale.get(2)).as("step 15: a read-only, hot NVMe in words")

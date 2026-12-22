@@ -23473,7 +23473,7 @@
     "scope": "storage_health"
   },
   "not_known_since": {
-    "text": "Not known: {$reason}; last read {$read :datetime style=numeric}",
+    "text": "Not known, last read {$read :datetime style=numeric}: {$reason}",
     "scope": "storage_health"
   },
   "reason_timeout": {
@@ -24414,8 +24414,8 @@
   "app_restored_from_trash": {"text": "{$name} is back from the trash, stopped; deploy it to run it again. What its delete took stays gone: its container, its database attachments and its schedules; its addresses stay switched off until you switch them on.", "scope": "instance"},
   "app_trash": {"text": "Trash", "scope": "app_list"},
   "backup_last_failed": {"text": "Last backup failed", "scope": "database_overview"},
-  "backup_last_failed_detail": {"text": "{$at :datetime style=numeric}: {$reason}; the last backup that succeeded was taken {$good :datetime style=numeric}", "scope": "database_overview"},
-  "backup_last_failed_never": {"text": "{$at :datetime style=numeric}: {$reason}; no backup of it has succeeded yet", "scope": "database_overview"},
+  "backup_last_failed_detail": {"text": "{$at :datetime style=numeric}; the last backup that succeeded was taken {$good :datetime style=numeric}. Why it failed: {$reason}", "scope": "database_overview"},
+  "backup_last_failed_never": {"text": "{$at :datetime style=numeric}; no backup of it has succeeded yet. Why it failed: {$reason}", "scope": "database_overview"},
   "mcp_tool_app_restore": {"text": "Brings an app (AP12) out of the trash, stopped; administrators only. What its delete took stays gone: its container, its database attachments and its schedules; its addresses stay switched off until you switch them on. Deploy it to run it again. Refused for an app that is not in the trash, or one another record made.", "scope": "hohenheim"},
   "mcp_code_app_restore": {"text": "The app in the trash (AP12) to bring back.", "scope": "hohenheim"},
   "add_path_lead": {"scope": "instance_device", "text": "Its path on {$server}."},
@@ -25976,8 +25976,8 @@
   "root_disk_lost_below_use": {"text": "The pool {$pool} lost the limit of this app's root disk, which now holds {$used :bytes}, more than its size of {$size :bytes}: it keeps no limit, as the smallest that would hold is {$smallest :bytes}. Save that size or more", "scope": "violations"},
   "root_disk_daemon_failed": {"text": "Incus did not do it: {$said}", "scope": "violations"},
   "root_disk_too_slow": {"text": "The server did not answer within {$bound :duration style=hours precision=exact}", "scope": "violations"},
-  "root_disk_put_back": {"text": "{$reason}; the root disk holds {$previous} again, as before the save", "scope": "violations"},
-  "root_disk_undo_failed": {"text": "{$reason}; putting the size back failed too ({$failed}): Incus now holds {$incus} for this app's root disk, while its settings keep {$record}", "scope": "violations"},
+  "root_disk_put_back": {"text": "The root disk holds {$previous} again, as before the save. Why: {$reason}", "scope": "violations"},
+  "root_disk_undo_failed": {"text": "The size could not be put back ({$failed}): Incus now holds {$incus} for this app's root disk, while its settings keep {$record}. Why the change failed: {$reason}", "scope": "violations"},
   "root_disk_size_of": {"text": ".match {$set :string}\nyes {{a size of {$size :bytes}}}\nno {{no size}}\n* {{what could not be read}}", "scope": "violations"},
   "root_disk_restore_below": {"text": "What is put back holds {$used :bytes}, more than this app's root disk of {$size :bytes} holds with room to spare: raise its size to {$smallest :bytes} at the least first, then restore again", "scope": "violations"},
   "root_disk_holds_other": {"text": "{$reason}: Incus now holds {$incus} for this app's root disk, while its settings keep {$record}", "scope": "violations"},
@@ -26674,8 +26674,8 @@
   "ddns_state_column": {"text": "State", "scope": "server"},
   "ddns_read_label": {"text": "Keeps {$name} ({$type}) current, {$code}", "scope": "server"},
   "ddns_read_value": {"text": "{$state}. Reports to {$url}", "scope": "server"},
-  "ddns_state_stopped": {"text": "Stopped ({$answer}): {$reason}; it reports again once its name, way, update address, username or token is changed", "scope": "server"},
-  "ddns_state_unconfirmed": {"text": "Not confirmed since {$since :datetime style=numeric}: {$reason}; tried again {$next :datetime style=numeric}", "scope": "server"},
+  "ddns_state_stopped": {"text": "Stopped ({$answer}) until its name, way, update address, username or token is changed. Why: {$reason}", "scope": "server"},
+  "ddns_state_unconfirmed": {"text": "Not confirmed since {$since :datetime style=numeric}, tried again {$next :datetime style=numeric}: {$reason}", "scope": "server"},
   "ddns_state_confirmed": {"text": "Confirmed {$at :datetime style=numeric} ({$answer}); the address in force is {$address}", "scope": "server"},
   "ddns_state_confirmed_unnamed": {"text": "Confirmed {$at :datetime style=numeric} ({$answer}); the update address named no address", "scope": "server"},
   "ddns_state_waiting": {"text": "Not reported yet; the first report goes out within a minute", "scope": "server"},

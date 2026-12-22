@@ -153,16 +153,18 @@ class MicrocopyCatalogParsesTest {
     }
 
     /**
-     * A cause embedded as {@code {$reason}} or {@code {$why}} stands on its own, so the text around it adds no period;
+     * A cause embedded as {@code {$reason}} or {@code {$why}} stands on its own, so the text around it adds no period
+     * and joins nothing to it with a semicolon;
      * one embedded as {@code {$cause}} is a clause, so the text around it closes it and never ends on it.
      *
      * AIDEV-NOTE: these placeholders carry another message's words (a refusal, a FileFailure's sentences, which end
      * in their own period) or a failure's raw detail; "{$reason}." rendered "... the host needs a look.." in both
-     * languages (2026-12-07). Text that follows the cause goes BEFORE it ("... by hand. What went wrong:
+     * languages (2026-12-07), and "{$reason}; the last backup ..." rendered "... again.; the last backup" (2026-12-22).
+     * Text that follows the cause goes BEFORE it ("... by hand. What went wrong:
      * {$reason}"); a clause the outer sentence closes with its own period is passed as {@code {$cause}} instead.
      */
     @Test
-    void anEmbeddedReasonIsNeverFollowedByAPeriod() throws Exception {
+    void anEmbeddedReasonIsNeverFollowedByAPeriodOrASemicolon() throws Exception {
         Path resources = Path.of("src/server/resources");
         assertThat(Files.isDirectory(resources))
             .as("the check needs the hohenheim project dir as its working directory").isTrue();
@@ -186,7 +188,7 @@ class MicrocopyCatalogParsesTest {
                         Matcher found = embedded.matcher(source);
                         while (found.find()) {
                             embeddings++;
-                            if (".".equals(found.group(3))) {
+                            if (".".equals(found.group(3)) || ";".equals(found.group(3))) {
                                 doubled.add(tag + " '" + key + "': " + source);
                             }
                         }
@@ -200,7 +202,7 @@ class MicrocopyCatalogParsesTest {
                 }
             }
         }
-        // 2. The catalogs embed causes at all (a zero count would make this vacuous), and never one before a period.
+        // 2. The catalogs embed causes at all (a zero count would make this vacuous), and never one before a period or a semicolon.
         assertThat(embeddings).as("embedded reasons were actually found").isGreaterThan(300);
         assertThat(doubled)
             .as("an embedded {$reason}/{$why} ends its sentence itself: move the text after it before it, or pass a"

@@ -169,7 +169,8 @@ class DynamicDnsClientJourneyTest extends HohenheimHttpTestBase {
             name = nameOf(origin);
             assertThat(name.get(DynamicDnsNameModel.LAST_ANSWER)).as("step 5: badauth").isEqualTo("badauth");
             assertThat(say(DynamicDnsClient.stateOf(name))).as("step 5: stopped, and why")
-                .startsWith("Stopped (badauth): the update address refused the username or token");
+                .startsWith("Stopped (badauth) until its name, way, update address, username or token is"
+                    + " changed. Why: the update address refused the username or token");
             assertThat(itemsAbout(origin)).as("step 5: one attention item")
                 .containsExactly("local stopped keeping " + origin + " current");
             clock = at(clock.plus(Duration.ofHours(2)));
@@ -355,7 +356,8 @@ class DynamicDnsClientJourneyTest extends HohenheimHttpTestBase {
             assertThat(home.get(DynamicDnsNameModel.LAST_ANSWER)).as("step 14: its words")
                 .isEqualTo("ERROR: Invalid update URL (2)");
             assertThat(say(DynamicDnsClient.stateOf(home))).as("step 14: stopped, and why").startsWith(
-                "Stopped (ERROR: Invalid update URL (2)): the update address knows no record by this address");
+                "Stopped (ERROR: Invalid update URL (2)) until its name, way, update address, username or token is"
+                    + " changed. Why: the update address knows no record by this address");
             assertThat(itemsAbout(homeName)).as("step 14: one attention item")
                 .containsExactly("local stopped keeping " + homeName + " current");
             clock = at(clock.plus(Duration.ofHours(2)));
@@ -370,7 +372,8 @@ class DynamicDnsClientJourneyTest extends HohenheimHttpTestBase {
             DynamicDnsClient.keep();
             assertThat(afraid.hits(syncPath)).as("step 14: reported at once").isOne();
             assertThat(say(DynamicDnsClient.stateOf(nameOf(homeName)))).as("step 14: stopped by the newer form")
-                .startsWith("Stopped (" + notFound + "): the update address knows no record by this address");
+                .startsWith("Stopped (" + notFound + ") until its name, way, update address, username or token is"
+                    + " changed. Why: the update address knows no record by this address");
             assertThat(McpCalls.readLines(HostModel.MODEL_ID, serverId, TenantConduits.operator()))
                 .as("step 14: the newer form shown shortened too").anySatisfy((label, value) -> {
                     assertThat(label).startsWith("Keeps " + homeName);

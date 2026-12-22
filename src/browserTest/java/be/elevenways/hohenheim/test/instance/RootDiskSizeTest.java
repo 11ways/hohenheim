@@ -533,9 +533,9 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                 + " which left Incus one above").containsExactly(4, "2GiB");
             assertThat(say(((Violations) halfRepaired).all().get(0).message()))
                 .as("step 4c: THE ASSERTION, the larger size said with the record's")
-                .contains("; putting the size back failed too (Incus did not do it: ")
-                .endsWith("Incus now holds a size of 2 GB for this app's root disk, while its settings keep a size"
-                    + " of 1 GB");
+                .startsWith("The size could not be put back (Incus did not do it: ")
+                .contains("Incus now holds a size of 2 GB for this app's root disk, while its settings keep a size"
+                    + " of 1 GB. Why the change failed: ");
             lxc.changeRootDisk(pooled(ct, FakeIncusTransport.SECOND_POOL, 1), 1, 2, bound);
             assertThat(List.of(rootSize(daemon, ct), pool.limit(ct))).as("step 4c: the next save brings it back")
                 .containsExactly("1GiB", String.valueOf(GIB));
@@ -685,8 +685,8 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
             Throwable unheld = catchThrowable(() -> lxc.changeRootDisk(pooled(bare, FakeIncusTransport.SECOND_POOL,
                 2), 2, 1, bound));
             assertThat(say(((Violations) unheld).all().get(0).message())).as("step 9: THE ASSERTION, put back")
-                .startsWith("The pool ssd-pool does not hold the limit of 2 GB on this app's root disk")
-                .endsWith("; the root disk holds a size of 1 GB again, as before the save");
+                .startsWith("The root disk holds a size of 1 GB again, as before the save. Why: The pool ssd-pool does"
+                    + " not hold the limit of 2 GB on this app's root disk");
             assertThat(rootSize(daemon, bare)).as("step 9: Incus holds 1 GiB again").isEqualTo("1GiB");
             String first = PREFIX + "first";
             lxc.create(pooled(first, FakeIncusTransport.SECOND_POOL, null));
@@ -694,7 +694,7 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
             Throwable none = catchThrowable(() -> lxc.changeRootDisk(pooled(first, FakeIncusTransport.SECOND_POOL,
                 2), 2, null, bound));
             assertThat(say(((Violations) none).all().get(0).message())).as("step 9: a first size put back to none")
-                .endsWith("; the root disk holds no size again, as before the save");
+                .startsWith("The root disk holds no size again, as before the save. Why: ");
             assertThat(daemon.rootSizesWritten.subList(before, daemon.rootSizesWritten.size()))
                 .as("step 9: written, repaired as lost, then taken off again")
                 .containsExactly(first + " 2GiB", first + " 3GiB", first + " 2GiB", first + " none");
@@ -707,9 +707,9 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
             Throwable stuck = catchThrowable(() -> lxc.changeRootDisk(pooled(bare, FakeIncusTransport.SECOND_POOL,
                 2), 2, 1, bound));
             assertThat(say(((Violations) stuck).all().get(0).message())).as("step 9: THE ASSERTION, an undo failed")
-                .contains("; putting the size back failed too (Incus did not do it: ")
-                .endsWith("Incus now holds a size of 2 GB for this app's root disk, while its settings keep a size"
-                    + " of 1 GB");
+                .startsWith("The size could not be put back (Incus did not do it: ")
+                .contains("Incus now holds a size of 2 GB for this app's root disk, while its settings keep a size"
+                    + " of 1 GB. Why the change failed: ");
             pool.onRead = null;
             pool.frozenAt = -1;
             lxc.changeRootDisk(pooled(bare, FakeIncusTransport.SECOND_POOL, 1), 1, 2, bound);
@@ -754,8 +754,8 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
             long otherMillis = otherWrite.get(30, TimeUnit.SECONDS);
             Violations refusedSlow = violationsIn(slow);
             assertThat(say(refusedSlow.all().get(0).message())).as("step 10: refused as too slow, put back")
-                .startsWith("The server did not answer within ")
-                .endsWith("; the root disk holds a size of 1 GB again, as before the save");
+                .startsWith("The root disk holds a size of 1 GB again, as before the save. Why: The server did not"
+                    + " answer within ");
             assertThat(otherMillis).as("step 10: THE ASSERTION, another write waited no longer than the bound and its"
                 + " undo's").isBetween(0L, 2 * tight.toMillis() + 500);
             assertThat(rootSize(daemon, bare)).as("step 10: the root as it was").isEqualTo("1GiB");
@@ -770,8 +770,8 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                 2, 1, tight));
             long tookMillis = took.elapsedNanos() / 1_000_000;
             assertThat(say(violationsIn(late).all().get(0).message())).as("step 10b: refused as too slow, put back")
-                .startsWith("The server did not answer within ")
-                .endsWith("; the root disk holds a size of 1 GB again, as before the save");
+                .startsWith("The root disk holds a size of 1 GB again, as before the save. Why: The server did not"
+                    + " answer within ");
             assertThat(tookMillis).as("step 10b: THE ASSERTION, the wait got what the write left of the one bound")
                 .isLessThan(tight.toMillis() + 600);
 
@@ -1409,9 +1409,9 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                     String outcome = world.outcome(() -> world.save(1, 2));
                     return List.of(outcome, world.refusal, world.size(), List.copyOf(world.daemon.rootSizesWritten
                         .subList(written, world.daemon.rootSizesWritten.size())));
-                }, List.of("refused root_disk_put_back", "While its size was being changed, this app's root disk came"
-                    + " to hold 1.5 GB, more than the 1 GB it was given; the root disk holds a size of 2 GB again, as"
-                    + " before the save", "2GiB", List.of(PREFIX + "rule 1GiB", PREFIX + "rule 2GiB"))),
+                }, List.of("refused root_disk_put_back", "The root disk holds a size of 2 GB again, as before the"
+                    + " save. Why: While its size was being changed, this app's root disk came to hold 1.5 GB, more than"
+                    + " the 1 GB it was given", "2GiB", List.of(PREFIX + "rule 1GiB", PREFIX + "rule 2GiB"))),
             Arguments.of("17. a pool the daemon does not list: a raise waits for the stopped deploy, which grows it,"
                 + " said", (RuleCase) world -> {
                     world.made(2, "Running").unlisted();
