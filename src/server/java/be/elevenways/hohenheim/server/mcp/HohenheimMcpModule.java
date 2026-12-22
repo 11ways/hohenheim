@@ -224,13 +224,10 @@ public final class HohenheimMcpModule implements ZenitModule {
             .describes()
             .codeExamples(code(SiteModel.MODEL_ID, 14), code(InstanceModel.MODEL_ID, 33),
                 code(DnsZoneModel.MODEL_ID, 7))
-            .saysVersionOnce()
-            // The opening words of the spec (scratch render.py HEAD); the version's sentence is saysVersionOnce's.
+            // The opening words of the spec (scratch render.py HEAD); zenit-ai says what version and request do.
             .instructions(codes(),
                 "A SERVER is a machine apps run on; a HOHENHEIM is one installation of this program. An ADDRESS is"
                     + " what visitors reach (a site), at one or more HOSTNAMES; a DOMAIN is a DNS zone.",
-                "request is your own id for a call, a UUID: the same id again answers the first result instead of"
-                    + " acting twice.",
                 "A _set tool that takes code creates a record when code is left out and changes only what you send"
                     + " when it is given. For app variables use list kind=variable of=AP33 and variable_set owner=AP33"
                     + " with set or secret (arrays of {key,value}), generate or unset (arrays of keys).",
