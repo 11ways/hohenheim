@@ -81,12 +81,8 @@
     </div>
 
     {% if available %}
-    {#- The SAME card the generated list renders its table in, and for the same reason
-        beyond the chrome: `.cms-list-card` is the size CONTAINER the framework's
-        row-action register queries (app.scss). Without it this tab's rows sit in no
-        container at all, so the register never fires and a narrow tab keeps the opaque
-        split lane pinned over the columns scrolling under it. The card is the whole
-        participation contract -- the row markup is already the shared partial. -#}
+    {#- The SAME card the generated list renders its table in: `.cms-list-card` is the size CONTAINER the framework's
+        row-action register queries (app.scss), and the table in it is the framework's own tag. -#}
     <div class="cms-list-card" data-cms-list-card>
     {% if table.rows and privateZone %}
     <pl-scroll-area class="cms-table-scroll" compactOnOverflow={% true %} shareOnOverflow={% true %}>
@@ -116,56 +112,17 @@
         carrier form itself: without it every invoke row action (dyndns token, dyndns
         revoke, delete) was an inert button that closed the menu and sent nothing, and a
         confirmed one could not even resolve a form to hold. The id is OURS and is handed
-        to the partial, which requires it. -#}
+        to the rows, which require it. -#}
     <form id="dns-records-list-form" method="post" action={% listUrl %}>
         {% csrf() %}
-    {#- The SAME scrollport the generated list renders (resource-list.hwk): plumage's
-        pl-scroll-area, never a bare div. The component owns the overflow box AND
-        publishes data-overflow-inline-start/-end on itself, which is what draws the
-        edge fades and what tells the pinned actions column to cast its shadow over
-        the column scrolling under it. The `.cms-table-scroll` class is the framework's
-        (cms.css bounds the block axis through the component's own knob, so the sticky
-        hohenheim writes no CSS for any of it. compactOnOverflow, shareOnOverflow, the drawn column count and each
-        head's label clamp are the generated list's own (child-list-section.hwk): without them every words floor
-        stood whole, so the table could never give way to its card and its values wrapped instead of clamping. -#}
-    <pl-scroll-area class="cms-table-scroll" compactOnOverflow={% true %} shareOnOverflow={% true %}>
-    <pl-table class="cms-resource-list-table" sticky={% true %}
-              style:--cms-drawn-columns={% table.drawnColumnCount %}>
-        <pl-table-header>
-            <pl-table-row>
-                {% each table.columns as column %}
-                {% if column.drawsOwnColumn %}
-                <pl-table-head data-column={% column.name %} data-alignment={% column.alignment %}
-                    attr:data-sort-direction={% column.sortDirection %}
-                    attr:title={% column.labelHidden ? null : column.label %}
-                    style={% column.widthStyle %}>
-                    <div class="cms-cell-clamp cms-column-label">
-                    {% if column.sortHref %}
-                    <a href={% column.sortHref %} class="cms-column-sort">{{ column.label }}</a>
-                    {% elseif column.labelHidden %}
-                    <span class="pl-sr-only">{{ column.label }}</span>
-                    {% else %}
-                    {{ column.label }}
-                    {% /if %}
-                    </div>
-                </pl-table-head>
-                {% /if %}
-                {% /each %}
-                {% if hasRowActions %}
-                {% render "zenitcms:pages/resource-list-action-head" %}
-                {% /if %}
-            </pl-table-row>
-        </pl-table-header>
-        <pl-table-body>
+        <cms-list-table table={% table %} listKey={% "cms-child:" + resourceSlug %} hasRowActions={% hasRowActions %}>
             {% each table.rows as row %}
             {% render "zenitcms:pages/resource-list-row" var:row=row var:table=table
                 var:hasBulkActions=false var:hasRowActions=hasRowActions
                 var:panelSlug=panelSlug var:resourceSlug=resourceSlug
                 var:formId="dns-records-list-form" %}
             {% /each %}
-        </pl-table-body>
-    </pl-table>
-    </pl-scroll-area>
+        </cms-list-table>
     </form>
     {#- The resource's own page window (DnsZoneRecordsPage reads the zone through
         listPage), footered like the generated list; one page renders nothing. -#}

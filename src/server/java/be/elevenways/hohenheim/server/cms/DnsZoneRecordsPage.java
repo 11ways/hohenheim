@@ -225,6 +225,7 @@ public final class DnsZoneRecordsPage implements RecordTab.Rendered<Row> {
         // not this zone's tab, so here the bare tab URL is state worth coming back to:
         // without it a delete confirmed from this tab landed on /admin/dns-records.
         String returnTo = ReturnTarget.capture(conduit);
+        ResourceVerbs.Page<Row> verbs = ResourceVerbs.page(request, resource, records, accessContext);
         TableState table = new TableStateTranslator().translate(
             applied,
             records,
@@ -232,17 +233,14 @@ public final class DnsZoneRecordsPage implements RecordTab.Rendered<Row> {
             row -> PartsReads.rowCells(request, resource, null, applied, row),
             column -> null,
             row -> recordUrl(resource, row, returnTo),
-            row -> ResourceVerbs.editableBy(request, resource, row, accessContext)
-                ? recordUrl(resource, row, returnTo) : null,
+            row -> verbs.editableBy(row) ? recordUrl(resource, row, returnTo) : null,
             row -> null,
             row -> DeleteConfirmation.<Row>defaults().fallback(),
             // Per ROW: a delete the principal may perform in general yet the write will
             // refuse for THIS record stays on the menu, dead, with its reason (see
             // ResourceVerbs.unavailable); DELETE_SUBMIT refuses with the same text.
             row -> null,
-            // Promoted seam: the framework's own affordance answer, which the generated
-            // list page uses too -- this page used to carry a copy of it.
-            row -> InlineEditStates.editableCellsFor(panel, resource, applied, row, accessContext),
+            row -> InlineEditStates.editableCellsFor(resource, applied, row, verbs::editableBy, accessContext),
             PanelActionOffers.rowsForRender(request, resource, null, records, accessContext,
                 ReturnPath.of(returnTo)),
             accessContext);
