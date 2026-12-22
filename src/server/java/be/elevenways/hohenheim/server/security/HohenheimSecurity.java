@@ -81,6 +81,7 @@ public final class HohenheimSecurity {
         // the server's own address bannable at the first request.
         UpdateSystemIpAddresses.ensureDiscovered();
         if (HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL)) {
+            KnownPeople.INSTANCE.boot();
             BanService.INSTANCE.boot();
             // The sshd tail is ENFORCEMENT-tier too: it exists to produce bans, and a
             // node that does not enforce them has no reason to read another daemon's log.
@@ -104,11 +105,13 @@ public final class HohenheimSecurity {
      * The ban's reason is what tipped it, in words, resolved in the installation's content locale like every stored
      * reason ("Tried 26 names this server does not serve"), never the score that only the scorer can read.
      */
-    private static void onThresholdCrossed(String ip, String type, int score, int events) {
+    private static void onThresholdCrossed(ThreatScorer.@NonNull Crossing crossing) {
         if (!HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL)) {
             return;   // scoring stays observability; the BAN is enforcement
         }
-        BanService.INSTANCE.autoBan(ip, type, HohenheimViolations.textOf(causeOf(type, events)));
+        String seen = HohenheimViolations.textOf(causeOf(crossing.type(), crossing.events()));
+        BanService.INSTANCE.autoBan(crossing.ip(), crossing.type(), crossing.suspect(), crossing.fast()
+            ? HohenheimViolations.textOf(HohenheimMicrocopy.BAN_CAUSE.of("fast").withArg("cause", seen)) : seen);
     }
 
     /**
@@ -135,6 +138,7 @@ public final class HohenheimSecurity {
         keys.put(SecurityEventTypes.PROBE, "probe");
         keys.put(SecurityEventTypes.SITE_LOGIN_FAILED, "site_login_failed");
         keys.put(SecurityEventTypes.SITE_LOGIN_ATTEMPT, "site_login_attempt");
+        keys.put(SecurityEventTypes.ATTACKER_BANNED, "attacker_banned");
         keys.put(SecurityEventTypes.AUTH_LOGIN_FAILED, "login_failed");
         keys.put(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, "login_succeeded");
         keys.put(SecurityEventTypes.AUTH_LOCKOUT, "lockout");
@@ -256,11 +260,15 @@ public final class HohenheimSecurity {
         acceptLocalEvent(event, SCORER);
     }
 
-    /** Testable local-scoring gate: a positive signal never scores, a sign-in a site accepted forgives there. */
+    /**
+     * Testable local-scoring gate: a positive signal never scores, a sign-in a site accepted forgives there and makes
+     * its address a known one.
+     */
     static void acceptLocalEvent(@NonNull SecurityEvent event, @NonNull ThreatScorer scorer) {
         String site = event.detail() == null ? null : event.detail().get(ThreatScorer.SITE_DETAIL);
         if (SecurityEventTypes.AUTH_LOGIN_SUCCEEDED.equals(event.type()) && site != null) {
             scorer.recordSignIn(event.remoteIp(), site);
+            KnownPeople.INSTANCE.signedInAtSite(event.remoteIp());
         }
         // Only literal IPs are scoreable ("local" and friends are never bannable).
         if (!SecurityEventTypes.DOMAIN_MISS.equals(event.type())

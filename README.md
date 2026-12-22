@@ -367,7 +367,9 @@ that wrapper):
         "never_ban":                  [],  // one operator IP, CIDR or hostname per item
         "nftables_enabled":           false,
         "nftables_ports":             "80,443",
-        "auto_ban_ttl_hours":         24,
+        "auto_ban_ttl_hours":         720,
+        "auto_ban_person_hours":      1,
+        "auto_ban_repeat_days":       365,
         "auto_ban_budget_per_hour":   50,  // global cap on automatic bans per sliding hour
         "default_event_weight":       1,
         "reputation_ban_event_categories": "spam,auth,proxy",
@@ -787,8 +789,7 @@ paragraph) are weighted and counted per IP in a sliding window. A good answer
 `domain_miss_decay_per_hit` of the oldest points; an answer Hohenheim gives, a
 redirect, an error and a request a signal watches forgive nothing. Crossing
 `domain_miss_ban_threshold` (25) inside
-`domain_miss_window_seconds` creates an automatic ban (TTL
-`auto_ban_ttl_hours`). Manual bans (with a duration or permanent) are created
+`domain_miss_window_seconds` creates an automatic ban. Manual bans (with a duration or permanent) are created
 from the admin UI under Security -> IP Bans, which is also where bans are
 lifted; the dashboard charts bans created over the last 30 days.
 
@@ -849,16 +850,44 @@ auto-ban row (the /64 for v6). Positive events only offset negatives in the
 SAME category, so an auth success cannot forgive spam; the default weight is
 10 and 0 disables positive credit. A file probe weighs 9 instead of 1, as in
 the local score, so three probes seen by one server ban the address on every
-other at its first request there. `site` (sign-ins whose outcome cannot be
+other at its first request there; another server's verdict (below) bans alone. `site` (sign-ins whose outcome cannot be
 told) and `http` are stored and readable but in no default. Nothing the
 server's own, linked or never-ban addresses do is reported. Event recency and dataset risk flags
 (vpn/hosting/tor/proxy) are NEVER ban signals -- only behavior reported by
 trusted clients counts. The lookup fails open: a slow or down spamservice
 never blocks a request and never bans anyone.
 
+**How long an automatic ban lasts.** One ladder of four steps (`BanLadder`): 1 hour
+(`auto_ban_person_hours`), a day, 30 days (`auto_ban_ttl_hours`), a year
+(`auto_ban_repeat_days`). What a person could have done (failed sign-ins, SSH passwords
+and keys, rate limits, anything nobody judged) starts at the bottom; what only a program
+does (file probes, names this server does not serve, XML-RPC calls, SSH user sweeps, or
+failed sign-ins on average under three seconds apart) starts at 30 days. Banned again in
+the same scope within a year after its last automatic ban ended, an address climbs one
+step. A ban over other servers' reports never climbs: 30 days when what only a program
+does reaches the threshold by itself, else a day. Who may be behind an event type is
+declared beside its weight in `ThreatScorer`. The ban's reason says what was seen and
+which time this is.
+
+**One server's verdict holds on all.** A web ban over what only a program does is
+reported to the spam service as one `proxy.attacker_banned` event, which reaches the
+others' threshold alone. A ban over other servers' reports is never reported again, an
+SSH ban neither (the others refuse web traffic). Lifting a ban takes that event back
+nowhere: the others keep their own bans until somebody lifts them there.
+
+**People we know.** An address (IPv6: its /64) from which somebody signed in used this
+Hohenheim's panel or tools within the last 30 days is never banned automatically, and only
+their sign-ins are reported. One from which somebody got into a served site, here or
+(through the spam service) on another server, is spared what a person could have done, not
+what only a program does. `known_addresses` holds the address and those days, nothing
+about who, and forgets them after 30 days. Such an address is not one of our own: a ban by
+hand works, a site's limits hold, and no server's sshd exempts it.
+
 **A lift holds.** After a person lifts a ban, no automatic ban of that address
-(in the same scope, web or SSH) is made for `auto_ban_ttl_hours`, whatever the
-score or the reputation says; a person banning it again ends that.
+(in the same scope, web or SSH) is made for 24 hours, whatever the score says, and none
+over the shared reputation for as long as the spam service counts reports
+(`reputation.window_days`, 7), since a lift takes no report back. The lifted ban never
+counts as an earlier one; a person banning it again ends the hold.
 
 **Safety rails.** Loopback, private/link-local ranges, the server's own
 addresses and every linked server (by its address in Servers, resolved in the

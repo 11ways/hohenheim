@@ -87,7 +87,8 @@ class NeverBanHostnamesTest {
             .hasMessageContaining("never_ban");
 
         // Auto-bans refuse too (no row, no enforcement).
-        service.autoBan("203.0.113.77", "auth.lockout", "score 40 over threshold");
+        service.autoBan("203.0.113.77", "auth.lockout", BanLadder.Suspect.PERHAPS_A_PERSON,
+            "score 40 over threshold");
         assertThat(Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("203.0.113.77")).count()).isZero();
 

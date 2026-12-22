@@ -76,6 +76,34 @@ public final class ThreatScorer {
     /** So the third probe bans, here and from the shared reputation: nobody asks for a password file by accident. */
     public static final int PROBE_WEIGHT = 9;
 
+    /**
+     * What one event of a type is worth, and who may have caused it.
+     *
+     * @param weight what it adds to an address's score here
+     * @param doer   who may be behind it
+     */
+    private record Weighing(int weight, @NonNull Doer doer) {
+    }
+
+    /** Who may be behind an event; how long a ban over it lasts follows from it ({@link BanLadder}). */
+    private enum Doer {
+
+        /** Nobody does this by hand. */
+        PROGRAM,
+
+        /** A sign-in that failed: a person types one, and never one after the other within {@link #TYPED_APART_MS}. */
+        TYPED,
+
+        /** A person, or a program one runs, may do this; so may whatever nobody judged. */
+        PERHAPS_A_PERSON
+    }
+
+    /** What a person needs at least between two sign-ins that failed, on average: reading the refusal and typing. */
+    private static final long TYPED_APART_MS = 3_000;
+
+    /** How many failed sign-ins make an average that says something: a form sent twice by one click makes none. */
+    private static final int TYPED_ENOUGH = 5;
+
     // AIDEV-NOTE: hardcoded per-type weights on purpose -- they become settings
     // when someone actually needs to tune them, not before. Unknown types use
     // the security.default_event_weight setting.
@@ -101,23 +129,29 @@ public final class ThreatScorer {
     // forbidden routes with no ordinary traffic in between ever reaches the threshold.
     // Explicit rather than DEFAULT_WEIGHTED so an operator raising the default for unknown
     // types never makes a colleague behind the same NAT bannable by it.
-    private static final Map<String, Integer> EVENT_WEIGHTS = Map.ofEntries(
-        Map.entry(SecurityEventTypes.AUTH_LOGIN_FAILED, 3),
-        Map.entry(SecurityEventTypes.AUTH_LOCKOUT, 10),
-        Map.entry(SecurityEventTypes.RATE_LIMITED, 1),
-        Map.entry(SecurityEventTypes.CSRF_FAILURE, 2),
-        Map.entry(SecurityEventTypes.PERMISSION_DENIED, 1),
-        Map.entry(SecurityEventTypes.DOMAIN_MISS, 1),
-        Map.entry(SecurityEventTypes.PROBE, PROBE_WEIGHT),
-        Map.entry(SecurityEventTypes.SITE_LOGIN_FAILED, 3),
+    //
+    // AIDEV-NOTE: who may be behind a type stands beside its weight, so a new type is judged for both at once. An SSH
+    // password or key that failed is never judged by its speed: a file program with a wrong saved password tries again
+    // by itself, and a person's agent offers every key it holds within one second.
+    private static final Map<String, Weighing> EVENT_WEIGHTS = Map.ofEntries(
+        Map.entry(SecurityEventTypes.AUTH_LOGIN_FAILED, new Weighing(3, Doer.TYPED)),
+        Map.entry(SecurityEventTypes.AUTH_LOCKOUT, new Weighing(10, Doer.PERHAPS_A_PERSON)),
+        Map.entry(SecurityEventTypes.RATE_LIMITED, new Weighing(1, Doer.PERHAPS_A_PERSON)),
+        Map.entry(SecurityEventTypes.CSRF_FAILURE, new Weighing(2, Doer.PERHAPS_A_PERSON)),
+        Map.entry(SecurityEventTypes.PERMISSION_DENIED, new Weighing(1, Doer.PERHAPS_A_PERSON)),
+        Map.entry(SecurityEventTypes.DOMAIN_MISS, new Weighing(1, Doer.PROGRAM)),
+        Map.entry(SecurityEventTypes.PROBE, new Weighing(PROBE_WEIGHT, Doer.PROGRAM)),
+        Map.entry(SecurityEventTypes.SITE_LOGIN_FAILED, new Weighing(3, Doer.TYPED)),
         // The outcome is unknown, so only bulk bans: the thirteenth inside the window, past what a phone app sends.
-        Map.entry(SecurityEventTypes.SITE_LOGIN_ATTEMPT, 2),
-        Map.entry(SecurityEventTypes.SSH_INVALID_USER, 4),
-        Map.entry(SecurityEventTypes.SSH_PASSWORD_FAILED, 3),
-        Map.entry(SecurityEventTypes.SSH_PUBLICKEY_FAILED, 1),
-        Map.entry(SecurityEventTypes.SSH_PREAUTH_ABORT, 2),
-        Map.entry(SecurityEventTypes.SSH_MAX_ATTEMPTS, 6),
-        Map.entry(SecurityEventTypes.SSH_PROTOCOL_ABUSE, 4));
+        Map.entry(SecurityEventTypes.SITE_LOGIN_ATTEMPT, new Weighing(2, Doer.PROGRAM)),
+        // This server's own verdict, already a ban here: worth nothing more here, everything to the others.
+        Map.entry(SecurityEventTypes.ATTACKER_BANNED, new Weighing(0, Doer.PROGRAM)),
+        Map.entry(SecurityEventTypes.SSH_INVALID_USER, new Weighing(4, Doer.PROGRAM)),
+        Map.entry(SecurityEventTypes.SSH_PASSWORD_FAILED, new Weighing(3, Doer.PERHAPS_A_PERSON)),
+        Map.entry(SecurityEventTypes.SSH_PUBLICKEY_FAILED, new Weighing(1, Doer.PERHAPS_A_PERSON)),
+        Map.entry(SecurityEventTypes.SSH_PREAUTH_ABORT, new Weighing(2, Doer.PROGRAM)),
+        Map.entry(SecurityEventTypes.SSH_MAX_ATTEMPTS, new Weighing(6, Doer.PROGRAM)),
+        Map.entry(SecurityEventTypes.SSH_PROTOCOL_ABUSE, new Weighing(4, Doer.PROGRAM)));
     private static final int WS_EVENT_WEIGHT = 2;
 
     /**
@@ -147,7 +181,7 @@ public final class ThreatScorer {
         Objects.requireNonNull(BuildHookHandler.HOOK_POLICY.bucketName(), "build hook policy name"), 0,
         VisitorLimit.POLICY, 0,
         Objects.requireNonNull(ProxyAuthThrottle.POLICY.bucketName(), "proxy-auth policy name"),
-        EVENT_WEIGHTS.get(SecurityEventTypes.RATE_LIMITED));
+        EVENT_WEIGHTS.get(SecurityEventTypes.RATE_LIMITED).weight());
 
     /** Every {@code ws.*} handshake refusal shares {@link #WS_EVENT_WEIGHT}. */
     private static final String WS_PREFIX = "ws.";
@@ -161,15 +195,24 @@ public final class ThreatScorer {
     private static final Map<String, String> DEFAULT_WEIGHTED = Map.of();
 
     /**
-     * Callback fired when an actor's weighted score crosses the ban threshold.
-     * The ip is the ACTOR KEY: the exact address for v4, the {@code <network>/64}
-     * for v6 (rotating addresses inside one /64 share a score).
+     * An actor over the ban threshold.
      *
-     * @param events how many events of {@code eventType} this actor set off inside the window, the
-     *               ban's evidence in words ("tried 26 names"); a successful hit forgives score, never events
+     * @param ip      the ACTOR KEY: the exact address for v4, the {@code <network>/64} for v6 (rotating addresses inside
+     *                one /64 share a score)
+     * @param type    the event type that tipped it
+     * @param score   its points inside the window
+     * @param events  how many events of {@code type} this actor set off inside the window, the ban's evidence in words
+     *                ("tried 26 names"); a successful hit forgives score, never events
+     * @param suspect who may be behind what it did inside the window
+     * @param fast    whether its failed sign-ins came faster than a person types
      */
+    public record Crossing(@NonNull String ip, @NonNull String type, int score, int events,
+                           BanLadder.@NonNull Suspect suspect, boolean fast) {
+    }
+
+    /** Callback fired when an actor's weighted score crosses the ban threshold. */
     public interface AutoBanTrigger {
-        void onThresholdCrossed(String ip, String eventType, int score, int events);
+        void onThresholdCrossed(@NonNull Crossing crossing);
     }
 
     private final LongSupplier clock;
@@ -240,15 +283,37 @@ public final class ThreatScorer {
             return chosen;
         }
 
-        /** How many events of this type fell inside the window, capped at the ring's capacity. */
-        synchronized int recentEventCount(long windowStart, String type) {
-            int count = 0;
+        /**
+         * What the events inside the window say of who set them off: a program when the points of what only a program
+         * does pass the threshold by themselves, or when the failed sign-ins came faster than a person types.
+         */
+        synchronized Crossing crossing(String actor, String type, int score, long windowStart, int threshold) {
+            int events = 0;
+            int programs = 0;
+            int typed = 0;
+            long firstTyped = Long.MAX_VALUE;
+            long lastTyped = 0;
             for (int i = 0; i < this.at.length; i++) {
-                if (this.at[i] > windowStart && Objects.equals(this.types[i], type)) {
-                    count++;
+                if (this.at[i] <= windowStart) {
+                    continue;
+                }
+                events += type.equals(this.types[i]) ? 1 : 0;
+                switch (doerOf(this.types[i])) {
+                    case PROGRAM -> programs += this.points[i];
+                    case TYPED -> {
+                        if (this.points[i] > 0) {   // a sign-in the site accepted since forgave the others
+                            typed++;
+                            firstTyped = Math.min(firstTyped, this.at[i]);
+                            lastTyped = Math.max(lastTyped, this.at[i]);
+                        }
+                    }
+                    case PERHAPS_A_PERSON -> {
+                    }
                 }
             }
-            return count;
+            boolean fast = typed >= TYPED_ENOUGH && lastTyped - firstTyped < TYPED_APART_MS * (typed - 1);
+            return new Crossing(actor, type, score, events, fast || programs > threshold
+                ? BanLadder.Suspect.PROGRAM : BanLadder.Suspect.PERHAPS_A_PERSON, fast);
         }
 
         synchronized void addMiss(long now, String name) {
@@ -351,15 +416,38 @@ public final class ThreatScorer {
 
     /** The ban-score weight of one occurrence of this event type. */
     public int weightOf(String type) {
-        Integer weight = EVENT_WEIGHTS.get(type);
-        if (weight != null) {
-            return weight;
+        Weighing weighing = type == null ? null : EVENT_WEIGHTS.get(type);
+        if (weighing != null) {
+            return weighing.weight();
         }
         if (type != null && type.startsWith(WS_PREFIX)) {
             return WS_EVENT_WEIGHT;
         }
         refreshSettings();
         return Math.max(1, defaultWeight);
+    }
+
+    private static @NonNull Doer doerOf(@NonNull String type) {
+        Weighing weighing = EVENT_WEIGHTS.get(type);
+        return weighing == null ? Doer.PERHAPS_A_PERSON : weighing.doer();
+    }
+
+    /** @return whether only a program sets off events of this type, whoever reported them */
+    static boolean onlyAProgram(@NonNull String type) {
+        return doerOf(type) == Doer.PROGRAM;
+    }
+
+    /**
+     * What one event of a type weighs in the score of a shared reputation: one, except what one server is surer of. A
+     * probe weighs what it does on the server that saw it, since a server bans at the third and reports no more of that
+     * address; a server's own verdict reaches the threshold alone, whatever it is.
+     */
+    static int reportedWeightOf(@NonNull String type, int threshold) {
+        return switch (type) {
+            case SecurityEventTypes.PROBE -> PROBE_WEIGHT;
+            case SecurityEventTypes.ATTACKER_BANNED -> Math.max(1, threshold);
+            default -> 1;
+        };
     }
 
     private void refreshSettings() {
@@ -465,7 +553,7 @@ public final class ThreatScorer {
         int score = entry.recentPointCount(windowStart);
         AutoBanTrigger trigger = this.autoBanTrigger;
         if (trigger != null && score > banThreshold) {
-            trigger.onThresholdCrossed(key, type, score, entry.recentEventCount(windowStart, type));
+            trigger.onThresholdCrossed(entry.crossing(key, type, score, windowStart, banThreshold));
         }
         return score;
     }

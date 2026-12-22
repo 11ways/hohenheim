@@ -329,7 +329,7 @@ class SshAuthWatchTest {
 
         // 2. The auto-ban funnel therefore stores the scope on the row -- which also proves
         //    the appended migration ran, because the column would not otherwise exist.
-        service.autoBan("198.51.100.210", SecurityEventTypes.SSH_INVALID_USER,
+        service.autoBan("198.51.100.210", SecurityEventTypes.SSH_INVALID_USER, BanLadder.Suspect.PROGRAM,
             "score 30 over threshold");
         Row ban = activeBan(service, "198.51.100.210");
         assertThat(ban).as("step 2: the ban exists").isNotNull();

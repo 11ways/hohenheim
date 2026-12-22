@@ -12,6 +12,7 @@ import be.elevenways.zenit.common.Zenit;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -56,9 +57,13 @@ public final class ReputationBanPolicy {
         @Nullable Reputation lookup(@NonNull String ip);
     }
 
-    /** Ban seam: receives the IP and the score that reached the threshold. */
+    /**
+     * Ban seam: receives the IP, the score that reached the threshold, who may be behind it and over how long the
+     * shared database counted the reports.
+     */
     interface BanSink {
-        void ban(@NonNull String ip, @NonNull ReputationScore score);
+        void ban(@NonNull String ip, @NonNull ReputationScore score, BanLadder.@NonNull Suspect suspect,
+                 @NonNull Duration counted);
     }
 
     private final LongSupplier clock;
@@ -105,7 +110,7 @@ public final class ReputationBanPolicy {
         this.positiveWeightSource = () -> Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Security.REPUTATION_POSITIVE_EVENT_WEIGHT);
         this.lookupOverride = null;
-        this.banSink = (ip, score) -> BanService.INSTANCE.autoBan(ip, "reputation",
+        this.banSink = (ip, score, suspect, counted) -> BanService.INSTANCE.reputationBan(ip, suspect, counted,
             HohenheimSecurity.reputationCause(score, HohenheimViolations::textOf));
         this.executor = this::enqueueLookup;
     }
@@ -217,7 +222,7 @@ public final class ReputationBanPolicy {
             if (!score.reaches(settings)) {
                 return;
             }
-            this.banSink.ban(ip, score);
+            this.banSink.ban(ip, score, score.suspect(settings), Duration.ofDays(reputation.windowDays()));
         } catch (RuntimeException e) {
             // The lookup contract is fail-open; anything else must not kill the job runner.
             Blast.log("SECURITY: reputation evaluation failed for", ip, "-", e.getMessage());

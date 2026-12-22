@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.migration.M023_KeptDatabases;
 import be.elevenways.hohenheim.migration.M024_RemoteFoldersAndRoutedLans;
 import be.elevenways.hohenheim.migration.M025_SandboxesAndComputers;
 import be.elevenways.hohenheim.migration.M026_GuestAndNetworkNames;
+import be.elevenways.hohenheim.migration.M027_SpeedMeasurements;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -111,7 +112,7 @@ class MigrationIntegrityTest {
         M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
         M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new,
         M023_KeptDatabases::new, M024_RemoteFoldersAndRoutedLans::new,
-        M025_SandboxesAndComputers::new, M026_GuestAndNetworkNames::new);
+        M025_SandboxesAndComputers::new, M026_GuestAndNetworkNames::new, M027_SpeedMeasurements::new);
 
     @Test
     void aFreshInstallMigratesReMigratesAndPassesStrictIntegrity() throws Exception {
@@ -384,6 +385,7 @@ class MigrationIntegrityTest {
         // 2. Rolling the chain back is refused up front at the baseline, and every table survives it, the published
         //    migrations' own included: no down() ran.
         assertThatThrownBy(() -> new MigrationRunner(datasource, chain).rollback(List.of(
+                MigrationKey.of(new M027_SpeedMeasurements()),
                 MigrationKey.of(new M026_GuestAndNetworkNames()),
                 MigrationKey.of(new M025_SandboxesAndComputers()),
                 MigrationKey.of(new M024_RemoteFoldersAndRoutedLans()),
@@ -418,7 +420,8 @@ class MigrationIntegrityTest {
     void theSiteOutagesMigrationAddsItsTableAndItsDownTakesItAway() throws Exception {
         SqliteDatasource datasource = emptyDatabase("site-outages");
         List<Supplier<Migration>> chain = PUBLISHED_CHAIN;
-        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M026_GuestAndNetworkNames()),
+        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M027_SpeedMeasurements()),
+            MigrationKey.of(new M026_GuestAndNetworkNames()),
             MigrationKey.of(new M025_SandboxesAndComputers()),
             MigrationKey.of(new M024_RemoteFoldersAndRoutedLans()),
             MigrationKey.of(new M023_KeptDatabases()),
@@ -470,12 +473,13 @@ class MigrationIntegrityTest {
         assertThat(columnsOf(datasource, instances)).as("step 1: an instance gains the app its image comes from,"
                 + " M010's description and card layout, M021's five columns of a move between servers, M022's"
                 + " ten of the restore journal, the landing and the forward, M023's imported configuration,"
-                + " M024's kept old volumes and M025's owner app of a computer")
+                + " M024's kept old volumes, M025's owner app of a computer and M027's four of backups and restores")
             .contains("image_app_id", "description", "card_layout", "move_to", "move_to_name", "move_restart",
                 "move_from", "moved_from", "restore_way_back", "restore_settled", "restore_restart",
                 "restore_backup_id", "restore_put_back", "landing", "landing_made", "restore_made", "forward_until",
-                "forward_to", "imported_config", "old_volumes", "owner_app_id")
-            .hasSize(instanceColumns.size() + 21);
+                "forward_to", "imported_config", "old_volumes", "owner_app_id", "backup_not_needed",
+                "backup_overdue_at", "capture_restart", "restore_waits")
+            .hasSize(instanceColumns.size() + 25);
 
         // 2. The site stored before holds no outage: nothing to alert about.
         assertThat(scalar(datasource, "SELECT COUNT(*) AS c FROM site_outages"))
@@ -511,7 +515,8 @@ class MigrationIntegrityTest {
         // 1. The published chain with M025 rolled back, which no folder holds yet: one number per installation, so a
         //    second server's folder may not reuse 8001.
         new MigrationRunner(datasource, chain).migrate().requireSuccess();
-        new MigrationRunner(datasource, chain).rollback(List.of(MigrationKey.of(new M026_GuestAndNetworkNames()),
+        new MigrationRunner(datasource, chain).rollback(List.of(MigrationKey.of(new M027_SpeedMeasurements()),
+            MigrationKey.of(new M026_GuestAndNetworkNames()),
             MigrationKey.of(new M025_SandboxesAndComputers()))).requireSuccess();
         datasource.rawUpdate("INSERT INTO servers (id, name) VALUES (1, 'local')");
         datasource.rawUpdate("INSERT INTO servers (id, name) VALUES (2, 'far')");
@@ -533,9 +538,9 @@ class MigrationIntegrityTest {
             .as("step 3: one server never holds one number twice").isNotNull();
 
         // 4. Rolling M025 back is refused while two servers hold 8001: nothing written, M025 still applied. The
-        //    published M026 after it goes first, as a retained later migration holds an earlier one's rollback.
-        new MigrationRunner(datasource, chain).rollback(MigrationKey.of(new M026_GuestAndNetworkNames()))
-            .requireSuccess();
+        //    published M026 and M027 after it go first, as a retained later migration holds an earlier one's rollback.
+        new MigrationRunner(datasource, chain).rollback(List.of(MigrationKey.of(new M027_SpeedMeasurements()),
+            MigrationKey.of(new M026_GuestAndNetworkNames()))).requireSuccess();
         MigrationRunnerResult refused = new MigrationRunner(datasource, chain)
             .rollback(MigrationKey.of(new M025_SandboxesAndComputers()));
         assertThat(refused.isSuccess()).as("step 4: the rollback is refused").isFalse();
@@ -605,8 +610,8 @@ class MigrationIntegrityTest {
             .isNotEmpty()
             .allSatisfy(entry -> assertThat(entry).endsWith(" stream=" + HohenheimMigration.STREAM));
         assertThat(found)
-            .as("step 1: and the stream is the published baseline and its published successors through M026, then"
-                + " the open M027; a new one is appended here")
+            .as("step 1: and the stream is the published baseline and its published successors through M027, then"
+                + " the open M028; a new one is appended here")
             .containsExactly("M001_HohenheimBaseline stream=" + HohenheimMigration.STREAM,
                 "M002_AfterBaseline stream=" + HohenheimMigration.STREAM,
                 "M003_CertificateSigningRequests stream=" + HohenheimMigration.STREAM,
@@ -633,7 +638,8 @@ class MigrationIntegrityTest {
                 "M024_RemoteFoldersAndRoutedLans stream=" + HohenheimMigration.STREAM,
                 "M025_SandboxesAndComputers stream=" + HohenheimMigration.STREAM,
                 "M026_GuestAndNetworkNames stream=" + HohenheimMigration.STREAM,
-                "M027_SpeedMeasurements stream=" + HohenheimMigration.STREAM);
+                "M027_SpeedMeasurements stream=" + HohenheimMigration.STREAM,
+                "M028_KnownAddresses stream=" + HohenheimMigration.STREAM);
 
         // 2. The deployed high-water mark. Every migration at or below DEPLOYED_THROUGH is
         //    APPLIED somewhere, so its structural checksum is recorded in that install's

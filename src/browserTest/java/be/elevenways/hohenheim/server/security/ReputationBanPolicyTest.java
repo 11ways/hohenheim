@@ -6,6 +6,7 @@ import be.elevenways.spamservice.client.Reputation;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -65,7 +66,7 @@ class ReputationBanPolicyTest {
 
         // 1. Three probes ban under the shipped settings, on the first request; the sign-in attempts weigh nothing.
         new ReputationBanPolicy(now::get, () -> true, () -> shipped, () -> 25, () -> 10, ip -> probed,
-            (ip, score) -> scores.add(score), Runnable::run).noteRequest("203.0.113.61");
+            (ip, score, suspect, counted) -> scores.add(score), Runnable::run).noteRequest("203.0.113.61");
         assertThat(scores).as("step 1").singleElement().satisfies(score -> assertThat(score.net()).isEqualTo(27));
 
         // 2. The reason counts the events, not their weight, and names their kind, in both languages.
@@ -83,9 +84,42 @@ class ReputationBanPolicyTest {
                 Map.of("site", probed.events().get("site")))) {
             new ReputationBanPolicy(now::get, () -> true, () -> shipped, () -> 25, () -> 10,
                 ip -> new Reputation(ip, CLEAN, Map.of(), few, Map.of(), 7),
-                (ip, score) -> scores.add(score), Runnable::run).noteRequest("203.0.113.62");
+                (ip, score, suspect, counted) -> scores.add(score), Runnable::run).noteRequest("203.0.113.62");
         }
         assertThat(scores).as("step 3: only the first").hasSize(1);
+    }
+
+    /** One server's verdict bans on the others alone, and how sure other servers' evidence is follows from its types. */
+    @Test
+    void whatOtherServersReportedSaysWhoMayBeBehindIt() {
+        String shipped = HohenheimSettings.Security.REPUTATION_BAN_CATEGORIES.getDefaultValue();
+        record Reported(String what, int threshold, Map<String, Reputation.CategoryEvents> events,
+                        BanLadder.Suspect banned) {
+        }
+        Reputation.CategoryEvents verdict = new Reputation.CategoryEvents(1, 0L, Map.of("proxy.attacker_banned", 1L));
+        for (Reported row : List.of(
+                new Reported("one verdict", 25, Map.of("proxy", verdict), BanLadder.Suspect.PROGRAM),
+                new Reported("one verdict, whatever the threshold", 400, Map.of("proxy", verdict),
+                    BanLadder.Suspect.PROGRAM),
+                new Reported("25 failed sign-ins", 25, Map.of("auth", new Reputation.CategoryEvents(25, 0L,
+                    Map.of("auth.login_failed", 25L))), BanLadder.Suspect.PERHAPS_A_PERSON),
+                new Reported("two probes beside them", 25, Map.of("auth", new Reputation.CategoryEvents(10, 0L,
+                    Map.of("auth.login_failed", 10L)), "proxy", new Reputation.CategoryEvents(2, 0L,
+                    Map.of("proxy.probe", 2L))), BanLadder.Suspect.PERHAPS_A_PERSON),
+                new Reported("a service that tells no types apart", 25, Map.of("proxy",
+                    new Reputation.CategoryEvents(40, 0L)), BanLadder.Suspect.PERHAPS_A_PERSON))) {
+            List<BanLadder.Suspect> banned = new ArrayList<>();
+            List<Duration> windows = new ArrayList<>();
+            new ReputationBanPolicy(now::get, () -> true, () -> shipped, row::threshold, () -> 10,
+                ip -> new Reputation(ip, CLEAN, Map.of(), row.events(), Map.of(), 9),
+                (ip, score, suspect, counted) -> {
+                    banned.add(suspect);
+                    windows.add(counted);
+                }, Runnable::run).noteRequest("203.0.113.63");
+            assertThat(banned).as(row.what()).containsExactly(row.banned());
+            assertThat(windows).as("%s: over how long the answer counts", row.what())
+                .containsExactly(Duration.ofDays(9));
+        }
     }
 
     private ReputationBanPolicy newPolicy(String url, String key, String categories,
@@ -100,7 +134,7 @@ class ReputationBanPolicyTest {
         return new ReputationBanPolicy(now::get,
             () -> url != null && !url.isBlank() && key != null && !key.isBlank(),
             () -> categories, () -> threshold, () -> positiveWeight,
-            lookup, (ip, score) -> bans.add(ip + "|" + told(score)), Runnable::run);
+            lookup, (ip, score, suspect, counted) -> bans.add(ip + "|" + told(score)), Runnable::run);
     }
 
     @Test
@@ -225,7 +259,7 @@ class ReputationBanPolicyTest {
             categories::get, threshold::get, positiveWeight::get,
             ip -> reputation(ip, CLEAN, Map.of("spam", 20L), Map.of(
                 "spam", new Reputation.CategoryEvents(5, now.get()))),
-            (ip, score) -> bans.add(ip + "|" + told(score)), jobs::add);
+            (ip, score, suspect, counted) -> bans.add(ip + "|" + told(score)), jobs::add);
 
         policy.noteRequest("203.0.113.13");
         categories.set("auth");
@@ -300,7 +334,7 @@ class ReputationBanPolicyTest {
                 drained.countDown();
                 return null;
             },
-            (ip, score) -> bans.add(ip + "|" + told(score)), null);
+            (ip, score, suspect, counted) -> bans.add(ip + "|" + told(score)), null);
 
         long before = countLookupWorkers();
         for (int i = 0; i < 500; i++) {

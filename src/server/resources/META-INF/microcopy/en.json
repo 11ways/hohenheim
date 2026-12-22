@@ -4981,6 +4981,41 @@
     "text": "Bans created (30 days)",
     "scope": "dashboard"
   },
+  "attacker_banned": [
+    {
+      "text": "Banned as an attacker",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Banned as an attacker by 1 server}}\n* {{Banned as an attacker {$count :integer} times}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Banned as an attacker",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
+  "fast": {
+    "text": "{$cause}, faster than a person types",
+    "scope": "ban_cause"
+  },
+  "again": {
+    "text": ".match {$count :integer}\n2 {{{$cause}; the second ban of this address in a year}}\n3 {{{$cause}; the third ban of this address in a year}}\n* {{{$cause}; ban number {$count :integer} of this address in a year}}",
+    "scope": "ban_cause"
+  },
+  "ban_refusal_known_panel": {
+    "text": "somebody signed in to this Hohenheim used it from here, last on {$date}",
+    "scope": "violations"
+  },
+  "ban_refusal_known_site": {
+    "text": "somebody signed in to a site from here, last on {$date}",
+    "scope": "violations"
+  },
+  "ban_refusal_known_elsewhere": {
+    "text": "somebody signed in from here on another server this week",
+    "scope": "violations"
+  },
   "domain_miss": [
     {
       "text": "Unmatched domain request",
@@ -15997,8 +16032,12 @@
   "settings.hohenheim.roles.stacks.help": "Runs managed Docker stacks and requires a reachable Docker daemon, which is probed at boot.",
   "settings.hohenheim.security.auto_ban_budget_per_hour.label": "Automatic ban budget",
   "settings.hohenheim.security.auto_ban_budget_per_hour.help": "Maximum automatic bans from any trigger within a sliding hour, after which further automatic bans are suppressed and logged; minimum 1, and manual bans are never limited.",
-  "settings.hohenheim.security.auto_ban_ttl_hours.label": "Automatic ban lifetime",
-  "settings.hohenheim.security.auto_ban_ttl_hours.help": "Lifetime of an automatically created ban.",
+  "settings.hohenheim.security.auto_ban_ttl_hours.label": "First ban of a program",
+  "settings.hohenheim.security.auto_ban_ttl_hours.help": "How long the first automatic ban of an address lasts when only a program does what it did: ask for password files, try sign-in names, fail to sign in faster than a person types.",
+  "settings.hohenheim.security.auto_ban_person_hours.label": "First ban of what may be a person",
+  "settings.hohenheim.security.auto_ban_person_hours.help": "How long the first automatic ban of an address lasts when a person could have done what it did, such as forgetting a password. Banned again within a year it is a day, then as long as a program's.",
+  "settings.hohenheim.security.auto_ban_repeat_days.label": "Ban of an address that comes back",
+  "settings.hohenheim.security.auto_ban_repeat_days.help": "How long an address is banned that is banned again within a year after a program's ban of it ended.",
   "settings.hohenheim.security.bans_enabled.label": "IP bans",
   "settings.hohenheim.security.bans_enabled.help": "Enforces IP bans in the proxy by refusing HTTP requests and TLS handshakes, and creates automatic bans when the event score crosses the threshold.",
   "settings.hohenheim.security.container_log_max_files.label": "Container log files",

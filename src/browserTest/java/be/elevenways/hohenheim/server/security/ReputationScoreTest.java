@@ -45,6 +45,6 @@ class ReputationScoreTest {
     }
 
     private static ReputationScore.Reported counted(long events) {
-        return new ReputationScore.Reported(events, 0);
+        return new ReputationScore.Reported(events, Map.of());
     }
 }

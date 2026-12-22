@@ -31,7 +31,7 @@ class NftServiceTest {
 
         @Override
         public NftRunner.Result run(List<String> nftArgs, String stdin) {
-            commands.add(String.join(" ", nftArgs));
+            commands.addAll(NftCommands.of(nftArgs, stdin));
             return new NftRunner.Result(0, "", "");
         }
     }

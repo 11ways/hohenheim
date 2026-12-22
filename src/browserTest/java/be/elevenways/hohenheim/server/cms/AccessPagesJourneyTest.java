@@ -11,14 +11,17 @@ import be.elevenways.hohenheim.security.BanState;
 import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.ManyBans;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.auth.server.Accounts;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpResponse;
@@ -209,6 +212,18 @@ class AccessPagesJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo("Dit IP-adres kan niet verbannen worden: een loopbackadres");
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, previous);
+        }
+
+        // 9. The list asks as much with one block as with 50,000, and reads at most a page of them.
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(BanModel.class).getResolvedDatasource());
+        Runnable list = () -> adminFetched("/admin/bans");
+        list.run();
+        DatasourceProbe.Statements few = probe.statementsOf(list);
+        try (ManyBans many = ManyBans.inForce()) {
+            list.run();
+            DatasourceProbe.Statements full = probe.statementsOf(list);
+            few.requireFlat(full, "step 9: a handful of blocks or 50,000");
+            assertThat(full.rowsRead()).as("step 9: rows read").isLessThan(few.rowsRead() + 200);
         }
     }
 

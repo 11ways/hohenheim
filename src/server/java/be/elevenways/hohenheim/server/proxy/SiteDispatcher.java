@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.auth.SiteAuthGate;
 import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthThrottle;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
+import be.elevenways.hohenheim.server.security.KnownPeople;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.hohenheim.server.security.ProtectedVisitors;
@@ -513,6 +514,7 @@ public class SiteDispatcher implements HttpHandler {
                     if (decision != null) {
                         applySiteAuthDecision(exchange, decision);
                     } else {
+                        KnownPeople.INSTANCE.signedInAtSite(gatedClientIp);
                         continueAfterAuth(gatedEntry, exchange, gatedHostname, gatedClientIp);
                     }
                 } catch (Exception e) {

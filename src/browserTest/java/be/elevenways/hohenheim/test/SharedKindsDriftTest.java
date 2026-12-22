@@ -33,6 +33,7 @@ import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.model.SystemUserModel;
 import be.elevenways.hohenheim.model.WebhookDeliveryModel;
 import be.elevenways.hohenheim.model.GuestNameServerModel;
+import be.elevenways.hohenheim.model.KnownAddressModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.model.SandboxAccessModel;
@@ -106,6 +107,7 @@ class SharedKindsDriftTest {
         entry(ArtifactOperationModel.class, "produced: a build's artifact steps"),
         entry(ArtifactSourceModel.class, "produced: where a build's artifact came from"),
         entry(BanModel.class, "produced: the automatic blocking of addresses"),
+        entry(KnownAddressModel.class, "the install itself: the addresses people signed in to it from lately"),
         entry(BuildOperationModel.class, "produced: the build history"),
         entry(CertificateModel.class, "produced: issued by ACME for this server's own names"),
         entry(CertificateHandOverModel.class, "the install itself: a certificate only this server holds, handed to an"

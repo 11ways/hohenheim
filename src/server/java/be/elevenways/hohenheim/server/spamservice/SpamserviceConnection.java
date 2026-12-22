@@ -499,9 +499,8 @@ public final class SpamserviceConnection {
             this.lastFailure = null;
             this.attempts = 0;
             if (this.sink == null) {
-                // What this installation's own addresses set off is nobody's reputation: no other server may ban them.
                 this.sink = SecurityEventSinks.installManagedRemote(target.address() + EVENTS_PATH, reporting,
-                    event -> !ProtectedVisitors.protects(event.remoteIp()));
+                    ProtectedVisitors::isReported);
             } else {
                 this.sink.replace(target.address() + EVENTS_PATH, reporting);
             }

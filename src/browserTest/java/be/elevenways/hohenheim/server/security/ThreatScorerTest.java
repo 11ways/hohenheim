@@ -122,8 +122,8 @@ class ThreatScorerTest {
     void crossingTheThresholdFiresTheAutoBanTrigger() {
         ThreatScorer scorer = newScorer();
         List<String> banned = new ArrayList<>();
-        scorer.setAutoBanTrigger((ip, type, score, events) ->
-            banned.add(ip + "|" + type));
+        scorer.setAutoBanTrigger(crossing ->
+            banned.add(crossing.ip() + "|" + crossing.type()));
 
         for (int i = 0; i < BAN_THRESHOLD; i++) {
             scorer.recordEvent("10.0.2.1", MISS, 1);
@@ -142,7 +142,7 @@ class ThreatScorerTest {
     void theTriggerCountsTheTippingEventsNotThePoints() {
         ThreatScorer scorer = newScorer();
         List<String> fired = new ArrayList<>();
-        scorer.setAutoBanTrigger((ip, type, score, events) -> fired.add(type + "|" + events));
+        scorer.setAutoBanTrigger(crossing -> fired.add(crossing.type() + "|" + crossing.events()));
 
         // 1. A domain-miss sweep crosses the threshold at its 26th miss: 26 events of weight 1.
         for (int i = 0; i < BAN_THRESHOLD + 1; i++) {
@@ -169,7 +169,7 @@ class ThreatScorerTest {
         //    still names every miss in the window.
         fired.clear();
         ThreatScorer forgiving = newScorer();
-        forgiving.setAutoBanTrigger((ip, type, score, events) -> fired.add(type + "|" + events));
+        forgiving.setAutoBanTrigger(crossing -> fired.add(crossing.type() + "|" + crossing.events()));
         for (int i = 0; i < BAN_THRESHOLD; i++) {
             forgiving.recordEvent("10.0.9.4", MISS, 1);
         }
@@ -181,11 +181,66 @@ class ThreatScorerTest {
             .containsExactly(MISS + "|28");
     }
 
+    /** Who may be behind a crossing: what only a program does, or failed sign-ins faster than a person types. */
+    @Test
+    void aCrossingSaysWhetherAPersonCouldHaveDoneIt() {
+        ThreatScorer scorer = newScorer();
+        List<ThreatScorer.Crossing> crossed = new ArrayList<>();
+        scorer.setAutoBanTrigger(crossed::add);
+
+        // 1. Nine sign-ins that failed ten seconds apart: somebody who forgot a password.
+        this.fail(scorer, "10.0.8.1", SecurityEventTypes.SITE_LOGIN_FAILED, 9, 10_000);
+        this.requireLast(crossed, "step 1", BanLadder.Suspect.PERHAPS_A_PERSON, false);
+
+        // 2. Exactly three seconds apart may still be typed; under three is not.
+        this.fail(scorer, "10.0.8.2", SecurityEventTypes.AUTH_LOGIN_FAILED, 9, 3_000);
+        this.requireLast(crossed, "step 2: three seconds", BanLadder.Suspect.PERHAPS_A_PERSON, false);
+        this.fail(scorer, "10.0.8.3", SecurityEventTypes.AUTH_LOGIN_FAILED, 9, 2_900);
+        this.requireLast(crossed, "step 2: under three", BanLadder.Suspect.PROGRAM, true);
+
+        // 3. Four fast failures say nothing of a speed yet: a lockout and rate limits tip them as a person's.
+        this.fail(scorer, "10.0.8.4", SecurityEventTypes.AUTH_LOGIN_FAILED, 4, 100);
+        scorer.recordEvent("10.0.8.4", SecurityEventTypes.AUTH_LOCKOUT, 1);
+        scorer.recordEvent("10.0.8.4", SecurityEventTypes.RATE_LIMITED, 4);
+        this.requireLast(crossed, "step 3", BanLadder.Suspect.PERHAPS_A_PERSON, false);
+
+        // 4. SSH passwords and keys are never judged by speed: a file program tries a wrong saved one by itself.
+        this.fail(scorer, "10.0.8.5", SecurityEventTypes.SSH_PASSWORD_FAILED, 9, 100);
+        this.requireLast(crossed, "step 4", BanLadder.Suspect.PERHAPS_A_PERSON, false);
+
+        // 5. A program's points must pass the threshold by themselves: two probes and three slow failures do not,
+        //    a third probe does.
+        this.fail(scorer, "10.0.8.6", SecurityEventTypes.SITE_LOGIN_FAILED, 3, 10_000);
+        scorer.recordEvent("10.0.8.6", SecurityEventTypes.PROBE, 2);
+        this.requireLast(crossed, "step 5: two probes", BanLadder.Suspect.PERHAPS_A_PERSON, false);
+        scorer.recordEvent("10.0.8.6", SecurityEventTypes.PROBE, 1);
+        this.requireLast(crossed, "step 5: three", BanLadder.Suspect.PROGRAM, false);
+
+        // 6. This server's own verdict is worth nothing here.
+        scorer.recordEvent("10.0.8.7", SecurityEventTypes.ATTACKER_BANNED, Map.of());
+        assertThat(scorer.scoreOf("10.0.8.7")).as("step 6").isZero();
+    }
+
+    private void fail(ThreatScorer scorer, String ip, String type, int times, long apartMs) {
+        for (int i = 0; i < times; i++) {
+            now.addAndGet(apartMs);
+            scorer.recordEvent(ip, type, 1);
+        }
+    }
+
+    private void requireLast(List<ThreatScorer.Crossing> crossed, String step, BanLadder.Suspect suspect,
+                             boolean fast) {
+        assertThat(crossed).as(step).isNotEmpty();
+        assertThat(crossed.getLast().suspect()).as(step).isEqualTo(suspect);
+        assertThat(crossed.getLast().fast()).as("%s: faster than a person types", step).isEqualTo(fast);
+        crossed.clear();
+    }
+
     @Test
     void v6AddressesScoreAsTheirSlash64() {
         ThreatScorer scorer = newScorer();
         List<String> banned = new ArrayList<>();
-        scorer.setAutoBanTrigger((ip, type, score, events) -> banned.add(ip));
+        scorer.setAutoBanTrigger(crossing -> banned.add(crossing.ip()));
 
         // Rotating addresses inside ONE /64 accumulate on a single actor key.
         for (int i = 0; i < BAN_THRESHOLD + 1; i++) {

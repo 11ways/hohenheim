@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.spamservice.client.Reputation;
-import be.elevenways.zenit.common.security.SecurityEventTypes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -15,11 +14,16 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.ToLongFunction;
 
-/** Immutable category-local weighted reputation calculation shared by enforcement and diagnostics. */
+/**
+ * Immutable category-local weighted reputation calculation shared by enforcement and diagnostics.
+ *
+ * @param programs what of {@code net} only a program sets off
+ */
 public record ReputationScore(@NonNull List<CategoryScore> categories,
                               long grossNegative,
                               long appliedPositiveCredit,
-                              long net) {
+                              long net,
+                              long programs) {
 
     public ReputationScore {
         categories = List.copyOf(categories);
@@ -38,17 +42,34 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
     /**
      * The negative events reported in one category.
      *
-     * @param probes how many of them were probes, 0 from a service that does not tell event types apart
+     * @param types how many of each event type, empty from a service that does not tell them apart
      */
-    public record Reported(long count, long probes) {
+    public record Reported(long count, @NonNull Map<String, Long> types) {
 
-        /**
-         * AIDEV-NOTE: an event weighs one, a probe what it weighs on the server that saw it. A server bans at the third
-         * probe and reports no more of that address, so counted as one each they would ban nowhere else.
-         */
-        long weight() {
-            return saturatingAdd(this.count, saturatingMultiply(Math.min(this.probes, this.count),
-                ThreatScorer.PROBE_WEIGHT - 1));
+        public Reported {
+            types = Map.copyOf(types);
+        }
+
+        /** @return what they weigh together: one each, but for the types {@link ThreatScorer#reportedWeightOf} weighs more */
+        long weight(int threshold) {
+            long weight = this.count;
+            for (Map.Entry<String, Long> type : this.types.entrySet()) {
+                weight = saturatingAdd(weight, saturatingMultiply(Math.min(type.getValue(), this.count),
+                    ThreatScorer.reportedWeightOf(type.getKey(), threshold) - 1));
+            }
+            return weight;
+        }
+
+        /** @return what those weigh together that only a program sets off, 0 where the service tells no types apart */
+        long programs(int threshold) {
+            long weight = 0;
+            for (Map.Entry<String, Long> type : this.types.entrySet()) {
+                if (ThreatScorer.onlyAProgram(type.getKey())) {
+                    weight = saturatingAdd(weight, saturatingMultiply(Math.min(type.getValue(), this.count),
+                        ThreatScorer.reportedWeightOf(type.getKey(), threshold)));
+                }
+            }
+            return weight;
         }
     }
 
@@ -77,8 +98,8 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
     public static @NonNull ReputationScore calculate(@NonNull Reputation reputation,
                                                       @NonNull Settings settings) {
         Map<String, Reported> negative = new LinkedHashMap<>();
-        reputation.events().forEach((category, events) -> negative.put(category, events == null ? new Reported(0, 0)
-            : new Reported(events.count(), events.types().getOrDefault(SecurityEventTypes.PROBE, 0L))));
+        reputation.events().forEach((category, events) -> negative.put(category, events == null
+            ? new Reported(0, Map.of()) : new Reported(events.count(), events.types())));
         Map<String, Long> positive = new LinkedHashMap<>();
         reputation.positive().forEach((category, events) ->
             positive.put(category, events != null ? events.count() : 0));
@@ -89,12 +110,16 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
                                                  @NonNull Map<String, Long> positive,
                                                  @NonNull Settings settings) {
         Map<String, Long> normalizedEvents = normalizeCounts(perCategory(negative, Reported::count));
-        Map<String, Long> normalizedNegative = normalizeCounts(perCategory(negative, Reported::weight));
+        Map<String, Long> normalizedNegative = normalizeCounts(perCategory(negative,
+            reported -> reported.weight(settings.threshold())));
+        Map<String, Long> normalizedPrograms = normalizeCounts(perCategory(negative,
+            reported -> reported.programs(settings.threshold())));
         Map<String, Long> normalizedPositive = normalizeCounts(positive);
         List<CategoryScore> categoryScores = new ArrayList<>();
         long grossNegative = 0;
         long appliedPositiveCredit = 0;
         long net = 0;
+        long programs = 0;
 
         for (String category : settings.categories()) {
             long negativeCount = normalizedNegative.getOrDefault(category, 0L);
@@ -108,13 +133,20 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
             grossNegative = saturatingAdd(grossNegative, negativeCount);
             appliedPositiveCredit = saturatingAdd(appliedPositiveCredit, appliedCredit);
             net = saturatingAdd(net, contribution);
+            programs = saturatingAdd(programs,
+                Math.min(contribution, normalizedPrograms.getOrDefault(category, 0L)));
         }
 
-        return new ReputationScore(categoryScores, grossNegative, appliedPositiveCredit, net);
+        return new ReputationScore(categoryScores, grossNegative, appliedPositiveCredit, net, programs);
     }
 
     public boolean reaches(@NonNull Settings settings) {
         return this.net >= settings.threshold();
+    }
+
+    /** @return who may be behind it: a program where what only a program does reaches the threshold by itself */
+    BanLadder.@NonNull Suspect suspect(@NonNull Settings settings) {
+        return this.programs >= settings.threshold() ? BanLadder.Suspect.PROGRAM : BanLadder.Suspect.PERHAPS_A_PERSON;
     }
 
     public static @NonNull Set<String> parseCategories(@Nullable String setting) {

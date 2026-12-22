@@ -6,15 +6,22 @@ import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.BanModel;
+import be.elevenways.hohenheim.model.KnownAddressModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
+import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
+import be.elevenways.hohenheim.server.security.KnownPeople;
 import be.elevenways.hohenheim.server.security.ProtectedVisitors;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
@@ -38,8 +45,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.URI;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -72,6 +83,8 @@ class ServedSiteGuardTest {
     private static final String DEAD = "dead.test";
     /** A WordPress whose /xmlrpc.php and /wp-login.php its address's own access rule closes. */
     private static final String CLOSED = "closed.test";
+    /** A site whose visitors sign in before it, which its address asks for. */
+    private static final String DOOR = "door.test";
 
     private static HttpServer upstream;
     private static ProxyServer proxy;
@@ -95,6 +108,8 @@ class ServedSiteGuardTest {
         int office = officeOnly();
         close(closed, "/xmlrpc.php", office);
         close(closed, "/wp-login.php", office);
+        signInBefore(setupSite("hohenheim:address", "Behind a door", "behind-a-door",
+            upstreamAt(upstream.getAddress().getPort())));
         proxy = startProxy();
     }
 
@@ -108,6 +123,19 @@ class ServedSiteGuardTest {
 
     private static Map<String, Object> upstreamAt(int port) {
         return Map.of("forward_host", "127.0.0.1", "forward_port", port);
+    }
+
+    /** Has a site's address ask its visitors to sign in, anna alone holding a password. */
+    private static void signInBefore(Row site) {
+        Row door = Models.get(SiteAuthProviderModel.class).createEmptyRow();
+        door.set(SiteAuthProviderModel.NAME, "The door");
+        door.set(SiteAuthProviderModel.PROVIDER_TYPE, "hohenheim:basic");
+        door.set(SiteAuthProviderModel.CONFIG, new BasicAuthProviderType()
+            .normalizeConfigForSave(Map.of("credentials", Map.of("anna", "correct horse")), null));
+        Models.get(SiteAuthProviderModel.class).save(door);
+        site.set(SiteModel.AUTH_PROVIDER_ID, door.get(SiteAuthProviderModel.ID));
+        Models.get(SiteModel.class).save(site);
+        addDomain(site, DOOR, "exact", null, false);
     }
 
     /** @return a list only a network nobody here comes from passes */
@@ -193,9 +221,19 @@ class ServedSiteGuardTest {
 
         /** Asks once and says the status it was answered, the body read away so the connection can be used again. */
         int ask(String method, String host, String path) throws IOException {
+            return this.ask(method, host, path, "");
+        }
+
+        /** Asks for a site's front page as anna with a password, and says the status it was answered. */
+        int signInAtTheDoor(String password) throws IOException {
+            return this.ask("GET", DOOR, "/", "Authorization: Basic " + Base64.getEncoder()
+                .encodeToString(("anna:" + password).getBytes(StandardCharsets.UTF_8)) + "\r\n");
+        }
+
+        private int ask(String method, String host, String path, String headers) throws IOException {
             this.socket.getOutputStream().write((method + " " + path + " HTTP/1.1\r\nHost: " + host
-                + "\r\nX-Hohenheim-Key: " + KEY + "\r\nX-Real-IP: " + this.ip + "\r\nContent-Length: 0\r\n\r\n")
-                .getBytes(StandardCharsets.ISO_8859_1));
+                + "\r\nX-Hohenheim-Key: " + KEY + "\r\nX-Real-IP: " + this.ip + "\r\n" + headers
+                + "Content-Length: 0\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
             int status = Integer.parseInt(this.line().split(" ")[1]);
             boolean bodiless = "HEAD".equals(method) || status == 304;
             long body = 0;
@@ -240,6 +278,20 @@ class ServedSiteGuardTest {
             return HohenheimSecurity.scorer().scoreOf(this.ip);
         }
 
+        /** Fails to sign in as somebody typing would, ten seconds apart. */
+        void typeWrongPasswords(int times) throws IOException {
+            for (int i = 0; i < times; i++) {
+                Now.setOffset(Now.offset().plusSeconds(10));
+                this.askTimes(1, "POST", WORDPRESS, "/wp-login.php", 200);
+            }
+        }
+
+        /** @return in how many hours, rounded, its ban ends */
+        long banEnds() {
+            Row ban = BanService.INSTANCE.blockingNow(this.ip).getFirst();
+            return Math.round(Duration.between(Now.instant(), ban.get(BanModel.EXPIRES_AT)).toMinutes() / 60.0);
+        }
+
         /** @return why it is banned, null while it is not */
         String banned() throws Exception {
             this.score();
@@ -273,9 +325,10 @@ class ServedSiteGuardTest {
             visitor.askTimes(3, "GET", WORDPRESS, "/wp-login.php", 200);
             assertThat(visitor.score()).as("step 2: loading the sign-in form").isEqualTo(18);
 
-            // 3. A sign-in that sets WordPress's signed-in cookie is no guess: it is reported as established.
+            // 3. A sign-in that sets WordPress's signed-in cookie is no guess: it is reported as established, and the
+            //    visitor's own refused guess at that site no longer counts.
             visitor.askTimes(1, "POST", WORDPRESS, "/wp-login.php?right", 302);
-            assertThat(visitor.score()).as("step 3: a sign-in that worked").isEqualTo(18);
+            assertThat(visitor.score()).as("step 3: a sign-in that worked").isEqualTo(15);
             assertThat(reported).as("step 3: reported as a success, naming the site and no password")
                 .anySatisfy(event -> {
                     assertThat(event.type()).isEqualTo(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED);
@@ -289,17 +342,17 @@ class ServedSiteGuardTest {
             visitor.askTimes(1, "GET", PLAIN, "/old-bookmark", 404);
             visitor.askTimes(1, "GET", BROKEN, "/", 500);
             visitor.askTimes(1, "GET", DEAD, "/", 503);
-            assertThat(visitor.score()).as("step 4: no good answer").isEqualTo(18);
+            assertThat(visitor.score()).as("step 4: no good answer").isEqualTo(15);
 
             // 5. A page, its HEAD, an unchanged page and an administrator's page each forgive two points.
             visitor.askTimes(1, "GET", PLAIN, "/", 200);
-            assertThat(visitor.score()).as("step 5: a page").isEqualTo(16);
+            assertThat(visitor.score()).as("step 5: a page").isEqualTo(13);
             visitor.askTimes(1, "HEAD", PLAIN, "/about", 200);
-            assertThat(visitor.score()).as("step 5: a HEAD").isEqualTo(14);
+            assertThat(visitor.score()).as("step 5: a HEAD").isEqualTo(11);
             visitor.askTimes(1, "GET", WORDPRESS, "/unchanged", 304);
-            assertThat(visitor.score()).as("step 5: an unchanged page").isEqualTo(12);
+            assertThat(visitor.score()).as("step 5: an unchanged page").isEqualTo(9);
             visitor.askTimes(1, "GET", WORDPRESS, "/wp-admin/index.php", 200);
-            assertThat(visitor.score()).as("step 5: WordPress's own administrator at work").isEqualTo(10);
+            assertThat(visitor.score()).as("step 5: WordPress's own administrator at work").isEqualTo(7);
             assertThat(visitor.banned()).as("step 5: nobody was banned on the way").isNull();
         } finally {
             SecurityEvents.removeSink(sink);
@@ -328,16 +381,16 @@ class ServedSiteGuardTest {
                 .isEqualTo("Asked for 3 files no visitor asks for");
         }
 
-        // 3. A scanner that loads two good pages before every probe is still banned, by its fifth probe.
+        // 3. A scanner that loads two good pages before every probe earns nothing back: its third probe bans it too.
         try (Visitor patient = new Visitor("203.0.113.32")) {
-            for (int probe = 1; probe <= 5; probe++) {
+            for (int probe = 1; probe <= 3; probe++) {
                 assertThat(patient.banned()).as("step 3: before probe %d", probe).isNull();
                 patient.askTimes(1, "GET", PLAIN, "/", 200);
                 patient.askTimes(1, "GET", PLAIN, "/about", 200);
                 patient.askTimes(1, "GET", PLAIN, "/.env", 404);
             }
-            assertThat(patient.banned()).as("step 3: ten good answers against five probes")
-                .isEqualTo("Asked for 5 files no visitor asks for");
+            assertThat(patient.banned()).as("step 3: six good answers against three probes")
+                .isEqualTo("Asked for 3 files no visitor asks for");
         }
 
         // 4. A crawler following a page's link to /xmlrpc.php counts for nothing, however often.
@@ -374,7 +427,9 @@ class ServedSiteGuardTest {
             guesser.askTimes(8, "POST", WORDPRESS, "/wp-login.php", 200);
             assertThat(guesser.banned()).as("step 1: eight refused sign-ins").isNull();
             guesser.askTimes(1, "POST", WORDPRESS, "/wp-login.php", 200);
-            assertThat(guesser.banned()).as("step 1: the ninth").isEqualTo("Failed to sign in to a site 9 times");
+            assertThat(guesser.banned()).as("step 1: the ninth")
+                .isEqualTo("Failed to sign in to a site 9 times, faster than a person types");
+            assertThat(guesser.banEnds()).as("step 1: for 30 days").isEqualTo(30 * 24);
         }
 
         // 2. Twelve calls whose outcome cannot be told stay under it, the thirteenth bans.
@@ -395,6 +450,96 @@ class ServedSiteGuardTest {
             assertThat(refused.banned()).as("step 3: the thirteenth")
                 .isEqualTo("Tried to sign in to a site 13 times in a short time");
         }
+    }
+
+    /** Somebody who forgot a password is out for an hour, and once known never again over that; a guesser still is. */
+    @Test
+    void whoForgotAPasswordIsOutForAnHourAndNeverAgainOnceSignedIn() throws Exception {
+        Duration start = Now.offset();
+        try (Visitor person = new Visitor("203.0.113.55")) {
+            // 1. Nine wrong passwords typed ten seconds apart: an hour.
+            person.typeWrongPasswords(9);
+            assertThat(person.banned()).as("step 1").isEqualTo("Failed to sign in to a site 9 times");
+            assertThat(person.banEnds()).as("step 1: for an hour").isEqualTo(1);
+            assertThat(person.ask("GET", WORDPRESS, "/")).as("step 1: refused").isEqualTo(403);
+        } finally {
+            Now.setOffset(Now.offset().plus(Duration.ofMinutes(61)));
+        }
+        try (Visitor person = new Visitor("203.0.113.55")) {
+            // 2. After the hour, with no sweep, they get in: the address is a known one from then on.
+            person.askTimes(1, "POST", WORDPRESS, "/wp-login.php?right", 302);
+            person.score();
+            KnownPeople.INSTANCE.awaitPendingWrites();
+            assertThat(known("203.0.113.55").get(KnownAddressModel.PANEL_ON))
+                .as("step 2: at a site, not at the panel").isNull();
+
+            // 3. Another day of forgetting bans nobody, though every failure counts.
+            Now.setOffset(Now.offset().plus(Duration.ofDays(1)));
+            person.typeWrongPasswords(12);
+            assertThat(person.score()).as("step 3: twelve failures").isEqualTo(36);
+            BanService.INSTANCE.awaitPendingWrites();
+            assertThat(BanService.INSTANCE.blockingNow("203.0.113.55")).as("step 3: no ban").isEmpty();
+
+            // 4. A program guessing from the same address is banned all the same, as the address's second time.
+            Now.setOffset(Now.offset().plus(Duration.ofMinutes(10)));
+            person.askTimes(9, "POST", WORDPRESS, "/wp-login.php", 200);
+            person.score();
+            BanService.INSTANCE.awaitPendingWrites();
+            assertThat(person.banEnds()).as("step 4: 30 days").isEqualTo(30 * 24);
+            assertThat(BanService.INSTANCE.blockingNow("203.0.113.55").getFirst().get(BanModel.REASON)).as("step 4")
+                .isEqualTo("Failed to sign in to a site 9 times, faster than a person types; the second ban of this"
+                    + " address in a year");
+
+            // 5. A site whose address asks its visitors to sign in: a refused one is nobody known, one let in is.
+            try (Visitor anna = new Visitor("203.0.113.57")) {
+                assertThat(anna.signInAtTheDoor("wrong")).as("step 5: refused").isEqualTo(401);
+                KnownPeople.INSTANCE.awaitPendingWrites();
+                assertThat(known("203.0.113.57")).as("step 5: refused, nobody known").isNull();
+                assertThat(anna.signInAtTheDoor("correct horse")).as("step 5: let in").isEqualTo(200);
+                KnownPeople.INSTANCE.awaitPendingWrites();
+                assertThat(known("203.0.113.57").get(KnownAddressModel.SITE_ON)).as("step 5: the day").isNotNull();
+            }
+        } finally {
+            Now.setOffset(start);
+        }
+    }
+
+    /** Whoever uses this Hohenheim's own panel or tools is never banned by a program's rules, nor told of elsewhere. */
+    @Test
+    void whoUsesThePanelIsNeverBannedAutomatically() throws Exception {
+        String key = ApiKeyService.create(TenantConduits.operator(), TenantConduits.operatorUser().get(UserModel.ID),
+            "known-people", List.of("hohenheim.*"), null).plaintext();
+        HttpRequest.Builder panel = HttpRequest.newBuilder(URI.create(APP.baseUrl() + "/admin"))
+            .header("X-Forwarded-For", "203.0.113.56");
+
+        // 1. A visitor of the sign-in page is nobody known; a request with a key is.
+        APP.client().send(panel.build(), HttpResponse.BodyHandlers.discarding());
+        KnownPeople.INSTANCE.awaitPendingWrites();
+        assertThat(ProtectedVisitors.isReported(probe("203.0.113.56"))).as("step 1: not signed in").isTrue();
+        APP.client().send(panel.header("Authorization", "Bearer " + key).build(),
+            HttpResponse.BodyHandlers.discarding());
+        KnownPeople.INSTANCE.awaitPendingWrites();
+        assertThat(known("203.0.113.56").get(KnownAddressModel.PANEL_ON)).as("step 1: the day").isNotNull();
+
+        // 2. They try their own site with a scanner: counted, never banned, and no other server hears of the scan.
+        try (Visitor operator = new Visitor("203.0.113.56")) {
+            operator.askTimes(4, "GET", WORDPRESS, "/.env", 404);
+            assertThat(operator.score()).as("step 2: counted").isEqualTo(36);
+            BanService.INSTANCE.awaitPendingWrites();
+            assertThat(BanService.INSTANCE.blockingNow("203.0.113.56")).as("step 2: not banned").isEmpty();
+        }
+        assertThat(ProtectedVisitors.isReported(probe("203.0.113.56"))).as("step 2: the scan stays here").isFalse();
+        assertThat(ProtectedVisitors.isReported(new SecurityEvent(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED,
+            "203.0.113.56", Now.millis(), null))).as("step 2: a sign-in is told").isTrue();
+    }
+
+    /** @return what is remembered of the people at an address, null for nobody known */
+    private static Row known(String ip) {
+        return Models.get(KnownAddressModel.class).find().where(KnownAddressModel.ADDRESS.eq(ip)).first();
+    }
+
+    private static SecurityEvent probe(String ip) {
+        return new SecurityEvent(SecurityEventTypes.PROBE, ip, Now.millis(), null);
     }
 
     @Test

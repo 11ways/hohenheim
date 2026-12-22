@@ -3,8 +3,11 @@ package be.elevenways.hohenheim.server.security;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.ManyBans;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BanModel;
+import be.elevenways.hohenheim.model.KnownAddressModel;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.hohenheim.security.BanScope;
@@ -13,6 +16,9 @@ import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
+import be.elevenways.zenit.server.security.SecurityEvent;
+import be.elevenways.zenit.server.security.SecurityEventSink;
+import be.elevenways.zenit.server.security.SecurityEvents;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.datasource.DataSourceException;
@@ -46,6 +52,12 @@ class BanServiceTest {
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
 
+    private static final BanLadder.Suspect PROGRAM = BanLadder.Suspect.PROGRAM;
+    private static final BanLadder.Suspect PERSON = BanLadder.Suspect.PERHAPS_A_PERSON;
+
+    /** Over how long the shared database counts reports in these tests, as its answer says. */
+    private static final Duration REPORTS_COUNT = Duration.ofDays(7);
+
     private static boolean initialized = false;
 
     private final List<String> nftCommands = new ArrayList<>();
@@ -73,7 +85,7 @@ class BanServiceTest {
         nftCommands.clear();
         notifications.clear();
         NftService nft = new NftService((args, stdin) -> {
-            nftCommands.add(String.join(" ", args));
+            nftCommands.addAll(NftCommands.of(args, stdin));
             return new NftRunner.Result(0, "", "");
         }, () -> nftEnabled);
         return new BanService(nft, clock,
@@ -135,9 +147,9 @@ class BanServiceTest {
         AtomicBoolean refuseAdds = new AtomicBoolean();
         nftCommands.clear();
         NftService nft = new NftService((args, stdin) -> {
-            String command = String.join(" ", args);
-            nftCommands.add(command);
-            return refuseAdds.get() && command.startsWith("add element")
+            List<String> commands = NftCommands.of(args, stdin);
+            nftCommands.addAll(commands);
+            return refuseAdds.get() && commands.getFirst().startsWith("add element")
                 ? new NftRunner.Result(1, "", "injected failure") : new NftRunner.Result(0, "", "");
         }, () -> true);
         BanService service = new BanService(nft, Now::millis, (event, subject, message) -> { });
@@ -216,8 +228,7 @@ class BanServiceTest {
         Duration previous = Now.offset();
         Now.setOffset(previous.plus(Duration.ofHours(2)));
         try {
-            // Expired: the cache must not consider it banned even before the sweep.
-            service.refreshCache();
+            // Expired: the loaded cache itself no longer considers it banned, before any sweep or reload.
             assertThat(service.isBanned("198.51.100.50"))
                 .as("step 2: an expired ban no longer refuses, sweep or not").isFalse();
 
@@ -252,7 +263,7 @@ class BanServiceTest {
     @Test
     void autoBanUsesTheConfiguredTtlAndDedupes() {
         BanService service = newService(false);
-        service.autoBan("198.51.100.60", "auth.lockout", "score 30 over threshold");
+        service.autoBan("198.51.100.60", "auth.lockout", PERSON, "score 30 over threshold");
 
         Row ban = Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("198.51.100.60"))
@@ -264,11 +275,11 @@ class BanServiceTest {
         assertThat(ban.get(BanModel.EXPIRES_AT)).isNotNull();
 
         // Repeat triggers while banned are no-ops, and protected IPs never throw.
-        service.autoBan("198.51.100.60", "auth.lockout", "score 40 over threshold");
+        service.autoBan("198.51.100.60", "auth.lockout", PERSON, "score 40 over threshold");
         long count = Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("198.51.100.60")).count();
         assertThat(count).isEqualTo(1);
-        service.autoBan("127.0.0.1", "auth.lockout", "score 99 over threshold");
+        service.autoBan("127.0.0.1", "auth.lockout", PERSON, "score 99 over threshold");
         assertThat(BanService.protectionProblem("127.0.0.1")).isNotNull();
     }
 
@@ -280,7 +291,7 @@ class BanServiceTest {
 
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.BANS_ENABLED, false);
         assertThat(service.isBanned("198.51.100.70")).isFalse();
-        service.autoBan("198.51.100.71", "auth.lockout", "score 30 over threshold");
+        service.autoBan("198.51.100.71", "auth.lockout", PERSON, "score 30 over threshold");
         assertThat(Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("198.51.100.71")).count()).isZero();
     }
@@ -300,7 +311,7 @@ class BanServiceTest {
         }
 
         // Auto-bans on allowlisted IPs are refused too: no row, no enforcement.
-        service.autoBan("198.51.100.200", "auth.lockout", "score 40 over threshold");
+        service.autoBan("198.51.100.200", "auth.lockout", PERSON, "score 40 over threshold");
         assertThat(Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("198.51.100.200")).count()).isZero();
 
@@ -327,7 +338,7 @@ class BanServiceTest {
         // Live BanService -> NftService wiring: a real autoBan must produce the
         // add-element argv through the runner seam (not just a DB row).
         BanService service = newService(true);
-        service.autoBan("198.51.100.90", "auth.lockout", "reputation test reason");
+        service.autoBan("198.51.100.90", "auth.lockout", PERSON, "reputation test reason");
 
         Row ban = Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("198.51.100.90"))
@@ -345,9 +356,9 @@ class BanServiceTest {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR, 2);
         BanService service = newService(false);
 
-        service.autoBan("192.0.2.10", "auth.lockout", "budget test 1");
-        service.autoBan("192.0.2.11", "auth.lockout", "budget test 2");
-        service.autoBan("192.0.2.12", "auth.lockout", "budget test 3");
+        service.autoBan("192.0.2.10", "auth.lockout", PERSON, "budget test 1");
+        service.autoBan("192.0.2.11", "auth.lockout", PERSON, "budget test 2");
+        service.autoBan("192.0.2.12", "auth.lockout", PERSON, "budget test 3");
 
         BanModel bans = Models.get(BanModel.class);
         assertThat(bans.find().where(BanModel.IP.eq("192.0.2.10")).count()).isEqualTo(1);
@@ -362,9 +373,9 @@ class BanServiceTest {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR, 1);
         BanService service = newService(false);
 
-        service.autoBan("127.0.0.1", "auth.lockout", "protected");
-        service.autoBan("192.0.2.60", "auth.lockout", "first completed ban");
-        service.autoBan("192.0.2.61", "auth.lockout", "over budget");
+        service.autoBan("127.0.0.1", "auth.lockout", PERSON, "protected");
+        service.autoBan("192.0.2.60", "auth.lockout", PERSON, "first completed ban");
+        service.autoBan("192.0.2.61", "auth.lockout", PERSON, "over budget");
 
         BanModel bans = Models.get(BanModel.class);
         assertThat(bans.find().where(BanModel.IP.eq("192.0.2.60")).count()).isEqualTo(1);
@@ -376,10 +387,10 @@ class BanServiceTest {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR, 2);
         BanService service = newService(false);
 
-        service.autoBan("192.0.2.62", "auth.lockout", "first");
-        service.autoBan("192.0.2.62", "auth.lockout", "duplicate");
-        service.autoBan("192.0.2.63", "auth.lockout", "second unique");
-        service.autoBan("192.0.2.64", "auth.lockout", "over budget");
+        service.autoBan("192.0.2.62", "auth.lockout", PERSON, "first");
+        service.autoBan("192.0.2.62", "auth.lockout", PERSON, "duplicate");
+        service.autoBan("192.0.2.63", "auth.lockout", PERSON, "second unique");
+        service.autoBan("192.0.2.64", "auth.lockout", PERSON, "over budget");
 
         BanModel bans = Models.get(BanModel.class);
         assertThat(bans.find().where(BanModel.IP.eq("192.0.2.62")).count()).isEqualTo(1);
@@ -392,10 +403,10 @@ class BanServiceTest {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR, 2);
         BanService service = newService(false);
 
-        service.autoBan("2001:db8:55:66::1", "reputation", "first address");
-        service.autoBan("2001:db8:55:66::ffff", "reputation", "same actor");
-        service.autoBan("192.0.2.65", "reputation", "second unique");
-        service.autoBan("192.0.2.66", "reputation", "over budget");
+        service.reputationBan("2001:db8:55:66::1", PROGRAM, REPORTS_COUNT, "first address");
+        service.reputationBan("2001:db8:55:66::ffff", PROGRAM, REPORTS_COUNT, "same actor");
+        service.reputationBan("192.0.2.65", PROGRAM, REPORTS_COUNT, "second unique");
+        service.reputationBan("192.0.2.66", PROGRAM, REPORTS_COUNT, "over budget");
 
         BanModel bans = Models.get(BanModel.class);
         assertThat(bans.find().where(BanModel.IP.eq("2001:db8:55:66::/64")).count()).isEqualTo(1);
@@ -410,12 +421,13 @@ class BanServiceTest {
         int workers = 12;
         // Racers.values() fails with a rotation's own failure: every rotation completed.
         Racers.race("twelve concurrent IPv6 rotations", Duration.ofSeconds(30), workers, slot -> {
-            service.autoBan("2001:db8:77:88::" + Integer.toHexString(slot + 1), "reputation", "concurrent rotation");
+            service.reputationBan("2001:db8:77:88::" + Integer.toHexString(slot + 1), PROGRAM, REPORTS_COUNT,
+                "concurrent rotation");
             return null;
         }).values();
 
-        service.autoBan("192.0.2.71", "reputation", "second unique");
-        service.autoBan("192.0.2.72", "reputation", "over budget");
+        service.reputationBan("192.0.2.71", PROGRAM, REPORTS_COUNT, "second unique");
+        service.reputationBan("192.0.2.72", PROGRAM, REPORTS_COUNT, "over budget");
         BanModel bans = Models.get(BanModel.class);
         assertThat(bans.find().where(BanModel.IP.eq("2001:db8:77:88::/64")).count()).isEqualTo(1);
         assertThat(bans.find().where(BanModel.IP.eq("192.0.2.71")).count()).isEqualTo(1);
@@ -432,13 +444,13 @@ class BanServiceTest {
         BanService service = new BanService(nft, Now::millis,
             (event, subject, message) -> notifications.add(event.token()));
 
-        service.autoBan("192.0.2.67", "reputation", "nft fails");
+        service.reputationBan("192.0.2.67", PROGRAM, REPORTS_COUNT, "nft fails");
         assertThat(Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("192.0.2.67")).count()).isZero();
 
         fail.set(false);
-        service.autoBan("192.0.2.68", "reputation", "completed");
-        service.autoBan("192.0.2.69", "reputation", "over budget");
+        service.reputationBan("192.0.2.68", PROGRAM, REPORTS_COUNT, "completed");
+        service.reputationBan("192.0.2.69", PROGRAM, REPORTS_COUNT, "over budget");
         assertThat(Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("192.0.2.68")).count()).isEqualTo(1);
         assertThat(Models.get(BanModel.class).find()
@@ -450,8 +462,8 @@ class BanServiceTest {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR, 1);
         BanService service = newService(false);
 
-        service.autoBan("192.0.2.20", "auth.lockout", "budget consumed");
-        service.autoBan("192.0.2.21", "auth.lockout", "suppressed");
+        service.autoBan("192.0.2.20", "auth.lockout", PERSON, "budget consumed");
+        service.autoBan("192.0.2.21", "auth.lockout", PERSON, "suppressed");
         assertThat(Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("192.0.2.21")).count()).isZero();
 
@@ -469,9 +481,9 @@ class BanServiceTest {
             new java.util.concurrent.atomic.AtomicLong(1_000_000_000L);
         BanService service = newService(false, now::get);
 
-        service.autoBan("192.0.2.30", "auth.lockout", "first window");
+        service.autoBan("192.0.2.30", "auth.lockout", PERSON, "first window");
         now.addAndGet(3_599_999L);
-        service.autoBan("192.0.2.31", "auth.lockout", "second near boundary");
+        service.autoBan("192.0.2.31", "auth.lockout", PERSON, "second near boundary");
         BanModel bans = Models.get(BanModel.class);
         assertThat(bans.find().where(BanModel.IP.eq("192.0.2.30")).count()).isEqualTo(1);
         assertThat(bans.find().where(BanModel.IP.eq("192.0.2.31")).count()).isEqualTo(1);
@@ -479,8 +491,8 @@ class BanServiceTest {
         // Only the oldest slot expires at the hour boundary. A fixed window
         // would incorrectly allow both following bans in this millisecond.
         now.incrementAndGet();
-        service.autoBan("192.0.2.32", "auth.lockout", "oldest slot expired");
-        service.autoBan("192.0.2.33", "auth.lockout", "still over sliding budget");
+        service.autoBan("192.0.2.32", "auth.lockout", PERSON, "oldest slot expired");
+        service.autoBan("192.0.2.33", "auth.lockout", PERSON, "still over sliding budget");
         assertThat(bans.find().where(BanModel.IP.eq("192.0.2.32")).count()).isEqualTo(1);
         assertThat(bans.find().where(BanModel.IP.eq("192.0.2.33")).count()).isZero();
     }
@@ -493,20 +505,20 @@ class BanServiceTest {
         BanService service = newService(false, now::get);
 
         // Within budget: silent.
-        service.autoBan("192.0.2.40", "auth.lockout", "budget notify 1");
+        service.autoBan("192.0.2.40", "auth.lockout", PERSON, "budget notify 1");
         assertThat(notifications).isEmpty();
 
         // First exhaustion notifies once; repeats in the same window stay silent.
-        service.autoBan("192.0.2.41", "auth.lockout", "suppressed");
-        service.autoBan("192.0.2.42", "auth.lockout", "suppressed");
-        service.autoBan("192.0.2.43", "auth.lockout", "suppressed");
+        service.autoBan("192.0.2.41", "auth.lockout", PERSON, "suppressed");
+        service.autoBan("192.0.2.42", "auth.lockout", PERSON, "suppressed");
+        service.autoBan("192.0.2.43", "auth.lockout", PERSON, "suppressed");
         assertThat(notifications).containsExactly("auto_ban_budget_exhausted");
 
         // A new window re-arms the notification.
         now.addAndGet(3_600_001L);
-        service.autoBan("192.0.2.44", "auth.lockout", "second window");
+        service.autoBan("192.0.2.44", "auth.lockout", PERSON, "second window");
         assertThat(notifications).containsExactly("auto_ban_budget_exhausted");
-        service.autoBan("192.0.2.45", "auth.lockout", "suppressed again");
+        service.autoBan("192.0.2.45", "auth.lockout", PERSON, "suppressed again");
         assertThat(notifications).containsExactly(
             "auto_ban_budget_exhausted", "auto_ban_budget_exhausted");
     }
@@ -524,22 +536,22 @@ class BanServiceTest {
     }
 
     @Test
-    void aPersonsLiftHoldsUntilAnAutomaticBanWouldHaveEndedOrAPersonBansAgain() {
+    void aPersonsLiftHoldsForADayAndForTheReputationAsLongAsReportsCount() {
         BanService service = newService(false);
         String ip = "192.0.2.70";
 
         // 1. After a person lifts the automatic ban, neither the scorer nor the reputation bans that address again.
-        service.autoBan(ip, "proxy.probe", "first");
+        service.autoBan(ip, "proxy.probe", PROGRAM, "first");
         service.lift(service.blockingNow(ip).getFirst(), "Test Admin");
-        service.autoBan(ip, "proxy.probe", "scorer");
-        service.autoBan(ip, "reputation", "reputation");
+        service.autoBan(ip, "proxy.probe", PROGRAM, "scorer");
+        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "reputation");
         assertThat(service.blockingNow(ip)).as("step 1").isEmpty();
 
         // 2. A person's new ban works, and its own lift holds the same way.
         Row manual = service.createBan(ip, "again", BanModel.SOURCE_MANUAL, null, null);
         assertThat(service.isBanned(ip)).as("step 2: banned").isTrue();
         service.lift(manual, "Test Admin");
-        service.autoBan(ip, "reputation", "reputation");
+        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "reputation");
         assertThat(service.blockingNow(ip)).as("step 2: lifted holds").isEmpty();
 
         // 3. A ban a person made and that ran out ends the hold: the next automatic ban is made.
@@ -547,17 +559,248 @@ class BanServiceTest {
         Models.get(BanModel.class).find().where(BanModel.ID.eq(brief.get(BanModel.ID)))
             .assign(BanModel.EXPIRES_AT, Now.instant().minusSeconds(1)).updateAll();
         service.deactivateExpired();
-        service.autoBan(ip, "reputation", "after");
+        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "after");
         assertThat(service.blockingNow(ip)).as("step 3").singleElement()
             .satisfies(ban -> assertThat(ban.get(BanModel.REASON)).isEqualTo("after"));
 
-        // 4. A lift older than an automatic ban lasts (24 h) holds nothing.
+        // 4. A lift over a day old holds off nothing this server sees anew, but still what the shared database counts.
         Row late = service.blockingNow(ip).getFirst();
-        service.lift(late, "Test Admin");
-        Models.get(BanModel.class).find().where(BanModel.ID.eq(late.get(BanModel.ID)))
-            .assign(BanModel.LIFTED_AT, Now.instant().minus(Duration.ofHours(25))).updateAll();
-        service.autoBan(ip, "proxy.probe", "a day later");
-        assertThat(service.blockingNow(ip)).as("step 4").hasSize(1);
+        liftAgo(service, late, Duration.ofHours(25));
+        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "still counted");
+        assertThat(service.blockingNow(ip)).as("step 4: the reports of before the lift").isEmpty();
+        service.autoBan(ip, "proxy.probe", PROGRAM, "a day later");
+        assertThat(service.blockingNow(ip)).as("step 4: new evidence").singleElement()
+            .satisfies(ban -> assertThat(ban.get(BanModel.REASON)).startsWith("a day later"));
+
+        // 5. It holds the reputation off for the 7 days its answer counts, and never less than a day.
+        Row last = service.blockingNow(ip).getFirst();
+        liftAgo(service, last, Duration.ofDays(7).minusHours(1));
+        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "still counted");
+        assertThat(service.blockingNow(ip)).as("step 5: the seventh day").isEmpty();
+        liftAgo(service, last, Duration.ofHours(23));
+        service.reputationBan(ip, PROGRAM, Duration.ZERO, "no window told");
+        assertThat(service.blockingNow(ip)).as("step 5: an answer without its window").isEmpty();
+        liftAgo(service, last, Duration.ofDays(7).plusHours(1));
+        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "reported since");
+        assertThat(service.blockingNow(ip)).as("step 5: past the window").singleElement()
+            .satisfies(ban -> assertThat(ban.get(BanModel.REASON)).startsWith("reported since"));
+    }
+
+    /** Lifts a ban as a person who did so {@code ago}. */
+    private static void liftAgo(BanService service, Row ban, Duration ago) {
+        service.lift(ban, "Test Admin");
+        Models.get(BanModel.class).find().where(BanModel.ID.eq(ban.get(BanModel.ID)))
+            .assign(BanModel.LIFTED_AT, Now.instant().minus(ago)).updateAll();
+    }
+
+    /** How long an automatic ban lasts, by who may be behind it, and what a return within a year does to it. */
+    @Test
+    void anAutomaticBanLastsByWhoMayBeBehindItAndClimbsOnEveryReturn() {
+        BanService service = newService(false);
+        Duration start = Now.offset();
+        try {
+            // 1. What a person could have done: an hour, then a day, 30 days and a year.
+            requireBanned(service, "192.0.2.80", PERSON, Duration.ofHours(1), "seen");
+            pass(Duration.ofHours(1));
+            assertThat(service.isBanned("192.0.2.80")).as("step 1: free after its hour, no sweep ran").isFalse();
+            requireBanned(service, "192.0.2.80", PERSON, Duration.ofDays(1),
+                "seen; the second ban of this address in a year");
+            pass(Duration.ofDays(1));
+            requireBanned(service, "192.0.2.80", PERSON, Duration.ofDays(30),
+                "seen; the third ban of this address in a year");
+            pass(Duration.ofDays(30));
+            requireBanned(service, "192.0.2.80", PERSON, Duration.ofDays(365),
+                "seen; ban number 4 of this address in a year");
+
+            // 2. A program: 30 days, a year when it is back, and a year stays the top.
+            requireBanned(service, "192.0.2.81", PROGRAM, Duration.ofDays(30), "seen");
+            pass(Duration.ofDays(30));
+            requireBanned(service, "192.0.2.81", PROGRAM, Duration.ofDays(365),
+                "seen; the second ban of this address in a year");
+            pass(Duration.ofDays(365));
+            requireBanned(service, "192.0.2.81", PROGRAM, Duration.ofDays(365),
+                "seen; the second ban of this address in a year");
+
+            // 3. A ban that ended over a year ago is forgotten: the first length again.
+            requireBanned(service, "192.0.2.82", PROGRAM, Duration.ofDays(30), "seen");
+            pass(Duration.ofDays(30 + 365));
+            requireBanned(service, "192.0.2.82", PROGRAM, Duration.ofDays(30), "seen");
+
+            // 4. A ban a person lifted counts for nothing, and holds automatic ones off a day, not its own 30.
+            requireBanned(service, "192.0.2.83", PROGRAM, Duration.ofDays(30), "seen");
+            service.lift(service.blockingNow("192.0.2.83").getFirst(), "Test Admin");
+            pass(Duration.ofHours(23));
+            service.autoBan("192.0.2.83", "proxy.probe", PROGRAM, "too early");
+            assertThat(service.blockingNow("192.0.2.83")).as("step 4: held off").isEmpty();
+            pass(Duration.ofHours(2));
+            requireBanned(service, "192.0.2.83", PROGRAM, Duration.ofDays(30), "seen");
+
+            // 5. Another server's evidence never climbs: 30 days for a program's, a day for the rest, every time.
+            for (int time = 0; time < 3; time++) {
+                service.reputationBan("192.0.2.84", PROGRAM, REPORTS_COUNT, "reported");
+                requireLength(service, "192.0.2.84", Duration.ofDays(30));
+                service.reputationBan("192.0.2.85", PERSON, REPORTS_COUNT, "reported");
+                requireLength(service, "192.0.2.85", Duration.ofDays(1));
+                pass(Duration.ofDays(30));
+            }
+
+            // 6. The lengths are settings, and one set shorter than the step before it never shortens a return.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_PERSON_HOURS, 2);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_TTL_HOURS, 12);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_REPEAT_DAYS, 90);
+            requireBanned(service, "192.0.2.86", PROGRAM, Duration.ofHours(12), "seen");
+            pass(Duration.ofHours(12));
+            requireBanned(service, "192.0.2.86", PROGRAM, Duration.ofDays(90),
+                "seen; the second ban of this address in a year");
+            requireBanned(service, "192.0.2.87", PERSON, Duration.ofHours(2), "seen");
+            pass(Duration.ofHours(2));
+            requireLengthOfNext(service, "192.0.2.87", Duration.ofDays(1));
+            requireLengthOfNext(service, "192.0.2.87", Duration.ofDays(1));
+        } finally {
+            Now.setOffset(start);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_PERSON_HOURS, 1);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_TTL_HOURS, 720);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_REPEAT_DAYS, 365);
+        }
+    }
+
+    private static void pass(Duration time) {
+        Now.setOffset(Now.offset().plus(time).plusSeconds(1));
+    }
+
+    private static void requireBanned(BanService service, String ip, BanLadder.Suspect suspect, Duration length,
+                                      String reason) {
+        service.autoBan(ip, "proxy.probe", suspect, "seen");
+        requireLength(service, ip, length);
+        assertThat(service.blockingNow(ip).getFirst().get(BanModel.REASON)).as("why %s is banned", ip)
+            .isEqualTo(reason);
+        assertThat(service.isBanned(ip)).as("%s is refused", ip).isTrue();
+    }
+
+    private static void requireLengthOfNext(BanService service, String ip, Duration length) {
+        service.autoBan(ip, "auth.site_login_failed", PERSON, "seen");
+        requireLength(service, ip, length);
+        pass(length);
+    }
+
+    private static void requireLength(BanService service, String ip, Duration length) {
+        assertThat(service.blockingNow(ip)).as("the ban of %s", ip).singleElement().satisfies(ban ->
+            assertThat(Duration.between(Now.instant(), ban.get(BanModel.EXPIRES_AT)))
+                .as("how long %s is banned", ip).isBetween(length.minusSeconds(20), length));
+    }
+
+    /** Whom an automatic ban spares, and what it never spares: a sign-in is no way out for a guesser. */
+    @Test
+    void peopleWhoSignedInAreSparedWhatAPersonCouldHaveDone() throws Exception {
+        List<String> asked = new ArrayList<>();
+        BanService service = new BanService(new NftService((args, stdin) -> new NftRunner.Result(0, "", ""),
+            () -> false), Now::millis, (event, subject, message) -> { }, Runnable::run, address -> {
+                asked.add(address);
+                return address.equals("192.0.2.92") || address.equals("2001:db8:92:1::");
+            });
+        List<SecurityEvent> reported = new CopyOnWriteArrayList<>();
+        SecurityEventSink sink = reported::add;
+        SecurityEvents.addSink(sink);
+        Duration start = Now.offset();
+        try {
+            // 1. Somebody got into a site from here: forgetting a password bans nobody, over any address of the /64.
+            KnownPeople.INSTANCE.signedInAtSite("192.0.2.90");
+            KnownPeople.INSTANCE.signedInAtSite("2001:db8:90:1::5");
+            KnownPeople.INSTANCE.awaitPendingWrites();
+            service.autoBan("192.0.2.90", "auth.site_login_failed", PERSON, "forgot");
+            service.autoBan("2001:db8:90:1::77", "auth.site_login_failed", PERSON, "forgot");
+            assertThat(service.blockingNow("192.0.2.90")).as("step 1").isEmpty();
+            assertThat(service.blockingNow("2001:db8:90:1::77")).as("step 1: its /64").isEmpty();
+            assertThat(asked).as("step 1: nobody else was asked").isEmpty();
+            assertThat(HohenheimViolations.textOf(ProtectedVisitors.knownRefusal("192.0.2.90", PERSON)))
+                .as("step 1: said in words").startsWith("somebody signed in to a site from here, last on 20");
+
+            // 2. What only a program does bans it all the same, and a person may ban it by hand.
+            service.autoBan("192.0.2.90", "proxy.probe", PROGRAM, "scanned");
+            requireLength(service, "192.0.2.90", Duration.ofDays(30));
+            assertThat(service.createBan("2001:db8:90:1::77", "by hand", BanModel.SOURCE_MANUAL, null, null)
+                .get(BanModel.ACTIVE)).as("step 2: by hand").isTrue();
+
+            // 3. It is no address of this installation: limited, counted and told to no sshd as anybody else's.
+            assertThat(ProtectedVisitors.protects("192.0.2.90")).as("step 3").isFalse();
+            assertThat(ProtectedVisitors.ranges()).as("step 3").noneMatch(range -> range.startsWith("192.0.2.90"));
+
+            // 4. A sign-in another server saw spares it the same, asked only where the answer can matter.
+            service.autoBan("192.0.2.92", "auth.login_failed", PERSON, "forgot");
+            service.autoBan("2001:db8:92:1::8", "auth.login_failed", PERSON, "forgot");
+            assertThat(service.blockingNow("192.0.2.92")).as("step 4").isEmpty();
+            assertThat(service.blockingNow("2001:db8:92:1::8")).as("step 4: asked by an address").isEmpty();
+            service.autoBan("192.0.2.92", "proxy.probe", PROGRAM, "scanned");
+            requireLength(service, "192.0.2.92", Duration.ofDays(30));
+            assertThat(asked).as("step 4: never for a program").containsExactly("192.0.2.92", "2001:db8:92:1::");
+            service.autoBan("192.0.2.93", "auth.login_failed", PERSON, "nobody knows it");
+            requireLength(service, "192.0.2.93", Duration.ofHours(1));
+
+            // 5. A web ban over what only a program does is told to the other servers once, an IPv6 one by an address;
+            //    what a person could have done, a ban over their own reports and an SSH ban are not.
+            service.autoBan("2001:db8:94:1::8", "proxy.probe", PROGRAM, "scanned");
+            service.autoBan("2001:db8:94:1::9", "proxy.probe", PROGRAM, "scanned");
+            service.reputationBan("192.0.2.95", PROGRAM, REPORTS_COUNT, "reported");
+            service.autoBan("192.0.2.96", SecurityEventTypes.SSH_INVALID_USER, PROGRAM, "tried names");
+            requireLength(service, "192.0.2.96", Duration.ofDays(30));
+            assertThat(reported).as("step 5").allMatch(event ->
+                event.type().equals(SecurityEventTypes.ATTACKER_BANNED)).extracting(SecurityEvent::remoteIp)
+                .containsExactly("192.0.2.90", "192.0.2.92", "2001:db8:94:1::");
+
+            // 6. A restart still knows them; 31 days later nobody does, and the row is gone.
+            pass(Duration.ofDays(30));
+            assertThat(KnownPeople.INSTANCE.daysOf("2001:db8:90:1::/64").site()).as("step 6: the 30th day").isNotNull();
+            pass(Duration.ofDays(1));
+            assertThat(KnownPeople.INSTANCE.daysOf("2001:db8:90:1::/64")).as("step 6").isEqualTo(KnownPeople.Days.NONE);
+            KnownPeople.INSTANCE.forget();
+            assertThat(Models.get(KnownAddressModel.class).find().where(KnownAddressModel.ADDRESS.in(
+                List.of("192.0.2.90", "2001:db8:90:1::/64"))).count()).as("step 6: no row").isZero();
+        } finally {
+            Now.setOffset(start);
+            SecurityEvents.removeSink(sink);
+        }
+    }
+
+    /** Tens of thousands of bans: one more costs what the first did, and the kernel gets them by the thousand. */
+    @Test
+    void fiftyThousandBansCostOneMoreNothing() throws Exception {
+        List<Integer> calls = new ArrayList<>();
+        List<Integer> taken = new ArrayList<>();
+        NftService nft = new NftService((args, stdin) -> {
+            boolean refused = stdin != null && stdin.contains("100.64.7.7 ");
+            if (stdin != null) {
+                int bans = NftCommands.of(args, stdin).size();
+                calls.add(bans);
+                taken.add(refused ? 0 : bans);
+            }
+            return new NftRunner.Result(refused ? 1 : 0, "", "refused");
+        }, () -> true);
+        BanService service = new BanService(nft, Now::millis, (event, subject, message) -> { });
+        SqlDatasource source = (SqlDatasource) Models.get(BanModel.class).getResolvedDatasource();
+        try (ManyBans many = ManyBans.inForce()) {
+            // 1. Start-up reads them once.
+            service.refreshCache();
+            assertThat(service.isBanned(ManyBans.LAST)).as("step 1: the last one").isTrue();
+
+            // 2. One more ban and its lift read a handful of rows.
+            DatasourceProbe.Statements one = DatasourceProbe.on(source).statementsOf(() -> {
+                service.autoBan("192.0.2.98", "proxy.probe", PROGRAM, "seen");
+                service.lift(service.blockingNow("192.0.2.98").getFirst(), "Test Admin");
+            });
+            assertThat(one.rowsRead()).as("step 2: rows read").isLessThan(20);
+
+            // 3. The kernel gets them a thousand a call, and the one it refuses keeps no other out.
+            calls.clear();
+            taken.clear();
+            assertThat(service.reconcileKernel()).as("step 3: in step so far").isFalse();
+            service.resyncNftables();
+            assertThat(calls.stream().filter(bans -> bans == 1_000).count()).as("step 3: whole calls")
+                .isEqualTo(ManyBans.COUNT / 1_000);
+            assertThat(calls).as("step 3: the refused one found by halving").hasSizeLessThan(80);
+            assertThat(taken.stream().mapToInt(Integer::intValue).sum()).as("step 3: every other ban is in the kernel")
+                .isEqualTo(service.listActive().size() - 1);
+            assertThat(service.reconcileKernel()).as("step 3: the kernel lacks one, tried again").isTrue();
+        }
     }
 
     @Test
@@ -629,7 +872,7 @@ class BanServiceTest {
             Duration.ofHours(1));
 
         // 2. Then it brute-forces SSH: the ssh-scoped auto-ban is created all the same.
-        service.autoBan("198.51.100.120", SecurityEventTypes.SSH_PASSWORD_FAILED,
+        service.autoBan("198.51.100.120", SecurityEventTypes.SSH_PASSWORD_FAILED, PROGRAM,
             "score 30 over threshold");
         List<Row> rows = Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("198.51.100.120"))
@@ -644,7 +887,7 @@ class BanServiceTest {
                 + NftService.table() + " banned_ssh_v4 { 198.51.100.120 timeout "));
 
         // 3. A repeat trigger in the SAME scope is still a no-op.
-        service.autoBan("198.51.100.120", SecurityEventTypes.SSH_INVALID_USER, "again");
+        service.autoBan("198.51.100.120", SecurityEventTypes.SSH_INVALID_USER, PROGRAM, "again");
         assertThat(Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("198.51.100.120"))
             .where(BanModel.ACTIVE.eq(true)).count())
@@ -691,7 +934,7 @@ class BanServiceTest {
             // 1. autoBan hands the work to the writer and returns; the writer then sits in
             //    nft, holding the service monitor.
             assertThat(callers.runAsync(() ->
-                    service.autoBan(slowTarget, "auth.lockout", "score 30 over threshold")))
+                    service.autoBan(slowTarget, "auth.lockout", PERSON, "score 30 over threshold")))
                 .as("step 1: autoBan returned without waiting for the write")
                 .succeedsWithin(Duration.ofSeconds(2));
             assertThat(nftEntered.await(5, TimeUnit.SECONDS))

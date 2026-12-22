@@ -4981,6 +4981,41 @@
     "text": "Aangemaakte verbanningen (30 dagen)",
     "scope": "dashboard"
   },
+  "attacker_banned": [
+    {
+      "text": "Geblokkeerd als aanvaller",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Door 1 server geblokkeerd als aanvaller}}\n* {{{$count :integer} keer geblokkeerd als aanvaller}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Geblokkeerd als aanvaller",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
+  "fast": {
+    "text": "{$cause}, sneller dan iemand typt",
+    "scope": "ban_cause"
+  },
+  "again": {
+    "text": ".match {$count :integer}\n2 {{{$cause}; de tweede blokkade van dit adres in een jaar}}\n3 {{{$cause}; de derde blokkade van dit adres in een jaar}}\n* {{{$cause}; blokkade nummer {$count :integer} van dit adres in een jaar}}",
+    "scope": "ban_cause"
+  },
+  "ban_refusal_known_panel": {
+    "text": "iemand die aangemeld was bij deze Hohenheim gebruikte die hiervandaan, laatst op {$date}",
+    "scope": "violations"
+  },
+  "ban_refusal_known_site": {
+    "text": "iemand meldde zich hiervandaan aan bij een site, laatst op {$date}",
+    "scope": "violations"
+  },
+  "ban_refusal_known_elsewhere": {
+    "text": "iemand meldde zich deze week hiervandaan aan op een andere server",
+    "scope": "violations"
+  },
   "domain_miss": [
     {
       "text": "Onbekend domein opgevraagd",
@@ -15997,8 +16032,12 @@
   "settings.hohenheim.roles.stacks.help": "Draait beheerde Docker-stacks en vereist een bereikbare Docker-daemon, die bij het opstarten gecontroleerd wordt.",
   "settings.hohenheim.security.auto_ban_budget_per_hour.label": "Auto-banbudget",
   "settings.hohenheim.security.auto_ban_budget_per_hour.help": "Maximaal aantal automatische verbanningen, door welke trigger ook, binnen een schuivend uur, waarna verdere automatische verbanningen onderdrukt en gelogd worden; minimaal 1, en handmatige verbanningen worden nooit beperkt.",
-  "settings.hohenheim.security.auto_ban_ttl_hours.label": "Duur van een automatische verbanning",
-  "settings.hohenheim.security.auto_ban_ttl_hours.help": "Levensduur van een automatisch aangemaakte verbanning.",
+  "settings.hohenheim.security.auto_ban_ttl_hours.label": "Eerste verbanning van een programma",
+  "settings.hohenheim.security.auto_ban_ttl_hours.help": "Hoe lang de eerste automatische verbanning van een adres duurt wanneer alleen een programma doet wat het deed: wachtwoordbestanden opvragen, gebruikersnamen proberen, sneller fout aanmelden dan iemand typt.",
+  "settings.hohenheim.security.auto_ban_person_hours.label": "Eerste verbanning van wie een persoon kan zijn",
+  "settings.hohenheim.security.auto_ban_person_hours.help": "Hoe lang de eerste automatische verbanning van een adres duurt wanneer een persoon kon doen wat het deed, zoals een wachtwoord vergeten. Bij een nieuwe verbanning binnen het jaar is dat een dag, daarna even lang als die van een programma.",
+  "settings.hohenheim.security.auto_ban_repeat_days.label": "Verbanning van een adres dat terugkomt",
+  "settings.hohenheim.security.auto_ban_repeat_days.help": "Hoe lang een adres verbannen is dat opnieuw verbannen wordt binnen het jaar nadat de verbanning van een programma afliep.",
   "settings.hohenheim.security.bans_enabled.label": "IP-verbanningen",
   "settings.hohenheim.security.bans_enabled.help": "Dwingt IP-verbanningen af in de proxy door HTTP-verzoeken en TLS-handshakes te weigeren, en maakt automatische verbanningen aan wanneer de gebeurtenisscore de drempel overschrijdt.",
   "settings.hohenheim.security.container_log_max_files.label": "Logbestanden per container",

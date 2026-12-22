@@ -7,11 +7,14 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.typed.eval.Truth;
+import be.elevenways.spamservice.client.Reputation;
+import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.DatasourceDerived;
@@ -19,6 +22,8 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.security.SecurityEventTypes;
+import be.elevenways.zenit.server.security.SecurityEvents;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -27,7 +32,6 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -44,6 +48,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 /**
  * IP ban lifecycle: creation (auto from the threat scorer and the reputation
@@ -70,6 +75,12 @@ public final class BanService {
 
     public static final BanService INSTANCE = new BanService(new NftService());
 
+    /** The event type a ban over a shared reputation is stored with. */
+    static final String REPUTATION = "reputation";
+
+    /** How long a person's lift holds automatic bans of the address off, however long the lifted ban was. */
+    private static final Duration LIFT_HOLDS = Duration.ofHours(24);
+
     private static final long AUTO_BAN_WINDOW_MS = 3_600_000;
 
     /** How many distinct automatic bans may wait for the writer before new ones are dropped. */
@@ -79,6 +90,9 @@ public final class BanService {
     private final LongSupplier clock;
     private final SecurityNotifier notifier;
     private final Executor writer;
+
+    /** Whether another server the spam service trusts saw somebody sign in from an address; asked on the ban writer. */
+    private final Predicate<String> signedInElsewhere;
 
     // Keys (target + scope) an automatic ban is queued for, so a flood of threshold crossings
     // from one actor is one write, not one per request.
@@ -90,13 +104,21 @@ public final class BanService {
     private volatile @Nullable CompletableFuture<Void> nftBoot;
 
     /**
-     * The active ban set, bound to its datasource by {@link DatasourceDerived}.
+     * When each address banned for web traffic is free again ({@link #FOR_GOOD} for never), bound to its datasource by
+     * {@link DatasourceDerived}.
+     *
+     * AIDEV-NOTE: a ban or a lift rereads its own address alone ({@link #recache}); the whole table is read at boot
+     * and after a failure only, since it grows to tens of thousands of rows. The end is kept, so a ban of an hour ends
+     * after an hour here too, not at the next sweep.
      *
      * AIDEV-NOTE: the set belongs to that datasource, never to the JVM: a check against another one reloads (the
      * core datasource-derived binding). A suite that swaps the default datasource per class used
      * to enforce the bans of whichever class loaded the cache first.
      */
-    private final DatasourceDerived<Set<String>> cache = new DatasourceDerived<>(this);
+    private final DatasourceDerived<Map<String, Long>> cache = new DatasourceDerived<>(this);
+
+    /** The end of a ban without one, in {@link #cache}. */
+    private static final long FOR_GOOD = Long.MAX_VALUE;
 
     // AIDEV-NOTE: the auto-ban budget lives HERE, at the autoBan funnel, so
     // every current and future automatic trigger (threat scorer, reputation
@@ -117,7 +139,7 @@ public final class BanService {
 
     /** The production shape: the real clock, operator alerts and the background ban writer. */
     BanService(@NonNull NftService nft) {
-        this(nft, Now::millis, SecurityNotifier.ALERTS, backgroundWriter());
+        this(nft, Now::millis, SecurityNotifier.ALERTS, backgroundWriter(), BanService::otherServersSawASignIn);
     }
 
     /** Test constructor: inject the clock the auto-ban budget window uses; writes run inline. */
@@ -131,17 +153,41 @@ public final class BanService {
         this(nft, clock, notifier, Runnable::run);
     }
 
+    /** Test constructor: additionally inject where automatic bans run; no other server is asked. */
+    BanService(@NonNull NftService nft, @NonNull LongSupplier clock,
+               @NonNull SecurityNotifier notifier, @NonNull Executor writer) {
+        this(nft, clock, notifier, writer, address -> false);
+    }
+
     /**
      * @param writer where automatic bans and cache loads run; {@code Runnable::run} makes them
      *               synchronous, which is what a test asserting on the row right after wants
+     * @param signedInElsewhere whether another server saw somebody sign in from an address; may take seconds
      */
-    BanService(@NonNull NftService nft, @NonNull LongSupplier clock,
-               @NonNull SecurityNotifier notifier, @NonNull Executor writer) {
+    BanService(@NonNull NftService nft, @NonNull LongSupplier clock, @NonNull SecurityNotifier notifier,
+               @NonNull Executor writer, @NonNull Predicate<String> signedInElsewhere) {
         this.nft = nft;
         this.clock = clock;
         this.notifier = notifier;
         this.writer = writer;
+        this.signedInElsewhere = signedInElsewhere;
     }
+
+    /**
+     * @return whether the shared reputation tells of a sign-in from the address; false while the spam service does not
+     *         answer, which changes nothing
+     */
+    private static boolean otherServersSawASignIn(@NonNull String address) {
+        SpamserviceClient client = SpamserviceConnection.get().client();
+        Reputation reputation = client == null ? null : client.reputation(address);
+        Reputation.CategoryEvents signIns = reputation == null ? null
+            : reputation.positiveCategory(SIGN_IN_CATEGORY);
+        return signIns != null && signIns.count() > 0;
+    }
+
+    /** The shared reputation's category of {@link SecurityEventTypes#AUTH_LOGIN_SUCCEEDED}, what stands before its dot. */
+    private static final String SIGN_IN_CATEGORY = SecurityEventTypes.AUTH_LOGIN_SUCCEEDED.substring(0,
+        SecurityEventTypes.AUTH_LOGIN_SUCCEEDED.indexOf('.'));
 
     /**
      * The one daemon thread every automatic ban and background cache load runs on.
@@ -223,7 +269,7 @@ public final class BanService {
         if (!HohenheimSettings.isOn(HohenheimSettings.Security.BANS_ENABLED)) {
             return false;
         }
-        Set<String> bans = this.currentCache();
+        Map<String, Long> bans = this.currentCache();
         if (bans == null) {
             // Boot warms the cache; this is the early-datasource (or swapped-datasource) retry, and it
             // never runs the query on the caller's (I/O) thread.
@@ -232,9 +278,13 @@ public final class BanService {
         }
         if (ip.indexOf(':') >= 0) {
             String key = IpLiterals.subnetKey(ip);
-            return key != null && bans.contains(key);
+            return key != null && stillBanned(bans.get(key));
         }
-        return bans.contains(ip);
+        return stillBanned(bans.get(ip));
+    }
+
+    private static boolean stillBanned(@Nullable Long until) {
+        return until != null && until > Now.millis();
     }
 
     // -----------------------------------------------------------------------
@@ -242,16 +292,39 @@ public final class BanService {
     // -----------------------------------------------------------------------
 
     /**
-     * Automatic-ban entry point (threat scorer, reputation policy): create a ban with the
-     * configured TTL and the caller's reason, in the scope the event type names. Idempotent
+     * Automatic-ban entry point of what THIS server saw (threat scorer): create a ban that lasts as {@link BanLadder}
+     * says, for the caller's reason, in the scope the event type names. Idempotent
      * for an actor already banned IN THAT SCOPE, a no-op when bans are disabled, and subject
      * to the global {@code security.auto_ban_budget_per_hour} budget.
      *
      * Returns before the ban exists: the lookup, the row and the kernel element are the ban
      * writer's work (see the class note), and {@link #awaitPendingWrites} is the seam for a
      * caller that must observe the row.
+     *
+     * @param suspect who may be behind it
+     * @param reason  what was seen, in words; the ban's own reason also says which time this is
      */
-    public void autoBan(@NonNull String ip, @Nullable String eventType, @NonNull String reason) {
+    public void autoBan(@NonNull String ip, @Nullable String eventType, BanLadder.@NonNull Suspect suspect,
+                        @NonNull String reason) {
+        this.queueAutoBan(ip, eventType, suspect, LIFT_HOLDS, reason);
+    }
+
+    /**
+     * {@link #autoBan} over what the shared database holds ({@link ReputationBanPolicy}), this server's own reports
+     * included.
+     *
+     * AIDEV-NOTE: a person's lift takes no report back, so it holds these bans off for as long as the reports of before
+     * the lift still count; a day would let this server's own verdict ban the lifted address again.
+     *
+     * @param counted over how long the shared database counts reports, as its answer said
+     */
+    void reputationBan(@NonNull String ip, BanLadder.@NonNull Suspect suspect, @NonNull Duration counted,
+                       @NonNull String reason) {
+        this.queueAutoBan(ip, REPUTATION, suspect, counted.compareTo(LIFT_HOLDS) > 0 ? counted : LIFT_HOLDS, reason);
+    }
+
+    private void queueAutoBan(@NonNull String ip, @Nullable String eventType, BanLadder.@NonNull Suspect suspect,
+                              @NonNull Duration liftHolds, @NonNull String reason) {
         if (!HohenheimSettings.isOn(HohenheimSettings.Security.BANS_ENABLED)) {
             return;
         }
@@ -276,7 +349,7 @@ public final class BanService {
         try {
             this.writer.execute(() -> {
                 try {
-                    writeAutoBan(ip, normalized, eventType, scope, reason);
+                    writeAutoBan(ip, normalized, eventType, scope, suspect, liftHolds, reason);
                 } catch (RuntimeException failure) {
                     Blast.log("BANS: auto-ban failed for", ip, "-", failure.getMessage());
                 } finally {
@@ -292,10 +365,21 @@ public final class BanService {
     /** The writer half of {@link #autoBan}: dedupe per scope, spend the budget, create the row. */
     private void writeAutoBan(@NonNull String ip, @NonNull String normalized,
                               @Nullable String eventType, @NonNull BanScope scope,
+                              BanLadder.@NonNull Suspect suspect, @NonNull Duration liftHolds,
                               @NonNull String reason) {
+        BanModel bans = Models.get(BanModel.class);
+        if (findActiveBan(bans, normalized, scope) != null) {
+            return;
+        }
+        // Outside the monitor: another server may be asked, and an administrator's ban must not wait for its answer.
+        String known = whoIsKnownAt(normalized, suspect);
+        if (known != null) {
+            logRefusalThrottled(ip, known);
+            return;
+        }
         int exhaustedBudget = 0;
+        boolean banned = false;
         synchronized (this) {
-            BanModel bans = Models.get(BanModel.class);
             // AIDEV-NOTE: the dedupe is PER SCOPE. It used to find any active row for the
             // address, so a web ban from hostname scanning silently suppressed the SSH ban
             // for the same actor's brute force (and vice versa) -- the kernel set for the
@@ -303,9 +387,8 @@ public final class BanService {
             if (findActiveBan(bans, normalized, scope) != null) {
                 return;
             }
-            Duration ttl = autoBanTtl();
-            if (liftHolds(bans, normalized, scope, ttl)) {
-                logRefusalThrottled(ip, "a person lifted its last ban less than " + ttl.toHours() + " h ago");
+            if (isLiftedWithin(liftHolds, bans, normalized, scope)) {
+                logRefusalThrottled(ip, "a person lifted its last ban within the last " + liftHolds.toHours() + " h");
                 return;
             }
 
@@ -324,9 +407,13 @@ public final class BanService {
                 }
             } else {
                 try {
-                    createBanNormalized(bans, normalized, reason, BanModel.SOURCE_AUTO,
-                        eventType, scope, ttl, true);
+                    Earlier earlier = earlierBans(bans, normalized, scope);
+                    int step = REPUTATION.equals(eventType) ? BanLadder.reportedStep(suspect)
+                        : BanLadder.stepOf(suspect, earlier.step());
+                    createBanNormalized(bans, normalized, reasonOf(reason, earlier.count() + 1), BanModel.SOURCE_AUTO,
+                        eventType, scope, BanLadder.lengthOf(suspect, step), step, true);
                     this.completedAutoBans.addLast(now);
+                    banned = true;
                 } catch (RuntimeException e) {
                     Blast.log("BANS: auto-ban failed for", ip, "-", e.getMessage());
                 }
@@ -335,22 +422,90 @@ public final class BanService {
         if (exhaustedBudget > 0) {
             notifyBudgetExhausted(exhaustedBudget);
         }
-    }
-
-    /** @return how long an automatic ban lasts, which is as long as a person's lift holds one off */
-    private static @NonNull Duration autoBanTtl() {
-        return Duration.ofHours(Math.max(1,
-            Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.AUTO_BAN_TTL_HOURS)));
+        if (banned) {
+            tellOtherServers(normalized, eventType, scope, suspect);
+        }
     }
 
     /**
-     * @return whether this actor's newest ban in the scope was lifted within {@code held}; only a person lifts, and a
-     *         ban a person made since is the newer one, which ends the hold
+     * @return why the people known at an address spare it this ban, null when none do; may ask another server, which it
+     *         does only where its answer can matter: a sign-in at a site spares nobody what only a program does
      */
-    private static boolean liftHolds(@NonNull BanModel bans, @NonNull String normalized, @NonNull BanScope scope,
-                                     @NonNull Duration held) {
+    private @Nullable String whoIsKnownAt(@NonNull String normalized, BanLadder.@NonNull Suspect suspect) {
+        Microcopy known = ProtectedVisitors.knownRefusal(normalized, suspect);
+        if (known == null && suspect == BanLadder.Suspect.PERHAPS_A_PERSON
+                && this.signedInElsewhere.test(addressOf(normalized))) {
+            known = ProtectedVisitors.KNOWN_ELSEWHERE;
+        }
+        return known == null ? null : HohenheimViolations.textOf(known);
+    }
+
+    /**
+     * Reports a ban over what only a program does as one event of its own, so the servers sharing the reputation ban
+     * the address at its next request there.
+     *
+     * AIDEV-NOTE: web bans alone, as a reputation ban refuses web traffic: whoever hammered SSH was never declared
+     * unwelcome at a site ({@link BanScope}). A ban another server's evidence made is never reported: two servers would
+     * keep each other's bans alive. A person's lift takes the event back nowhere, since the spam service keeps events:
+     * {@link #reputationBan} says what holds it off here.
+     */
+    private static void tellOtherServers(@NonNull String normalized, @Nullable String eventType,
+                                         @NonNull BanScope scope, BanLadder.@NonNull Suspect suspect) {
+        if (suspect == BanLadder.Suspect.PROGRAM && scope == BanScope.WEB && eventType != null
+                && !REPUTATION.equals(eventType)) {
+            SecurityEvents.report(SecurityEventTypes.ATTACKER_BANNED, addressOf(normalized),
+                Map.of("evidence", eventType));
+        }
+    }
+
+    /** @return the address a ban's key names: itself, or the first of an IPv6 /64 */
+    private static @NonNull String addressOf(@NonNull String normalized) {
+        int prefix = normalized.indexOf('/');
+        return prefix < 0 ? normalized : normalized.substring(0, prefix);
+    }
+
+    /**
+     * The automatic bans of an actor in a scope that still count against it.
+     *
+     * @param count how many ended within {@link BanLadder#REMEMBERED}
+     * @param step  the highest step among them, -1 for none
+     */
+    private record Earlier(int count, int step) {
+    }
+
+    /**
+     * AIDEV-NOTE: a ban a person lifted was a mistake and counts for nothing, a person's own ban says nothing of what
+     * the address did here, and a ban from before the ladder counts as its lowest step: how sure it was is not stored.
+     */
+    private static @NonNull Earlier earlierBans(@NonNull BanModel bans, @NonNull String normalized,
+                                                @NonNull BanScope scope) {
+        int count = 0;
+        int step = -1;
+        for (Row row : bans.find().where(BanModel.IP.eq(normalized)).where(BanModel.SOURCE.eq(BanModel.SOURCE_AUTO))
+                .where(BanModel.LIFTED_AT.isNull())
+                .where(BanModel.EXPIRES_AT.gt(Now.instant().minus(BanLadder.REMEMBERED))).all()) {
+            if (BanScope.fromToken(row.get(BanModel.SCOPE)) == scope) {
+                count++;
+                step = Math.max(step, Objects.requireNonNullElse(row.get(BanModel.STEP), 0));
+            }
+        }
+        return new Earlier(count, step);
+    }
+
+    /** @return what was seen, and from the second ban within a year on which time this is */
+    private static @NonNull String reasonOf(@NonNull String seen, int time) {
+        return time < 2 ? seen : HohenheimViolations.textOf(HohenheimMicrocopy.BAN_CAUSE.of("again")
+            .withArg("cause", seen).withArg("count", time));
+    }
+
+    /**
+     * @return whether this actor's newest ban in the scope was lifted within {@code holds}; only a person lifts,
+     *         and a ban a person made since is the newer one, which ends the hold
+     */
+    private static boolean isLiftedWithin(@NonNull Duration holds, @NonNull BanModel bans, @NonNull String normalized,
+                                          @NonNull BanScope scope) {
         Row lifted = bans.find().where(BanModel.IP.eq(normalized))
-            .where(BanModel.LIFTED_AT.gt(Now.instant().minus(held)))
+            .where(BanModel.LIFTED_AT.gt(Now.instant().minus(holds)))
             .all().stream().filter(row -> BanScope.fromToken(row.get(BanModel.SCOPE)) == scope)
             .max(Comparator.comparingInt(row -> row.get(BanModel.ID))).orElse(null);
         return lifted != null && bans.find().where(BanModel.IP.eq(normalized))
@@ -480,7 +635,7 @@ public final class BanService {
             return existing;
         }
 
-        return createBanNormalized(bans, normalized, reason, source, eventType, scope, ttl, false);
+        return createBanNormalized(bans, normalized, reason, source, eventType, scope, ttl, null, false);
     }
 
     /**
@@ -500,19 +655,19 @@ public final class BanService {
     private @NonNull Row createBanNormalized(@NonNull BanModel bans, @NonNull String normalized,
                                              @Nullable String reason, @NonNull String source,
                                              @Nullable String eventType, @NonNull BanScope scope,
-                                             @Nullable Duration ttl,
+                                             @Nullable Duration ttl, @Nullable Integer step,
                                              boolean rollbackOnNftFailure) {
-        Row row = savedBan(bans, normalized, reason, source, eventType, scope, ttl);
+        Row row = savedBan(bans, normalized, reason, source, eventType, scope, ttl, step);
         boolean nftApplied = nft.addBan(scope, normalized, ttlSeconds(ttl));
         if (!nftApplied && rollbackOnNftFailure) {
             if (!bans.delete(row)) {
                 throw new IllegalStateException("Could not roll back ban after nftables failure");
             }
-            refreshCache();
+            recache(normalized);
             throw new IllegalStateException("nftables rejected the automatic ban");
         }
         this.kernelBehind |= !nftApplied;
-        refreshCache();
+        recache(normalized);
         Blast.log("BANS: banned", normalized, "(" + source + "/" + scope.token() + ")",
             ttl != null ? "for " + ttl : "permanently");
         return row;
@@ -521,7 +676,7 @@ public final class BanService {
     /** @return the new active ban row, saved; the kernel is not told */
     private static @NonNull Row savedBan(@NonNull BanModel bans, @NonNull String normalized, @Nullable String reason,
                                          @NonNull String source, @Nullable String eventType, @NonNull BanScope scope,
-                                         @Nullable Duration ttl) {
+                                         @Nullable Duration ttl, @Nullable Integer step) {
         Instant now = Now.instant();
         Row row = bans.createEmptyRow();
         row.set(BanModel.IP, normalized);
@@ -530,6 +685,7 @@ public final class BanService {
         row.set(BanModel.EVENT_TYPE, eventType);
         row.set(BanModel.SCOPE, scope.token());
         row.set(BanModel.EXPIRES_AT, ttl != null ? now.plus(ttl) : null);
+        row.set(BanModel.STEP, step);
         row.set(BanModel.ACTIVE, true);
         bans.save(row);
         return row;
@@ -563,13 +719,13 @@ public final class BanService {
             for (Row ban : replaced) {
                 stampLifted(bans, ban, liftedBy);
             }
-            made[0] = savedBan(bans, normalized, reason, source, null, scope, ttl);
+            made[0] = savedBan(bans, normalized, reason, source, null, scope, ttl, null);
             datasource.afterTransactionDecision(decision -> {
                 if (decision == Truth.FALSE) return;
                 synchronized (this) {
                     // A lost reply can hide a durable ban. Only the table may tell the sweep what to program.
                     if (decision == Truth.UNDECIDED) this.kernelBehind = true;
-                    refreshCache(true);
+                    recache(normalized);
                     if (decision == Truth.TRUE) replaceElement(scope, normalized, ttl, !replaced.isEmpty());
                 }
             });
@@ -630,7 +786,9 @@ public final class BanService {
         if (ip != null && scope != null && findActiveBan(bans, ip, scope) == null) {
             this.kernelBehind |= !nft.removeBan(scope, ip);
         }
-        refreshCache();
+        if (ip != null) {
+            recache(ip);
+        }
     }
 
     /** Stamps the lift columns on the stored ban by its id; the kernel is not told. */
@@ -646,8 +804,9 @@ public final class BanService {
     public @NonNull List<Row> listActive() {
         BanModel bans = Models.get(BanModel.class);
         List<Row> result = new ArrayList<>();
+        Instant now = Now.instant();
         for (Row row : bans.find().noCache().where(BanModel.ACTIVE.eq(true)).all()) {
-            if (BanModel.blockedNow(row, Now.instant())) {
+            if (BanModel.blockedNow(row, now)) {
                 result.add(row);
             }
         }
@@ -673,8 +832,8 @@ public final class BanService {
     }
 
     /**
-     * Deactivate expired DB rows (the kernel already timed their elements out)
-     * and refresh the cache. Called by the sweeper task.
+     * Deactivate expired DB rows (the kernel already timed their elements out) and drop them from the cache, which
+     * stopped refusing them when they ended. Called by the sweeper task.
      *
      * @return the number of rows deactivated
      */
@@ -686,8 +845,9 @@ public final class BanService {
             .where(BanModel.EXPIRES_AT.lte(Now.instant()))
             .assign(BanModel.ACTIVE, false)
             .updateAll();
-        if (updated > 0) {
-            refreshCache();
+        Map<String, Long> cached = this.currentCache();
+        if (cached != null) {
+            cached.values().removeIf(until -> !stillBanned(until));
         }
         return updated;
     }
@@ -759,31 +919,56 @@ public final class BanService {
     // Cache
     // -----------------------------------------------------------------------
 
-    /** Rebuild the in-memory active-IP set from the database. */
+    /** Reads every active web ban into the memory anew: at boot, and where nothing is loaded. */
     public synchronized void refreshCache() {
-        refreshCache(false);
-    }
-
-    private void refreshCache(boolean invalidateOnFailure) {
         try {
             // WEB scope only: this cache IS the proxy's HTTP/TLS refusal, and an SSH
             // brute-forcer was never declared unwelcome on a customer's website.
-            Datasource source = Models.get(BanModel.class).getResolvedDatasource();
-            this.cache.refresh(source, resolved -> Db.supply(resolved, () -> {
-                Set<String> ips = new HashSet<>();
-                for (Row row : listActive()) {
-                    String ip = row.get(BanModel.IP);
-                    if (ip != null && BanScope.WEB == BanScope.fromToken(row.get(BanModel.SCOPE))) {
-                        ips.add(ip);
+            this.cache.refresh(Models.get(BanModel.class).getResolvedDatasource(), resolved ->
+                Db.supply(resolved, () -> {
+                    Map<String, Long> ends = new ConcurrentHashMap<>();
+                    for (Row row : listActive()) {
+                        String ip = row.get(BanModel.IP);
+                        if (ip != null && BanScope.WEB == BanScope.fromToken(row.get(BanModel.SCOPE))) {
+                            ends.merge(ip, endOf(row), Math::max);
+                        }
                     }
-                }
-                return Set.copyOf(ips);
-            }));
+                    return ends;
+                }));
         } catch (RuntimeException e) {
-            // Replace atomically on success. A stale snapshot after a possible commit must allow a retry.
-            if (invalidateOnFailure) this.cache.clear();
             Blast.log("BANS: cache refresh failed -", e.getMessage());
         }
+    }
+
+    /**
+     * Rereads one address's web bans after a write of one, whatever the table holds beside it. A read that fails
+     * forgets everything, since the write may be durable: the next check loads it all again.
+     */
+    private void recache(@NonNull String normalized) {
+        Map<String, Long> cached = this.currentCache();
+        if (cached == null) {
+            refreshCache();
+            return;
+        }
+        try {
+            BanModel bans = Models.get(BanModel.class);
+            Long until = Db.supply(bans.getResolvedDatasource(), () ->
+                activeBans(bans, normalized, BanScope.WEB).stream().map(BanService::endOf).max(Long::compare)
+                    .orElse(null));
+            if (until == null) {
+                cached.remove(normalized);
+            } else {
+                cached.put(normalized, until);
+            }
+        } catch (RuntimeException e) {
+            this.cache.clear();
+            Blast.log("BANS: the ban of", normalized, "could not be reread -", e.getMessage());
+        }
+    }
+
+    private static @NonNull Long endOf(@NonNull Row ban) {
+        Instant expires = ban.get(BanModel.EXPIRES_AT);
+        return expires == null ? FOR_GOOD : expires.toEpochMilli();
     }
 
     /** Load the cache on the writer, at most one load queued at a time. */
@@ -811,8 +996,8 @@ public final class BanService {
         this.cache.clear();
     }
 
-    /** @return the loaded ban set when it was read from the datasource BanModel resolves to now, else null */
-    private @Nullable Set<String> currentCache() {
+    /** @return the loaded bans when it was read from the datasource BanModel resolves to now, else null */
+    private @Nullable Map<String, Long> currentCache() {
         BanModel model = Models.get(BanModel.class);
         return model.resolvesDatasource() ? this.cache.peek(model.getResolvedDatasource()) : null;
     }

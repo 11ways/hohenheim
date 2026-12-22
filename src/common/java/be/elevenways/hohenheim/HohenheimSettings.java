@@ -1088,9 +1088,25 @@ public class HohenheimSettings {
 
         public static final SettingDefinition<Integer> AUTO_BAN_TTL_HOURS = GROUP.buildSetting("auto_ban_ttl_hours",
                 Integer.class)
-            .defaultValue(24)
+            .defaultValue(720)
             .suffix("h")
-            .description("Lifetime of an automatically created ban")
+            .description("How long the first automatic ban of an address lasts when only a program does what it did "
+                + "(asked for password files, tried sign-in names, failed to sign in faster than a person types)")
+            .build();
+
+        public static final SettingDefinition<Integer> AUTO_BAN_PERSON_HOURS = GROUP.buildSetting(
+                "auto_ban_person_hours", Integer.class)
+            .defaultValue(1)
+            .suffix("h")
+            .description("How long the first automatic ban of an address lasts when a person could have done what it "
+                + "did (a forgotten password); back within a year it is a day, then as long as a program's")
+            .build();
+
+        public static final SettingDefinition<Integer> AUTO_BAN_REPEAT_DAYS = GROUP.buildSetting(
+                "auto_ban_repeat_days", Integer.class)
+            .defaultValue(365)
+            .suffix("d")
+            .description("How long an address is banned that comes back within a year after a program's ban ended")
             .build();
 
         public static final SettingDefinition<Integer> AUTO_BAN_BUDGET_PER_HOUR =

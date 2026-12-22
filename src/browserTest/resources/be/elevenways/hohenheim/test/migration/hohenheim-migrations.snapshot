@@ -655,3 +655,10 @@ table migration:be.elevenways.hohenheim@2026_12_15_000001
   op create_table:speed_weekly[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,host_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=servers.id:CASCADE:null,weekday|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,hour|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,minute|integer|null=false|uniq=false|pk=false|auto=false|def=lit:0|len=null|prec=null,null,set_at|datetime|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,set_by|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
   op data:birth hohenheim:disk_pool_member generation@1
   op data:birth hohenheim:dynamic_dns_name generation@1
+table migration:be.elevenways.hohenheim@2026_12_22_000001
+  checksum 0d703028ac567e16e309690d790e48229f1b5a265b2e32f24dc4c52e075c0d54
+  class be.elevenways.hohenheim.migration.M028_KnownAddresses
+  name known_addresses
+  op add_column:bans:step|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_index:known_addresses:known_addresses_address_unique(address):unique
+  op create_table:known_addresses[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,address|string|null=false|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,panel_on|date|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,site_on|date|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]

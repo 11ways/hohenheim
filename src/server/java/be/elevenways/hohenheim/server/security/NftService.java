@@ -11,7 +11,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -148,11 +151,24 @@ public class NftService {
     public record ActiveBan(@NonNull BanScope scope, @NonNull String ip, @Nullable Long ttlSeconds) {}
 
     /**
+     * How many bans one element line and one nft call of {@link #resync} carry.
+     *
+     * AIDEV-NOTE: short lines on purpose: the privileged helper judges a ruleset character by character, and bash finds
+     * a character of a long line slower the further it stands. One call must end well inside the runner's 10 seconds.
+     */
+    private static final int BANS_PER_LINE = 50;
+    private static final int BANS_PER_CALL = 1_000;
+
+    /** How many refused calls a resync takes before it stops: past them it is nft that fails, not one ban. */
+    private static final int REFUSALS_PER_RESYNC = 64;
+
+    /**
      * Full resync (used at boot): flush all four sets and re-add every active DB
      * ban into the set its scope names, so the database stays the source of truth
-     * over kernel state.
+     * over kernel state. The bans go in by the thousand; a call the kernel refuses is halved until the ban it refuses
+     * stands alone, so one bad ban never keeps the others out.
      *
-     * @return true when disabled or the kernel took every command
+     * @return true when disabled or the kernel took every ban
      */
     public synchronized boolean resync(@NonNull List<ActiveBan> active) {
         if (!isEnabled()) {
@@ -162,11 +178,50 @@ public class NftService {
         for (String set : List.of(SET_V4, SET_V6, SET_SSH_V4, SET_SSH_V6)) {
             applied &= run(List.of("flush", "set", "inet", table(), set));
         }
-        for (ActiveBan ban : active) {
-            applied &= run(List.of("add", "element", "inet", table(), setFor(ban.scope(), ban.ip()),
-                elementLiteral(ban.ip(), ban.ttlSeconds())));
+        if (!applied) {
+            return false;   // the next sweep tries again; the proxy's own refusal reads the table meanwhile
+        }
+        AtomicInteger refusals = new AtomicInteger();
+        for (int from = 0; from < active.size(); from += BANS_PER_CALL) {
+            applied &= load(active.subList(from, Math.min(active.size(), from + BANS_PER_CALL)), refusals);
+        }
+        if (refusals.get() >= REFUSALS_PER_RESYNC) {
+            Blast.log("NFT: resync stopped after", refusals.get(), "refused calls; the bans it had not reached yet are"
+                + " in no kernel set until a later sweep");
         }
         return applied;
+    }
+
+    /** Adds these bans in one call, or in halves where the kernel refuses them together. */
+    private boolean load(@NonNull List<ActiveBan> bans, @NonNull AtomicInteger refusals) {
+        if (refusals.get() >= REFUSALS_PER_RESYNC) {
+            return false;
+        }
+        if (this.run(List.of("-f", "-"), elementLines(bans))) {
+            return true;
+        }
+        refusals.incrementAndGet();
+        int half = bans.size() / 2;
+        return half > 0 && this.load(bans.subList(0, half), refusals)
+            & this.load(bans.subList(half, bans.size()), refusals);
+    }
+
+    /** @return the {@code add element} lines of these bans, a set's own on lines of their own */
+    static @NonNull String elementLines(@NonNull List<ActiveBan> bans) {
+        Map<String, List<String>> elements = new LinkedHashMap<>();
+        for (ActiveBan ban : bans) {
+            elements.computeIfAbsent(setFor(ban.scope(), ban.ip()), set -> new ArrayList<>())
+                .add(element(ban.ip(), ban.ttlSeconds()));
+        }
+        StringBuilder lines = new StringBuilder();
+        elements.forEach((set, members) -> {
+            for (int from = 0; from < members.size(); from += BANS_PER_LINE) {
+                lines.append("add element inet ").append(table()).append(' ').append(set).append(" { ")
+                    .append(String.join(", ", members.subList(from, Math.min(members.size(), from + BANS_PER_LINE))))
+                    .append(" }\n");
+            }
+        });
+        return lines.toString();
     }
 
     /** The set a ban belongs in: its scope picks the rule pair, its family the address type. */
@@ -179,10 +234,11 @@ public class NftService {
     }
 
     static @NonNull String elementLiteral(@NonNull String ip, @Nullable Long ttlSeconds) {
-        if (ttlSeconds == null) {
-            return "{ " + ip + " }";
-        }
-        return "{ " + ip + " timeout " + Math.max(1, ttlSeconds) + "s }";
+        return "{ " + element(ip, ttlSeconds) + " }";
+    }
+
+    private static @NonNull String element(@NonNull String ip, @Nullable Long ttlSeconds) {
+        return ttlSeconds == null ? ip : ip + " timeout " + Math.max(1, ttlSeconds) + "s";
     }
 
     /** The web ports a ban is scoped to by default: HTTP's and HTTPS's, as the default-port table names them. */
@@ -256,11 +312,17 @@ public class NftService {
     }
 
     private boolean run(@NonNull List<String> nftArgs) {
+        return this.run(nftArgs, null);
+    }
+
+    /** @param stdin the ruleset {@code nft -f -} reads, null for a command that is all in its arguments */
+    private boolean run(@NonNull List<String> nftArgs, @Nullable String stdin) {
         try {
-            NftRunner.Result result = runner.run(nftArgs, null);
+            NftRunner.Result result = runner.run(nftArgs, stdin);
             if (!result.ok()) {
+                String said = result.stderr().trim();
                 Blast.log("NFT: command failed (exit", result.exitCode() + "):",
-                    String.join(" ", nftArgs), "-", result.stderr().trim());
+                    String.join(" ", nftArgs), "-", said.substring(0, Math.min(said.length(), 500)));
             }
             return result.ok();
         } catch (Exception e) {

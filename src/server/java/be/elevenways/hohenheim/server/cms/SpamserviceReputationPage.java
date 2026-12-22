@@ -28,7 +28,6 @@ import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.field.StringField;
-import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.result.ActionResult;
@@ -182,8 +181,7 @@ public final class SpamserviceReputationPage extends PanelPage {
         Map<String, ReputationScore.Reported> negative = new LinkedHashMap<>();
         categoryMap(diagnostic.events()).forEach((category, value) -> negative.put(category,
             new ReputationScore.Reported(count(value), value instanceof Map<?, ?> line
-                && RawValues.map(line.get("types")).get(SecurityEventTypes.PROBE) instanceof Number probes
-                ? probes.longValue() : 0)));
+                ? typeCounts(RawValues.map(line.get("types"))) : Map.of())));
         return ReputationScore.weigh(negative,
             counts(categoryMap(diagnostic.positive())), settings);
     }
@@ -225,6 +223,17 @@ public final class SpamserviceReputationPage extends PanelPage {
         if (!(value instanceof Map<?, ?> map)) return 0;
         Object count = map.get("count");
         return count instanceof Number number ? number.longValue() : 0;
+    }
+
+    /** @return how many of each event type a category's line counts */
+    private static Map<String, Long> typeCounts(Map<String, Object> types) {
+        Map<String, Long> result = new LinkedHashMap<>();
+        types.forEach((type, value) -> {
+            if (value instanceof Number number) {
+                result.put(type, number.longValue());
+            }
+        });
+        return result;
     }
 
     private static Map<String, Long> counts(Map<String, Object> values) {

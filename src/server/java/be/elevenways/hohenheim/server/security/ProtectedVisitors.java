@@ -8,6 +8,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.net.AddressScope;
 import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.zenit.server.security.SecurityEvent;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -140,6 +141,42 @@ public final class ProtectedVisitors {
             }
         }
         return List.copyOf(ranges);
+    }
+
+    /** Why no automatic ban is made of an address another server saw somebody sign in from. */
+    static final Microcopy KNOWN_ELSEWHERE = HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_known_elsewhere");
+
+    /**
+     * Why an AUTOMATIC ban of an address is refused although it is not this installation's own: somebody signed in from
+     * it lately ({@link KnownPeople}). Use of the panel or the tools spares it every automatic ban; a sign-in at a site
+     * spares it only what a person could have done, or one good password would hide a guesser.
+     *
+     * AIDEV-NOTE: apart from {@link #refusal}, {@link #protects} and {@link #ranges} on purpose. Those say an address
+     * IS this installation's own; a known person's address is somebody else's and only gets the benefit of the doubt:
+     * a person's own ban of it works, a site's limit per visitor holds for it (a limit is no penalty), it is judged
+     * and counted like any other, and no server's sshd is told of it, whose list is for one's own networks.
+     *
+     * @param address as a ban stores it: an IPv4 address or an IPv6 /64; may read the database
+     * @return null when nobody known spares it
+     */
+    static @Nullable Microcopy knownRefusal(@NonNull String address, BanLadder.@NonNull Suspect suspect) {
+        KnownPeople.Days days = KnownPeople.INSTANCE.daysOf(address);
+        if (days.panel() != null) {
+            return HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_known_panel")
+                .withArg("date", days.panel().toString());
+        }
+        return days.site() == null || suspect == BanLadder.Suspect.PROGRAM ? null
+            : HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_known_site").withArg("date", days.site().toString());
+    }
+
+    /**
+     * Whether the servers sharing a reputation hear of an event: of nothing this installation's own addresses set off,
+     * and of an address whose people use the panel only that somebody signed in there. What spares an address every
+     * automatic ban here may not get it banned elsewhere.
+     */
+    public static boolean isReported(@NonNull SecurityEvent event) {
+        return !protects(event.remoteIp()) && (SecurityEventClassification.isPositive(event.type())
+            || !KnownPeople.INSTANCE.usesThePanel(event.remoteIp()));
     }
 
     /** @return the range a ban of an address in {@code range} would veto: an IPv6 range at most as narrow as /64 */

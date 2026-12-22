@@ -9938,8 +9938,7 @@ else
             \"nftables_enabled\": $role_firewall,
             \"nftables_ports\": \"80,443\",
             \"nftables_ssh_ports\": \"22\",
-            \"ssh_watch_enabled\": $role_firewall,
-            \"auto_ban_ttl_hours\": 24
+            \"ssh_watch_enabled\": $role_firewall
         },
         \"sftp\": {
             \"enabled\": $([ "$SFTP_ON" = yes ] && printf true || printf false)
