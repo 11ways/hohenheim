@@ -108,8 +108,9 @@ public final class AccessLog {
                 if (siteId != NO_SITE) LiveServer.INVALIDATIONS.changed(TOPIC, ModelChanges.Keys.of(siteId));
             } catch (Exception ignored) {
                 // Don't let logging break request handling
+            } finally {
+                next.proceed();
             }
-            next.proceed();
         });
     }
 

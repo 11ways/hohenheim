@@ -185,6 +185,12 @@ class AccessLogTest {
         assertThat(redacted.get(1)).as("step 3: the token reads as its place, in the target and the referer")
             .contains("\"GET /app/arrive?code=<token> ").contains("\"https://from.example/back?door=<token>\"")
             .doesNotContain(token);
+
+        // Step 4: an address nesting thousands of others in its query is answered and logged as any other.
+        assertThat(ProxyTestSupport.rawRequest(port, "log.access.test", "/app/nested?" + "a=?".repeat(5_000)))
+            .as("step 4: the request is answered").contains("logged");
+        assertThat(awaitLines(logFile, 3).get(2)).as("step 4: its line hides the value whole")
+            .contains("\"GET /app/nested?a=<token> ");
     }
 
     @Test
