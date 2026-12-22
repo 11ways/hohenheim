@@ -108,9 +108,10 @@ public record TrafficView(@NonNull SpanChoice choice, @NonNull List<Figure> figu
      * @param share   for a share cell, the row's part of {@code shareOf}; null for any other cell
      * @param shareOf what a share cell's part is out of
      * @param href    where the cell leads (a site's Traffic tab, a path's access log lines), null for nowhere
+     * @param note    what is known of what its words name, said after them; null for nothing
      */
     @HawkeyeClass
     public record Cell(@NonNull Microcopy text, boolean mono, boolean figure, @Nullable Integer share, int shareOf,
-                       @Nullable String href) {
+                       @Nullable String href, @Nullable Microcopy note) {
     }
 }

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.cms.TrafficReads;
 import be.elevenways.hohenheim.server.cms.UsageReads;
 import be.elevenways.hohenheim.server.proxy.AccessLogReader;
+import be.elevenways.hohenheim.server.security.VisitorFacts;
 import be.elevenways.hohenheim.server.traffic.UsageLevel;
 import be.elevenways.hohenheim.site.SiteAccessLogOperations;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
@@ -285,7 +286,8 @@ final class HohenheimTrafficTools {
                     + " line holds every one not listed:"
                 : "top " + top.token() + ", each its requests, bytes sent" + (timed ? ", median and slowest 5"
                     + " percent in ms" : "") + (last ? ", when last asked" : "") + ", then its site where it names"
-                    + " one and its key; the last line holds every one not listed:");
+                    + " one and its key" + (top == TrafficReads.Top.VISITORS ? ", then what is known of its address"
+                    + " where anything is" : "") + "; the last line holds every one not listed:");
             List<String> rows = new ArrayList<>();
             for (DataTable.Line line : table.lines()) {
                 boolean other = RecordFacet.MORE_SLUG.equals(line.groups().getLast().key());
@@ -302,7 +304,12 @@ final class HohenheimTrafficTools {
                 if (line.groups().size() > 1 && !other) {
                     row.append(' ').append(line.groups().getFirst().label());
                 }
-                rows.add(row.append(' ').append(line.groups().getLast().label()).toString());
+                row.append(' ').append(line.groups().getLast().label());
+                VisitorFacts.Facts facts = top == TrafficReads.Top.VISITORS
+                    ? VisitorFacts.INSTANCE.of(line.groups().getLast().key()) : null;
+                Microcopy known = facts == null ? null : facts.inWords();
+                rows.add(known == null ? row.toString()
+                    : row.append(", ").append(context.access().text(known)).toString());
             }
             response.untrusted(top.token(), rows.isEmpty() ? "none" : String.join("\n", rows));
         }

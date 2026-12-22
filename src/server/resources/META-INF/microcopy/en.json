@@ -4957,6 +4957,7 @@
     "text": "Expires",
     "scope": "hohenheim_field"
   },
+  "ban_refusal_verified_agent": {"text": "a verified search engine or other crawler", "scope": "violations"},
   "ban_refusal_empty": {"text": "no address was given", "scope": "violations"},
   "ban_refusal_not_literal": {"text": "not a literal IP address", "scope": "violations"},
   "ban_refusal_loopback": {"text": "loopback address", "scope": "violations"},
@@ -16046,6 +16047,10 @@
   "settings.hohenheim.security.container_log_max_size_mb.help": "Size at which one managed container's log file rotates; 0 or less uses the default.",
   "settings.hohenheim.security.container_pids_limit.label": "Container process limit",
   "settings.hohenheim.security.container_pids_limit.help": "Maximum number of processes one managed container may run, so a fork bomb exhausts its own cgroup instead of the host's process table; 0 or less uses the default.",
+  "settings.hohenheim.security.crawler_limit_at_once.label": "Requests at once per verified search engine",
+  "settings.hohenheim.security.crawler_limit_at_once.help": "A search engine or other crawler known by the addresses its operator publishes or by its operator's own network; what a request calls itself is never read. Counted at each address apart. More is answered 429, which makes it slow down. 0 switches it off. Needs the spam service.",
+  "settings.hohenheim.security.crawler_limit_per_minute.label": "Requests per minute per verified search engine",
+  "settings.hohenheim.security.crawler_limit_per_minute.help": "A search engine or other crawler known by the addresses its operator publishes or by its operator's own network; what a request calls itself is never read. Counted at each address apart. More is answered 429, which makes it slow down. 0 switches it off. Needs the spam service.",
   "settings.hohenheim.security.default_event_weight.label": "Default event weight",
   "settings.hohenheim.security.default_event_weight.help": "Ban-score weight of event types that have no built-in weight.",
   "settings.hohenheim.security.domain_miss_ban_threshold.label": "Ban score threshold",
@@ -16080,6 +16085,10 @@
   "settings.hohenheim.security.visitor_limit_at_once.help": "A visitor is one IPv4 address or one IPv6 /64, counted at each address apart. More is answered 429. 0 switches it off. This server's own addresses, the never-ban list and linked servers have no limit.",
   "settings.hohenheim.security.visitor_limit_per_minute.label": "Requests per minute per visitor",
   "settings.hohenheim.security.visitor_limit_per_minute.help": "A visitor is one IPv4 address or one IPv6 /64, counted at each address apart. More is answered 429. 0 switches it off.",
+  "settings.hohenheim.security.watched_limit_at_once.label": "Requests at once from hosting, VPN and Tor networks",
+  "settings.hohenheim.security.watched_limit_at_once.help": "A visitor whose network is known for hosting, VPN, Tor, proxies or abuse, counted at each address apart. More is answered 429; it is never a reason to block. 0 gives them the ordinary limit. Needs the spam service.",
+  "settings.hohenheim.security.watched_limit_per_minute.label": "Requests per minute from hosting, VPN and Tor networks",
+  "settings.hohenheim.security.watched_limit_per_minute.help": "A visitor whose network is known for hosting, VPN, Tor, proxies or abuse, counted at each address apart. More is answered 429; it is never a reason to block. 0 gives them the ordinary limit. Needs the spam service.",
   "settings.hohenheim.ssl.acme_directory_url.label": "ACME directory URL",
   "settings.hohenheim.ssl.acme_directory_url.help": "ACME directory URL of the certificate authority; empty uses Let's Encrypt, production or staging per the staging switch.",
   "settings.hohenheim.ssl.dns_hook_command.label": "DNS hook command",
@@ -22322,6 +22331,11 @@
   "column_name": {"text": "Name", "scope": "traffic_screen"},
   "column_resolver": {"text": "Resolver", "scope": "traffic_screen"},
   "column_type": {"text": "Type", "scope": "traffic_screen"},
+  "visitor_verified": {"text": "Verified {$name}", "scope": "traffic_screen"},
+  "visitor_hosting": {"text": "Hosting network", "scope": "traffic_screen"},
+  "visitor_vpn": {"text": "VPN", "scope": "traffic_screen"},
+  "visitor_tor": {"text": "Tor", "scope": "traffic_screen"},
+  "visitor_proxy": {"text": "Proxy", "scope": "traffic_screen"},
   "column_requests": {"text": "Requests", "scope": "traffic_screen"},
   "column_questions": {"text": "Questions", "scope": "traffic_screen"},
   "column_share": {"text": "Share", "scope": "traffic_screen"},
@@ -22450,6 +22464,20 @@
     {"text": "Per minute", "scope": "hohenheim_field"},
     {"text": "Requests one visitor may start in a minute. Empty follows the setting under Blocking and firewall; 0 sets no limit.", "scope": "help"}
   ],
+  "crawler_limit_at_once": [
+    {"text": "Search engines: at once", "scope": "hohenheim_field"},
+    {"text": "Requests of one verified search engine in progress at the same time. Empty follows the setting under Blocking and firewall; 0 sets no limit. Needs the spam service.", "scope": "help"}
+  ],
+  "crawler_limit_per_minute": [
+    {"text": "Search engines: per minute", "scope": "hohenheim_field"},
+    {"text": "Requests one verified search engine may start in a minute. Empty follows the setting under Blocking and firewall; 0 sets no limit. Needs the spam service.", "scope": "help"}
+  ],
+  "stricter_countries": [
+    {"text": "Stricter for visitors from", "scope": "hohenheim_field"},
+    {"text": "Two-letter country codes, such as CN. Visitors from there get the stricter limits of hosting networks and are never refused for it. Needs the spam service.", "scope": "help"}
+  ],
+  "stricter_countries_add": {"text": "Add a country", "scope": "hohenheim_field"},
+  "country_code_unknown": {"text": "{$code} is no country code: write its two letters, such as CN", "scope": "violations"},
   "readable_by_websites": [
     {"text": "Other websites that may read this", "scope": "hohenheim_field"},
     {"text": "Which other websites a visitor's browser lets read this site's answers, such as a page fetching a file from here; nobody by default.", "scope": "help"}

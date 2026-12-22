@@ -170,8 +170,11 @@ public final class SpamserviceReputationPage extends PanelPage {
         ReputationScore.Settings settings = scoreSettings();
         ReputationDiagnostic diagnostic = client.diagnoseReputation(ip);
         ReputationScore score = weighted(diagnostic, settings);
+        // An address that is no verified crawler's says so with a null, which is nothing to read here.
+        Map<String, Object> told = new LinkedHashMap<>(diagnostic.datasets());
+        told.values().removeIf(Objects::isNull);
         return new Explanation(diagnostic.ip(), diagnostic.subnet(),
-            SpamserviceRemoteStore.nameValueRows(diagnostic.datasets()), categories(diagnostic.events()),
+            SpamserviceRemoteStore.nameValueRows(told), categories(diagnostic.events()),
             categories(diagnostic.positive()), weightedRows(score), score.net(), settings.threshold(),
             settings.positiveWeight());
     }

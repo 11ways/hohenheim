@@ -1,23 +1,29 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.hohenheim.model.SpamserviceUse;
 import be.elevenways.hohenheim.ports.PortLedger;
+import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.server.cms.SpamserviceChoicePage;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceApp;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceJarHook;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceTemplateSeeder;
+import be.elevenways.hohenheim.server.task.SecuritySweep;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -49,6 +55,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -408,6 +415,99 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
     }
 
     /** @return the Access cluster's tabs as the operator sees them */
+    /** A person's lift is told to the servers sharing the spam service, and theirs ends a ban made here over them. */
+    @Test
+    void aLiftReachesTheServersSharingTheSpamService() throws Exception {
+        McpHttpSession admin = McpCalls.presetSession(
+            Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)),
+            URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        Duration start = Now.offset();
+        try (FakeSpamservice shared = FakeSpamservice.start(Map.of())) {
+            // 1. The last ban of an address lifted, the spam service hears at once from when on nothing said here
+            //    counts any more; an IPv6 /64 is named by its first address.
+            ban("203.0.113.80", BanScope.WEB, "proxy.probe");
+            ban("203.0.113.80", BanScope.SSH, "ssh.password_failed");
+            ban("2001:db8:80:80::1", BanScope.WEB, "proxy.probe");
+            long before = Now.millis();
+            BanService.INSTANCE.lift(BanService.INSTANCE.blockingNow("203.0.113.80").getFirst(), "Test Admin");
+            for (String ip : List.of("203.0.113.80", "2001:db8:80:80::1")) {
+                McpHttpSession.Answer lifted = admin.call("ban_set", Map.of("ip", ip, "remove", true));
+                assertThat(lifted.error()).as("step 1: " + lifted.text()).isFalse();
+            }
+            untilTold(shared, 2);
+            assertThat(shared.takenBack()).as("step 1: each address once, not while a ban of it stayed")
+                .extracting(Map.Entry::getKey).containsExactly("203.0.113.80", "2001:db8:80:80::");
+            assertThat(shared.takenBack()).as("step 1: up to its lift").allMatch(told -> told.getValue() >= before
+                && told.getValue() <= Now.millis());
+
+            // 2. What the spam service did not confirm is said again by the hourly sweep, once; the lift of a ban a
+            //    person made anew is not said, one before a new automatic ban is.
+            shared.knowsWithdrawals(false);
+            ban("203.0.113.81", BanScope.WEB, "proxy.probe");
+            ban("203.0.113.82", BanScope.WEB, "proxy.probe");
+            ban("203.0.113.87", BanScope.WEB, "proxy.probe");
+            BanService.INSTANCE.lift(BanService.INSTANCE.blockingNow("203.0.113.87").getFirst(), "Test Admin");
+            ban("203.0.113.87", BanScope.WEB, "proxy.probe");
+            BanService.INSTANCE.lift(BanService.INSTANCE.blockingNow("203.0.113.81").getFirst(), "Test Admin");
+            BanService.INSTANCE.lift(BanService.INSTANCE.blockingNow("203.0.113.82").getFirst(), "Test Admin");
+            BanService.INSTANCE.createBan("203.0.113.82", "after all", BanModel.SOURCE_MANUAL, null,
+                Duration.ofHours(1));
+            Poll.until("the spam service was asked at once", Duration.ofSeconds(5), Duration.ofMillis(10),
+                () -> shared.withdrawalsUnknown() == 3);
+            SecuritySweep.sweep();
+            assertThat(shared.takenBack()).as("step 2: an older spam service takes none").hasSize(2);
+            shared.knowsWithdrawals(true);
+            shared.takenBack().clear();
+            SecuritySweep.sweep();
+            assertThat(shared.takenBack()).as("step 2: said again").extracting(Map.Entry::getKey)
+                .contains("203.0.113.81", "203.0.113.87").doesNotContain("203.0.113.82");
+            shared.takenBack().clear();
+            SecuritySweep.sweep();
+            assertThat(shared.takenBack()).as("step 2: confirmed is not said again").isEmpty();
+
+            // 3. Others took back what they reported: a ban made here over it ends when what is left earns none, stays
+            //    when other evidence does or no answer comes, and is no lift. A ban over what this server saw stays.
+            for (String ip : List.of("203.0.113.83", "203.0.113.84", "203.0.113.85")) {
+                ban(ip, BanScope.WEB, "reputation");
+            }
+            ban("203.0.113.86", BanScope.WEB, "proxy.probe");
+            // The unanswered one was said first: it holds up none of the others.
+            shared.takenBackElsewhere("203.0.113.85", -1);
+            shared.takenBackElsewhere("203.0.113.83", 0);
+            shared.takenBackElsewhere("203.0.113.84", 3);
+            shared.takenBackElsewhere("203.0.113.86", 0);
+            SecuritySweep.sweep();
+            assertThat(BanService.INSTANCE.isBanned("203.0.113.83")).as("step 3: nothing is left of it").isFalse();
+            assertThat(Models.get(BanModel.class).find().where(BanModel.IP.eq("203.0.113.83")).first()
+                .get(BanModel.LIFTED_AT)).as("step 3: nobody lifted it").isNull();
+            for (String ip : List.of("203.0.113.84", "203.0.113.85", "203.0.113.86")) {
+                assertThat(BanService.INSTANCE.isBanned(ip)).as("step 3: %s", ip).isTrue();
+            }
+
+            // 4. The unanswered one is asked about again by a later sweep, however long ago it was said.
+            shared.reports("203.0.113.85", 0);
+            Now.setOffset(start.plusHours(5));
+            SecuritySweep.sweep();
+            assertThat(BanService.INSTANCE.isBanned("203.0.113.85")).as("step 4: answered now").isFalse();
+        } finally {
+            Now.setOffset(start);
+            for (Row left : BanService.INSTANCE.listActive()) {
+                if (left.get(BanModel.IP).startsWith("203.0.113.8")) Models.get(BanModel.class).delete(left);
+            }
+            BanService.INSTANCE.refreshCache();
+        }
+    }
+
+    private static void ban(String ip, BanScope scope, String eventType) {
+        BanService.INSTANCE.createBan(ip, "seen", BanModel.SOURCE_AUTO, eventType, scope, Duration.ofDays(30));
+    }
+
+    private static void untilTold(FakeSpamservice shared, int times) {
+        Poll.until("the spam service is told", Duration.ofSeconds(5), Duration.ofMillis(10),
+            () -> shared.takenBack().size() >= times);
+    }
+
     private static List<String> accessTabs(AccessContext operator) {
         Panel admin = PanelRegistry.getBySlug("admin");
         PanelCluster access = (PanelCluster) admin.entryBySlug(HohenheimSlugs.Cluster.ACCESS);

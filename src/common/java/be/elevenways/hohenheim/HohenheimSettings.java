@@ -1012,6 +1012,43 @@ public class HohenheimSettings {
                 + "more is answered 429. 0 or less sets no limit")
             .build();
 
+        // AIDEV-NOTE: chosen so that an honest machine never meets them, from a week of Robbedoes' and Merlina's logs
+        // (2026-12-15 to 12-21). Of 35,386 visitors from hosting networks that asked for no file a scanner asks for,
+        // 30 at once and 400 a minute would have refused 23, most of them crawlers at Merlina's Mastodon; 1,179 other
+        // Mastodon servers never passed 4 at once or 331 a minute. A verified crawler reached 79 at once and 160 a
+        // minute there. They count only while a spam service says what a visitor's address is.
+        public static final SettingDefinition<Integer> WATCHED_LIMIT_AT_ONCE =
+                GROUP.buildSetting("watched_limit_at_once", Integer.class)
+            .defaultValue(30)
+            .description("Requests in flight at one address of a visitor from a network known for hosting, VPN, Tor, "
+                + "proxies or abuse; "
+                + "0 or less gives them the ordinary limit")
+            .build();
+
+        public static final SettingDefinition<Integer> WATCHED_LIMIT_PER_MINUTE =
+                GROUP.buildSetting("watched_limit_per_minute", Integer.class)
+            .defaultValue(400)
+            .description("Requests a minute at one address of a visitor from a network known for hosting, VPN, Tor, "
+                + "proxies or abuse; "
+                + "0 or less gives them the ordinary limit")
+            .build();
+
+        public static final SettingDefinition<Integer> CRAWLER_LIMIT_AT_ONCE =
+                GROUP.buildSetting("crawler_limit_at_once", Integer.class)
+            .defaultValue(50)
+            .description("Requests in flight at one address of a crawler verified by its operator's own addresses "
+                + "or network; "
+                + "0 or less sets no limit")
+            .build();
+
+        public static final SettingDefinition<Integer> CRAWLER_LIMIT_PER_MINUTE =
+                GROUP.buildSetting("crawler_limit_per_minute", Integer.class)
+            .defaultValue(200)
+            .description("Requests a minute at one address of a crawler verified by its operator's own addresses "
+                + "or network; "
+                + "0 or less sets no limit")
+            .build();
+
         public static final SettingDefinition<Boolean> BANS_ENABLED = GROUP.buildSetting("bans_enabled", Boolean.class)
             .defaultValue(true)
             .description("Enforce IP bans in the proxy (HTTP refusal and TLS handshake refusal) "

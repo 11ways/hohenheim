@@ -284,10 +284,14 @@ public final class ThreatScorer {
         }
 
         /**
-         * What the events inside the window say of who set them off: a program when the points of what only a program
-         * does pass the threshold by themselves, or when the failed sign-ins came faster than a person types.
+         * What the events inside the window say of who set them off: a program when more than half of the score is of
+         * what only a program does, or when the failed sign-ins came faster than a person types.
+         *
+         * AIDEV-NOTE: more than half, not past the threshold alone: whoever guesses SSH names sets off a wrong password
+         * with every unknown name, so what only a program does shares its score with what a person could have done. One
+         * mistyped name before the wrong passwords of the right one stays far under half.
          */
-        synchronized Crossing crossing(String actor, String type, int score, long windowStart, int threshold) {
+        synchronized Crossing crossing(String actor, String type, int score, long windowStart) {
             int events = 0;
             int programs = 0;
             int typed = 0;
@@ -312,7 +316,7 @@ public final class ThreatScorer {
                 }
             }
             boolean fast = typed >= TYPED_ENOUGH && lastTyped - firstTyped < TYPED_APART_MS * (typed - 1);
-            return new Crossing(actor, type, score, events, fast || programs > threshold
+            return new Crossing(actor, type, score, events, fast || programs * 2 > score
                 ? BanLadder.Suspect.PROGRAM : BanLadder.Suspect.PERHAPS_A_PERSON, fast);
         }
 
@@ -553,7 +557,7 @@ public final class ThreatScorer {
         int score = entry.recentPointCount(windowStart);
         AutoBanTrigger trigger = this.autoBanTrigger;
         if (trigger != null && score > banThreshold) {
-            trigger.onThresholdCrossed(entry.crossing(key, type, score, windowStart, banThreshold));
+            trigger.onThresholdCrossed(entry.crossing(key, type, score, windowStart));
         }
         return score;
     }

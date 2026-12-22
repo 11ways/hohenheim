@@ -4957,6 +4957,7 @@
     "text": "Vervalt",
     "scope": "hohenheim_field"
   },
+  "ban_refusal_verified_agent": {"text": "een geverifieerde zoekmachine of andere crawler", "scope": "violations"},
   "ban_refusal_empty": {"text": "er is geen adres opgegeven", "scope": "violations"},
   "ban_refusal_not_literal": {"text": "dit is geen IP-adres", "scope": "violations"},
   "ban_refusal_loopback": {"text": "een loopbackadres", "scope": "violations"},
@@ -16046,6 +16047,10 @@
   "settings.hohenheim.security.container_log_max_size_mb.help": "Grootte waarop het logbestand van een beheerde container roteert; 0 of minder gebruikt de standaardwaarde.",
   "settings.hohenheim.security.container_pids_limit.label": "Proceslimiet per container",
   "settings.hohenheim.security.container_pids_limit.help": "Maximaal aantal processen dat een beheerde container mag draaien, zodat een forkbom zijn eigen cgroup uitput in plaats van de procestabel van de host; 0 of minder gebruikt de standaardwaarde.",
+  "settings.hohenheim.security.crawler_limit_at_once.label": "Verzoeken tegelijk per geverifieerde zoekmachine",
+  "settings.hohenheim.security.crawler_limit_at_once.help": "Een zoekmachine of andere crawler, herkend aan de adressen die de beheerder publiceert of aan diens eigen netwerk; hoe een verzoek zichzelf noemt, telt nooit. Per adres apart geteld. Meer krijgt antwoord 429, waardoor ze vertraagt. 0 schakelt het uit. Vereist de spamservice.",
+  "settings.hohenheim.security.crawler_limit_per_minute.label": "Verzoeken per minuut per geverifieerde zoekmachine",
+  "settings.hohenheim.security.crawler_limit_per_minute.help": "Een zoekmachine of andere crawler, herkend aan de adressen die de beheerder publiceert of aan diens eigen netwerk; hoe een verzoek zichzelf noemt, telt nooit. Per adres apart geteld. Meer krijgt antwoord 429, waardoor ze vertraagt. 0 schakelt het uit. Vereist de spamservice.",
   "settings.hohenheim.security.default_event_weight.label": "Standaardgewicht per gebeurtenis",
   "settings.hohenheim.security.default_event_weight.help": "Gewicht in de banscore voor gebeurtenistypes zonder ingebouwd gewicht.",
   "settings.hohenheim.security.domain_miss_ban_threshold.label": "Drempelscore voor verbanning",
@@ -16080,6 +16085,10 @@
   "settings.hohenheim.security.visitor_limit_at_once.help": "Een bezoeker is een IPv4-adres of een IPv6-/64, per adres apart geteld. Meer krijgt antwoord 429. 0 schakelt het uit. De eigen adressen van deze server, de lijst van nooit te blokkeren adressen en gekoppelde servers hebben geen limiet.",
   "settings.hohenheim.security.visitor_limit_per_minute.label": "Verzoeken per minuut per bezoeker",
   "settings.hohenheim.security.visitor_limit_per_minute.help": "Een bezoeker is een IPv4-adres of een IPv6-/64, per adres apart geteld. Meer krijgt antwoord 429. 0 schakelt het uit.",
+  "settings.hohenheim.security.watched_limit_at_once.label": "Verzoeken tegelijk vanaf hosting-, VPN- en Tor-netwerken",
+  "settings.hohenheim.security.watched_limit_at_once.help": "Een bezoeker wiens netwerk bekendstaat om hosting, VPN, Tor, proxy's of misbruik, per adres apart geteld. Meer krijgt antwoord 429; het is nooit een reden om te blokkeren. 0 geeft hun de gewone limiet. Vereist de spamservice.",
+  "settings.hohenheim.security.watched_limit_per_minute.label": "Verzoeken per minuut vanaf hosting-, VPN- en Tor-netwerken",
+  "settings.hohenheim.security.watched_limit_per_minute.help": "Een bezoeker wiens netwerk bekendstaat om hosting, VPN, Tor, proxy's of misbruik, per adres apart geteld. Meer krijgt antwoord 429; het is nooit een reden om te blokkeren. 0 geeft hun de gewone limiet. Vereist de spamservice.",
   "settings.hohenheim.ssl.acme_directory_url.label": "ACME-directory-URL",
   "settings.hohenheim.ssl.acme_directory_url.help": "ACME-directory-URL van de certificaatautoriteit; leeg gebruikt Let's Encrypt, productie of staging volgens de stagingschakelaar.",
   "settings.hohenheim.ssl.dns_hook_command.label": "DNS-hookcommando",
@@ -22322,6 +22331,11 @@
   "column_name": {"text": "Naam", "scope": "traffic_screen"},
   "column_resolver": {"text": "Resolver", "scope": "traffic_screen"},
   "column_type": {"text": "Type", "scope": "traffic_screen"},
+  "visitor_verified": {"text": "Geverifieerde {$name}", "scope": "traffic_screen"},
+  "visitor_hosting": {"text": "Hostingnetwerk", "scope": "traffic_screen"},
+  "visitor_vpn": {"text": "VPN", "scope": "traffic_screen"},
+  "visitor_tor": {"text": "Tor", "scope": "traffic_screen"},
+  "visitor_proxy": {"text": "Proxy", "scope": "traffic_screen"},
   "column_requests": {"text": "Verzoeken", "scope": "traffic_screen"},
   "column_questions": {"text": "Vragen", "scope": "traffic_screen"},
   "column_share": {"text": "Aandeel", "scope": "traffic_screen"},
@@ -22450,6 +22464,20 @@
     {"text": "Per minuut", "scope": "hohenheim_field"},
     {"text": "Verzoeken die één bezoeker per minuut mag beginnen. Leeg volgt de instelling onder Blokkeren en firewall; 0 stelt geen limiet.", "scope": "help"}
   ],
+  "crawler_limit_at_once": [
+    {"text": "Zoekmachines: tegelijk", "scope": "hohenheim_field"},
+    {"text": "Verzoeken van één geverifieerde zoekmachine die tegelijk lopen. Leeg volgt de instelling onder Blokkeren en firewall; 0 stelt geen limiet. Vereist de spamservice.", "scope": "help"}
+  ],
+  "crawler_limit_per_minute": [
+    {"text": "Zoekmachines: per minuut", "scope": "hohenheim_field"},
+    {"text": "Verzoeken die één geverifieerde zoekmachine per minuut mag beginnen. Leeg volgt de instelling onder Blokkeren en firewall; 0 stelt geen limiet. Vereist de spamservice.", "scope": "help"}
+  ],
+  "stricter_countries": [
+    {"text": "Strenger voor bezoekers uit", "scope": "hohenheim_field"},
+    {"text": "Landcodes van twee letters, zoals CN. Bezoekers daarvandaan krijgen de strengere limieten van hostingnetwerken en worden er nooit om geweigerd. Vereist de spamservice.", "scope": "help"}
+  ],
+  "stricter_countries_add": {"text": "Land toevoegen", "scope": "hohenheim_field"},
+  "country_code_unknown": {"text": "{$code} is geen landcode: schrijf de twee letters, zoals CN", "scope": "violations"},
   "readable_by_websites": [
     {"text": "Andere websites die dit mogen lezen", "scope": "hohenheim_field"},
     {"text": "Welke andere websites de browser van een bezoeker de antwoorden van deze site laat lezen, zoals een pagina die hier een bestand ophaalt; standaard niemand.", "scope": "help"}

@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.hohenheim.server.security.ReputationBanPolicy;
 import be.elevenways.hohenheim.server.security.ThreatScorer;
+import be.elevenways.hohenheim.server.security.VisitorFacts;
 import be.elevenways.hohenheim.server.sitetype.ProbeableUpstream;
 import be.elevenways.hohenheim.server.sitetype.SiteHealth;
 import be.elevenways.hohenheim.server.sitetype.SiteRequestHandler;
@@ -401,9 +402,11 @@ public class SiteDispatcher implements HttpHandler {
         }
 
         // --- Threat scoring: a known hostname with a wrong path is a plain 404,
-        //     not a domain-scanning signal. What a request to a served name earns is
-        //     judged once it is answered (ServedAnswers). ---
-        if (entry == null && !resolution.hostnameKnown() && !ours) {
+        //     not a domain-scanning signal, and a verified crawler scans for nobody.
+        //     What a request to a served name earns is judged once it is answered
+        //     (ServedAnswers). ---
+        if (entry == null && !resolution.hostnameKnown() && !ours
+                && !VisitorFacts.INSTANCE.isVerifiedAgent(clientIp)) {
             int score = threatScorer.recordMiss(clientIp, hostname);
             int threshold = Zenit.SETTINGS_VALUES.getValue(
                 HohenheimSettings.Security.DOMAIN_MISS_THRESHOLD);

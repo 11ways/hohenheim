@@ -26,6 +26,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -60,6 +61,15 @@ public final class FakeSpamservice implements AutoCloseable {
     private final Map<String, String> ensured = new ConcurrentHashMap<>();
     /** Per sample, the score a rescore gives it. */
     private final Map<String, Integer> rescores = new ConcurrentHashMap<>();
+    /** Every report this Hohenheim took back, in order: the address and up to when. */
+    private final List<Map.Entry<String, Long>> takenBack = new CopyOnWriteArrayList<>();
+    /** The addresses other servers took their reports back about, each with when they said so, in that order. */
+    private final List<Map.Entry<String, Long>> takenBackElsewhere = new CopyOnWriteArrayList<>();
+    /** How many probes other servers still report, by address; below zero, it answers 503 about it. */
+    private final Map<String, Integer> probes = new ConcurrentHashMap<>();
+    private volatile boolean knowsWithdrawals = true;
+    /** How often it answered that it knows no withdrawals. */
+    private final AtomicInteger withdrawalsUnknown = new AtomicInteger();
     /** The keys it accepts: {@link #KEY}, and an own app's it stands in for. */
     private final Set<String> accepted = ConcurrentHashMap.newKeySet();
     /** The addresses it answers for besides its own: an own app's loopback address. */
@@ -79,7 +89,28 @@ public final class FakeSpamservice implements AutoCloseable {
             answer(exchange, 200, Map.of("client_id", UUID.randomUUID().toString(),
                 "external_id", String.valueOf(field(body, "external_id")), "created", true, "key_added", true));
         });
-        handlers.put("/v1/reputation", exchange -> answer(exchange, 200, Map.of("ip", "", "score", 0)));
+        handlers.put("/v1/reputation", exchange -> {
+            Integer reported = this.probes.get(String.valueOf(field(body(exchange), "ip")));
+            answer(exchange, reported != null && reported < 0 ? 503 : 200, reported == null || reported <= 0
+                ? Map.of("ip", "", "score", 0) : Map.of("ip", "", "events", Map.of("window_days", 7, "categories",
+                    Map.of("proxy", Map.of("count", reported, "last_at", 0,
+                        "types", Map.of("proxy.probe", reported))))));
+        });
+        handlers.put("/v1/withdrawals", exchange -> {
+            if (!this.knowsWithdrawals) {
+                this.withdrawalsUnknown.incrementAndGet();
+                answer(exchange, 404, Map.of("error", Map.of("code", "not_found", "message", "No such page")));
+            } else if ("GET".equals(exchange.getRequestMethod())) {
+                long since = Long.parseLong(query(exchange).getOrDefault("since", "0"));
+                answer(exchange, 200, Map.of("withdrawals", this.takenBackElsewhere.stream()
+                    .filter(told -> told.getValue() >= since)
+                    .map(told -> Map.of("ip", told.getKey(), "at", told.getValue())).toList()));
+            } else {
+                String body = body(exchange);
+                this.takenBack.add(Map.entry(String.valueOf(field(body, "ip")), Long.valueOf(field(body, "up_to"))));
+                answer(exchange, 200, Map.of("withdrawn", true));
+            }
+        });
         // Its own settings, one per group the settings page words, read as the spam service's settings API answers.
         handlers.put("/v1/manage/settings", exchange -> answer(exchange, 200, Map.of("revision", "r1",
             "settings", List.of(setting("scoring.spam_threshold", "Spam threshold", 50)))));
@@ -159,6 +190,32 @@ public final class FakeSpamservice implements AutoCloseable {
     public void standsInFor(String address, String key) {
         this.standsInFor.add(address);
         this.accepted.add(key);
+    }
+
+    /** @return every report this Hohenheim took back, in order: the address and up to when */
+    public List<Map.Entry<String, Long>> takenBack() {
+        return this.takenBack;
+    }
+
+    /** Has it know withdrawals, or answer 404 as one from before them does. */
+    public void knowsWithdrawals(boolean knows) {
+        this.knowsWithdrawals = knows;
+    }
+
+    /** @return how often it answered that it knows no withdrawals */
+    public int withdrawalsUnknown() {
+        return this.withdrawalsUnknown.get();
+    }
+
+    /** Says another server took its reports about an address back; {@code left} probes are still reported by others. */
+    public void takenBackElsewhere(String ip, int left) {
+        this.takenBackElsewhere.add(Map.entry(ip, Now.millis()));
+        this.probes.put(ip, left);
+    }
+
+    /** Has it answer that others report so many probes of an address; 503 for a number below zero. */
+    public void reports(String ip, int probes) {
+        this.probes.put(ip, probes);
     }
 
     /** Stops answering for good: every later dial finds nothing at the address. */

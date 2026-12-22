@@ -38,7 +38,8 @@ import java.util.function.Supplier;
  * server-side, BanService normalizes the ban target). Positive events offset
  * negative events only within the same category using
  * {@code security.reputation_positive_event_weight}; sustained lookup failure
- * reports into {@link SpamserviceHealth}.
+ * reports into {@link SpamserviceHealth}. What the same answer says of the address itself (a verified crawler, its
+ * network, its country) is kept for the limits ({@link VisitorFacts}), whether reputation bans are on or not.
  */
 public final class ReputationBanPolicy {
 
@@ -75,6 +76,9 @@ public final class ReputationBanPolicy {
     private final @Nullable ReputationLookup lookupOverride;
     private final BanSink banSink;
     private final Consumer<Runnable> executor;
+
+    /** Whether a spam service can be asked, read with the settings. */
+    private volatile boolean available;
 
     // Settings snapshot, refreshed at most every SETTINGS_TTL_MS.
     private volatile long settingsReadAt = 0;
@@ -174,7 +178,7 @@ public final class ReputationBanPolicy {
     public void noteRequest(@Nullable String ip) {
         refreshSettings();
         ReputationScore.Settings snapshot = this.settings;
-        if (!snapshot.enabled() || ip == null || !IpLiterals.isLiteral(ip)) {
+        if (!this.available || ip == null || !IpLiterals.isLiteral(ip)) {
             return;
         }
 
@@ -202,7 +206,7 @@ public final class ReputationBanPolicy {
         this.executor.accept(() -> evaluate(ip, snapshot));
     }
 
-    /** The async part: pull reputation and ban when the category sum crosses the threshold. */
+    /** The async part: pull reputation, keep its facts, and ban when the category sum crosses the threshold. */
     private void evaluate(@NonNull String ip, ReputationScore.@NonNull Settings settings) {
         try {
             ReputationLookup lookup = resolveLookup();
@@ -217,6 +221,10 @@ public final class ReputationBanPolicy {
                 return;
             }
             SpamserviceHealth.active().recordSuccess("reputation lookup");
+            VisitorFacts.INSTANCE.learn(ip, reputation);
+            if (!settings.enabled()) {
+                return;
+            }
 
             ReputationScore score = ReputationScore.calculate(reputation, settings);
             if (!score.reaches(settings)) {
@@ -227,6 +235,19 @@ public final class ReputationBanPolicy {
             // The lookup contract is fail-open; anything else must not kill the job runner.
             Blast.log("SECURITY: reputation evaluation failed for", ip, "-", e.getMessage());
         }
+    }
+
+    /**
+     * Asks anew, past every cache, whether what is reported of an address still earns a ban.
+     *
+     * @param extraDays how many days older than usual a report may be and count, for a ban made that long ago
+     * @return null when the service does not answer or no reputation bans anybody here
+     */
+    @Nullable Boolean stillEarnsBan(@NonNull SpamserviceClient client, @NonNull String ip, int extraDays) {
+        refreshSettings();
+        ReputationScore.Settings snapshot = this.settings;
+        Reputation reputation = snapshot.enabled() ? client.reputationNow(ip, extraDays) : null;
+        return reputation == null ? null : ReputationScore.calculate(reputation, snapshot).reaches(snapshot);
     }
 
     private @Nullable ReputationLookup resolveLookup() {
@@ -244,9 +265,9 @@ public final class ReputationBanPolicy {
         }
         this.settingsReadAt = now;
 
+        this.available = Boolean.TRUE.equals(this.availabilitySource.get());
         this.settings = ReputationScore.Settings.of(this.categoriesSource.get(),
-            this.thresholdSource.get(), this.positiveWeightSource.get(),
-            Boolean.TRUE.equals(this.availabilitySource.get()));
+            this.thresholdSource.get(), this.positiveWeightSource.get(), this.available);
     }
 
     static @NonNull Set<String> parseCategories(@Nullable String setting) {

@@ -76,6 +76,8 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
             //    response times as timings, two across under it, its tables, each row a name a person reads, the
             //    bots one group that opens to each; never the other site's path.
             page.setViewportSize(1280, 800);
+            KnownVisitors.hosting("127.0.0.1");
+            cleanUp.push(KnownVisitors::forget);
             navigateToApp(tab(HohenheimSlugs.ADMIN, fixture.siteA, ""));
             waitForHydration();
             assertThat(page.locator("[data-hh-traffic-figure='requests']").textContent()).as("step 1: requests")
@@ -108,8 +110,8 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
                 .textContent()).as("step 1: the group opens to each bot").contains("Googlebot");
             assertThat(page.locator("[data-hh-traffic-table='statuses']").textContent()).as("step 1: statuses")
                 .contains("404");
-            assertThat(page.locator("[data-hh-traffic-table='visitors']").textContent()).as("step 1: whole address")
-                .contains("127.0.0.1");
+            assertThat(page.locator("[data-hh-traffic-table='visitors']").textContent()).as("step 1: whole address,"
+                + " and what is known of it in words").containsPattern("127\\.0\\.0\\.1\\s+Hosting network");
             assertThat(page.locator("[data-hh-traffic-table='pages'] a").first().getAttribute("href"))
                 .as("step 1: a path leads to its access log lines")
                 .contains("/" + HohenheimSlugs.Tab.ACCESS_LOG).contains("path=");

@@ -280,11 +280,11 @@ public final class HohenheimSecurity {
 
     /**
      * Scores an event some part of this server saw a visitor set off; one of this installation's own addresses
-     * ({@link ProtectedVisitors}) scores nothing, whichever part saw it.
+     * ({@link ProtectedVisitors}) and a verified crawler ({@link VisitorFacts}) score nothing, whichever part saw it.
      */
     static void scoreVisitor(@NonNull ThreatScorer scorer, @NonNull String ip, @NonNull String type,
                              @Nullable Map<String, String> detail) {
-        if (!ProtectedVisitors.protects(ip)) {
+        if (!ProtectedVisitors.protects(ip) && !VisitorFacts.INSTANCE.isVerifiedAgent(ip)) {
             scorer.recordEvent(ip, type, detail);
         }
     }

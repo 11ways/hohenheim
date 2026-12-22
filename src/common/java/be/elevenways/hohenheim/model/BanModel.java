@@ -80,7 +80,8 @@ public class BanModel extends Model {
         .build());
     /**
      * The step of an automatic ban on the ladder of lengths (BanLadder), 0 the lowest: the next ban within a year climbs
-     * from it. Null for a ban a person made and for one from before the ladder, which counts as the lowest.
+     * from it. Null for a ban a person made and for one from before the ladder, which counts as the lowest and by how
+     * many there are.
      */
     public static final IntegerField STEP = SCHEMA.addField(IntegerField.builder().name("step").nullable(true).build());
     public static final DateTimeField EXPIRES_AT = SCHEMA.addField(

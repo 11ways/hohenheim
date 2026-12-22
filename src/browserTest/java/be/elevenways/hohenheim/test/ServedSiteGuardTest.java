@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.security.BanLadder;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.security.KnownPeople;
@@ -531,6 +532,48 @@ class ServedSiteGuardTest {
         assertThat(ProtectedVisitors.isReported(probe("203.0.113.56"))).as("step 2: the scan stays here").isFalse();
         assertThat(ProtectedVisitors.isReported(new SecurityEvent(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED,
             "203.0.113.56", Now.millis(), null))).as("step 2: a sign-in is told").isTrue();
+    }
+
+    /** A search engine asks for what others link to: it earns no ban, and one address's name says nothing. */
+    @Test
+    void aVerifiedCrawlerIsNeverScoredNorBannedAutomatically() throws Exception {
+        String crawler = "203.0.113.70";
+        String rented = "203.0.113.71";
+        KnownVisitors.verified(crawler, "Googlebot");
+        KnownVisitors.hosting(rented);
+        try {
+            // 1. Probes and names nobody serves count for nothing, here and at the servers sharing the reputation.
+            try (Visitor visitor = new Visitor(crawler)) {
+                visitor.askTimes(5, "GET", PLAIN, "/.env", 404);
+                visitor.askTimes(30, "GET", "nobody-serves-this.test", "/", 404);
+                assertThat(visitor.score()).as("step 1: not scored").isZero();
+                assertThat(visitor.banned()).as("step 1: not banned").isNull();
+            }
+            assertThat(ProtectedVisitors.isReported(probe(crawler))).as("step 1: nobody hears of it").isFalse();
+
+            // 2. No automatic ban is made of it whoever asks for one; a person's own still works.
+            BanService.INSTANCE.autoBan(crawler, SecurityEventTypes.PROBE, BanLadder.Suspect.PROGRAM, "seen");
+            BanService.INSTANCE.awaitPendingWrites();
+            assertThat(BanService.INSTANCE.blockingNow(crawler)).as("step 2: spared").isEmpty();
+            Row ban = BanService.INSTANCE.createBan(crawler, "by hand", BanModel.SOURCE_MANUAL, null, null);
+            assertThat(BanService.INSTANCE.isBanned(crawler)).as("step 2: by hand").isTrue();
+            BanService.INSTANCE.lift(ban, "Test Admin");
+
+            // 3. The same agent name from elsewhere spares nobody, and a hosting network is no reason for anything: its
+            //    visitor is served until its third probe, like any other.
+            try (Visitor visitor = new Visitor(rented)) {
+                for (int probe = 1; probe <= 2; probe++) {
+                    assertThat(visitor.ask("GET", PLAIN, "/.env", "User-Agent: Googlebot/2.1\r\n"))
+                        .as("step 3: probe %d", probe).isEqualTo(404);
+                }
+                assertThat(visitor.banned()).as("step 3: two probes").isNull();
+                visitor.askTimes(1, "GET", PLAIN, "/", 200);
+                visitor.askTimes(1, "GET", PLAIN, "/.env", 404);
+                assertThat(visitor.banned()).as("step 3: three").isEqualTo("Asked for 3 files no visitor asks for");
+            }
+        } finally {
+            KnownVisitors.forget();
+        }
     }
 
     /** @return what is remembered of the people at an address, null for nobody known */

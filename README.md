@@ -363,6 +363,10 @@ that wrapper):
         "domain_miss_decay_per_hit":  2,
         "visitor_limit_at_once":      50,  // requests of one visitor in flight at one address; 0 = no limit
         "visitor_limit_per_minute":   400, // requests one visitor may start at one address in a minute; 0 = no limit
+        "watched_limit_at_once":      30,  // the same for visitors from hosting, VPN, Tor, proxy and abused networks;
+        "watched_limit_per_minute":   400, //   0 = the ordinary limit
+        "crawler_limit_at_once":      50,  // the same for a verified search engine or other crawler; 0 = no limit
+        "crawler_limit_per_minute":   200,
         "bans_enabled":               true,
         "never_ban":                  [],  // one operator IP, CIDR or hostname per item
         "nftables_enabled":           false,
@@ -828,6 +832,22 @@ included; a WebSocket and an event stream give theirs back when their answer
 starts, since they are held open on purpose. A refusal never counts towards a
 ban. This installation's own visitors (`ProtectedVisitors`, below) have no limit.
 
+**What the spam service knows of a visitor.** The background look-up below also
+says what an address is, and `VisitorFacts` keeps it in memory for the last 20,000
+visitors: the crawler it is verified as, by the addresses its operator publishes
+or by its operator's own network (never by what a request calls itself), its
+network's kind and its country. A verified crawler has a limit of its own
+(`crawler_limit_at_once`, `crawler_limit_per_minute`, which an address may also
+hold), and is never scored, reported or banned automatically. A visitor from a
+network known for hosting, VPN, Tor, proxies or abuse has the stricter
+`watched_limit_*`, and so have visitors from the countries an address names in
+`stricter_countries` (two-letter codes). An address with its own ordinary limit is stricter for them
+by as much as the settings are. These lists only ever change a limit: none is a
+reason to refuse or ban. Whoever nothing is known of (not looked up yet, no
+answer, no spam service, one too old to verify crawlers) is an ordinary visitor.
+The traffic page's visitors and `traffic_read top=visitors` say what is known in
+words ("Verified Googlebot", "Hosting network").
+
 **Ban granularity.** IPv4 actors are banned by exact address. IPv6 actors are
 banned by their **/64 network**: a single v6 actor typically controls the
 whole /64, so per-address bans would be useless against address rotation.
@@ -864,16 +884,24 @@ and keys, rate limits, anything nobody judged) starts at the bottom; what only a
 does (file probes, names this server does not serve, XML-RPC calls, SSH user sweeps, or
 failed sign-ins on average under three seconds apart) starts at 30 days. Banned again in
 the same scope within a year after its last automatic ban ended, an address climbs one
-step. A ban over other servers' reports never climbs: 30 days when what only a program
-does reaches the threshold by itself, else a day. Who may be behind an event type is
-declared beside its weight in `ThreatScorer`. The ban's reason says what was seen and
-which time this is.
+step, and it never stands lower than its number of earlier bans would have put it. A ban
+over other servers' reports never climbs and is no earlier ban either: 30 days when what
+only a program does reaches the threshold by itself, else a day. Who may be behind an
+event type is declared beside its weight in `ThreatScorer`; an address is a program's
+when more than half of its points are of what only a program does. The ban's reason says
+what was seen and which time this is.
 
 **One server's verdict holds on all.** A web ban over what only a program does is
 reported to the spam service as one `proxy.attacker_banned` event, which reaches the
 others' threshold alone. A ban over other servers' reports is never reported again, an
-SSH ban neither (the others refuse web traffic). Lifting a ban takes that event back
-nowhere: the others keep their own bans until somebody lifts them there.
+SSH ban neither (the others refuse web traffic).
+
+**A lift reaches the others.** When a person lifts the last ban of an address, the spam
+service is told that what this server and its apps reported of it up to then no longer
+counts (`SharedLifts`, `POST /v1/withdrawals`); the hourly security sweep says it again for
+a week until it is confirmed. The same sweep asks what the others took back, and ends this
+server's own ban over the shared reputation when what is left no longer reaches the
+threshold. What other servers saw themselves stays, and so do their own bans over it.
 
 **People we know.** An address (IPv6: its /64) from which somebody signed in used this
 Hohenheim's panel or tools within the last 30 days is never banned automatically, and only
@@ -886,8 +914,8 @@ hand works, a site's limits hold, and no server's sshd exempts it.
 **A lift holds.** After a person lifts a ban, no automatic ban of that address
 (in the same scope, web or SSH) is made for 24 hours, whatever the score says, and none
 over the shared reputation for as long as the spam service counts reports
-(`reputation.window_days`, 7), since a lift takes no report back. The lifted ban never
-counts as an earlier one; a person banning it again ends the hold.
+(`reputation.window_days`, 7), since a lift takes no other server's report back. The
+lifted ban never counts as an earlier one; a person banning it again ends the hold.
 
 **Safety rails.** Loopback, private/link-local ranges, the server's own
 addresses and every linked server (by its address in Servers, resolved in the

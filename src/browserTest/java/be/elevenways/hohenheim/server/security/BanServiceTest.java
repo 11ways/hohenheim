@@ -643,8 +643,23 @@ class BanServiceTest {
                 requireLength(service, "192.0.2.85", Duration.ofDays(1));
                 pass(Duration.ofDays(30));
             }
+            // Nor is it an earlier ban of the address here: its own first one lasts as long as anybody's.
+            requireBanned(service, "192.0.2.84", PERSON, Duration.ofHours(1), "seen");
 
-            // 6. The lengths are settings, and one set shorter than the step before it never shortens a return.
+            // 6. Bans from before the ladder stored no step: their number says how high the address stands, two of them
+            //    a person's third length and fifteen the top; lifted ones and other servers' still count for nothing.
+            earlierWithoutAStep("192.0.2.88", 2, "auth.lockout", false);
+            requireBanned(service, "192.0.2.88", PERSON, Duration.ofDays(30),
+                "seen; the third ban of this address in a year");
+            earlierWithoutAStep("192.0.2.89", 15, "ssh.password_failed", false);
+            earlierWithoutAStep("192.0.2.89", 15, "proxy.probe", false);
+            requireBanned(service, "192.0.2.89", PERSON, Duration.ofDays(365),
+                "seen; ban number 31 of this address in a year");
+            earlierWithoutAStep("192.0.2.79", 15, "proxy.probe", true);
+            earlierWithoutAStep("192.0.2.79", 15, "reputation", false);
+            requireBanned(service, "192.0.2.79", PERSON, Duration.ofHours(1), "seen");
+
+            // 7. The lengths are settings, and one set shorter than the step before it never shortens a return.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_PERSON_HOURS, 2);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_TTL_HOURS, 12);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_REPEAT_DAYS, 90);
@@ -661,6 +676,22 @@ class BanServiceTest {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_PERSON_HOURS, 1);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_TTL_HOURS, 720);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_REPEAT_DAYS, 365);
+        }
+    }
+
+    /** Automatic bans that ended yesterday and stored no step, as every one from before the ladder. */
+    private static void earlierWithoutAStep(String ip, int times, String eventType, boolean lifted) {
+        BanModel bans = Models.get(BanModel.class);
+        for (int i = 0; i < times; i++) {
+            Row row = bans.createEmptyRow();
+            row.set(BanModel.IP, ip);
+            row.set(BanModel.SOURCE, BanModel.SOURCE_AUTO);
+            row.set(BanModel.EVENT_TYPE, eventType);
+            row.set(BanModel.SCOPE, BanScope.WEB.token());
+            row.set(BanModel.EXPIRES_AT, Now.instant().minus(Duration.ofDays(2)));
+            row.set(BanModel.LIFTED_AT, lifted ? Now.instant().minus(Duration.ofDays(3)) : null);
+            row.set(BanModel.ACTIVE, false);
+            bans.save(row);
         }
     }
 
@@ -697,7 +728,7 @@ class BanServiceTest {
             () -> false), Now::millis, (event, subject, message) -> { }, Runnable::run, address -> {
                 asked.add(address);
                 return address.equals("192.0.2.92") || address.equals("2001:db8:92:1::");
-            });
+            }, (banId, address, at) -> { });
         List<SecurityEvent> reported = new CopyOnWriteArrayList<>();
         SecurityEventSink sink = reported::add;
         SecurityEvents.addSink(sink);

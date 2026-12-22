@@ -29,6 +29,12 @@
         .hh-traffic-mono {
             font-family: var(--pl-font-family-mono);
         }
+
+        /* What is known of a visitor, after its address. */
+        .hh-traffic-note {
+            margin-inline-start: var(--pl-space-xs);
+            color: var(--pl-color-text-muted);
+        }
     }
 
     /* One chart in its card. */
@@ -57,7 +63,7 @@
         {% elseif shown.href != null %}
         <pl-table-cell breakAnywhere><a href={% shown.href %} class:hh-traffic-mono={% shown.mono %}>{{ shown.text }}</a></pl-table-cell>
         {% else %}
-        <pl-table-cell breakAnywhere><span class:hh-traffic-mono={% shown.mono %}>{{ shown.text }}</span></pl-table-cell>
+        <pl-table-cell breakAnywhere><span class:hh-traffic-mono={% shown.mono %}>{{ shown.text }}</span>{% if shown.note != null %} <span class="hh-traffic-note">{{ shown.note }}</span>{% /if %}</pl-table-cell>
         {% /if %}
     }
 

@@ -177,7 +177,12 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
             assertThat(browsers.text()).as("step 4: the browsers, a tool no family names by the name it sent")
                 .contains("Firefox").contains("Proteus-Client").doesNotContain("agent_").doesNotContain("tool:");
             assertThat(admin.call("traffic_read", Map.of("site", servedCode, "top", "visitors")).text())
-                .as("step 4: the visitors in full").contains("127.0.0.1");
+                .as("step 4: the visitors in full, nothing said of who nothing is known of").contains("127.0.0.1")
+                .doesNotContain("127.0.0.1,");
+            KnownVisitors.verified("127.0.0.1", "Googlebot");
+            assertThat(admin.call("traffic_read", Map.of("site", servedCode, "top", "visitors")).text())
+                .as("step 4: what is known of one, in words").contains("127.0.0.1, Verified Googlebot");
+            KnownVisitors.forget();
             McpHttpSession.Answer none = admin.call("traffic_read", Map.of("site",
                 McpCalls.code(SiteModel.MODEL_ID, quiet, operator)));
             assertThat(none.text()).as("step 4: a span without a request says so in one line")

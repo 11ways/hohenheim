@@ -1,7 +1,7 @@
 package be.elevenways.hohenheim.server.proxy;
 
+import be.elevenways.hohenheim.server.security.VisitorFacts;
 import be.elevenways.hohenheim.server.upstream.kinds.SiteVisitorLimits;
-import be.elevenways.hohenheim.server.upstream.kinds.SiteVisitorLimits.Limit;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.http.InFlightLimiter;
 import be.elevenways.zenit.common.http.RateLimitKeys;
@@ -17,6 +17,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.IntSupplier;
 
 /**
  * What one visitor (an IPv4 address or an IPv6 /64) may ask of one route's address: so many requests at once and so
@@ -48,15 +50,17 @@ public final class VisitorLimit {
 
     private final String scope;
     private final Allowance ordinary;
+    private final Allowance watched;
+    private final Allowance crawler;
+    private final Set<String> stricterCountries;
 
-    /** What one class of visitors may ask here: each limit beside the address's own value for it. */
-    private record Allowance(@NonNull Limit atOnce, @Nullable Integer ownAtOnce,
-                             @NonNull Limit perMinute, @Nullable Integer ownPerMinute) {
-
-        static @NonNull Allowance of(@NonNull Limit atOnce, @NonNull Limit perMinute,
-                                     @Nullable Map<String, Object> siteSettings) {
-            return new Allowance(atOnce, atOnce.ownOf(siteSettings), perMinute, perMinute.ownOf(siteSettings));
-        }
+    /**
+     * What one class of visitors may ask here, as the settings are now.
+     *
+     * @param bucket what its minutes are counted under beside the site: a visitor whose class becomes known starts the
+     *               new class's minute, its requests in flight are one count
+     */
+    private record Allowance(@NonNull String bucket, @NonNull IntSupplier atOnce, @NonNull IntSupplier perMinute) {
     }
 
     /**
@@ -65,25 +69,45 @@ public final class VisitorLimit {
      */
     VisitorLimit(int siteId, @Nullable Map<String, Object> siteSettings) {
         this.scope = String.valueOf(siteId);
-        this.ordinary = Allowance.of(SiteVisitorLimits.AT_ONCE, SiteVisitorLimits.PER_MINUTE, siteSettings);
+        this.ordinary = new Allowance(this.scope, SiteVisitorLimits.AT_ONCE.at(siteSettings),
+            SiteVisitorLimits.PER_MINUTE.at(siteSettings));
+        this.watched = new Allowance(this.scope + ":watched", SiteVisitorLimits.watchedAtOnce(siteSettings),
+            SiteVisitorLimits.watchedPerMinute(siteSettings));
+        this.crawler = new Allowance(this.scope + ":crawler", SiteVisitorLimits.CRAWLER_AT_ONCE.at(siteSettings),
+            SiteVisitorLimits.CRAWLER_PER_MINUTE.at(siteSettings));
+        this.stricterCountries = SiteVisitorLimits.stricterCountriesOf(siteSettings);
+    }
+
+    /** @return what a visitor of whom this is known may ask; one nothing is known of is an ordinary visitor */
+    private @NonNull Allowance allowanceOf(VisitorFacts.@Nullable Facts facts) {
+        if (facts == null) {
+            return this.ordinary;
+        }
+        if (facts.agent() != null) {
+            return this.crawler;
+        }
+        return facts.watched() || facts.country() != null && this.stricterCountries.contains(facts.country())
+            ? this.watched : this.ordinary;
     }
 
     /**
-     * Counts a request that goes on to the address, and holds its place until it ends. Never asked for this
-     * installation's own visitors (ProtectedVisitors), who have no limit.
+     * Counts a request that goes on to the address, and holds its place until it ends: against the crawler limit of a
+     * verified crawler, the stricter one of a watched network or of a country the address names, else the ordinary one.
+     * Never asked for this installation's own visitors (ProtectedVisitors), who have no limit.
      *
      * @return null when the request may go on; otherwise the seconds until it may
      */
     @Nullable Long refusalOf(@NonNull HttpServerExchange exchange, @NonNull String clientIp) {
-        Allowance allowance = this.ordinary;
-        int atOnce = allowance.atOnce().inForce(allowance.ownAtOnce());
+        Allowance allowance = this.allowanceOf(VisitorFacts.INSTANCE.of(clientIp));
+        int atOnce = allowance.atOnce().getAsInt();
         if (atOnce > 0 && !enters(exchange, clientIp, atOnce)) {
             return AT_ONCE_RETRY_SECONDS;
         }
-        int perMinute = allowance.perMinute().inForce(allowance.ownPerMinute());
+        int perMinute = allowance.perMinute().getAsInt();
         if (perMinute > 0) {
             RateLimiter.Decision decision = ExchangeRateLimits.tryAcquire(exchange,
-                RateLimitPolicy.of(perMinute, MINUTE).keyBy(RateLimitPolicy.KeyBy.IP).named(POLICY), this.scope);
+                RateLimitPolicy.of(perMinute, MINUTE).keyBy(RateLimitPolicy.KeyBy.IP).named(POLICY),
+                allowance.bucket());
             if (!decision.allowed()) {
                 return decision.retryAfterSeconds();
             }

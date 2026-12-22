@@ -10,8 +10,9 @@ import java.util.List;
 
 /**
  * How long an automatic ban lasts: one ladder of four steps, entered by who may be behind the address and climbed one
- * step each time it is banned again within {@link #REMEMBERED}. Its top is a year, never for good: an address gets
- * other owners.
+ * step each time it is banned again within {@link #REMEMBERED}. How often it was banned counts by itself too, so one
+ * with many bans from before the ladder stands at the top. That top is a year, never for good: an address gets other
+ * owners.
  *
  * AIDEV-NOTE: a ban stores its STEP (BanModel.STEP), never derives it from its length: the lengths are settings, and an
  * operator changing one would otherwise move every address up or down.
@@ -49,11 +50,12 @@ public final class BanLadder {
     }
 
     /**
-     * @param before the highest step of the earlier bans that still count, -1 for none
+     * @param highest the highest step of the earlier bans that still count, -1 for none
+     * @param count   how many of them there are: a ban is never on a lower step than so many climbed from the lowest
      * @return the step of a ban made now
      */
-    static int stepOf(@NonNull Suspect suspect, int before) {
-        return Math.min(TOP, Math.max(suspect.firstStep, before + 1));
+    static int stepOf(@NonNull Suspect suspect, int highest, int count) {
+        return Math.min(TOP, Math.max(suspect.firstStep, Math.max(highest + 1, count)));
     }
 
     /** @return the step of a ban over other servers' evidence, which never climbs */

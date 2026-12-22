@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.server.dns.DnsTraffic;
+import be.elevenways.hohenheim.server.security.VisitorFacts;
 import be.elevenways.hohenheim.traffic.SpanChoice;
 import be.elevenways.hohenheim.traffic.TrafficView;
 import be.elevenways.plumage.chart.ChartPoint;
@@ -692,6 +693,11 @@ final class TrafficScreens {
                 if (key.missing() && top == TrafficReads.Top.REFERRERS) {
                     yield cell(HohenheimMicrocopy.TRAFFIC_SCREEN.of("no_referrer"), false, null);
                 }
+                if (top == TrafficReads.Top.VISITORS) {
+                    VisitorFacts.Facts facts = VisitorFacts.INSTANCE.of(key.key());
+                    yield new TrafficView.Cell(Microcopy.literal(key.label()), !key.missing(), false, null, 0, null,
+                        facts == null ? null : facts.inWords());
+                }
                 boolean words = top == TrafficReads.Top.BROWSERS || top == TrafficReads.Top.STATUSES
                     || top == TrafficReads.Top.REFERRERS || key.missing();
                 yield cell(Microcopy.literal(dns && asked ? DnsTraffic.Asked.of(key.label()).name() : key.label()),
@@ -719,18 +725,18 @@ final class TrafficScreens {
     }
 
     private static TrafficView.@NonNull Cell cell(@NonNull Microcopy text, boolean mono, @Nullable String href) {
-        return new TrafficView.Cell(text, mono, false, null, 0, href);
+        return new TrafficView.Cell(text, mono, false, null, 0, href, null);
     }
 
     private static TrafficView.@NonNull Cell figure(@NonNull Microcopy text) {
-        return new TrafficView.Cell(text, false, true, null, 0, null);
+        return new TrafficView.Cell(text, false, true, null, 0, null, null);
     }
 
     /** @return a share cell: the part of the whole as a bar out of 100, its percentage the words a reader hears */
     private static TrafficView.@NonNull Cell share(double part, double whole) {
         int percent = whole <= 0 ? 0 : (int) Math.min(100, Math.round(part * 100 / whole));
         Microcopy words = HohenheimMicrocopy.TRAFFIC_SCREEN.of("share").withArg("share", Percent.of(percent));
-        return new TrafficView.Cell(words, false, false, percent, 100, null);
+        return new TrafficView.Cell(words, false, false, percent, 100, null, null);
     }
 
     private static @Nullable Double number(DataTable.@NonNull Line line, @NonNull String value) {

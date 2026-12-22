@@ -91,6 +91,13 @@ public final class BanService {
     private final SecurityNotifier notifier;
     private final Executor writer;
 
+    /** Where a person's lift goes once no ban of the address is left: to the servers sharing the reputation. */
+    interface LiftSink {
+        void lifted(int banId, @NonNull String address, @NonNull Instant at);
+    }
+
+    private final LiftSink lifts;
+
     /** Whether another server the spam service trusts saw somebody sign in from an address; asked on the ban writer. */
     private final Predicate<String> signedInElsewhere;
 
@@ -139,7 +146,8 @@ public final class BanService {
 
     /** The production shape: the real clock, operator alerts and the background ban writer. */
     BanService(@NonNull NftService nft) {
-        this(nft, Now::millis, SecurityNotifier.ALERTS, backgroundWriter(), BanService::otherServersSawASignIn);
+        this(nft, Now::millis, SecurityNotifier.ALERTS, backgroundWriter(), BanService::otherServersSawASignIn,
+            (banId, address, at) -> SharedLifts.INSTANCE.lifted(banId, address, at));
     }
 
     /** Test constructor: inject the clock the auto-ban budget window uses; writes run inline. */
@@ -153,24 +161,26 @@ public final class BanService {
         this(nft, clock, notifier, Runnable::run);
     }
 
-    /** Test constructor: additionally inject where automatic bans run; no other server is asked. */
+    /** Test constructor: additionally inject where automatic bans run; no other server is asked or told. */
     BanService(@NonNull NftService nft, @NonNull LongSupplier clock,
                @NonNull SecurityNotifier notifier, @NonNull Executor writer) {
-        this(nft, clock, notifier, writer, address -> false);
+        this(nft, clock, notifier, writer, address -> false, (banId, address, at) -> { });
     }
 
     /**
      * @param writer where automatic bans and cache loads run; {@code Runnable::run} makes them
      *               synchronous, which is what a test asserting on the row right after wants
      * @param signedInElsewhere whether another server saw somebody sign in from an address; may take seconds
+     * @param lifts told of each lift, after its commit and under this object's monitor, so it may not wait for anything
      */
     BanService(@NonNull NftService nft, @NonNull LongSupplier clock, @NonNull SecurityNotifier notifier,
-               @NonNull Executor writer, @NonNull Predicate<String> signedInElsewhere) {
+               @NonNull Executor writer, @NonNull Predicate<String> signedInElsewhere, @NonNull LiftSink lifts) {
         this.nft = nft;
         this.clock = clock;
         this.notifier = notifier;
         this.writer = writer;
         this.signedInElsewhere = signedInElsewhere;
+        this.lifts = lifts;
     }
 
     /**
@@ -313,8 +323,9 @@ public final class BanService {
      * {@link #autoBan} over what the shared database holds ({@link ReputationBanPolicy}), this server's own reports
      * included.
      *
-     * AIDEV-NOTE: a person's lift takes no report back, so it holds these bans off for as long as the reports of before
-     * the lift still count; a day would let this server's own verdict ban the lifted address again.
+     * AIDEV-NOTE: a person's lift takes this server's own reports back ({@link SharedLifts}) but no other server's, so
+     * it holds these bans off for as long as the reports of before the lift still count; a day would let another
+     * server's verdict ban the lifted address again.
      *
      * @param counted over how long the shared database counts reports, as its answer said
      */
@@ -409,7 +420,7 @@ public final class BanService {
                 try {
                     Earlier earlier = earlierBans(bans, normalized, scope);
                     int step = REPUTATION.equals(eventType) ? BanLadder.reportedStep(suspect)
-                        : BanLadder.stepOf(suspect, earlier.step());
+                        : BanLadder.stepOf(suspect, earlier.step(), earlier.count());
                     createBanNormalized(bans, normalized, reasonOf(reason, earlier.count() + 1), BanModel.SOURCE_AUTO,
                         eventType, scope, BanLadder.lengthOf(suspect, step), step, true);
                     this.completedAutoBans.addLast(now);
@@ -446,8 +457,7 @@ public final class BanService {
      *
      * AIDEV-NOTE: web bans alone, as a reputation ban refuses web traffic: whoever hammered SSH was never declared
      * unwelcome at a site ({@link BanScope}). A ban another server's evidence made is never reported: two servers would
-     * keep each other's bans alive. A person's lift takes the event back nowhere, since the spam service keeps events:
-     * {@link #reputationBan} says what holds it off here.
+     * keep each other's bans alive. A person's lift takes the event back ({@link SharedLifts}).
      */
     private static void tellOtherServers(@NonNull String normalized, @Nullable String eventType,
                                          @NonNull BanScope scope, BanLadder.@NonNull Suspect suspect) {
@@ -459,7 +469,7 @@ public final class BanService {
     }
 
     /** @return the address a ban's key names: itself, or the first of an IPv6 /64 */
-    private static @NonNull String addressOf(@NonNull String normalized) {
+    static @NonNull String addressOf(@NonNull String normalized) {
         int prefix = normalized.indexOf('/');
         return prefix < 0 ? normalized : normalized.substring(0, prefix);
     }
@@ -475,7 +485,8 @@ public final class BanService {
 
     /**
      * AIDEV-NOTE: a ban a person lifted was a mistake and counts for nothing, a person's own ban says nothing of what
-     * the address did here, and a ban from before the ladder counts as its lowest step: how sure it was is not stored.
+     * the address did here, one over a shared reputation says what it did at another server, and a ban from before the
+     * ladder counts as its lowest step, how sure it was not being stored; their number still counts (BanLadder.stepOf).
      */
     private static @NonNull Earlier earlierBans(@NonNull BanModel bans, @NonNull String normalized,
                                                 @NonNull BanScope scope) {
@@ -484,7 +495,8 @@ public final class BanService {
         for (Row row : bans.find().where(BanModel.IP.eq(normalized)).where(BanModel.SOURCE.eq(BanModel.SOURCE_AUTO))
                 .where(BanModel.LIFTED_AT.isNull())
                 .where(BanModel.EXPIRES_AT.gt(Now.instant().minus(BanLadder.REMEMBERED))).all()) {
-            if (BanScope.fromToken(row.get(BanModel.SCOPE)) == scope) {
+            if (BanScope.fromToken(row.get(BanModel.SCOPE)) == scope
+                    && !REPUTATION.equals(row.get(BanModel.EVENT_TYPE))) {
                 count++;
                 step = Math.max(step, Objects.requireNonNullElse(row.get(BanModel.STEP), 0));
             }
@@ -767,7 +779,7 @@ public final class BanService {
 
     /**
      * Lift an active ban: stamps the lift columns on the ban row and removes the kernel
-     * element.
+     * element. The last ban of an address lifted, the servers sharing the reputation are told.
      *
      * AIDEV-NOTE: the ban row's lift columns are the trail (BanParts declares no update or
      * delete writer), and their targeted update records one change for the ban, as every
@@ -779,25 +791,65 @@ public final class BanService {
         if (ban.get(BanModel.ID) == null) {
             return;
         }
-        stampLifted(bans, ban, liftedBy);
-
+        Instant at = stampLifted(bans, ban, liftedBy);
+        noLongerRefused(bans, ban);
         String ip = ban.get(BanModel.IP);
-        BanScope scope = scopeOf(ban);
-        if (ip != null && scope != null && findActiveBan(bans, ip, scope) == null) {
-            this.kernelBehind |= !nft.removeBan(scope, ip);
-        }
-        if (ip != null) {
-            recache(ip);
+        if (ip != null && blockingNow(ip).isEmpty()) {
+            int id = ban.get(BanModel.ID);
+            bans.getResolvedDatasource().afterCommit(() -> this.lifts.lifted(id, addressOf(ip), at));
         }
     }
 
-    /** Stamps the lift columns on the stored ban by its id; the kernel is not told. */
-    private static void stampLifted(@NonNull BanModel bans, @NonNull Row ban, @Nullable String liftedBy) {
+    /** Takes a ban that ended out of the kernel, where no other ban of its scope holds the address, and the cache. */
+    private void noLongerRefused(@NonNull BanModel bans, @NonNull Row ban) {
+        String ip = ban.get(BanModel.IP);
+        if (ip == null) {
+            return;
+        }
+        BanScope scope = scopeOf(ban);
+        if (scope != null && findActiveBan(bans, ip, scope) == null) {
+            this.kernelBehind |= !nft.removeBan(scope, ip);
+        }
+        recache(ip);
+    }
+
+    /**
+     * Stamps the lift columns on the stored ban by its id; the kernel is not told.
+     *
+     * @return when it was lifted
+     */
+    private static @NonNull Instant stampLifted(@NonNull BanModel bans, @NonNull Row ban, @Nullable String liftedBy) {
+        Instant at = Now.instant();
         bans.find().where(BanModel.ID.eq(Objects.requireNonNull(ban.get(BanModel.ID), "a stored ban")))
             .assign(BanModel.ACTIVE, false)
-            .assign(BanModel.LIFTED_AT, Now.instant())
+            .assign(BanModel.LIFTED_AT, at)
             .assign(BanModel.LIFTED_BY, truncate(liftedBy, 200))
             .updateAll();
+        return at;
+    }
+
+    /** @return the bans in force over the shared reputation */
+    @NonNull List<Row> reputationBans() {
+        Instant now = Now.instant();
+        return Models.get(BanModel.class).find().noCache().where(BanModel.ACTIVE.eq(true))
+            .where(BanModel.EVENT_TYPE.eq(REPUTATION)).all().stream()
+            .filter(ban -> BanModel.blockedNow(ban, now)).toList();
+    }
+
+    /**
+     * Ends a ban over the shared reputation whose reports were taken back: it runs out now. No lift is stamped, since
+     * only a person lifts and a lift holds later bans off.
+     */
+    synchronized void endReputationBan(@NonNull Row ban) {
+        BanModel bans = Models.get(BanModel.class);
+        int ended = bans.find().where(BanModel.ID.eq(ban.get(BanModel.ID))).where(BanModel.ACTIVE.eq(true))
+            .assign(BanModel.ACTIVE, false)
+            .assign(BanModel.EXPIRES_AT, Now.instant())
+            .updateAll();
+        if (ended > 0) {
+            noLongerRefused(bans, ban);
+            Blast.log("BANS: the reputation ban of", ban.get(BanModel.IP), "ended, its reports were taken back");
+        }
     }
 
     /** All active, unexpired ban rows. */

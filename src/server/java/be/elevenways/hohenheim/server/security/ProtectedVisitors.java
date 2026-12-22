@@ -147,19 +147,24 @@ public final class ProtectedVisitors {
     static final Microcopy KNOWN_ELSEWHERE = HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_known_elsewhere");
 
     /**
-     * Why an AUTOMATIC ban of an address is refused although it is not this installation's own: somebody signed in from
-     * it lately ({@link KnownPeople}). Use of the panel or the tools spares it every automatic ban; a sign-in at a site
-     * spares it only what a person could have done, or one good password would hide a guesser.
+     * Why an AUTOMATIC ban of an address is refused although it is not this installation's own: it is a verified
+     * crawler's ({@link VisitorFacts}), or somebody signed in from it lately ({@link KnownPeople}). Use of the panel
+     * or the tools spares it every automatic ban; a sign-in at a site spares it only what a person could have done, or
+     * one good password would hide a guesser.
      *
      * AIDEV-NOTE: apart from {@link #refusal}, {@link #protects} and {@link #ranges} on purpose. Those say an address
      * IS this installation's own; a known person's address is somebody else's and only gets the benefit of the doubt:
      * a person's own ban of it works, a site's limit per visitor holds for it (a limit is no penalty), it is judged
-     * and counted like any other, and no server's sshd is told of it, whose list is for one's own networks.
+     * and counted like any other, and no server's sshd is told of it, whose list is for one's own networks. A verified
+     * crawler's is somebody else's too, but scores nothing and is reported nowhere: it asks for what others link to.
      *
      * @param address as a ban stores it: an IPv4 address or an IPv6 /64; may read the database
-     * @return null when nobody known spares it
+     * @return null when nothing known spares it
      */
     static @Nullable Microcopy knownRefusal(@NonNull String address, BanLadder.@NonNull Suspect suspect) {
+        if (VisitorFacts.INSTANCE.isVerifiedAgent(address)) {
+            return HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_verified_agent");
+        }
         KnownPeople.Days days = KnownPeople.INSTANCE.daysOf(address);
         if (days.panel() != null) {
             return HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_known_panel")
@@ -170,12 +175,13 @@ public final class ProtectedVisitors {
     }
 
     /**
-     * Whether the servers sharing a reputation hear of an event: of nothing this installation's own addresses set off,
-     * and of an address whose people use the panel only that somebody signed in there. What spares an address every
-     * automatic ban here may not get it banned elsewhere.
+     * Whether the servers sharing a reputation hear of an event: of nothing this installation's own addresses or a
+     * verified crawler set off, and of an address whose people use the panel only that somebody signed in there. What
+     * spares an address every automatic ban here may not get it banned elsewhere.
      */
     public static boolean isReported(@NonNull SecurityEvent event) {
-        return !protects(event.remoteIp()) && (SecurityEventClassification.isPositive(event.type())
+        return !protects(event.remoteIp()) && !VisitorFacts.INSTANCE.isVerifiedAgent(event.remoteIp())
+            && (SecurityEventClassification.isPositive(event.type())
             || !KnownPeople.INSTANCE.usesThePanel(event.remoteIp()));
     }
 

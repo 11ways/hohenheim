@@ -192,6 +192,28 @@ class ReputationBanPolicyTest {
         assertThat(bans).isEmpty();
     }
 
+    /** What the answer says of the address is kept for the limits, whether a reputation bans anybody here or not. */
+    @Test
+    void whatIsSaidOfTheAddressIsKeptWithoutAnyBanCategory() {
+        Map<String, Object> datasets = new java.util.LinkedHashMap<>();
+        datasets.put("agent", null);
+        datasets.put("location", Map.of("iso", "be"));
+        ReputationBanPolicy policy = newPolicy("https://spam.example.com", "key", "", 25, ip ->
+            new Reputation(ip, ALL_RISKY, datasets, Map.of("spam", new Reputation.CategoryEvents(100L, 0L)),
+                Map.of(), 7));
+        try {
+            policy.noteRequest("2001:db8:13:13::7");
+            VisitorFacts.Facts facts = VisitorFacts.INSTANCE.of("2001:db8:13:13::8");
+            assertThat(facts).as("the whole /64 is one visitor").isNotNull();
+            assertThat(facts.watched()).isTrue();
+            assertThat(facts.country()).isEqualTo("BE");
+            assertThat(VisitorFacts.INSTANCE.of("2001:db8:13:14::7")).as("the next /64 is nobody known").isNull();
+            assertThat(bans).isEmpty();
+        } finally {
+            VisitorFacts.INSTANCE.forgetAll();
+        }
+    }
+
     @Test
     void blankUrlOrKeyIsFullyInert() {
         AtomicInteger lookups = new AtomicInteger();

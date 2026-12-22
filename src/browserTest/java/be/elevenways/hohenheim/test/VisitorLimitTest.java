@@ -89,6 +89,8 @@ class VisitorLimitTest extends HohenheimTestBase {
     private static final String IMPATIENT = "impatient.limit.test";
     /** As {@link #SINGLE}, its app not running. */
     private static final String DEAD = "dead.limit.test";
+    /** An address stricter for visitors from China, allowing a verified crawler three at once and four a minute. */
+    private static final String CHOOSY = "choosy.limit.test";
 
     private static HeldApp app;
     private static ProxyServer proxy;
@@ -111,6 +113,8 @@ class VisitorLimitTest extends HohenheimTestBase {
         address(SINGLE, app.port(), Map.of("limit_at_once", 1));
         address(IMPATIENT, app.port(), Map.of("limit_at_once", 1, "request_timeout", 0, "idle_timeout", 2));
         address(DEAD, 1, Map.of("limit_at_once", 1));
+        address(CHOOSY, app.port(), Map.of("stricter_countries", List.of("cn"), "crawler_limit_at_once", 3,
+            "crawler_limit_per_minute", 4));
         proxy = startProxy();
     }
 
@@ -237,6 +241,75 @@ class VisitorLimitTest extends HohenheimTestBase {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 50);
             settle(asked);
         }
+    }
+
+    /**
+     * What the spam service says of an address changes its visitor's limit and nothing else, and who nothing is known
+     * of is an ordinary visitor.
+     */
+    @Test
+    void whatIsKnownOfAVisitorDecidesItsLimit() throws Exception {
+        String rented = "203.0.113.50";
+        String crawler = "203.0.113.51";
+        String abroad = "203.0.113.52";
+        String pretender = "203.0.113.53";
+        String unknown = "203.0.113.54";
+        List<CompletableFuture<String>> asked = new ArrayList<>();
+        try {
+            KnownVisitors.hosting(rented);
+            KnownVisitors.verified(crawler, "Googlebot");
+            KnownVisitors.living(abroad, "CN");
+            KnownVisitors.hostingToldByAnOldService(unknown);
+
+            // 1. From a hosting network 30 of 35 at once reach the app; an address with a limit of its own is stricter
+            //    by as much (two at once leave one), and one without a limit stays without.
+            requireServed("step 1: from a hosting network", rented, PLAIN, 30, asked);
+            requireServed("step 1: where a visitor may ask two", rented, STRICT, 1, asked);
+            requireServed("step 1: where nobody has a limit", rented, OPEN, 35, asked);
+            assertThat(HohenheimSecurity.scorer().scoreOf(rented)).as("step 1: a refusal weighs nothing for bans")
+                .isZero();
+
+            // 2. A country is ordinary, but at the address that is stricter for it.
+            requireServed("step 2: from China", abroad, PLAIN, 35, asked);
+            requireServed("step 2: from China, where that is stricter", abroad, CHOOSY, 30, asked);
+
+            // 3. A verified crawler has a limit of its own, at once and a minute, hosting network or not; whoever only
+            //    calls itself one is an ordinary visitor.
+            requireServed("step 3: a verified crawler", crawler, CHOOSY, 3, asked);
+            assertThat(page(crawler, CHOOSY)).as("step 3: its fourth of the minute").startsWith("HTTP/1.1 200");
+            assertThat(page(crawler, CHOOSY)).as("step 3: its fifth").startsWith("HTTP/1.1 429");
+            asked.addAll(together(35, CHOOSY, from(pretender)[0], from(pretender)[1],
+                "User-Agent: Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"));
+            until("step 3: a name is never read", () -> app.holds() == 35);
+            settle(asked);
+            asked.clear();
+
+            // 4. A spam service that verifies no crawlers says nothing of a network either.
+            requireServed("step 4: known of by an older spam service", unknown, PLAIN, 35, asked);
+
+            // 5. The settings: a hosting network is never allowed more than anybody, and zero gives it as much.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 20);
+            requireServed("step 5: a lower ordinary limit", rented, PLAIN, 20, asked);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 50);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.WATCHED_LIMIT_AT_ONCE, 0);
+            requireServed("step 5: no stricter limit", rented, PLAIN, 35, asked);
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 50);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.WATCHED_LIMIT_AT_ONCE, 30);
+            KnownVisitors.forget();
+            settle(asked);
+        }
+    }
+
+    /** Asks 35 requests together and requires that so many reach the app, the others being answered 429. */
+    private static void requireServed(String what, String visitor, String host, int served,
+                                      List<CompletableFuture<String>> asked) {
+        asked.addAll(together(35, host, from(visitor)));
+        until(what + ": " + served + " reach the app", () -> app.holds() == served
+            && answered(asked).size() == 35 - served);
+        assertThat(answered(asked)).as(what).allMatch(refused -> refused.startsWith("HTTP/1.1 429"));
+        settle(asked);
+        asked.clear();
     }
 
     private static String pageQuietly(String visitor, String host) {
@@ -430,6 +503,7 @@ class VisitorLimitTest extends HohenheimTestBase {
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         String atOnce = SiteVisitorLimits.AT_ONCE.key();
         String perMinute = SiteVisitorLimits.PER_MINUTE.key();
+        String countries = SiteVisitorLimits.STRICTER_COUNTRIES;
         Row site = setupSite("hohenheim:address", "Limited " + tag, "limited-" + tag,
             new LinkedHashMap<>(Map.of("forward_host", "127.0.0.1", "forward_port", app.port())));
         int siteId = site.get(SiteModel.ID);
@@ -450,13 +524,28 @@ class VisitorLimitTest extends HohenheimTestBase {
             McpHttpSession.Answer negative = admin.call("address_proxy_set", Map.of("code", code, atOnce, -1));
             assertThat(negative.error()).as("step 1: " + negative.text()).isTrue();
             assertThat(negative.text()).as("step 1: refused by its name").contains(atOnce);
+            McpHttpSession.Answer known = admin.call("address_proxy_set", Map.of("code", code,
+                "crawler_limit_at_once", 5, "crawler_limit_per_minute", 60, countries, List.of("CN", "RU")));
+            assertThat(known.error()).as("step 1: " + known.text()).isFalse();
+            assertThat(storedOf(siteId)).as("step 1: for crawlers and countries")
+                .containsEntry("crawler_limit_at_once", 5).containsEntry("crawler_limit_per_minute", 60)
+                .containsEntry(countries, List.of("CN", "RU"));
+            McpHttpSession.Answer nowhere = admin.call("address_proxy_set", Map.of("code", code, countries,
+                List.of("CN", "Atlantis")));
+            assertThat(nowhere.error()).as("step 1: " + nowhere.text()).isTrue();
+            assertThat(nowhere.text()).as("step 1: refused in words").contains("Atlantis is no country code");
 
             // 2. The settings, by the Blocking tool.
             McpHttpSession.Answer blocking = admin.call("settings_blocking_set", Map.of("visitor_limit_at_once", 60,
-                "visitor_limit_per_minute", 450));
+                "visitor_limit_per_minute", 450, "watched_limit_at_once", 20, "watched_limit_per_minute", 200,
+                "crawler_limit_at_once", 40, "crawler_limit_per_minute", 150));
             assertThat(blocking.error()).as("step 2: " + blocking.text()).isFalse();
             assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE))
                 .as("step 2: in force").isEqualTo(60);
+            assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.WATCHED_LIMIT_PER_MINUTE))
+                .as("step 2: for hosting networks").isEqualTo(200);
+            assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.CRAWLER_LIMIT_AT_ONCE))
+                .as("step 2: for verified crawlers").isEqualTo(40);
 
             // 3. The address's form: a folded section, its own number filled, the empty one showing the setting.
             navigateToApp("/admin/sites/" + siteId);
@@ -468,7 +557,8 @@ class VisitorLimitTest extends HohenheimTestBase {
             String left = section + " [data-path='settings." + perMinute + "'] input:not([type='hidden'])";
             page.waitForSelector(own);
             assertThat(page.locator(section).textContent()).as("step 3: in words").contains("Visitor limits")
-                .contains("At once").contains("Per minute");
+                .contains("At once").contains("Per minute").contains("Search engines: at once")
+                .contains("Stricter for visitors from").contains("Needs the spam service.");
             assertThat(page.locator(own).inputValue()).as("step 3: its own number").isEqualTo("7");
             assertThat(page.locator(left).inputValue()).as("step 3: none of its own").isEmpty();
             assertThat(page.locator(left).getAttribute("placeholder")).as("step 3: the setting in force")
@@ -487,6 +577,10 @@ class VisitorLimitTest extends HohenheimTestBase {
             Map<String, Object> defaults = new LinkedHashMap<>();
             defaults.put("visitor_limit_at_once", null);
             defaults.put("visitor_limit_per_minute", null);
+            defaults.put("watched_limit_at_once", null);
+            defaults.put("watched_limit_per_minute", null);
+            defaults.put("crawler_limit_at_once", null);
+            defaults.put("crawler_limit_per_minute", null);
             admin.call("settings_blocking_set", defaults);
         }
     }

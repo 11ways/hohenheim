@@ -181,7 +181,7 @@ class ThreatScorerTest {
             .containsExactly(MISS + "|28");
     }
 
-    /** Who may be behind a crossing: what only a program does, or failed sign-ins faster than a person types. */
+    /** Who may be behind a crossing: mostly what only a program does, or sign-ins faster than a person types. */
     @Test
     void aCrossingSaysWhetherAPersonCouldHaveDoneIt() {
         ThreatScorer scorer = newScorer();
@@ -208,17 +208,28 @@ class ThreatScorerTest {
         this.fail(scorer, "10.0.8.5", SecurityEventTypes.SSH_PASSWORD_FAILED, 9, 100);
         this.requireLast(crossed, "step 4", BanLadder.Suspect.PERHAPS_A_PERSON, false);
 
-        // 5. A program's points must pass the threshold by themselves: two probes and three slow failures do not,
-        //    a third probe does.
-        this.fail(scorer, "10.0.8.6", SecurityEventTypes.SITE_LOGIN_FAILED, 3, 10_000);
+        // 5. A program's points must be more than half of the score: two probes beside six slow failures are exactly
+        //    half, a third probe is more.
+        this.fail(scorer, "10.0.8.6", SecurityEventTypes.SITE_LOGIN_FAILED, 6, 10_000);
         scorer.recordEvent("10.0.8.6", SecurityEventTypes.PROBE, 2);
-        this.requireLast(crossed, "step 5: two probes", BanLadder.Suspect.PERHAPS_A_PERSON, false);
+        this.requireLast(crossed, "step 5: half", BanLadder.Suspect.PERHAPS_A_PERSON, false);
         scorer.recordEvent("10.0.8.6", SecurityEventTypes.PROBE, 1);
-        this.requireLast(crossed, "step 5: three", BanLadder.Suspect.PROGRAM, false);
+        this.requireLast(crossed, "step 5: more than half", BanLadder.Suspect.PROGRAM, false);
 
-        // 6. This server's own verdict is worth nothing here.
+        // 6. Four unknown SSH names, each with its wrong password, are a program's; a mistyped name and then wrong
+        //    passwords of the right one are not.
+        for (int name = 0; name < 4; name++) {
+            this.fail(scorer, "10.0.8.8", SecurityEventTypes.SSH_INVALID_USER, 1, 10_000);
+            this.fail(scorer, "10.0.8.8", SecurityEventTypes.SSH_PASSWORD_FAILED, 1, 10_000);
+        }
+        this.requireLast(crossed, "step 6: names guessed", BanLadder.Suspect.PROGRAM, false);
+        this.fail(scorer, "10.0.8.9", SecurityEventTypes.SSH_INVALID_USER, 1, 10_000);
+        this.fail(scorer, "10.0.8.9", SecurityEventTypes.SSH_PASSWORD_FAILED, 8, 10_000);
+        this.requireLast(crossed, "step 6: one name mistyped", BanLadder.Suspect.PERHAPS_A_PERSON, false);
+
+        // 7. This server's own verdict is worth nothing here.
         scorer.recordEvent("10.0.8.7", SecurityEventTypes.ATTACKER_BANNED, Map.of());
-        assertThat(scorer.scoreOf("10.0.8.7")).as("step 6").isZero();
+        assertThat(scorer.scoreOf("10.0.8.7")).as("step 7").isZero();
     }
 
     private void fail(ThreatScorer scorer, String ip, String type, int times, long apartMs) {
