@@ -338,7 +338,6 @@ tasks.named('serverJar') {
 
     // Captured at configuration time: Task.project read while the task runs is refused from Gradle 10.
     def spamserviceDistribution = project.configurations.spamserviceDistributionPath
-    def serverClassDirs = project.sourceSets.server.output.classesDirs
     from({ spamserviceDistribution.singleFile }) {
         into 'managed-services'
         rename { 'spamservice-server.jar' }
@@ -365,10 +364,11 @@ tasks.named('serverJar') {
                 throw new GradleException("${jarFile.name} is missing the nested Spamservice distribution")
             }
             // The nested distribution declares the database environment Hohenheim launches it with, judged by the
-            // SAME method the launch asks (SpamserviceDatabaseEnvironment.of, loaded from the compiled server
-            // classes), so a Hohenheim built from this code can never carry a Spamservice from before the contract.
-            def loader = new URLClassLoader(serverClassDirs.files.collect { it.toURI().toURL() } as URL[],
-                ClassLoader.platformClassLoader)
+            // SAME method the launch asks (SpamserviceDatabaseEnvironment.of, loaded from this very jar), so a
+            // Hohenheim built from this code can never carry a Spamservice from before the contract.
+            // AIDEV-NOTE: loaded from the compiled server classes alone it could use no library: a shared helper in it
+            // (BlastCollection, 2026-12-22) refused every jar, and no test builds one.
+            def loader = new URLClassLoader([jarFile.toURI().toURL()] as URL[], ClassLoader.platformClassLoader)
             try {
                 def environments = loader.loadClass('be.elevenways.hohenheim.server.spamservice.SpamserviceDatabaseEnvironment')
                 def of = environments.getDeclaredMethod('of', java.nio.file.Path)
