@@ -31,28 +31,32 @@ public final class GamePatterns {
      * for a pattern without groups.
      *
      * @param every whether every find counts, else the first only
-     * @return the finds in order; empty when there is none or the pattern read past its budget
+     * @return the finds in order; empty when there is none or the pattern ran past its bounds
      */
     public static @NonNull List<List<String>> find(@NonNull Pattern pattern, @NonNull String text, boolean every) {
         String read = text.length() > MAX_TEXT ? text.substring(0, MAX_TEXT) : text;
-        List<List<String>> finds = new ArrayList<>();
         try {
-            Matcher matcher = pattern.matcher(BoundedRegex.bounded(read, STEP_BUDGET));
-            while (matcher.find()) {
-                List<String> groups = new ArrayList<>();
-                if (matcher.groupCount() == 0) {
-                    groups.add(matcher.group());
-                }
-                for (int group = 1; group <= matcher.groupCount(); group++) {
-                    groups.add(matcher.group(group));
-                }
-                finds.add(groups);
-                if (!every) {
-                    break;
-                }
-            }
+            return BoundedRegex.match(pattern, read, new BoundedRegex.Budget(STEP_BUDGET),
+                matcher -> finds(matcher, every));
         } catch (BoundedRegex.BudgetExceeded pathological) {
             return List.of();
+        }
+    }
+
+    private static @NonNull List<List<String>> finds(@NonNull Matcher matcher, boolean every) {
+        List<List<String>> finds = new ArrayList<>();
+        while (matcher.find()) {
+            List<String> groups = new ArrayList<>();
+            if (matcher.groupCount() == 0) {
+                groups.add(matcher.group());
+            }
+            for (int group = 1; group <= matcher.groupCount(); group++) {
+                groups.add(matcher.group(group));
+            }
+            finds.add(groups);
+            if (!every) {
+                break;
+            }
         }
         return finds;
     }

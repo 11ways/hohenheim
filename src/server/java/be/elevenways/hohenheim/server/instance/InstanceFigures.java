@@ -1169,7 +1169,7 @@ public final class InstanceFigures {
                 Target asked = needsVariables(aimed)
                     ? aimed.withVariables(new InstanceVariables().ownValuesFor(aimed.instanceId())) : aimed;
                 return read(asked, this.last, this.wantsLists());
-            } catch (RuntimeException | StackOverflowError failed) {
+            } catch (RuntimeException failed) {
                 Blast.log("FIGURE: probe of instance", this.instanceId, "failed:", failed.getMessage());
                 return silent(aimed);
             } finally {

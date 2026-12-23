@@ -48,6 +48,8 @@ class GameAsksTest {
                       "pattern": "world is ([0-9.]+ [KMG]B)"},
             "stuck": {"type": "hohenheim:text", "label": "Stuck", "ask": "rcon", "send": "stuck",
                       "pattern": "(a+)+$"},
+            "deep": {"type": "hohenheim:text", "label": "Deep", "ask": "rcon", "send": "deep",
+                     "pattern": "(.|-)*never"},
             "banned": {"type": "hohenheim:players", "label": "Banned", "ask": "rcon", "send": "banlist players",
                        "pattern": "([A-Za-z0-9_]{1,16}) was banned by", "each": true}
           },
@@ -100,6 +102,7 @@ class GameAsksTest {
             server.answer("tps", "§6TPS from last 1m, 5m, 15m: §a19.9, §a20.0, §a20.0");
             server.answer("worldsize", "The world is 38.2 GB on disk");
             server.answer("stuck", "a".repeat(40) + "!");
+            server.answer("deep", "b".repeat(20_000));
             server.answer("banlist players", "There are no bans");
             InstanceFigures.Target target = new InstanceFigures.Target(1, GamePackages.parse(RCON_PACKAGE),
                 Map.of("rcon", server.rconPort()), PublishedPortProbe.local(), InstanceStatus.RUNNING,
@@ -111,10 +114,13 @@ class GameAsksTest {
                 .containsEntry("tps", "19.9").containsEntry("world", "38.2 GB")
                 .containsEntry("banned", List.of());
             assertThat(server.commands()).as("step 1: THE ASSERTION, on one connection, a line at a time, as a "
-                    + "vanilla server takes them").containsExactly("tps", "worldsize", "stuck", "banlist players");
+                    + "vanilla server takes them").containsExactly("tps", "worldsize", "stuck", "deep",
+                    "banlist players");
 
-            // 2. A pattern that would backtrack for ages reads as no value within its bound; the others still read.
-            assertThat(first.facts()).as("step 2: the runaway pattern holds no value").doesNotContainKey("stuck");
+            // 2. A pattern that would backtrack for ages, or recurse once per character of a long answer, reads as no
+            //    value within its bound; the others still read.
+            assertThat(first.facts()).as("step 2: the runaway patterns hold no value").doesNotContainKeys("stuck",
+                "deep");
             assertThat(Now.millis() - before).as("step 2: and the round ended within its bound")
                 .isLessThan(Duration.ofSeconds(5).toMillis());
 

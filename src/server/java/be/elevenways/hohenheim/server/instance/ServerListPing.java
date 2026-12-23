@@ -67,7 +67,7 @@ public final class ServerListPing {
     public static @Nullable Map<String, Object> read(byte @NonNull [] answer) {
         try {
             return decode(answer);
-        } catch (RuntimeException | StackOverflowError malformed) {
+        } catch (RuntimeException malformed) {
             return null;
         }
     }

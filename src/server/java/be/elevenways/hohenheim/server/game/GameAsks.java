@@ -338,7 +338,7 @@ public final class GameAsks {
                 Map<String, Object> structure = RawValues.mapOrNull(new Dry().parseJsonTree(
                     new String(answer.body(), StandardCharsets.UTF_8)));
                 return structure == null ? null : new Answer(structure, List.of());
-            } catch (RuntimeException | StackOverflowError malformed) {
+            } catch (RuntimeException malformed) {
                 return null;
             }
         }
