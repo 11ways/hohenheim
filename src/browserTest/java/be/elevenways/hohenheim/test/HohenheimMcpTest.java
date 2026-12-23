@@ -266,9 +266,13 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 else assertThat(said).as("step 4: " + tool.name() + " says it in Dutch")
                     .isNotEqualTo(english.get(tool.name()));
                 Map<?, ?> properties = (Map<?, ?>) tool.inputSchema(reader).get("properties");
-                properties.forEach((argument, shape) -> assertThat(((Map<?, ?>) shape).get("description"))
-                    .as("step 4: " + tool.name() + "." + argument + " in " + language).isInstanceOf(String.class)
-                    .asString().isNotBlank());
+                // zenit-ai's own two on every tool carry no words: the server's instructions say each once.
+                properties.forEach((argument, shape) -> {
+                    if (Set.of("more", "request").contains(argument)) return;
+                    assertThat(((Map<?, ?>) shape).get("description"))
+                        .as("step 4: " + tool.name() + "." + argument + " in " + language).isInstanceOf(String.class)
+                        .asString().isNotBlank();
+                });
                 // Every text of the schema, a nested entry's and a flag's too: a key no catalog holds resolves to
                 // itself, which a blank check never sees (file_write's folder said "mcp_folder" on a real server).
                 for (String text : ToolTexts.descriptions(tool.inputSchema(reader))) {
@@ -1612,7 +1616,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(hooked.error()).as("step 4b: an SSH connection registers no webhook: " + hooked.text())
                 .isTrue();
             assertThat(admin.call("app_deploy_list", Map.of("code", connection)).text())
-                .as("step 4b: a code of another kind is refused by its argument").contains("code");
+                .as("step 4b: a code of another kind is refused, naming its kind and the tools that take it")
+                .contains("git_connection", "git_connection_set");
 
             // 5. A token connection: its token goes in and never comes out.
             String token = "glpat-" + letters() + letters();
