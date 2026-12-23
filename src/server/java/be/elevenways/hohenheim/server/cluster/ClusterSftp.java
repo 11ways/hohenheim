@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * server afterwards, as for a local key); for a password login the password itself, an API key of the master that is
  * the master's secret already, inside the link's authenticated HTTPS call alone: never logged, stored, put in an event
  * or a refusal. A yes names how to ask again without it: the key's fingerprint, or the API key's id on the master.
+ * The master never hears whether the signature held, so its yes to a key marks no use of it.
  * AIDEV-NOTE: the master answers only a server it manages, only for an enabled account whose address is the login's
  * and whose credential it is (SftpCredentials, the judgement of every local login), only for a person it carries to
  * that server (ClusterCalls.refusal, the judgement of every carried call, asked of the account itself: a key login is
