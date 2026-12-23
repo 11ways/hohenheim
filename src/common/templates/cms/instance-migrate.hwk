@@ -17,6 +17,7 @@
 {% declare targets: List<MigrationTargetView> %}
 {% declare head: RecordHeadState = null %}
 {% declare elsewhere: Microcopy = null %}
+{% declare staysOnHost: Microcopy = null %}
 {% declare devicesTitle: String = null %}
 {% declare devicesBody: String = null %}
 {% declare devicesTarget: RouteTarget = null %}
@@ -49,7 +50,7 @@
     <pl-card class="hh-overview-card">
         <pl-card-header>
             <pl-card-title>{{ t("to_another_host", scope: "instance_migrate", server: server) }}</pl-card-title>
-            <pl-card-description>{{ t("cold_note", scope: "instance_migrate") }}</pl-card-description>
+            {% if staysOnHost == null %}<pl-card-description>{{ t("cold_note", scope: "instance_migrate") }}</pl-card-description>{% /if %}
         </pl-card-header>
         <pl-card-content>
             {% if !held %}
@@ -63,7 +64,9 @@
                 {{ t("blocked_by_status", scope: "instance_migrate", name: instanceName, status: status) }}
             </pl-alert>
             {% /if %}
-            {% if held %}
+            {% if staysOnHost != null %}
+            <p class="hh-migrate-source" data-move-host-stays="1">{{ staysOnHost }}</p>
+            {% elseif held %}
             <p class="hh-migrate-source" data-move-host-elsewhere="1">{{ elsewhere }}</p>
             {% /if %}
         </pl-card-content>
@@ -71,7 +74,7 @@
 
     {% /if %}
 
-    {% if hostMove && !held %}
+    {% if hostMove && !held && staysOnHost == null %}
     <pl-card class="hh-overview-card">
         <pl-card-header>
             <pl-card-title>{{ t("destinations", scope: "instance_migrate") }}</pl-card-title>

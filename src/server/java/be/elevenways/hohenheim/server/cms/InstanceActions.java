@@ -157,15 +157,15 @@ final class InstanceActions {
     }
 
     /**
-     * Stop and start again: the restart operation, ONE lock hold across both halves. In sight wherever Stop is, dead
-     * with why while nothing runs (Start, or Deploy, brings it up), and on a record being destroyed hidden.
+     * Stop and start again: the restart as a background run, ONE lock hold across both halves, landing on the app's
+     * front door, whose overview shows the run until it is over. In sight wherever Stop is, dead with why while nothing
+     * runs (Start, or Deploy, brings it up), and on a record being destroyed hidden.
      *
      * @param delegated whether the button is drawn on /manage, where the host is operator inventory
      */
     private static @NonNull PanelAction<Row> restartAction(boolean delegated) {
-        return PanelAction.<Row, InstanceOperations.PowerResult>places(InstanceOperations.RESTART, ActionPlacement.ROW,
-                (request, result) -> CmsActionResult.refreshWithToast(restartedWords(request.subject())
-                    .withArg("name", request.subject().get(InstanceModel.NAME))))
+        return PanelAction.<Row, Void>placesRun(InstanceOperations.RESTART_NOW, ActionPlacement.ROW)
+            .startedRunOpens(Row.class, app -> null)
             .label(HohenheimMicrocopy.INSTANCE.of("restart"))
             .icon(Icon.of("rotate-right"))
             .inlineInRow(false)
@@ -176,12 +176,6 @@ final class InstanceActions {
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("restart"),
                 HohenheimMicrocopy.INSTANCE.of("restart_confirm"), ActionStyle.DEFAULT))
             .build();
-    }
-
-    /** @return the restart's words its kind declares, the plain ones for a kind no handler knows */
-    private static @NonNull Microcopy restartedWords(@NonNull Row row) {
-        InstanceKindHandler handler = InstanceKinds.handlerOf(row);
-        return handler == null ? InstanceKindHandler.RESTARTED : handler.restarted();
     }
 
     /** @return whether no person powers this record: a kind only machinery makes, or one being destroyed */

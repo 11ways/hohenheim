@@ -153,10 +153,10 @@ public final class InstanceMigrations {
      * so a host listed eligible here can still be refused BY NAME at submit; that is the
      * documented split, never a success toast over a refusal.
      *
-     * @throws Violations when the instance itself cannot be resolved
+     * @throws Violations when the instance itself cannot be resolved, or is made of releases ({@link #releasesRefusal})
      */
     public @NonNull List<Destination> destinationsFor(int instanceId) {
-        Resolved resolved = this.instances.resolve(instanceId);
+        Resolved resolved = this.movable(instanceId);
         boolean sourceTransportable = hasTransport(resolved.runtime());
         List<Destination> destinations = new ArrayList<>();
         for (Row server : Models.get(HostModel.class).find().all()) {
@@ -242,6 +242,35 @@ public final class InstanceMigrations {
     }
 
     /**
+     * Why an app made of releases (an application, a static site) moves to no other host of its server: its containers
+     * come out of its deploys on the host it is set to, and none of them is moved. A move to a linked server takes the
+     * app whole and deploys it there (cluster AppMoves), so the words name it.
+     *
+     * AIDEV-NOTE: the reason is the app's, the same for every host, so the Move tab says it once instead of surveying:
+     * the survey resolves the app's own container first, which such a kind refuses ("An application never runs a
+     * container itself"), and that refusal answered the whole tab 422 (2026-12-23).
+     *
+     * @return null for an app that is its own container, and for an unknown kind
+     */
+    public static @Nullable Microcopy releasesRefusal(@NonNull Row app) {
+        return InstanceKinds.isReleaseManaged(app.get(InstanceModel.KIND))
+            ? HohenheimViolations.instanceRefusalText("migrate_releases_stay", app, null) : null;
+    }
+
+    /**
+     * @return the app resolved to the container a move between hosts takes along
+     * @throws Violations for an app that cannot be resolved, or that is made of releases
+     */
+    private @NonNull Resolved movable(int instanceId) {
+        Row app = Models.get(InstanceModel.class).findById(instanceId);
+        Microcopy releases = app == null ? null : releasesRefusal(app);
+        if (releases != null) {
+            throw Violations.ofForm(releases);
+        }
+        return this.instances.resolve(instanceId);
+    }
+
+    /**
      * @return why an app is bound to its machine: it is a computer or owns one (Computers.moveRefusal), or it reaches
      *         an app link or a network of one's own over a network of that machine alone, named; null when nothing
      *         binds it
@@ -302,7 +331,7 @@ public final class InstanceMigrations {
      * @throws Violations naming the refusal or failure
      */
     public int migrate(int instanceId) {
-        Resolved resolved = this.instances.resolve(instanceId);
+        Resolved resolved = this.movable(instanceId);
         // Before the placement chooser, so an evacuation names the container by this refusal, never by "no host".
         Microcopy followsApp = followsAppRefusal(resolved);
         if (followsApp != null) {
@@ -365,7 +394,7 @@ public final class InstanceMigrations {
     /** {@link #migrateTo}'s body; the caller holds the instance's operation lock. */
     private @NonNull List<Microcopy> migrateToLocked(int instanceId, int targetServerId,
                                                      @Nullable Integer databaseServerId) {
-        Resolved resolved = this.instances.resolve(instanceId);
+        Resolved resolved = this.movable(instanceId);
         // A destination may create the workload from its spec.
         resolved.requireImage();
         InstanceOperationGuard.requireOperable(resolved.row());

@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.instance;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
@@ -26,6 +27,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -37,10 +39,16 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.net.http.HttpResponse;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -103,6 +111,36 @@ class AppTrashJourneyTest extends HohenheimHttpTestBase {
             .as("step 1: and links the Trash").contains("filter.archived=true");
         assertThat(adminGet(APPS).body()).as("step 1: the Apps list leads to that Trash")
             .contains(HohenheimSlugs.INSTANCES + "?filter.archived=true");
+
+        // 1b. The page of an app in the Trash opens every tab it links, its Metrics too: what was kept of it. Nothing
+        //     of it moves before it is restored, so it links no Move. Red before: Metrics was linked and answered 404,
+        //     its read asking the live apps alone, and Move answered 422.
+        Row cedar = Models.get(InstanceModel.class).createEmptyRow();
+        cedar.set(InstanceModel.NAME, PREFIX + "cedar");
+        cedar.set(InstanceModel.KIND, "hohenheim:docker_container");
+        cedar.set(InstanceModel.SETTINGS, Map.of("image", "alpine", "tag", "latest"));
+        cedar.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
+        cedar.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        Models.get(InstanceModel.class).save(cedar);
+        InstanceModel.SOFT_DELETE.trash(cedar);
+        String record = "/admin/" + HohenheimSlugs.INSTANCES + "/" + cedar.get(InstanceModel.ID) + "/page/";
+        HttpResponse<String> trashedPage = adminGet(record + RecordOverview.SLUG);
+        assertThat(trashedPage.statusCode()).as("step 1b: the page of an app in the Trash").isEqualTo(200);
+        Set<String> tabs = new TreeSet<>();
+        Matcher links = Pattern.compile(Pattern.quote(record) + "([a-z0-9_-]+)").matcher(trashedPage.body());
+        while (links.find()) {
+            tabs.add(links.group(1));
+        }
+        assertThat(tabs).as("step 1b: Metrics is among its tabs, Move is not").contains(HohenheimSlugs.Tab.STATS)
+            .doesNotContain(HohenheimSlugs.Tab.MIGRATE);
+        Map<String, Integer> closed = new TreeMap<>();
+        for (String tab : tabs) {
+            int status = adminGet(record + tab).statusCode();
+            if (status != 200) {
+                closed.put(tab, status);
+            }
+        }
+        assertThat(closed).as("step 1b: THE ASSERTION, every tab it links opens").isEmpty();
 
         // 2. Restored, it is live again and stopped: what its delete took (its container) is not made again.
         adminPostForm(invoke(InstancePurges.RESTORE, oak), "");

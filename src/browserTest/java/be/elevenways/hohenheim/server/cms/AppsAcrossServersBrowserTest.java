@@ -436,8 +436,27 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                 .as("step 7: its Addresses tab is not offered while Gaston is silent").isSubsetOf(RecordOverview.SLUG);
             page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("held-app-silent.png"))
                 .setFullPage(true));
+            //    Its own address, a link opened before the silence or a bookmark, says who does not answer and leads to
+            //    the app's overview, which still opens. Red before: 404, "Page not found".
             assertThat(page.navigate(baseUrl() + silentBase + "/page/" + SiteParts.DOMAINS_TAB).status())
-                .as("step 7: nor served").isEqualTo(404);
+                .as("step 7: THE ASSERTION, not available now, never not found").isEqualTo(503);
+            String unanswered = page.locator("main").innerText();
+            assertThat(unanswered).as("step 7: in words, by the server's name").contains("Gaston does not answer now")
+                .contains("It opens again as soon as Gaston answers").doesNotContain("Page not found")
+                .doesNotContain("Something went wrong").doesNotContain("forum.gaston.test");
+            assertThat(page.locator("main [href*='" + silentBase + "/page/" + RecordOverview.SLUG + "']").count())
+                .as("step 7: leading to what opens").isPositive();
+            page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("held-tab-silent.png"))
+                .setFullPage(true));
+            //    A tab that never shows a linked server's things, one that does not exist and one of a site nobody
+            //    keeps stay "Page not found", naming no server.
+            for (String absent : List.of(silentBase + "/page/" + HohenheimSlugs.Tab.TRAFFIC, silentBase
+                    + "/page/nowhere", "/admin/" + HohenheimSlugs.SITES + "/" + peerOf(gaston) + "-999/page/"
+                    + SiteParts.DOMAINS_TAB)) {
+                assertThat(page.navigate(baseUrl() + absent).status()).as("step 7: %s", absent).isEqualTo(404);
+                assertThat(page.locator("main").innerText()).as("step 7: %s tells nothing", absent)
+                    .doesNotContain("Gaston");
+            }
 
             // 8. The Sites, Addresses and Certificates lists hold Kuifje's and Gaston's beside this server's, drawn by
             //    this server's cells from their records and told state, under their server's name; Gaston's recede
@@ -700,7 +719,8 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             .where(PeerRecordModel.RECORD_KEY.eq(CarriedOperations.offerKey(InstanceModel.MODEL_ID,
                 String.valueOf(id))))
             .assign(PeerRecordModel.DOCUMENT, Zenit.DRY.toJson(Map.of(
-                InstanceOperations.RESTART.id().toString(), Map.of(), InstanceOperations.STOP.id().toString(), Map.of(),
+                InstanceOperations.RESTART_NOW.id().toString(), Map.of(),
+                InstanceOperations.STOP.id().toString(), Map.of(),
                 InstanceVariableOperations.SET_VARIABLE.id().toString(), Map.of(),
                 InstanceVariableOperations.UNSET_VARIABLE.id().toString(), Map.of()))).updateAll();
     }
@@ -771,7 +791,7 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         instance.set(InstanceModel.DISK_OBSERVED_AT, Now.instant());
         keep(server, InstanceModel.MODEL_ID, String.valueOf(id), name, portable(instances, instance));
         keep(server, CarriedOperations.OFFERS, CarriedOperations.offerKey(InstanceModel.MODEL_ID, String.valueOf(id)),
-            String.valueOf(id), Zenit.DRY.toJson(Map.of(InstanceOperations.RESTART.id().toString(), Map.of(),
+            String.valueOf(id), Zenit.DRY.toJson(Map.of(InstanceOperations.RESTART_NOW.id().toString(), Map.of(),
                 InstanceOperations.STOP.id().toString(), Map.of())));
         InstanceVolumeModel volumes = Models.get(InstanceVolumeModel.class);
         Row volume = volumes.createEmptyRow();

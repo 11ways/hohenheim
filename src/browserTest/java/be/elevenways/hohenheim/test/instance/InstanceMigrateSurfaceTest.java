@@ -9,12 +9,14 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
@@ -26,10 +28,14 @@ import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpResponse;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -124,6 +130,40 @@ class InstanceMigrateSurfaceTest extends HohenheimTestBase {
         assertThat(list.body())
             .withFailMessage("step 3: no instance row action points at the migrate page")
             .contains("/page/migrate");
+
+        // 4. An app made of releases has the page too: one sentence saying why it moves to no other host and what does
+        //    work, and no host listed, eligible or not. Red before: 422, "An application never runs a container
+        //    itself".
+        var instances = Models.get(InstanceModel.class);
+        Row released = instances.createEmptyRow();
+        released.set(InstanceModel.NAME, "migrate-released");
+        released.set(InstanceModel.KIND, "hohenheim:application");
+        released.set(InstanceModel.SETTINGS, Map.of("image", "alpine", "tag", "latest"));
+        released.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
+        released.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        instances.save(released);
+        int releasedId = released.get(InstanceModel.ID);
+        try {
+            HttpResponse<String> stays = adminGet("/admin/instances/" + releasedId + "/page/migrate");
+            assertThat(stays.statusCode()).as("step 4: THE ASSERTION, the page opens").isEqualTo(200);
+            assertThat(stays.body()).as("step 4: saying why it stays on its host")
+                .contains("data-move-host-stays").contains(refusalText("migrate_releases_stay", "migrate-released"))
+                .doesNotContain("data-migrate-target").doesNotContain("never runs a container itself");
+
+            // 5. Asked anyway, by any surface and at the authority itself, the move is refused in the same words.
+            Throwable asked = catchThrowable(() -> OperationPipeline.invoke(OperationRequest
+                .of(InstanceOperations.MIGRATE, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                .subjectKeys(List.of(String.valueOf(releasedId)))
+                .form(Map.of(InstanceOperations.TARGET_HOST.name(), String.valueOf(strangerHostId)))));
+            assertThat(asked).as("step 5: refused").isInstanceOf(DomainRefusal.class);
+            assertThat(((DomainRefusal) asked).shown().key()).as("step 5: in the page's words")
+                .isEqualTo("migrate_releases_stay");
+            Throwable moved = catchThrowable(() -> new InstanceMigrations().migrateTo(releasedId, strangerHostId));
+            assertThat(moved).as("step 5: at the authority too").isInstanceOf(Violations.class);
+            assertThat(((Violations) moved).all().getFirst().message().key()).isEqualTo("migrate_releases_stay");
+        } finally {
+            HardDeletes.byId(instances, releasedId);
+        }
     }
 
     /**

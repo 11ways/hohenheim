@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -124,6 +125,30 @@ final class SpamserviceRemoteStore {
         try {
             return call.get();
         } catch (SpamserviceApiException refused) {
+            throw refusedBy(refused);
+        }
+    }
+
+    /**
+     * Deletes a record at the service for the Delete of its list and its page: what the service refuses is said in
+     * its own words there, never as "could not be deleted" with the reason in the log alone.
+     *
+     * @param delete the call that deletes it; it may word a refusal it knows better itself
+     * @throws Violations    the service's refusal, in its words
+     * @throws DomainRefusal OUTCOME_UNKNOWN when the service did not answer the delete, which may have arrived;
+     *                       OPERATION_UNAVAILABLE while no client of the service is installed
+     */
+    static void delete(@NonNull Supplier<SpamserviceClient> clients, @NonNull Consumer<SpamserviceClient> delete) {
+        SpamserviceClient client = clients.get();
+        if (client == null) {
+            throw unanswered();
+        }
+        try {
+            delete.accept(client);
+        } catch (SpamserviceApiException refused) {
+            if (refused.status() == 0) {
+                throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN, "the spam service did not answer a delete");
+            }
             throw refusedBy(refused);
         }
     }

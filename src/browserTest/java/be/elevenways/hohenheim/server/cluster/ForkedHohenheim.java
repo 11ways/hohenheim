@@ -922,19 +922,20 @@ public final class ForkedHohenheim implements AutoCloseable {
                     blocks.find().where(CodeBlockModel.PREFIX.eq(words[2])).delete();
                     yield "uncoded " + rows + " " + held;
                 }
-                // "uncoded MODEL": "uncoded <rows of the model here with no code> of <rows>".
+                // "uncoded MODEL": "uncoded <rows of the model here with no code> of <rows>", the rows and their codes
+                // read at one moment: a task run that found nothing to do goes with its code between two reads.
                 case "uncoded" -> {
-                    Model model = Objects.requireNonNull(Models.get(model(words[1])), "a model of this server");
-                    int rows = 0;
-                    int waiting = 0;
-                    for (Row row : model.find().noCache().withTrashed().all()) {
-                        rows++;
-                        if (RecordCodes.codeUnjudged(model(words[1]),
-                                String.valueOf((Object) row.get(model.getPrimaryKeyField().getName()))) == null) {
-                            waiting++;
+                    Identifier kind = model(words[1]);
+                    Model model = Objects.requireNonNull(Models.get(kind), "a model of this server");
+                    List<String> keys = new ArrayList<>();
+                    int[] coded = {0};
+                    model.getResolvedDatasource().withTransaction(transaction -> {
+                        for (Row row : model.find().noCache().withTrashed().all()) {
+                            keys.add(String.valueOf((Object) row.get(model.getPrimaryKeyField().getName())));
                         }
-                    }
-                    yield "uncoded " + waiting + " of " + rows;
+                        coded[0] = RecordCodes.codesUnjudged(kind, keys).size();
+                    });
+                    yield "uncoded " + (keys.size() - coded[0]) + " of " + keys.size();
                 }
                 // "tasks": "tasks <whether its task runtime runs>".
                 case "tasks" -> "tasks " + TaskRuntime.isRunning();
@@ -1119,6 +1120,12 @@ public final class ForkedHohenheim implements AutoCloseable {
                     }
                     Collections.sort(counts);
                     yield "counts " + String.join(";", counts);
+                }
+                // "tell-master": what a server's start says to its master once it serves (ServerMain's step "master
+                // told").
+                case "tell-master" -> {
+                    ClusterNudge.serving();
+                    yield "told " + ClusterNudge.awaitIdle(Duration.ofSeconds(50));
                 }
                 // Waits until every nudge this server asked has been sent to its master.
                 case "settle" -> "settled " + ClusterNudge.awaitIdle(Duration.ofSeconds(50));

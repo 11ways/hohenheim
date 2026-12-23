@@ -445,6 +445,17 @@ public final class FakeSpamservice implements AutoCloseable {
         } else if (path.size() == 1 && "PUT".equals(method)) {
             settings(client, body(exchange), Integer.parseInt(String.valueOf(client.get("revision")).substring(1)) + 1);
             answer(exchange, 200, client);
+        } else if (path.size() == 1 && "DELETE".equals(method)) {
+            // As the service's own ManagementService.deleteClient: one that made clients of its own stays.
+            boolean owns = this.clients.values().stream()
+                .anyMatch(each -> client.get("id").equals(each.get("provisioned_by_client_id")));
+            if (owns) {
+                answer(exchange, 409, Map.of("error", Map.of("code", "client_owns_provisioned_clients", "message",
+                    "A provisioner with owned clients cannot be deleted")));
+                return;
+            }
+            this.clients.remove(String.valueOf(client.get("id")));
+            answer(exchange, 200, client);
         } else if (path.size() == 2 && "keys".equals(path.get(1)) && "POST".equals(method)) {
             String body = body(exchange);
             String given = field(body, "key");

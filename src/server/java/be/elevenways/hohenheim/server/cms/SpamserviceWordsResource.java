@@ -167,7 +167,8 @@ public final class SpamserviceWordsResource {
                     .createSpamWord(input(new OperationInput.Values(values))))
                 .update((word, values, access) -> SpamserviceRemoteStore.require(clients)
                     .updateSpamWord(word.id(), input(values.merged())))
-                .delete((word, access) -> SpamserviceRemoteStore.require(clients).deleteSpamWord(word.id()))
+                .delete((word, access) -> SpamserviceRemoteStore.delete(clients,
+                    client -> client.deleteSpamWord(word.id())))
                 .build())
             .build();
     }

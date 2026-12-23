@@ -582,8 +582,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .containsExactly(true, InstanceModel.STATUS_RUNNING, creates);
             daemon.killWorkload(handle);
             new InstanceStatusReconciler().reconcile(appId);
-            Poll.until("the crashed unmoved app is started again", Duration.ofSeconds(15),
-                () -> daemon.isRunning(handle) && InstanceModel.STATUS_RUNNING.equals(statusOf(appId)));
+            awaitBroughtBack("the crashed unmoved app is started again", handle, appId);
             assertThat(daemon.callCount("create:" + handle))
                 .as("step 2b: THE ASSERTION (U2), its crash brought it back on its own container").isEqualTo(creates);
             new InstanceService().stop(appId);
@@ -606,8 +605,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             starts.put("crash restart", () -> {
                 daemon.killWorkload(handle);
                 new InstanceStatusReconciler().reconcile(appId);
-                Poll.until("the crashed app is made again on its port", Duration.ofSeconds(15),
-                    () -> daemon.isRunning(handle) && InstanceModel.STATUS_RUNNING.equals(statusOf(appId)));
+                awaitBroughtBack("the crashed app is made again on its port", handle, appId);
             });
             starts.put("stop then start", () -> {
                 new InstanceService().stop(appId);
@@ -1480,8 +1478,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             int engineCreates = daemon.callCount("create:" + engineHandle);
             daemon.killWorkload(engineHandle);
             new InstanceStatusReconciler().reconcile(serverEngine);
-            Poll.until("the crashed unmoved engine is started again", Duration.ofSeconds(15),
-                () -> daemon.isRunning(engineHandle) && InstanceModel.STATUS_RUNNING.equals(statusOf(serverEngine)));
+            awaitBroughtBack("the crashed unmoved engine is started again", engineHandle, serverEngine);
             assertThat(daemon.callCount("create:" + engineHandle))
                 .as("step 9a: THE ASSERTION (U2), back on its own container").isEqualTo(engineCreates);
             assertThat(McpCalls.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
@@ -1498,9 +1495,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             try {
                 daemon.killWorkload(engineHandle);
                 new InstanceStatusReconciler().reconcile(serverEngine);
-                Poll.until("the crashed engine is made again on its port", Duration.ofSeconds(15),
-                    () -> daemon.isRunning(engineHandle)
-                        && InstanceModel.STATUS_RUNNING.equals(statusOf(serverEngine)));
+                awaitBroughtBack("the crashed engine is made again on its port", engineHandle, serverEngine);
             } finally {
                 InstanceConsoles.overrideTimingsForTest(null, null);
             }
@@ -1758,6 +1753,20 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         return String.valueOf((Object) Models.get(InstanceModel.class).findById(appId).get(InstanceModel.STATUS));
     }
 
+    /**
+     * Waits until the automatic restart of a crashed app ended: its container runs and its turn let go of the app.
+     *
+     * AIDEV-NOTE: the app reads "running" from before its crash until after its turn (InstanceStatusReconciler never
+     * writes the stop), so its status beside a running container does not say the turn ended: a Stop that followed was
+     * refused instance_operation_in_progress (2026-12-23), as a person's would be, in words. The claim is asked last:
+     * asked before the turn took it, it would make that turn skip the app.
+     */
+    private static void awaitBroughtBack(String what, String handle, int appId) {
+        Poll.until(what, Duration.ofSeconds(15), () -> daemon.isRunning(handle)
+            && InstanceModel.STATUS_RUNNING.equals(statusOf(appId))
+            && InstanceOperationLock.production().runIfIdle(appId, () -> { }));
+    }
+
     /** @return the app's volume row of that name */
     private static Row volumeNamed(int appId, String name) {
         return Objects.requireNonNull(Models.get(InstanceVolumeModel.class).find()
@@ -1853,7 +1862,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         assertThat(actionTag(play, "deploy_instance")).as("step 4: and is dead")
             .contains(" disabled");
         assertThat(play).as("step 4: saying it runs already").contains("It is running already");
-        assertThat(List.of(actionTag(play, "restart_instance"),
+        assertThat(List.of(actionTag(play, "restart_instance_now"),
                 actionTag(play, "stop_instance")))
             .as("step 4: Restart and Stop are in sight and offered").allSatisfy(tag ->
                 assertThat(tag).isNotEmpty().doesNotContain(" disabled"));
@@ -1920,7 +1929,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         String stopped = adminGet("/admin/instances/" + appId + "/page/play").body();
         assertThat(actionTag(stopped, "deploy_instance"))
             .as("step 7: Start is offered").isNotEmpty().doesNotContain(" disabled");
-        assertThat(List.of(actionTag(stopped, "restart_instance"),
+        assertThat(List.of(actionTag(stopped, "restart_instance_now"),
                 actionTag(stopped, "stop_instance")))
             .as("step 7: Restart and Stop stay in sight, dead").allSatisfy(tag ->
                 assertThat(tag).contains(" disabled"));
@@ -1947,8 +1956,9 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         assertThat(List.of("VERSION", "TYPE", "MEMORY", "EULA", "RCON_PASSWORD"))
             .as("step 8: in the template's order, the RCON password last")
             .isSortedAccordingTo(Comparator.comparingInt(key -> startup.indexOf("name=\"variables." + key + "\"")));
-        assertThat(startup).as("step 8: as the form's own, under no Variables heading")
-            .doesNotContain(">Variables<");
+        assertThat(partOf(startup, "data-cms-page-action-form", "</form>"))
+            .as("step 8: as the form's own, under no Variables heading (the strip names the tab beside it so)")
+            .contains("name=\"variables.TYPE\"").doesNotContain(">Variables<");
         assertThat(startup).as("step 8: the version a choice the template lists, choices by their words")
             .contains("The newest release").contains("2 GB");
         assertThat(startup).as("step 8: Save and Save and restart, two buttons")
@@ -2424,10 +2434,12 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             assertThat(stopped).as("step 4: with nothing in them").doesNotContain("data-game-player=")
                 .doesNotContain("data-game-fact=");
             String stoppedTab = adminGet("/admin/instances/" + appId + "/page/players").body();
-            // No <pl-alert> box: the shell's own closed sign-in dialog (pl-alert-dialog) stands on every page.
             assertThat(stoppedTab).as("step 4: the Players tab says quietly that it is stopped, listing nobody")
-                .contains("data-game-lists-quiet").contains("Stopped").doesNotContain("data-game-row=")
-                .doesNotContainPattern("<pl-alert[\\s>]");
+                .contains("data-game-lists-quiet").contains("Stopped").doesNotContain("data-game-row=");
+            // No alert box in the page itself: the shell's own, closed, stand beside it on every page (the sign-in
+            // dialog, the palette's failed search).
+            assertThat(partOf(stoppedTab, "<main", "</main>")).as("step 4: quietly, in no alert")
+                .contains("data-game-lists-quiet").doesNotContainPattern("<pl-alert[\\s>]");
 
             // 5. A second game's package draws its own facts, read by its own lines.
             server.answer("status", "fighters 7/24 bots 4");
@@ -2944,6 +2956,15 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         Matcher found = Pattern.compile(" data-action-id=\"[^\"]*" + operation + "\"").matcher(page);
         return found.find() ? page.substring(page.lastIndexOf('<', found.start()), page.indexOf('>', found.start()) + 1)
             : "";
+    }
+
+    /** @return the page's text from {@code from} up to the next {@code to}, both of which it must hold */
+    private static String partOf(String page, String from, String to) {
+        int start = page.indexOf(from);
+        assertThat(start).as("the page holds %s", from).isNotNegative();
+        int end = page.indexOf(to, start);
+        assertThat(end).as("the page holds %s after %s", to, from).isNotNegative();
+        return page.substring(start, end);
     }
 
     /** @return the drawn button of an operation, its tag to its end; empty when the page draws none */

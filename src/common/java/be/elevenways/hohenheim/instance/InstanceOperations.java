@@ -153,6 +153,32 @@ public final class InstanceOperations {
             .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
+    /**
+     * {@link #RESTART} as a background run: the panel's Restart, followed on the app's page until it is over.
+     *
+     * AIDEV-NOTE: a twin of RESTART, not RESTART made background, for the reason {@link #BACK_UP_NOW} is one: RESTART
+     * is a schedule step and answers the API with the app's status in the call. A restart lasts as long as the app's
+     * stop grace (30 s unless set, up to WorkloadStop.MOST_GRACE_SECONDS) and its start, and for an app made of
+     * releases a whole deploy; the panel's own address ends an exchange on which nothing moved for 30 s
+     * (UpstreamSettings.DEFAULT_REQUEST_TIMEOUT_SECONDS), here and on a linked server alike, so the page said "We could
+     * not confirm the result" of a restart that worked (2026-12-23). Both run the one funnel, InstanceService.restart.
+     */
+    public static final Operation<Row, Void, Void> RESTART_NOW =
+        Operation.declare(HohenheimIds.id("restart_instance_now"))
+            .happened(OperationSentences.of("restart_instance"))
+            .label(HohenheimMicrocopy.POWER_OPERATION.of("restart").withFallback("Restart"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("restart_instance_description"))
+            .icon(Icon.of("rotate-right"))
+            .one(INSTANCE)
+            .gate(gate(HohenheimCapabilities.POWER))
+            .command(COMMAND_FACET)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .notForAssistants("power restarts by restart_instance, which answers the app's status in the call; this"
+                + " twin is the page's, followed there as a run")
+            .background(OperationSteps.of(
+                OperationSteps.step("restart", HohenheimMicrocopy.INSTANCE.of("restart_step"))))
+            .register();
+
     public static final Operation<Row, Void, Integer> BACKUP = Operation.declare(HohenheimIds.id("backup_instance"))
         .happened(OperationSentences.of("backup_instance"))
         .label(HohenheimMicrocopy.SCHEDULE_ACTION.of("backup").withFallback("Backup"))

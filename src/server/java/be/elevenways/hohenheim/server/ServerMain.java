@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.SecondaryZoneService;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.cluster.ClusterNudge;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolWatch;
@@ -188,6 +189,9 @@ public class ServerMain {
             // while none is (the keep every minute follows from then on).
             HostStep.on(HohenheimRoles.Role.INSTANCES, "local network names",
                 "local network names not answered, no guests are kept here", LocalNetworkListener::follow),
+            // Its address and names are served now: a master that marked this server as not answering while it was down
+            // asks it again at once, in the background.
+            HostStep.always("master told", ClusterNudge::serving),
             // SFTP to app files, when the operator turned it on: the Files tab's third lane, on
             // every node that serves the Files tab. A failure to bind is kept for the dashboard's
             // attention band, never a refused boot.

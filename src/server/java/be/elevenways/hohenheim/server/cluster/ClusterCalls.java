@@ -233,6 +233,9 @@ final class ClusterCalls implements PeerCalls.Carrier {
             ordered == null ? word : word.withOrder(ordered), call.surface(), call.body());
         LinkCalls.Answer answer = LinkCalls.carried(server.get(LinkedServerModel.BASE_URL),
             server.get(LinkedServerModel.LINK_KEY), body, caller.locales().tags(), call.prompt());
+        if (answer instanceof LinkCalls.Answered) {
+            LinkedServers.heard(server);
+        }
         CarriedCallRefusal unsure = call.writes() ? CarriedCallRefusal.MAY_HAVE_ARRIVED
             : CarriedCallRefusal.READ_NOT_ANSWERING;
         CarriedCallRefusal silent = call.writes() ? CarriedCallRefusal.NOT_ANSWERING

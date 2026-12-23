@@ -64,7 +64,7 @@ class InstanceRecordRouteTest {
         //    (deploy, restart and stop), the two artifacts, the app update, the console line, and the two its Play
         //    tab posts (a game package's action and the cards' arrangement).
         assertThat(delegated).as("step 1: the delegated instance verbs")
-            .containsExactly("instance_open_site", "deploy_instance", "restart_instance", "stop_instance",
+            .containsExactly("instance_open_site", "deploy_instance", "restart_instance_now", "stop_instance",
                 "snapshot_instance",
                 "back_up_instance_now", "app_update_instance", "console_command_instance", "game_action_instance",
                 "arrange_cards_instance");
@@ -80,7 +80,7 @@ class InstanceRecordRouteTest {
                 "install_instance", "reinstall_instance", "expose_instance");
         assertThat(operator).as("step 3: the operator list still offers them")
             .contains("instance_open_migrate", "migrate_instance", "capture_template", "destroy_instance_data",
-                "restart_instance", "rollback_instance", "expose_instance");
+                "restart_instance_now", "rollback_instance", "expose_instance");
     }
 
     private static Row row(int id, String kind, String ownerModel, Integer ownerId) {

@@ -13,6 +13,7 @@ import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.spamservice.client.ManagedClient;
 import be.elevenways.spamservice.client.ManagedClientInput;
+import be.elevenways.spamservice.client.SpamserviceApiException;
 import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.PanelAction;
@@ -50,6 +51,7 @@ import be.elevenways.zenit.server.operation.PatchBase;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -243,7 +245,8 @@ public final class SpamserviceClientsResource {
             .writes(ResourceMutations.<ManagedClient>store()
                 .create(CREATE)
                 .update(CHANGE, SpamserviceClientsResource::version)
-                .delete((existing, access) -> SpamserviceRemoteStore.require(clients).deleteClient(existing.id()))
+                .delete((existing, access) -> SpamserviceRemoteStore.delete(clients,
+                    client -> deleted(client, existing)))
                 .build())
             .tabs(ResourceTabs.of(List.of(ChildList.<ManagedClient>of(SpamserviceClientKeysResource.create(clients))
                 .label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("keys"))
@@ -257,6 +260,43 @@ public final class SpamserviceClientsResource {
                 .route((row, request) -> keysTarget(row))
                 .build()))
             .build();
+    }
+
+    /** The service's refusal code of deleting a client that made clients of its own (its ManagementService). */
+    private static final String OWNS_CLIENTS = "client_owns_provisioned_clients";
+
+    /** The most clients one answer of the management API lists. */
+    private static final int MOST_LISTED = 200;
+
+    /** @throws Violations for a client that made others, naming them and what to do first */
+    private static void deleted(@NonNull SpamserviceClient client, @NonNull ManagedClient existing) {
+        try {
+            client.deleteClient(existing.id());
+        } catch (SpamserviceApiException refused) {
+            if (!OWNS_CLIENTS.equals(refused.code())) {
+                throw refused;
+            }
+            List<Microcopy> made = madeBy(client, existing);
+            Microcopy words = HohenheimMicrocopy.SPAMSERVICE_CLIENT.of(made.isEmpty() ? "client_owns_clients"
+                : "client_owns_clients_named").withArg("name", existing.name());
+            throw Violations.ofForm(made.isEmpty() ? words : words.withArg("clients", Microcopy.list(made)));
+        }
+    }
+
+    /** @return the names of the clients that client made, by name; empty when the service does not list them now */
+    private static @NonNull List<Microcopy> madeBy(@NonNull SpamserviceClient client, @NonNull ManagedClient maker) {
+        List<String> made = new ArrayList<>();
+        try {
+            for (ManagedClient each : client.clients(1, MOST_LISTED, null, null).items()) {
+                if (maker.id().equals(each.provisionedByClientId())) {
+                    made.add(each.name());
+                }
+            }
+        } catch (SpamserviceApiException unread) {
+            // The refusal stands without their names.
+            return List.of();
+        }
+        return made.stream().sorted(String.CASE_INSENSITIVE_ORDER).map(Microcopy::literal).toList();
     }
 
     /** @return the client's Keys tab, the target of its row link */

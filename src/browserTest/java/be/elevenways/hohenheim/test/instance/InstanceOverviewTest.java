@@ -160,11 +160,11 @@ class InstanceOverviewTest extends HohenheimTestBase {
     /** The placed restart operation, which the overview page projects. */
     private static PanelAction<Row> restartAction() {
         for (PanelAction<Row> action : InstanceParts.admin().actions()) {
-            if ("restart_instance".equals(action.id().getPath())) {
+            if ("restart_instance_now".equals(action.id().getPath())) {
                 return action;
             }
         }
-        throw new AssertionError("the instance entry places no restart_instance action");
+        throw new AssertionError("the instance entry places no restart_instance_now action");
     }
 
     /**

@@ -169,6 +169,19 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.RESTART).source(SUBJECTS)
                 .applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::restart);
+        // The panel's restart, a background run: a refusal ends the run REFUSED in its own words, as a deploy's does.
+        OperationHandlers.attach(InstanceOperations.RESTART_NOW).source(SUBJECTS)
+            .applies(InstanceOperationHandlers::authored)
+            .availability(MoveWork.NOT_MOVING)
+            .handle(call -> {
+                Row app = call.subject();
+                DeployFailure.inRun(call, app, () -> new InstanceService().reportingTo(call.progress())
+                    .restart(instanceId(call), triggerOf(call.surface())));
+                InstanceKindHandler kind = InstanceKinds.handlerOf(app);
+                call.reportStepDone((kind == null ? InstanceKindHandler.RESTARTED : kind.restarted())
+                    .withArg("name", InstanceModel.nameOf(app)));
+                return null;
+            });
         Availability<Row> backupAvailability = (row, access) -> InstanceBackups.backupRefusal(row);
         // The synchronous holder must settle the prerequisite refusal under the carried invocation.
         OperationHandlers.attach(InstanceOperations.BACKUP).source(SUBJECTS)
@@ -373,6 +386,11 @@ public final class InstanceOperationHandlers {
                 return 1;
             });
         OperationHandlers.attach(InstanceOperations.MIGRATE).source(SUBJECTS)
+            // An app made of releases has no container of its own to move: no surface offers it (a master is told so of
+            // its server's app), and a call naming one is answered why, with what does work.
+            .applies(app -> InstanceMigrations.releasesRefusal(app) == null)
+            .notApplicable(app -> new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "instance "
+                + app.get(InstanceModel.ID) + " is made of releases", InstanceMigrations.releasesRefusal(app)))
             .preflight((app, input) -> InstanceMigrations.checkTarget(app.get(InstanceModel.ID), targetHost(input),
                 input.database_server()))
             .handle(InstanceOperationHandlers::migrate);

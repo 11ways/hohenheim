@@ -68,6 +68,7 @@ import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.SecretTraces;
 import be.elevenways.hohenheim.test.SftpTestClient;
 import be.elevenways.hohenheim.test.HohenheimShown;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TabPresses;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -1123,18 +1124,23 @@ class LinkedServersJourneyTest {
             }
 
             int beforePanel = relay.accepted();
-            //    By panel too: the same person's Restart, pressed on the master's page of Kuifje's app and asked on the
-            //    panel's own surface, is refused before anything is sent, and Kuifje's app did not start again.
+            //    By panel too: the same person's Restart, pressed on the master's page of Kuifje's app, is refused, and
+            //    asked on the panel's own surface past that page its run here ends refused in the same words: nothing is
+            //    sent, and Kuifje's app did not start again.
             AccessContext strangerAccess = AccessContext.of(TenantConduits.stubFor(
                 new UserPrincipal(stranger, "Cluster Stranger")));
             Instant runningSince = startedOn(kuifje, appKey, "step 5");
             assertThat(PanelResourceCalls.invoke(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES,
-                    InstanceOperations.RESTART.id(), peer + "-" + appKey, Map.of(), CmsConfirmation.PLAIN_PROOF,
+                    InstanceOperations.RESTART_NOW.id(), peer + "-" + appKey, Map.of(), CmsConfirmation.PLAIN_PROOF,
                     strangerAccess).result())
                 .as("step 5: the page's Restart is refused").isNull();
-            assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest
-                .of(InstanceOperations.RESTART, CmsPlacementSurface.ADMIN_ACTION).caller(strangerAccess)
-                .subjectKeys(List.of(peer + "-" + appKey))), "step 5: refused on the panel's surface");
+            OperationRun strangers = RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(OperationRequest
+                .of(InstanceOperations.RESTART_NOW, CmsPlacementSurface.ADMIN_ACTION).caller(strangerAccess)
+                .subjectKeys(List.of(peer + "-" + appKey)))), strangerAccess, "step 5");
+            assertThat(strangers.status()).as("step 5: refused on the panel's surface")
+                .isEqualTo(OperationRunStatus.REFUSED);
+            assertThat(english(Objects.requireNonNull(strangers.outcome()))).as("step 5: in words").isEqualTo(
+                "Only an administrator of this server can act on Kuifje from here for now; nothing was changed.");
             assertThat(relay.accepted()).as("step 5: nothing was sent for the stranger's panel").isEqualTo(beforePanel);
             assertThat(startedOn(kuifje, appKey, "step 5")).as("step 5: Kuifje's app did not start again")
                 .isEqualTo(runningSince);
@@ -1209,13 +1215,28 @@ class LinkedServersJourneyTest {
                     + " servers", table).isEqualTo(oneServer.executedNaming(table)).isPositive();
             }
 
-            // 9. Restart pressed on that page (its button's own invoke route) restarts it ON Kuifje, as the person:
-            //    Kuifje's record says it started again, later, and Kuifje's history names the person through the master.
+            // 9. Restart pressed on that page (its button's own invoke route) restarts it ON Kuifje, as the person. The
+            //    press is answered while Kuifje is still starting the app, with a run the master's page follows to
+            //    Kuifje's end: Kuifje's record says it started again, later, and Kuifje's history names the person
+            //    through the master. Red before: the press was held for the whole restart, which the page's address
+            //    ended after 30 s ("We could not confirm the result").
             Instant startedBefore = startedOn(kuifje, appKey, "step 9");
             assertThat(kuifje.ask("offset 1")).isEqualTo("ok");
-            assertThat(pressOnPage(HohenheimSlugs.INSTANCES, InstanceOperations.RESTART, listKey))
-                .as("step 9: the page's Restart answered")
-                .isNotNull();
+            assertThat(kuifje.ask("hold-start")).isEqualTo("ok");
+            assertThat(pressOnPage(HohenheimSlugs.INSTANCES, InstanceOperations.RESTART_NOW, listKey))
+                .as("step 9: the page's Restart answered while Kuifje's app starts").isNotNull();
+            assertThat(kuifje.ask("start-reached")).isEqualTo("reached");
+            OperationRun restarting = OperationRuns.openFor(InstanceOperations.INSTANCE, listKey,
+                TenantConduits.operator());
+            assertThat(restarting).as("step 9: THE ASSERTION, a run of the app the page follows").isNotNull();
+            assertThat(Objects.requireNonNull(restarting.operation()).id()).as("step 9: the restart's")
+                .isEqualTo(InstanceOperations.RESTART_NOW.id());
+            assertThat(asAdministrator(appPage).body()).as("step 9: the app's page says it is restarting")
+                .contains("data-cms-run-id=\"" + restarting.id() + "\"");
+            assertThat(kuifje.ask("release-start")).isEqualTo("ok");
+            OperationRun restartedRun = RunWaits.ended(restarting.id(), TenantConduits.operator(), "step 9");
+            assertThat(restartedRun.status()).as("step 9: it ends as Kuifje's restart did (%s)",
+                restartedRun.outcome()).isEqualTo(OperationRunStatus.SUCCEEDED);
             Instant restarted = startedOn(kuifje, appKey, "step 9");
             assertThat(restarted).as("step 9: restarted on Kuifje").isAfter(startedBefore);
             assertThat(kuifje.ask("last-action")).as("step 9: Kuifje names the person through the master")
@@ -1299,6 +1320,15 @@ class LinkedServersJourneyTest {
             awaitSyncs();
             assertThat(asAdministrator(releasingPage).body()).as("step 11b: Roll back live once Kuifje keeps one")
                 .contains("rollback_instance").doesNotContain("This app keeps no earlier release");
+            //      Its Move tab says in one sentence why such an app moves to no other host and what does work, and its
+            //      page offers no Move host, as Kuifje tells it: Kuifje would only refuse it.
+            String stays = asAdministrator("/admin/" + HohenheimSlugs.INSTANCES + "/" + peer + "-" + releasing
+                + "/page/" + HohenheimSlugs.Tab.MIGRATE).body();
+            assertThat(stays).as("step 11b: why it stays on its host").contains("data-move-host-stays")
+                .contains("carried-releases cannot move to another host of its server").contains("linked server")
+                .doesNotContain("data-move-host-elsewhere");
+            assertThat(asAdministrator(releasingPage).body()).as("step 11b: no Move host offered")
+                .doesNotContain(InstanceOperations.MIGRATE.id().getPath());
 
             // 11c. Kuifje's stack opens on the master's Stacks page, the page a stack of the master opens, its overview
             //      drawn from what Kuifje told. Kuifje tells that Deploy applies to it and Stop and Roll back do not (it
@@ -3030,6 +3060,9 @@ class LinkedServersJourneyTest {
      * it three times for few rows and twice for many, 2026-12-01; four and five, 2026-12-15): a server with no master
      * now reads nothing to nudge (ClusterNudge.tellMaster, step 2b). A server just linked has its hostname resolved in
      * the background, which reads linked_servers too; a slow resolver put that in a count (1 against 3, 2026-12-23).
+     * What Kuifje writes on its own reaches its master too, whose sync of it then fell inside a count that had waited
+     * for every sync before it (1 against 4, 2026-12-23): no wait here ends what Kuifje starts, so a count stands once
+     * two reads after each other agree on the link's tables.
      */
     private static DatasourceProbe.Statements quietStatements(DatasourceProbe probe, Runnable read) {
         assertThat(ClusterNudge.awaitIdle(Duration.ofSeconds(20))).as("nudges settled before a count").isTrue();
@@ -3037,7 +3070,23 @@ class LinkedServersJourneyTest {
             .as("hostnames resolved before a count").isTrue();
         awaitSyncs();
         read.run();
-        return probe.statementsOf(read);
+        DatasourceProbe.Statements counted = probe.statementsOf(read);
+        for (int attempt = 0; attempt < 5; attempt++) {
+            awaitSyncs();
+            DatasourceProbe.Statements next = probe.statementsOf(read);
+            if (ofTheLink(next).equals(ofTheLink(counted))) {
+                return next;
+            }
+            counted = next;
+        }
+        throw new AssertionError("no two reads after each other agree on the link's tables, the last: "
+            + ofTheLink(counted));
+    }
+
+    /** @return the statements a measure executed on what the master keeps of its linked servers, in one order */
+    private static List<String> ofTheLink(DatasourceProbe.Statements statements) {
+        return Stream.of(PeerRecordModel.TABLE, "linked_servers")
+            .flatMap(table -> naming(statements, table).stream()).sorted().toList();
     }
 
     /** @return the statements a measure executed that name {@code table}, so a count that differs says which read */
@@ -3285,8 +3334,12 @@ class LinkedServersJourneyTest {
             LinkedServers.sweep();
             assertThat(stateOf(only())).as("step 6: a short failure").isEqualTo(LinkState.NOT_ANSWERING);
             relay.retarget(kuifje.port());
-            LinkedServers.sweep();
-            assertThat(stateOf(only())).as("step 6: over inside the grace").isEqualTo(LinkState.REACHABLE);
+            //    Kuifje started again and tells its master so: the master asks back at once, so the silence ends with
+            //    that answer, no round of the master's own in between. Red before: it lasted until that round.
+            assertThat(kuifje.ask("tell-master")).as("step 6: Kuifje's word reached its master").isEqualTo("told true");
+            assertThat(CommittedWrites.await(LinkedServerModel.MODEL_ID, Duration.ofSeconds(30),
+                () -> stateOf(only()) == LinkState.REACHABLE))
+                .as("step 6: THE ASSERTION, over at once, inside the grace").isTrue();
             assertThat(count("linked_server_down_subject") - downBefore).as("step 6: no stop alert for it")
                 .isEqualTo(1);
             assertThat(count("linked_server_recovered_subject") - recoveredBefore)

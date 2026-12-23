@@ -194,6 +194,8 @@ public final class ClusterRecords {
                 return;
             }
             kept(server, outcome);
+            // It answered every call of the sync, so a mark saying it does not answer is asked again now.
+            LinkedServers.heard(server);
         } finally {
             lease.release();
         }

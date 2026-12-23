@@ -48,7 +48,7 @@ class InstancePowerAvailabilityJourneyTest extends HohenheimHttpTestBase {
 
         // 2. The operator's Deploy and Restart are offered dead with exactly those words.
         AccessContext operator = TenantConduits.operator();
-        for (String verb : List.of(InstanceOperations.DEPLOY.id().toString(), InstanceOperations.RESTART.id()
+        for (String verb : List.of(InstanceOperations.DEPLOY.id().toString(), InstanceOperations.RESTART_NOW.id()
                 .toString())) {
             PanelAction<Row> action = action(InstanceActions.placedOperator(), verb);
             assertThat(action.disabledFor(instance, operator))

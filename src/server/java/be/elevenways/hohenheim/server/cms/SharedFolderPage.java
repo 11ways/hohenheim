@@ -94,7 +94,7 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
         Function<Row, @Nullable InvokeActionState> takeAways = CmsSupport.deleteOffers(request,
             HohenheimSlugs.SHARED_FOLDER_USES, uses, pageUrl);
         Function<Row, @Nullable InvokeActionState> restarts = CmsSupport.rowOffers(request, HohenheimSlugs.INSTANCES,
-            apps, pageUrl, InstanceOperations.RESTART.id());
+            apps, pageUrl, InstanceOperations.RESTART_NOW.id());
         Microcopy takeAwayLabel = HohenheimMicrocopy.SHARED_FOLDER.of("sf_take_away");
         List<SharedFolderPageView.Use> rows = new ArrayList<>();
         boolean remote = RemoteFolders.isRemote(folder);

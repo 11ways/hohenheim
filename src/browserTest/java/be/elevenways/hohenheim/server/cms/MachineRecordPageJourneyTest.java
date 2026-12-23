@@ -130,7 +130,7 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(List.of(hidden(InstanceOperations.DEPLOY.id(), vm), say(disabled(InstanceOperations.DEPLOY.id(),
                     vm)))).as("step 2b: a running VM's Start is in sight, saying it runs")
                 .containsExactly(false, "It is running already");
-            assertThat(hidden(InstanceOperations.RESTART.id(), vm)).as("step 2b: it offers Restart")
+            assertThat(hidden(InstanceOperations.RESTART_NOW.id(), vm)).as("step 2b: it offers Restart")
                 .isFalse();
             assertThat(List.of(hidden(InstanceOperations.STOP.id(), vm), String.valueOf(disabled(
                     InstanceOperations.STOP.id(), vm)))).as("step 2b: and Stop").containsExactly(false, "null");

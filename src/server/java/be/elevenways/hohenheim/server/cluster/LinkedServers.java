@@ -70,6 +70,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -872,6 +873,33 @@ public final class LinkedServers {
         return state == LinkState.NOT_ANSWERING || state == LinkState.NOT_CHECKED ? check(row) : row;
     }
 
+    /** The checks asked because a server marked silent was heard of, one at a time for each. */
+    private static final Map<UUID, Coalesced> HEARD = new ConcurrentHashMap<>();
+
+    /**
+     * A linked server gave a sign of life: a call of its own other than a status call arrived here, or it answered one
+     * of this server's. Marked as not answering, it is asked at once, in the background, so its silence ends with that
+     * answer; for any other mark nothing is read or sent.
+     *
+     * AIDEV-NOTE: a sign of life is no answer to this server's own status call (its way here may be open while the way
+     * there is shut), so it only asks THE one check ({@link #check}), which decides and writes. Before, only the
+     * minute's sweep lifted a mark, and both servers of a link sweep on the same second: every tab of a restarted
+     * server's apps answered "Page not found" 20 to 28 s after it was healthy again (2026-12-23).
+     *
+     * @param row the server's row as it stood when the sign came
+     */
+    static void heard(@NonNull Row row) {
+        if (LinkState.of(row) != LinkState.NOT_ANSWERING) {
+            return;
+        }
+        HEARD.computeIfAbsent(row.get(LinkedServerModel.ID), id -> new Coalesced(CHECKS, () -> {
+            Row now = byId(id);
+            if (now != null) {
+                askedIfSilent(now);
+            }
+        })).ask();
+    }
+
     /**
      * Confirms a link the other side proved it holds (on the joining side: its master asked with its key; on either
      * side: the other answered this server's key); a link confirmed before stays as it was.
@@ -1043,6 +1071,7 @@ public final class LinkedServers {
                 return false;
             }
             ClusterRecords.forget(id);
+            HEARD.remove(id);
             // A copy of a Git connection whose home the link no longer reaches is this server's own from now on.
             switch (roleOf(row)) {
                 case MANAGED_BY -> {

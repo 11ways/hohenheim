@@ -355,7 +355,8 @@ public final class SpamserviceClientKeysResource {
                 .create(CREATE, "client_id")
                 // A key's answers carry no version (the service keeps its own), so the form reviews none of its own.
                 .update(CHANGE, key -> 0)
-                .delete((existing, access) -> SpamserviceRemoteStore.require(clients).revokeKey(existing.id()))
+                .delete((existing, access) -> SpamserviceRemoteStore.delete(clients,
+                    client -> client.revokeKey(existing.id())))
                 .build())
             .actions(List.of(
                 PanelAction.<ManagedClientKey, Void>places(ENABLE, ActionPlacement.ROW,

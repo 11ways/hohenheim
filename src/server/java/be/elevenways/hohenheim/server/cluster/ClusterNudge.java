@@ -12,8 +12,8 @@ import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Tells this server's master at once that a kind it keeps a record of changed here: after the commit, in the
- * background, at most one call in flight and one waiting.
+ * Tells this server's master at once that a kind it keeps a record of changed here, or that this server serves again:
+ * after the commit, in the background, at most one call in flight and one waiting.
  *
  * AIDEV-NOTE: the call carries nothing but "ask me": the master answers it by syncing this server through the reads
  * only its master may make. A master that does not answer is not asked again; its minute check heals it. A server with
@@ -41,6 +41,14 @@ public final class ClusterNudge {
         if (INSTALLED.compareAndSet(false, true)) {
             SharedModels.listenWritten(written -> NUDGE.ask());
         }
+    }
+
+    /**
+     * Tells this server's master, once this server serves, that it is there: the master may have marked it as not
+     * answering while it was down, and asks it again on this word ({@code LinkedServers.heard}).
+     */
+    public static void serving() {
+        NUDGE.ask();
     }
 
     /**

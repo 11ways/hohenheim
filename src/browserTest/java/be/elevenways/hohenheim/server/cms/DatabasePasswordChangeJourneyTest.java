@@ -531,7 +531,7 @@ class DatabasePasswordChangeJourneyTest extends HohenheimHttpTestBase {
             assertThat(String.valueOf(stale.detail().args().asMap().get("database")))
                 .as("step 3: naming the database").isEqualTo(PREFIX + "own-postgres");
             assertThat(stale.fixes()).as("step 3: Restart is the fix")
-                .containsExactly(InstanceOperations.RESTART.id());
+                .containsExactly(InstanceOperations.RESTART_NOW.id());
 
             // 4. The restart derives the new password into its environment and records the generation it was
             //    deployed with: the notice is gone.

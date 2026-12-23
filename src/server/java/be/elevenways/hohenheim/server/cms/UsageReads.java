@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.traffic.UsageLevel;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.data.ArchivedLane;
 import be.elevenways.zenit.common.data.DataBucket;
 import be.elevenways.zenit.common.data.DataBuckets;
 import be.elevenways.zenit.common.data.DataSeries;
@@ -34,6 +35,7 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.common.TrafficMeasure;
@@ -231,7 +233,10 @@ public final class UsageReads {
         OperationHandlers.attach(READ_SERVER)
             .handle(call -> server(call.subject(), Objects.requireNonNull(call.input(), "a read has its input"),
                 call.access()));
+        // The trash too: a deleted app's Metrics tab still draws what was kept of it, and its record is read in the
+        // live lane alone unless the operation says otherwise.
         OperationHandlers.attach(READ_APP)
+            .source(OperationPipeline.modelSource(InstanceModel.REF, true).inLane(ArchivedLane.BOTH))
             .applies(AppNetworkReads::counts)
             .handle(call -> app(call.subject(), Objects.requireNonNull(call.input(), "a read has its input"),
                 call.access()));

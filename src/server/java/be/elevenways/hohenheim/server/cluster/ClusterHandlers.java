@@ -163,7 +163,7 @@ public final class ClusterHandlers {
             return new JsonResult<>(answer);
         }));
         serve(ClusterEndpoints.CHANGED, conduit -> {
-            Row row = LinkedServers.byKey(keyOf(conduit));
+            Row row = linked(conduit);
             if (row == null) {
                 return unknownKey(conduit);
             }
@@ -245,6 +245,8 @@ public final class ClusterHandlers {
         // Join, status and leave are answered in any link protocol: join and status say each side's number.
         ClusterEndpoints.JOIN.setHandler(ClusterHandlers::join);
         ClusterEndpoints.STATUS.setHandler(conduit -> {
+            // No sign of life here (linked): this is the call the check itself makes, so two servers that each fail to
+            // answer the other would ask one another without end.
             Row row = LinkedServers.byKey(keyOf(conduit));
             // A master asking proves it holds the link, so the joining side's row is confirmed; one this side already
             // undid is unknown. A master's own row is confirmed only by an answer to its own call (LinkedServers).
@@ -293,7 +295,7 @@ public final class ClusterHandlers {
      * for one that is not this server's master, the refusal's code for what core refuses.
      */
     private static @NonNull ActionResult<Object> asMaster(@NonNull Conduit conduit, @NonNull MasterCall call) {
-        Row row = LinkedServers.byKey(keyOf(conduit));
+        Row row = linked(conduit);
         if (row == null) {
             return unknownKey(conduit);
         }
@@ -383,7 +385,7 @@ public final class ClusterHandlers {
 
     /** Runs a call this server's master carried, as the person it names; see the class note for each answer. */
     private static @NonNull ActionResult<Object> call(@NonNull Conduit conduit) {
-        Row row = LinkedServers.byKey(keyOf(conduit));
+        Row row = linked(conduit);
         if (row == null) {
             return unknownKey(conduit);
         }
@@ -414,7 +416,7 @@ public final class ClusterHandlers {
      * 429 for a password ask of a server whose password failure budget is spent.
      */
     private static @NonNull ActionResult<Object> sftp(@NonNull Conduit conduit) {
-        Row row = LinkedServers.byKey(keyOf(conduit));
+        Row row = linked(conduit);
         if (row == null) {
             return unknownKey(conduit);
         }
@@ -440,7 +442,7 @@ public final class ClusterHandlers {
 
     /** Takes a state of a run this server carried to the server telling it; see the class note for each answer. */
     private static @NonNull ActionResult<Object> run(@NonNull Conduit conduit) {
-        Row row = LinkedServers.byKey(keyOf(conduit));
+        Row row = linked(conduit);
         if (row == null) {
             return unknownKey(conduit);
         }
@@ -460,7 +462,7 @@ public final class ClusterHandlers {
 
     /** Takes frames of a live view this server relays from the server telling them; see the class note. */
     private static @NonNull ActionResult<Object> frames(@NonNull Conduit conduit) {
-        Row row = LinkedServers.byKey(keyOf(conduit));
+        Row row = linked(conduit);
         if (row == null) {
             return unknownKey(conduit);
         }
@@ -485,7 +487,7 @@ public final class ClusterHandlers {
      * order: it asks only after the move it settles, whose order may be gone with a restart (AppMoveOrders.settle).
      */
     private static @NonNull ActionResult<Object> move(@NonNull Conduit conduit) {
-        Row row = LinkedServers.byKey(keyOf(conduit));
+        Row row = linked(conduit);
         if (row == null) {
             return unknownKey(conduit);
         }
@@ -524,7 +526,7 @@ public final class ClusterHandlers {
      * and needs no order: the home hands a renewal only to a server it handed the connection to.
      */
     private static @NonNull ActionResult<Object> connection(@NonNull Conduit conduit) {
-        Row row = LinkedServers.byKey(keyOf(conduit));
+        Row row = linked(conduit);
         if (row == null) {
             return unknownKey(conduit);
         }
@@ -556,7 +558,7 @@ public final class ClusterHandlers {
      * here, 400 for a body that is no challenge call.
      */
     private static @NonNull ActionResult<Object> challenge(@NonNull Conduit conduit) {
-        Row row = LinkedServers.byKey(keyOf(conduit));
+        Row row = linked(conduit);
         LinkRole role = row == null ? null : LinkedServers.roleOf(row);
         if (row == null || role == null || role == LinkRole.MANAGED_BY && !LinkedServers.confirmed(row)
                 || role == LinkRole.MANAGES && row.get(LinkedServerModel.CONFIRMED_AT) == null) {
@@ -588,6 +590,18 @@ public final class ClusterHandlers {
                                                        @NonNull LinkCallError error) {
         conduit.setResponseStatus(status);
         return new JsonResult<>(Map.of(LinkCallError.KEY, error.token()));
+    }
+
+    /**
+     * @return the linked server whose key the call presents, its call a sign of life ({@link LinkedServers#heard});
+     *         null for a key that is none's
+     */
+    private static @Nullable Row linked(@NonNull Conduit conduit) {
+        Row row = LinkedServers.byKey(keyOf(conduit));
+        if (row != null) {
+            LinkedServers.heard(row);
+        }
+        return row;
     }
 
     /** @return the bearer of the request (a link key, or a move's transfer credential), null without one */

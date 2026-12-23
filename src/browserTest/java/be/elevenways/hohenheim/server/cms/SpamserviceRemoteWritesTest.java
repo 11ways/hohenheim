@@ -1,11 +1,15 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.test.FakeSpamservice;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.spamservice.client.ManagedClient;
 import be.elevenways.spamservice.client.ManagedClientKey;
 import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
@@ -16,6 +20,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
@@ -103,6 +108,54 @@ class SpamserviceRemoteWritesTest extends HohenheimHttpTestBase {
         assertThat(method.get()).as("step 5: a PATCH").isEqualTo("PATCH");
         assertThat(body.get()).as("step 5: an absent name is sent as absent, never as \"null\"")
             .doesNotContain("name").contains("\"active\":false");
+    }
+
+    @Test
+    void aDeleteTheServiceRefusesSaysWhyAndWhatToDo() throws Exception {
+        try (FakeSpamservice fake = FakeSpamservice.start(Map.of())) {
+            // 1. Delete pressed on a client that made two of its own: the panel names them and says to delete those
+            //    first, and nothing is deleted. Red before: "The record could not be deleted.", the reason in the log.
+            String maker = made("letters office");
+            String mill = made("mill");
+            String yard = made("yard");
+            fake.clients().get(mill).put("provisioned_by_client_id", maker);
+            fake.clients().get(yard).put("provisioned_by_client_id", maker);
+            HttpResponse<String> refused = this.deleted(maker);
+            assertThat(adminGet(refused.headers().firstValue("Location").orElseThrow()).body())
+                .as("step 1: THE ASSERTION, the reason and what to do")
+                .contains("letters office cannot be deleted while clients it made are left: mill and yard. Delete those"
+                    + " first, then letters office.")
+                .doesNotContain("The record could not be deleted");
+            assertThat(fake.clients()).as("step 1: nothing was deleted").containsKeys(maker, mill, yard);
+
+            // 2. Done as it says, each delete goes through.
+            for (String id : List.of(mill, yard, maker)) {
+                this.deleted(id);
+                assertThat(fake.clients()).as("step 2: gone").doesNotContainKey(id);
+            }
+        }
+
+        // 3. A service that does not answer a delete may have made it all the same: said as an unknown outcome, never
+        //    as a refusal.
+        SpamserviceClient silent = SpamserviceClient.builder("http://127.0.0.1:1", "test-key").build();
+        Throwable unanswered = catchThrowable(() -> SpamserviceRemoteStore.delete(() -> silent,
+            client -> client.deleteClient(UUID.randomUUID().toString())));
+        assertThat(unanswered).as("step 3: no answer").isInstanceOf(DomainRefusal.class);
+        assertThat(((DomainRefusal) unanswered).is(ZenitRefusalReason.OUTCOME_UNKNOWN)).as("step 3: an unknown outcome")
+            .isTrue();
+    }
+
+    /** @return the id of a client made at the service as the panel's form makes it */
+    private static String made(String name) {
+        return OperationPipeline.invoke(OperationRequest.of(SpamserviceClientsResource.CREATE,
+                CmsPlacementSurface.ADMIN_ACTION).caller(TestAccessContexts.allAllowed())
+            .form(Map.of("name", name, "enabled", "true", "spam_threshold", "50"))).value();
+    }
+
+    /** @return the answer of the client's Delete, pressed and confirmed on the panel */
+    private HttpResponse<String> deleted(String clientId) throws Exception {
+        return adminPostForm("/admin/" + HohenheimSlugs.SPAMSERVICE_CLIENTS + "/" + clientId + "/delete",
+            confirmed(""));
     }
 
     /** Runs a change as the panel's form and a tool ask it: the entries sent, over the record the service holds. */

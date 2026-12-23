@@ -187,12 +187,18 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
     /**
      * Hide AND enforce: an operator authority is not merely an unrendered button, so the
      * route answers 404 for a delegate rather than a form whose submit can only refuse.
+     *
+     * AIDEV-NOTE: an app in the Trash has no such tab: nothing of it moves before it is restored, and the survey
+     * resolves live apps alone, so the tab it linked answered 422 (2026-12-23).
      */
     @Override
     public boolean visibleFor(@NonNull Row record, @NonNull AccessContext accessContext) {
         // An address that cannot move (one serving an app, a folder of the host) is offered it all the same, as an app
         // that cannot is: its move refuses in words naming what to do.
-        return HohenheimAccess.isAdmin(accessContext);
+        return HohenheimAccess.isAdmin(accessContext) && switch (this.placement) {
+            case APP -> !InstanceModel.SOFT_DELETE.isTrashed(record);
+            case SITE -> true;
+        };
     }
 
     /** A linked server's app or address opens it too: see the class note. */
@@ -255,12 +261,18 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
         vars.put("held", held);
         String server = serverOf(instance);
         vars.put("server", server);
-        vars.put("elsewhere", held ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("to_another_host_elsewhere")
-            .withArg("server", server).withArg("action", InstanceActions.HELD_MIGRATE_LABEL) : null);
+        // An app made of releases moves to no other host, whichever server it is on: said once, with what does work,
+        // where the move or the survey would stand.
+        Microcopy staysOnHost = InstanceMigrations.releasesRefusal(instance);
+        vars.put("staysOnHost", staysOnHost);
+        vars.put("elsewhere", held && staysOnHost == null ? HohenheimMicrocopy.INSTANCE_MIGRATE
+            .of("to_another_host_elsewhere").withArg("server", server)
+            .withArg("action", InstanceActions.HELD_MIGRATE_LABEL) : null);
         vars.put("sourceHost", held ? "" : HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID)));
         vars.put("operable", operable);
         vars.put("status", instance.get(InstanceModel.STATUS));
-        vars.put("targets", held || !operable ? List.of() : this.targetsFor(request, instance, operable));
+        vars.put("targets", held || !operable || staysOnHost != null ? List.of()
+            : this.targetsFor(request, instance, operable));
         // A device of its server stays with its server: the refusal stands where the servers would, with the way to
         // the tab that takes them back (board FO157 screen 5); the move itself refuses it in the same words.
         InstanceDevices.HeldDevices devices = held ? null : InstanceDevices.heldDevices(instance);

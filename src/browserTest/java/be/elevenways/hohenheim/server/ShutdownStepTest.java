@@ -63,14 +63,16 @@ class ShutdownStepTest {
         // 1. Boot: the stop is registered first, so a stop during the boot waits for the step starting and no step
         //    starts after it (S1, Starfleet 2026-12-04); the recoveries are queued next, the ingress opens after them
         //    (the inside names on their own step, so a server keeping networks without the DNS role answers them,
-        //    then the local networks' names where an operator switched them on, d65e87091), and the first heartbeat
-        //    (the helper's ask among it) is asked last, waiting for nothing (S2).
+        //    then the local networks' names where an operator switched them on, d65e87091), a master is told it is
+        //    served again once its address and names are, and the first heartbeat (the helper's ask among it) is asked
+        //    last, waiting for nothing (S2).
         assertThat(ServerMain.bootSteps()).extracting(HostStep::name)
             .as("step 1: the steps after the boot stages")
             .containsExactly("shutdown registration", "docker probe", "stack recovery", "database adoption",
                 "instance recovery", "move holds", "build recovery", "database dump recovery", "release recovery",
                 "spamservice",
-                "proxy listeners", "dns", "inside names", "local network names", "sftp server", "first heartbeat");
+                "proxy listeners", "dns", "inside names", "local network names", "master told", "sftp server",
+                "first heartbeat");
 
         // 2. Stop: the ingress first, so no viewer subscribes to the stats streams after it; what it counted is written
         //    next (traffic totals, 4bc90ff59), then what it feeds, then the workers; an open maintenance window ends

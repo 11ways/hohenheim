@@ -581,7 +581,7 @@ final class AppHealth {
                 // Restart is its fix, unless its root is another record's (the host that refuses its start, the
                 // database whose old engine it is): a restart would be refused or bring back what should go. On
                 // /manage it is offered to a holder of power; everyone else reads who can (spokenTo).
-                yield root != null ? stopped : stopped.fixedBy(InstanceOperations.RESTART.id());
+                yield root != null ? stopped : stopped.fixedBy(InstanceOperations.RESTART_NOW.id());
             }
             // A stored STOPPED is always a settled stop someone asked for (Stop, a typed stop command, a backup's or a
             // move's cold stop): an unobserved death settles to ERROR or a restart (InstanceStatusReconciler). So it
@@ -659,7 +659,7 @@ final class AppHealth {
             : SavedChanges.saidOf(instance.get(InstanceModel.ID), runtime.get(InstanceModel.STARTED_AT));
         return said == null ? running : RecordHealth.attention(Headline.SAVED_CHANGE_WAITS.copy())
             .detail(said.worded()).technical(delegated ? null : technically(said))
-            .fixedBy(InstanceOperations.RESTART.id());
+            .fixedBy(InstanceOperations.RESTART_NOW.id());
     }
 
     private static @Nullable Microcopy technically(SavedChanges.@NonNull Said said) {
@@ -694,7 +694,7 @@ final class AppHealth {
                 : RecordHealth.attention(Headline.CREDENTIALS_NOT_LIVE.copy())
                     .detail(HohenheimMicrocopy.APP_HEALTH.of("credentials_not_live_detail")
                         .withArg("database", facts.staleNamed().apply(database)))
-                    .fixedBy(InstanceOperations.RESTART.id());
+                    .fixedBy(InstanceOperations.RESTART_NOW.id());
         }
         if (facts.deploying(instance)
                 || !ApplicationReleases.configPending(instance, facts.pendingReads().get(),
@@ -723,7 +723,7 @@ final class AppHealth {
             : RecordHealth.attention(Headline.SHARED_FOLDERS_WAIT.copy())
                 .detail(HohenheimMicrocopy.APP_HEALTH.of("shared_folders_wait_detail")
                     .withArg("count", folders.size()).withArg("folders", String.join(", ", folders)))
-                .fixedBy(InstanceOperations.RESTART.id());
+                .fixedBy(InstanceOperations.RESTART_NOW.id());
     }
 
     /**
@@ -737,7 +737,7 @@ final class AppHealth {
             : RecordHealth.attention(Headline.DEVICES_WAIT.copy())
                 .detail(HohenheimMicrocopy.APP_HEALTH.of("devices_wait_detail")
                     .withArg("count", devices.size()).withArg("devices", String.join(", ", devices)))
-                .fixedBy(InstanceOperations.RESTART.id());
+                .fixedBy(InstanceOperations.RESTART_NOW.id());
     }
 
     /**
