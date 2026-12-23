@@ -196,9 +196,17 @@ for this repository is still `master`, which holds the original
 Node.js/AlchemyMVC Hohenheim, so a plain `git clone` checks out the wrong
 project:
 
+It builds inside the [Zenit workspace](https://github.com/11ways/zenit-workspace),
+as `apps/hohenheim`, beside two other apps whose published parts it takes:
+`constateur`, the program that measures a server, and `spamservice`, its client
+and its server. The workspace's own manifest names framework repositories only,
+never an app, so all three are cloned by hand from the workspace root:
+
 ```bash
-git clone -b java-rewrite https://github.com/11ways/hohenheim.git
-cd hohenheim
+git clone -b java-rewrite https://github.com/11ways/hohenheim.git apps/hohenheim
+git clone -b master https://github.com/11ways/constateur.git apps/constateur
+git clone -b java-rewrite https://github.com/11ways/spamservice.git apps/spamservice
+cd apps/hohenheim
 
 # Build (uses zenit-dev; do not invoke ./gradlew directly)
 zenit-dev build
