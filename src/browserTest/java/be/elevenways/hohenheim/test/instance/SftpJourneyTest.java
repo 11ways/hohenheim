@@ -120,6 +120,8 @@ class SftpJourneyTest {
 
     private static final Path SOCKET = Path.of(DockerClient.DEFAULT_SOCKET);
     private static final String LOOPBACK = "127.0.0.1";
+    /** An address of nobody here: this host's own is never scored. */
+    private static final String STRANGER = "203.0.113.77";
 
     /** The browser lane's cap during this class: the upload below is larger, to prove SFTP spools past it. */
     private static final int BROWSER_MAX_FILE_KB = 64;
@@ -195,11 +197,7 @@ class SftpJourneyTest {
             client.close();
             SecurityEvents.removeSink(sink);
             HohenheimSftp.stop();
-            cleanup(docker, handleRef.get());
-            if (idRef.get() != null) {
-                Db.run(datasource, () -> InstanceVolumes.destroyAll(idRef.get(),
-                    HostModel.nameOf(HostModel.localHostId())));
-            }
+            cleanup(docker, handleRef.get(), idRef.get());
         }
     }
 
@@ -225,12 +223,13 @@ class SftpJourneyTest {
         TestImages.loadNonRootShell(docker, image + ":latest", GAME_UID, "/data",
             "test -r /data/server.jar && exec sleep 600");
         AtomicReference<String> handleRef = new AtomicReference<>();
+        AtomicReference<Integer> idRef = new AtomicReference<>();
         SftpTestClient client = SftpTestClient.start();
         try {
             Db.run(datasource, () -> {
                 try {
                     LiveLane.requireLocalVolumeRoot();
-                    importJourney(docker, client, image, handleRef);
+                    importJourney(docker, client, image, handleRef, idRef);
                 } catch (IOException | GeneralSecurityException e) {
                     throw new RuntimeException(e);
                 }
@@ -246,7 +245,7 @@ class SftpJourneyTest {
                     // the destroy removed it
                 }
             }
-            cleanup(docker, handle);
+            cleanup(docker, handle, idRef.get());
             docker.removeImage(image + ":latest", true);
         }
     }
@@ -269,12 +268,14 @@ class SftpJourneyTest {
         TestImages.loadNonRootShell(docker, image + ":latest", GAME_UID, "/data",
             "touch /data/started && exec sleep 600");
         AtomicReference<String> handleRef = new AtomicReference<>();
+        AtomicReference<Integer> idRef = new AtomicReference<>();
         try {
             Db.run(datasource, () -> {
                 LiveLane.requireLocalVolumeRoot();
                 int id = TestWorkloads.fromApprovedTemplate(image, "fresh-writer");
                 String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
                 handleRef.set(handle);
+                idRef.set(id);
 
                 try {
                     // 1. The first deploy, nothing put in the volume before it: the app runs.
@@ -303,16 +304,18 @@ class SftpJourneyTest {
                     // no sibling was left
                 }
             }
-            cleanup(docker, handle);
+            cleanup(docker, handle, idRef.get());
             docker.removeImage(image + ":latest", true);
         }
     }
 
     private static void importJourney(DockerClient docker, SftpTestClient client, String image,
-                                      AtomicReference<String> handleRef) throws IOException, GeneralSecurityException {
+                                      AtomicReference<String> handleRef, AtomicReference<Integer> idRef)
+            throws IOException, GeneralSecurityException {
         int id = TestWorkloads.fromApprovedTemplate(image, "sftp-import");
         String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
         handleRef.set(handle);
+        idRef.set(id);
         String code = Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)));
 
         String email = "sftp-import-" + id + "@live.test";
@@ -490,9 +493,10 @@ class SftpJourneyTest {
         assertThat(inContainer(docker, handle, "find /data -exec stat -c '%u:%g' {} + | sort -u").trim())
             .as("step 5: every entry of the volume is owned as the app runs, by nobody else")
             .isEqualTo(identity);
+        // Step 4c2's archive and the one file it holds are the last two.
         assertThat(inContainer(docker, handle, "find /data -type f | wc -l").trim())
             .as("step 5: every file is there, the archives beside them")
-            .isEqualTo(String.valueOf(regions + perPlayer + 1 + folders * perFolder + 2 + 1 + hostile.size()));
+            .isEqualTo(String.valueOf(regions + perPlayer + 1 + folders * perFolder + 2 + 1 + hostile.size() + 2));
         assertThat(inContainer(docker, handle, "cmp /data/server.jar /data/world2/big.bin && stat -c '%a' "
             + "/data/world2/start.sh && readlink /data/world2/latest").trim())
             .as("step 5: the large file byte for byte, its setuid bit dropped, its link kept")
@@ -600,8 +604,8 @@ class SftpJourneyTest {
         assertThat(work.resolve("sftp").resolve("spool")).as("step 1: its spool lives under the data path")
             .isDirectory();
 
-        // 2. A wrong password is refused, reported as a failed SSH password on lane sftp, and scored.
-        int scoreBefore = HohenheimSecurity.scorer().scoreOf(LOOPBACK);
+        // 2. A wrong password is refused and reported as a failed SSH password on lane sftp, which scores: the same
+        //    event told of a stranger, as the client here comes from this host's own address.
         assertThat(catchThrowable(() -> client.signIn(port, "sftp-writer@live.test." + id, "znit_wrong_password")))
             .as("step 2: a wrong password is refused").isNotNull();
         assertThat(events).as("step 2: it is reported as a failed password on the sftp lane")
@@ -609,8 +613,10 @@ class SftpJourneyTest {
                 assertThat(event.type()).isEqualTo(SecurityEventTypes.SSH_PASSWORD_FAILED);
                 assertThat(event.detail()).containsEntry("lane", "sftp");
             });
-        assertThat(HohenheimSecurity.scorer().scoreOf(LOOPBACK))
-            .as("step 2: and the threat scorer counted it against the address").isGreaterThan(scoreBefore);
+        int strangerBefore = HohenheimSecurity.scorer().scoreOf(STRANGER);
+        SecurityEvents.report(SecurityEventTypes.SSH_PASSWORD_FAILED, STRANGER, Map.of("lane", "sftp"));
+        assertThat(HohenheimSecurity.scorer().scoreOf(STRANGER))
+            .as("step 2: and the threat scorer counts it against a stranger's address").isGreaterThan(strangerBefore);
 
         // 3. A valid password without a grant on the instance reads like the wrong one, as does an unknown id.
         assertThat(catchThrowable(() -> client.signIn(port, "sftp-stranger@live.test." + id, strangerPassword)))
@@ -813,7 +819,8 @@ class SftpJourneyTest {
         }
     }
 
-    private static void cleanup(DockerClient docker, String container) {
+    /** Removes what a test left, its volumes too: a failed one's would be the volume of the next run's same app. */
+    private static void cleanup(DockerClient docker, String container, Integer id) {
         if (container == null) {
             return;
         }
@@ -826,6 +833,9 @@ class SftpJourneyTest {
             docker.removeNetwork(WorkloadNetworks.networkName(container));
         } catch (IOException ignored) {
             // a deploy that never reached the network has none to remove
+        }
+        if (id != null) {
+            Db.run(datasource, () -> InstanceVolumes.destroyAll(id, HostModel.nameOf(HostModel.localHostId())));
         }
     }
 }
