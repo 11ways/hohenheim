@@ -15,6 +15,7 @@ import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.KnownSecurityEvents;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
+import be.elevenways.zenit.server.http.OwnAddresses;
 import be.elevenways.zenit.server.security.SecurityEvent;
 import be.elevenways.zenit.server.security.SecurityEventSinks;
 import be.elevenways.zenit.server.security.SecurityEvents;
@@ -78,6 +79,8 @@ public final class HohenheimSecurity {
             SecurityEvents.addSink(HohenheimSecurity::acceptLocalEvent);
             HohenheimSettings.Security.NEVER_BAN.addChangeListener((context, next, previous) ->
                 PROTECTED_REFRESH.offer(NeverBanHostnames.INSTANCE::refresh));
+            // Nobody names their own addresses twice: what is never banned is never counted by a request limit either.
+            OwnAddresses.Named.SEAM.install(ProtectedVisitors::named);
             // The spam service knows this server's client by its id: a connect gives it the name it has by now.
             HohenheimSettings.Security.REPORTS_NAME_THIS_SERVER.addChangeListener((context, next, previous) ->
                 SpamserviceConnection.get().reconnect());

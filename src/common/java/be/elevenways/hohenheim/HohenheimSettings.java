@@ -1069,7 +1069,7 @@ public class HohenheimSettings {
                 + "or manually; add your own operator addresses as separate entries. Hostnames are resolved "
                 + "in the background (never on a request), keep their last resolved addresses "
                 + "on failure, and resolved IPv6 addresses protect their whole /64. The SSH of every server "
-                + "Hohenheim manages never penalises them either")
+                + "Hohenheim manages never penalises them either, and no limit on requests counts them")
             .coercer(Security::coerceNeverBan)
             .build();
 

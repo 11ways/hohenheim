@@ -11,6 +11,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.http.OwnAddresses;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -95,6 +96,23 @@ class NeverBanHostnamesTest {
         // Unrelated addresses stay bannable.
         Row allowed = service.createBan("203.0.113.78", null, BanModel.SOURCE_MANUAL, null, null);
         assertThat(allowed.get(BanModel.ACTIVE)).isTrue();
+    }
+
+    /** What the operator named, by address or by name, is counted by no request limit either; what merely is local is. */
+    @Test
+    void whatTheOperatorNamedIsTheirOwnAtEveryRequestLimit() {
+        HohenheimSecurity.boot();
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN,
+            List.of("home.example.net", "198.51.100.0/24"));
+        NeverBanHostnames.INSTANCE.setResolver(hostname -> List.of("203.0.113.77", "2001:db8:9:9::abcd"));
+        NeverBanHostnames.INSTANCE.refresh();
+
+        for (String own : List.of("203.0.113.77", "2001:db8:9:9::1", "198.51.100.9")) {
+            assertThat(OwnAddresses.holds(own)).as(own).isTrue();
+        }
+        for (String other : List.of("203.0.113.78", "2001:db8:9:a::1", "10.0.0.7", "127.0.0.1")) {
+            assertThat(OwnAddresses.holds(other)).as(other).isFalse();
+        }
     }
 
     @Test

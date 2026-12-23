@@ -16069,7 +16069,7 @@
   "settings.hohenheim.security.domain_miss_window_seconds.label": "Gebeurtenisvenster",
   "settings.hohenheim.security.domain_miss_window_seconds.help": "Schuivend venster waarin gewogen beveiligingsgebeurtenissen meetellen voor een verbanning.",
   "settings.hohenheim.security.never_ban.label": "Nooit verbannen",
-  "settings.hohenheim.security.never_ban.help": "IP's, CIDR-bereiken en hostnamen die nooit verbannen worden, automatisch noch handmatig; voeg hier uw eigen beheerdersadressen toe. Hostnamen worden op de achtergrond opgelost en een opgelost IPv6-adres beschermt zijn hele /64. Ook de SSH van elke server die Hohenheim beheert, bestraft ze nooit: Hohenheim zegt het zijn sshd via de beheerhulp, samen met de private bereiken en de eigen adressen van de server.",
+  "settings.hohenheim.security.never_ban.help": "IP's, CIDR-bereiken en hostnamen die nooit verbannen worden, automatisch noch handmatig, en die geen enkele limiet op verzoeken telt; voeg hier uw eigen beheerdersadressen toe. Hostnamen worden op de achtergrond opgelost en een opgelost IPv6-adres beschermt zijn hele /64. Ook de SSH van elke server die Hohenheim beheert, bestraft ze nooit: Hohenheim zegt het zijn sshd via de beheerhulp, samen met de private bereiken en de eigen adressen van de server.",
   "settings.hohenheim.security.nftables_enabled.label": "Afdwingen via nftables",
   "settings.hohenheim.security.nftables_enabled.help": "Dwingt verbanningen ook in de kernel af via nftables, wat sudo zonder wachtwoord voor nft vereist en Hohenheim eigenaar maakt van de tabel inet hohenheim.",
   "settings.hohenheim.security.nftables_ports.label": "nftables-poorten",

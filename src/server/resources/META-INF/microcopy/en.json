@@ -16069,7 +16069,7 @@
   "settings.hohenheim.security.domain_miss_window_seconds.label": "Event window",
   "settings.hohenheim.security.domain_miss_window_seconds.help": "Sliding window in which weighted security events count towards a ban.",
   "settings.hohenheim.security.never_ban.label": "Never ban",
-  "settings.hohenheim.security.never_ban.help": "IPs, CIDR ranges and hostnames that are never banned, automatically or manually; add your own operator addresses here. Hostnames resolve in the background and a resolved IPv6 address protects its whole /64. The SSH of every server Hohenheim manages never penalises them either: Hohenheim tells its sshd through the privileged helper, with the private ranges and the server's own addresses.",
+  "settings.hohenheim.security.never_ban.help": "IPs, CIDR ranges and hostnames that are never banned, automatically or manually, and that no limit on requests counts; add your own operator addresses here. Hostnames resolve in the background and a resolved IPv6 address protects its whole /64. The SSH of every server Hohenheim manages never penalises them either: Hohenheim tells its sshd through the privileged helper, with the private ranges and the server's own addresses.",
   "settings.hohenheim.security.nftables_enabled.label": "nftables enforcement",
   "settings.hohenheim.security.nftables_enabled.help": "Also enforces bans in the kernel via nftables, which requires passwordless sudo for nft and gives Hohenheim ownership of the table inet hohenheim.",
   "settings.hohenheim.security.nftables_ports.label": "nftables ports",

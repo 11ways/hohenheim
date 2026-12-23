@@ -66,6 +66,19 @@ public final class ProtectedVisitors {
         return address != null && refusal(address) != null;
     }
 
+    /**
+     * Whether the operator named the address as their own ({@code security.never_ban}, a literal or a resolved name),
+     * an IPv6 one as its whole /64: no limit on requests counts it either (core's {@code OwnAddresses}).
+     *
+     * AIDEV-NOTE: narrower than {@link #protects} on purpose. This server's own addresses and the local networks are
+     * never banned either, but the apps hosted here ask from them: leaving those uncounted would give every hosted app
+     * endless tries at the panel's sign-in.
+     */
+    public static boolean named(@Nullable String ip) {
+        byte[] address = IpLiterals.parse(ip);
+        return address != null && current().names(address);
+    }
+
     /** @return why this address, an IPv6 one as its whole /64, is never banned; null when it may be */
     static @Nullable Microcopy refusal(byte @NonNull [] address) {
         byte[] network = address.clone();
@@ -211,19 +224,29 @@ public final class ProtectedVisitors {
         return compiled;
     }
 
-    /** The compiled ranges of every source but the local networks, beside the sources they were compiled from. */
+    /**
+     * The compiled ranges of every source but the local networks, beside the sources they were compiled from.
+     *
+     * @param named4 the IPv4 ranges the operator named, which are among {@code v4} too; {@code named6} the IPv6 ones
+     */
     private record Table(@NonNull List<String> own, @NonNull List<String> neverBan, @NonNull Set<String> names,
-                         @NonNull Set<String> linked, @NonNull Family v4, @NonNull Family v6) {
+                         @NonNull Set<String> linked, @NonNull Family v4, @NonNull Family v6,
+                         @NonNull Family named4, @NonNull Family named6) {
 
         static @NonNull Table of(@NonNull List<String> own, @NonNull List<String> neverBan,
                                  @NonNull Set<String> names, @NonNull Set<String> linked) {
+            List<Held> named4 = new ArrayList<>();
+            List<Held> named6 = new ArrayList<>();
+            hold(NEVER_BAN, neverBan, named4, named6);
+            hold(NEVER_BAN_NAME, names, named4, named6);
             List<Held> v4 = new ArrayList<>();
             List<Held> v6 = new ArrayList<>();
             hold(OWN, own, v4, v6);
-            hold(NEVER_BAN, neverBan, v4, v6);
-            hold(NEVER_BAN_NAME, names, v4, v6);
+            v4.addAll(named4);
+            v6.addAll(named6);
             hold(LINKED, linked, v4, v6);
-            return new Table(own, List.copyOf(neverBan), names, linked, Family.of(v4), Family.of(v6));
+            return new Table(own, List.copyOf(neverBan), names, linked, Family.of(v4), Family.of(v6),
+                Family.of(named4), Family.of(named6));
         }
 
         private static void hold(@NonNull Source source, @NonNull Collection<String> entries,
@@ -253,6 +276,10 @@ public final class ProtectedVisitors {
 
         @Nullable Source holding(byte @NonNull [] network) {
             return (network.length == 4 ? this.v4 : this.v6).holding(position(network));
+        }
+
+        boolean names(byte @NonNull [] address) {
+            return (address.length == 4 ? this.named4 : this.named6).holding(position(address)) != null;
         }
 
         /** An IPv4 address, or an IPv6 address's /64, as a number that sorts as the addresses do. */
