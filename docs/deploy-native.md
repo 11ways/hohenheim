@@ -891,14 +891,14 @@ reclaimed manually, e.g. after confirming no live fork owns the token:
 
 ## Host script: incus-docker-forward.sh
 
-Both Incus hosts run `/usr/local/sbin/incus-docker-forward.sh` from a oneshot
+Every host with Incus guests beside Docker runs `/usr/local/sbin/incus-docker-forward.sh` from a oneshot
 systemd unit (`incus-docker-forward.service`) because Docker sets the IPv4
 FORWARD policy to DROP, which silently blackholes forwarded IPv4 for Incus
 bridges while IPv6 keeps working -- the classic half-masked failure. The
 canonical script lives in this repo at `docs/host-scripts/incus-docker-forward.sh`
 and rides the jar as `hohenheim-host/incus-docker-forward.sh`, from where
-`install-host.sh --lan-bridge` installs it with its unit and names the LAN bridge in
-`/etc/default/incus-docker-forward` (`LAN_BRIDGES="hhlan0"`).
+`install-host.sh` installs it with its unit for `--incus-pool` and for `--lan-bridge`, which also names the LAN
+bridge in `/etc/default/incus-docker-forward` (`LAN_BRIDGES="hhlan0"`).
 It matches bridges by iptables interface WILDCARD (`incusbr+`, `hhx-+`,
 `hohenheim-extra`), never by a hand list: `hhx-<token>` bridges are created and
 deleted at runtime, so any boot-time enumeration goes stale the moment a new

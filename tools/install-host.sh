@@ -1540,16 +1540,17 @@ else
     run systemctl enable --now docker
 fi
 
-# --- 4b. Docker forwarding for the LAN bridge -------------------------------
+# --- 4b. Docker forwarding for Incus guests ---------------------------------
 
-# AIDEV-NOTE: Docker sets the FORWARD policy to DROP, and with br_netfilter loaded (Docker loads it) traffic BETWEEN two
-# ports of the LAN bridge, a guest's and the uplink, passes iptables FORWARD too: without an exception a guest on the
-# LAN bridge and the LAN cannot reach each other. The exception is the existing incus-docker-forward.sh
-# (docs/host-scripts, in the jar as hohenheim-host/incus-docker-forward.sh), told the bridge in
-# /etc/default/incus-docker-forward; it is installed whether or not Docker is here yet, and acts when Docker starts.
-step "Docker forwarding for the LAN bridge"
-if [ "$LAN_BRIDGE_STATE" = "none" ]; then
-    skip "no --lan-bridge given"
+# AIDEV-NOTE: Docker sets the FORWARD policy to DROP. That takes the IPv4 of every guest on an Incus bridge beside
+# Docker (IPv6 goes on, so it reads as half a network), and with br_netfilter loaded (Docker loads it) also the traffic
+# BETWEEN two ports of the LAN bridge, a guest's and the uplink. The exception is the existing incus-docker-forward.sh
+# (docs/host-scripts, in the jar as hohenheim-host/incus-docker-forward.sh): it names the Incus bridges by wildcard, so
+# it needs no bridge to exist yet, and reads the LAN bridge from /etc/default/incus-docker-forward; it is installed
+# whether or not Docker is here yet, and acts when Docker starts.
+step "Docker forwarding for Incus guests"
+if [ "$LAN_BRIDGE_STATE" = "none" ] && [ "${#INCUS_POOL_NAMES[@]}" -eq 0 ]; then
+    skip "no --incus-pool and no --lan-bridge given"
 else
     FORWARD_SCRIPT="/usr/local/sbin/incus-docker-forward.sh"
     FORWARD_DEFAULTS="/etc/default/incus-docker-forward"
@@ -1560,7 +1561,7 @@ else
     else
         forward_body="$(unzip -p "$JAR_PATH" hohenheim-host/incus-docker-forward.sh 2>/dev/null || true)"
         [ -n "$forward_body" ] \
-            || fail "the jar carries no hohenheim-host/incus-docker-forward.sh: bridge $LAN_BRIDGE_NAME is made, but Docker's forwarding exception for it is not installed"
+            || fail "the jar carries no hohenheim-host/incus-docker-forward.sh: Docker's forwarding exception for the guests of this machine is not installed"
         if [ "$(cat "$FORWARD_SCRIPT" 2>/dev/null || true)" = "$forward_body" ]; then
             skip "$FORWARD_SCRIPT is this build's already"
         else
@@ -1569,16 +1570,21 @@ else
             FORWARD_CHANGED="yes"
         fi
     fi
-    forward_bridges="$([ -r "$FORWARD_DEFAULTS" ] && . "$FORWARD_DEFAULTS"; printf '%s' "${LAN_BRIDGES:-}")"
-    case " $forward_bridges " in
-        *" $LAN_BRIDGE_NAME "*) skip "$FORWARD_DEFAULTS names $LAN_BRIDGE_NAME already" ;;
-        *)
-            write_file "$FORWARD_DEFAULTS" 0644 root:root "# Written by install-host.sh --lan-bridge: the bridges incus-docker-forward.sh accepts in Docker's DOCKER-USER
+    # The bridges the exception must hold for: every Incus one, by the wildcard the script writes, and the LAN bridge.
+    FORWARD_ACCEPTED=("incusbr+")
+    if [ "$LAN_BRIDGE_STATE" != "none" ]; then
+        FORWARD_ACCEPTED+=("$LAN_BRIDGE_NAME")
+        forward_bridges="$([ -r "$FORWARD_DEFAULTS" ] && . "$FORWARD_DEFAULTS"; printf '%s' "${LAN_BRIDGES:-}")"
+        case " $forward_bridges " in
+            *" $LAN_BRIDGE_NAME "*) skip "$FORWARD_DEFAULTS names $LAN_BRIDGE_NAME already" ;;
+            *)
+                write_file "$FORWARD_DEFAULTS" 0644 root:root "# Written by install-host.sh --lan-bridge: the bridges incus-docker-forward.sh accepts in Docker's DOCKER-USER
 # chain, in and out, besides the Incus ones: a guest on such a bridge and the LAN reach each other through it.
 LAN_BRIDGES=\"${forward_bridges:+$forward_bridges }$LAN_BRIDGE_NAME\"
 "
-            FORWARD_CHANGED="yes" ;;
-    esac
+                FORWARD_CHANGED="yes" ;;
+        esac
+    fi
     forward_unit_body="[Unit]
 Description=Accept the Incus bridges and the LAN bridges in Docker's DOCKER-USER chain
 After=docker.service incus.service
@@ -1605,13 +1611,15 @@ WantedBy=multi-user.target docker.service"
     if systemctl is-active --quiet docker 2>/dev/null; then
         run systemctl restart incus-docker-forward.service
         if [ "$DRY_RUN" != "yes" ]; then
-            iptables -C DOCKER-USER -i "$LAN_BRIDGE_NAME" -j ACCEPT 2>/dev/null \
-                && iptables -C DOCKER-USER -o "$LAN_BRIDGE_NAME" -j ACCEPT 2>/dev/null \
-                || fail "incus-docker-forward.service ran, but Docker's DOCKER-USER chain does not accept $LAN_BRIDGE_NAME (iptables -S DOCKER-USER); a guest on it and the LAN cannot reach each other"
-            info "Docker's DOCKER-USER chain accepts $LAN_BRIDGE_NAME in and out"
+            for forward_bridge in "${FORWARD_ACCEPTED[@]}"; do
+                iptables -C DOCKER-USER -i "$forward_bridge" -j ACCEPT 2>/dev/null \
+                    && iptables -C DOCKER-USER -o "$forward_bridge" -j ACCEPT 2>/dev/null \
+                    || fail "incus-docker-forward.service ran, but Docker's DOCKER-USER chain does not accept $forward_bridge (iptables -S DOCKER-USER); Docker drops what a guest on it sends and is sent"
+            done
+            info "Docker's DOCKER-USER chain accepts ${FORWARD_ACCEPTED[*]} in and out"
         fi
     else
-        info "Docker does not run here: incus-docker-forward.service accepts $LAN_BRIDGE_NAME when it starts"
+        info "Docker does not run here: incus-docker-forward.service accepts ${FORWARD_ACCEPTED[*]} when it starts"
     fi
 fi
 

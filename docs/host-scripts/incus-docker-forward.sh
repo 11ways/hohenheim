@@ -20,7 +20,7 @@
 # Install: /usr/local/sbin/incus-docker-forward.sh, run by the oneshot
 # incus-docker-forward.service (After=docker.service incus.service,
 # PartOf=docker.service, WantedBy=multi-user.target docker.service); install-host.sh
-# installs both from the jar (hohenheim-host/incus-docker-forward.sh) with --lan-bridge.
+# installs both from the jar (hohenheim-host/incus-docker-forward.sh) with --incus-pool or --lan-bridge.
 set -u
 LAN_BRIDGES=""
 if [ -r /etc/default/incus-docker-forward ]; then

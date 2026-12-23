@@ -249,6 +249,9 @@ fi
 expect "the service user reaches the socket" "$PLAN" "usermod -aG incus-admin"
 expect "the local Incus is checked as the service user" "$PLAN" "--check-local-incus"
 expect "the last lines say a second server row is left to add" "$PLAN" "Hohenheim reaches it as a SECOND server row"
+expect "Docker's forwarding exception for the Incus bridges comes from the jar" "$PLAN" "PLAN: install /usr/local/sbin/incus-docker-forward.sh from the jar (hohenheim-host/incus-docker-forward.sh)"
+expect "and runs with Docker" "$PLAN" "PLAN: systemctl enable --quiet incus-docker-forward.service"
+expect "and names no LAN bridge without one" "$PLAN" "/etc/default/incus-docker-forward" no
 expect "with the tool that adds it" "$PLAN" "server_set name=<a name> runtime=incus incus_url=unix://"
 expect "and the one that admits it" "$PLAN" "b. on that server: Check and admit (tool: server_admission_set state=admitted)"
 PLAN="$(plan_of --roles proxy)"
@@ -823,7 +826,7 @@ expect "the server row to add names it" "$PLAN" "server_set name=<a name> runtim
 expect "and the panel's field too" "$PLAN" "Incus address unix://, Local network interface hhlan0"
 PLAN="$(plan_of --roles proxy)"
 expect "no bridge without --lan-bridge" "$PLAN" "no --lan-bridge given"
-expect "and no forwarding exception for one" "$PLAN" "incus-docker-forward" no
+expect "and no forwarding exception without guests" "$PLAN" "incus-docker-forward" no
 
 # 3. Refusals.
 if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles proxy,bogus 2>&1)"; then
