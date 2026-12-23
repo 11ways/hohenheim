@@ -66,7 +66,9 @@ public final class HohenheimDataTools {
                 HohenheimTools.words("mcp_tool_database_move_to_shared"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_database_move"))
             .flag(CLEANUP_ONLY, HohenheimTools.words("mcp_cleanup_only"))
-            .route(DatabaseParts.MOVE_TO_SHARED, null, CLEANUP_ONLY, "false")
+            // The operation answers once its claim stands; the move itself runs on in the background.
+            .route(DatabaseParts.MOVE_TO_SHARED, (context, started) -> McpResponse.text(context.text()
+                .words(HohenheimTools.words("mcp_database_move_started"))), CLEANUP_ONLY, "false")
             .route(DatabaseParts.FINISH_OLD_ENGINE, null, CLEANUP_ONLY, "true")
             .build();
         // One effect per tool: in_place destroys, a restore into a new database only writes; the tool says destroy. A

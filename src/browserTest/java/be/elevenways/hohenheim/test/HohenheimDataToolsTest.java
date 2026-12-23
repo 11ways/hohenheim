@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -58,6 +59,7 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -161,6 +163,30 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer cleanup = admin.call("database_move_to_shared",
                 Map.of("code", databaseCode, "cleanup_only", true));
             assertThat(cleanup.error()).as("step 4: nothing to clean up: " + cleanup.text()).isTrue();
+            // The move itself is told as started, never as done: it runs on behind the answer (this one ends at its
+            // refused dump, the database back on its own engine).
+            int movedId = record(DatabaseModel.class, cleanUp, row -> {
+                row.set(DatabaseModel.NAME, PREFIX + "moved-" + tag);
+                row.set(DatabaseModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+                row.set(DatabaseModel.DB_NAME, "moveddb");
+                row.set(DatabaseModel.DB_USER, "moveduser");
+                row.set(DatabaseModel.DB_PASSWORD, "fixture-password-moved-" + tag);
+                row.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_DEDICATED);
+                row.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+            });
+            String movedEngine = EngineHandles.plant(movedId, PREFIX + "moved-" + tag, DatabaseModel.ENGINE_POSTGRES,
+                InstanceModel.STATUS_RUNNING);
+            int movedEngineId = DatabaseInstances.owned(movedId).get(InstanceModel.ID);
+            cleanUp.push(() -> EngineHandles.unplant(movedId, movedEngineId));
+            apps.daemon().seedRunning(movedEngine);
+            apps.daemon().refuseNextExec(1, "dump refused");
+            McpHttpSession.Answer started = admin.call("database_move_to_shared",
+                Map.of("code", McpCalls.code(DatabaseModel.MODEL_ID, movedId, operator), "cleanup_only", false));
+            assertThat(started.text()).as("step 4: a started move").isEqualTo("The move has started and runs in the"
+                + " background: read the database, which shows Provisioning until it is done.");
+            Poll.until("step 4: the started move ended", Duration.ofSeconds(10),
+                () -> !DatabaseModel.STATUS_PROVISIONING.equals(Models.get(DatabaseModel.class).find().noCache()
+                    .where(DatabaseModel.ID.eq(movedId)).first().get(DatabaseModel.STATUS)));
 
             // 5. A complete dump of it: describe names the restore, a restore needs its new name, and in place takes
             //    none; with a name the restore starts as a run.
