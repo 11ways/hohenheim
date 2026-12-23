@@ -2,7 +2,10 @@ package be.elevenways.hohenheim.test.migration;
 
 import be.elevenways.hohenheim.migration.HohenheimMigration;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
+import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
 import be.elevenways.zenit.common.orm.migration.Migration;
 import be.elevenways.zenit.common.orm.migration.MigrationBuilder;
 import be.elevenways.zenit.common.orm.migration.MigrationDirection;
@@ -140,6 +143,28 @@ public final class InstallsAt {
         }
         own.sort(Comparator.comparing(Migration::getVersion));
         return own;
+    }
+
+    /**
+     * This app's own chain with only the migrations of core and zenit-auth its members depend on beside it, for a
+     * database that holds no other module's tables.
+     */
+    static @NonNull List<Supplier<Migration>> ownChain() {
+        List<Supplier<Migration>> chain = new ArrayList<>(List.of(M001_ZenitBaseline::new, M002_ZenitPostSquash::new,
+            M001_AuthBaseline::new));
+        for (Supplier<Migration> supplier : MigrationRunner.discoverMigrations("default")) {
+            if (isHohenheim(supplier.get())) {
+                chain.add(supplier);
+            }
+        }
+        return chain;
+    }
+
+    /** @return the keys of this app's migrations from {@code oldest} on, what a rollback to before it names */
+    static @NonNull List<MigrationKey> ownKeysFrom(@NonNull Migration oldest) {
+        return hohenheimMigrations("default").stream()
+            .filter(migration -> migration.getVersion().compareTo(oldest.getVersion()) >= 0)
+            .map(MigrationKey::of).toList();
     }
 
     /**

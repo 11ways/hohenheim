@@ -7,8 +7,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 /**
  * The schema changes after M028_KnownAddresses, which a deploy publishes.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane adds its own block at the end of up() and its undo as the
- * first block of down(), kept separable, an added table or column only.
+ * AIDEV-NOTE: PUBLISHED (the live servers applied it on 2026-12-22): never edited again, its comments aside.
  *
  * Since when Hohenheim cannot ask a server (lane hh-screens, 2026-12-22): servers.unanswered_since, null while it
  * answers and for every existing row, whose next failed probe stamps it; down() drops it.

@@ -7,10 +7,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.List;
 
 /**
- * The schema changes after M029_UnansweredServers, which a deploy publishes.
+ * The schema changes after M029_UnansweredServers.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane adds its own block at the end of up() and its undo as the
- * first block of down(), kept separable, an added table or column only.
+ * AIDEV-NOTE: PUBLISHED (the live servers applied it on 2026-12-22): never edited again, its comments aside; the next
+ * schema change is a new migration.
  *
  * What a network's apps reach over the VPN (lane hh-guard, 2026-12-22): networks.vpn_reaches, the ids of the VPN's
  * resources a person chose; networks.vpn_reach_ranges, the range of each as the VPN last said it; and

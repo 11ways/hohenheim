@@ -2,36 +2,9 @@ package be.elevenways.hohenheim.test.migration;
 
 import be.elevenways.hohenheim.migration.HohenheimMigration;
 import be.elevenways.hohenheim.migration.M001_HohenheimBaseline;
-import be.elevenways.hohenheim.migration.M002_AfterBaseline;
-import be.elevenways.hohenheim.migration.M003_CertificateSigningRequests;
 import be.elevenways.hohenheim.migration.M004_SiteOutages;
-import be.elevenways.hohenheim.migration.M005_LinkedServers;
-import be.elevenways.hohenheim.migration.M006_SharedRecords;
-import be.elevenways.hohenheim.migration.M007_LinkConfirmations;
-import be.elevenways.hohenheim.migration.M008_StreamPortLists;
-import be.elevenways.hohenheim.migration.M009_StorageChoices;
-import be.elevenways.hohenheim.migration.M010_GamePagesAndProjects;
-import be.elevenways.hohenheim.migration.M011_SharedRowsRetakenWithoutSecrets;
-import be.elevenways.hohenheim.migration.M012_ProjectDatabaseSwitch;
-import be.elevenways.hohenheim.migration.M013_KeptRowsRetakenWithBases;
-import be.elevenways.hohenheim.migration.M014_ContainerVolumesOnHostFolders;
-import be.elevenways.hohenheim.migration.M015_FolderFirstFill;
-import be.elevenways.hohenheim.migration.M016_SpamServiceAtAnAddress;
-import be.elevenways.hohenheim.migration.M017_AppLinks;
-import be.elevenways.hohenheim.migration.M018_StorageAreas;
-import be.elevenways.hohenheim.migration.M019_SharedSnapshots;
-import be.elevenways.hohenheim.migration.M020_FirstAreaOfEveryServer;
-import be.elevenways.hohenheim.migration.M021_AppMoves;
-import be.elevenways.hohenheim.migration.M022_GuestRestoreJournal;
-import be.elevenways.hohenheim.migration.M023_KeptDatabases;
-import be.elevenways.hohenheim.migration.M024_RemoteFoldersAndRoutedLans;
 import be.elevenways.hohenheim.migration.M025_SandboxesAndComputers;
 import be.elevenways.hohenheim.migration.M026_GuestAndNetworkNames;
-import be.elevenways.hohenheim.migration.M027_SpeedMeasurements;
-import be.elevenways.hohenheim.migration.M028_KnownAddresses;
-import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
-import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
-import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
 import be.elevenways.zenit.common.orm.migration.Migration;
 import be.elevenways.zenit.common.orm.migration.MigrationException;
 import be.elevenways.zenit.common.orm.migration.MigrationKey;
@@ -98,23 +71,6 @@ class MigrationIntegrityTest {
 
     /** Classpath resource holding one {@code <class><TAB><digest>} line per pinned migration. */
     private static final String PIN_RESOURCE = "migration-pins.txt";
-
-    /**
-     * The chain up to its published migration, the least a runner admits of this stream, with core's baseline that the
-     * published M006 and M010 depend on, core's post-squash migration the published M011 and M013 write, and
-     * zenit-auth's, whose grants the published M009 reads.
-     */
-    private static final List<Supplier<Migration>> PUBLISHED_CHAIN = List.of(M001_ZenitBaseline::new,
-        M002_ZenitPostSquash::new, M001_AuthBaseline::new, M001_HohenheimBaseline::new, M002_AfterBaseline::new,
-        M003_CertificateSigningRequests::new, M004_SiteOutages::new, M005_LinkedServers::new,
-        M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
-        M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
-        M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
-        M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
-        M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new,
-        M023_KeptDatabases::new, M024_RemoteFoldersAndRoutedLans::new,
-        M025_SandboxesAndComputers::new, M026_GuestAndNetworkNames::new, M027_SpeedMeasurements::new,
-        M028_KnownAddresses::new);
 
     @Test
     void aFreshInstallMigratesReMigratesAndPassesStrictIntegrity() throws Exception {
@@ -375,8 +331,7 @@ class MigrationIntegrityTest {
     @Test
     void theBaselineRefusesARollbackAndKeepsTheSchema() throws Exception {
         SqliteDatasource datasource = emptyDatabase("rollback");
-        // The chain up to its published migration with no stream but core's and zenit-auth's baselines beside it.
-        List<Supplier<Migration>> chain = PUBLISHED_CHAIN;
+        List<Supplier<Migration>> chain = InstallsAt.ownChain();
 
         // 1. Build the whole schema with no stream but core's and zenit-auth's baselines beside it.
         assertThat(new MigrationRunner(datasource, chain).migrate().isSuccess()).as("step 1: the schema builds")
@@ -386,28 +341,8 @@ class MigrationIntegrityTest {
 
         // 2. Rolling the chain back is refused up front at the baseline, and every table survives it, the published
         //    migrations' own included: no down() ran.
-        assertThatThrownBy(() -> new MigrationRunner(datasource, chain).rollback(List.of(
-                MigrationKey.of(new M028_KnownAddresses()),
-                MigrationKey.of(new M027_SpeedMeasurements()),
-                MigrationKey.of(new M026_GuestAndNetworkNames()),
-                MigrationKey.of(new M025_SandboxesAndComputers()),
-                MigrationKey.of(new M024_RemoteFoldersAndRoutedLans()),
-                MigrationKey.of(new M023_KeptDatabases()),
-                MigrationKey.of(new M022_GuestRestoreJournal()), MigrationKey.of(new M021_AppMoves()),
-                MigrationKey.of(new M020_FirstAreaOfEveryServer()), MigrationKey.of(new M019_SharedSnapshots()),
-                MigrationKey.of(new M018_StorageAreas()), MigrationKey.of(new M017_AppLinks()),
-                MigrationKey.of(new M016_SpamServiceAtAnAddress()),
-                MigrationKey.of(new M015_FolderFirstFill()),
-                MigrationKey.of(new M014_ContainerVolumesOnHostFolders()),
-                MigrationKey.of(new M013_KeptRowsRetakenWithBases()), MigrationKey.of(new M012_ProjectDatabaseSwitch()),
-                MigrationKey.of(new M011_SharedRowsRetakenWithoutSecrets()),
-                MigrationKey.of(new M010_GamePagesAndProjects()), MigrationKey.of(new M009_StorageChoices()),
-                MigrationKey.of(new M008_StreamPortLists()), MigrationKey.of(new M007_LinkConfirmations()),
-                MigrationKey.of(new M006_SharedRecords()),
-                MigrationKey.of(new M005_LinkedServers()),
-                MigrationKey.of(new M004_SiteOutages()),
-                MigrationKey.of(new M003_CertificateSigningRequests()),
-                MigrationKey.of(new M002_AfterBaseline()), MigrationKey.of(new M001_HohenheimBaseline()))))
+        assertThatThrownBy(() -> new MigrationRunner(datasource, chain)
+                .rollback(InstallsAt.ownKeysFrom(new M001_HohenheimBaseline())))
             .as("step 2: the irreversible baseline refuses its rollback")
             .isInstanceOf(MigrationException.class);
         assertThat(scalar(datasource, SCHEMA_TABLES)).as("step 2: no table was dropped").isEqualTo(created);
@@ -422,44 +357,17 @@ class MigrationIntegrityTest {
     @Test
     void theSiteOutagesMigrationAddsItsTableAndItsDownTakesItAway() throws Exception {
         SqliteDatasource datasource = emptyDatabase("site-outages");
-        List<Supplier<Migration>> chain = PUBLISHED_CHAIN;
-        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M028_KnownAddresses()),
-            MigrationKey.of(new M027_SpeedMeasurements()),
-            MigrationKey.of(new M026_GuestAndNetworkNames()),
-            MigrationKey.of(new M025_SandboxesAndComputers()),
-            MigrationKey.of(new M024_RemoteFoldersAndRoutedLans()),
-            MigrationKey.of(new M023_KeptDatabases()),
-            MigrationKey.of(new M022_GuestRestoreJournal()),
-            MigrationKey.of(new M021_AppMoves()),
-            MigrationKey.of(new M020_FirstAreaOfEveryServer()),
-            MigrationKey.of(new M019_SharedSnapshots()),
-            MigrationKey.of(new M018_StorageAreas()),
-            MigrationKey.of(new M017_AppLinks()),
-            MigrationKey.of(new M016_SpamServiceAtAnAddress()),
-            MigrationKey.of(new M015_FolderFirstFill()),
-            MigrationKey.of(new M014_ContainerVolumesOnHostFolders()),
-            MigrationKey.of(new M013_KeptRowsRetakenWithBases()),
-            MigrationKey.of(new M012_ProjectDatabaseSwitch()),
-            MigrationKey.of(new M011_SharedRowsRetakenWithoutSecrets()),
-            MigrationKey.of(new M010_GamePagesAndProjects()),
-            MigrationKey.of(new M009_StorageChoices()),
-            MigrationKey.of(new M008_StreamPortLists()),
-            MigrationKey.of(new M007_LinkConfirmations()), MigrationKey.of(new M006_SharedRecords()),
-            MigrationKey.of(new M005_LinkedServers()), MigrationKey.of(new M004_SiteOutages()));
+        List<Supplier<Migration>> chain = InstallsAt.ownChain();
+        List<MigrationKey> throughM004 = InstallsAt.ownKeysFrom(new M004_SiteOutages());
         String outageTable = "SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name = 'site_outages'";
         String sites = "SELECT name FROM pragma_table_info('sites')";
         String instances = "SELECT name FROM pragma_table_info('instances')";
 
         // 1. The chain through M004 builds, a site stored before it included, and the sites table keeps its columns.
-        //    A runner admits no chain short of the published M016 (with the core and zenit-auth migrations M006,
-        //    M009, M010, M011 and M013 depend on), so the database before M004 is the whole chain with M016 down to
-        //    M004 rolled back; M005 to M016 only add linked_servers tables, columns, generation rows, stream settings,
-        //    storage columns and the round's game, project, dev handle and volume tables and columns of their own
-        //    (M010 gives an instance its description and card layout, M012 a project its database switch and a backup
-        //    its times, M015 a volume its fill times), and retake shared rows (M011 and M013 only clear core's kept
-        //    model states, no table or column), which apply again with M004.
+        //    A runner admits no chain short of its published migration, so the database before M004 is the whole chain
+        //    rolled back to it; what came after M004 applies again with it.
         assertThat(new MigrationRunner(datasource, chain).migrate().isSuccess())
-            .as("step 1: the published chain builds").isTrue();
+            .as("step 1: the chain builds").isTrue();
         assertThat(new MigrationRunner(datasource, chain).rollback(throughM004).isSuccess())
             .as("step 1: and stands before M004").isTrue();
         datasource.rawUpdate("INSERT INTO sites (name, slug, upstream_kind) VALUES ('before', 'before',"
@@ -510,7 +418,7 @@ class MigrationIntegrityTest {
     @Test
     void theGroupNumberBecomesPerServerAndItsDownRefusesWhileTwoServersShareOne() throws Exception {
         SqliteDatasource datasource = emptyDatabase("server-group");
-        List<Supplier<Migration>> chain = PUBLISHED_CHAIN;
+        List<Supplier<Migration>> chain = InstallsAt.ownChain();
         String folders = "SELECT COUNT(*) AS c FROM shared_folders";
         String sharedSecond = "INSERT INTO shared_folders (id, server_id, name, group_id) VALUES (2, 2, 'second', 8001)";
         String m025 = "SELECT COUNT(*) AS c FROM zenit_migrations WHERE stream = '" + HohenheimMigration.STREAM
@@ -519,10 +427,8 @@ class MigrationIntegrityTest {
         // 1. The published chain with M025 rolled back, which no folder holds yet: one number per installation, so a
         //    second server's folder may not reuse 8001.
         new MigrationRunner(datasource, chain).migrate().requireSuccess();
-        new MigrationRunner(datasource, chain).rollback(List.of(MigrationKey.of(new M028_KnownAddresses()),
-            MigrationKey.of(new M027_SpeedMeasurements()),
-            MigrationKey.of(new M026_GuestAndNetworkNames()),
-            MigrationKey.of(new M025_SandboxesAndComputers()))).requireSuccess();
+        new MigrationRunner(datasource, chain).rollback(InstallsAt.ownKeysFrom(new M025_SandboxesAndComputers()))
+            .requireSuccess();
         datasource.rawUpdate("INSERT INTO servers (id, name) VALUES (1, 'local')");
         datasource.rawUpdate("INSERT INTO servers (id, name) VALUES (2, 'far')");
         datasource.rawUpdate("INSERT INTO shared_folders (id, server_id, name, group_id) VALUES (1, 1, 'first', 8001)");
@@ -542,11 +448,10 @@ class MigrationIntegrityTest {
                 "INSERT INTO shared_folders (id, server_id, name, group_id) VALUES (3, 1, 'third', 8001)"))
             .as("step 3: one server never holds one number twice").isNotNull();
 
-        // 4. Rolling M025 back is refused while two servers hold 8001: nothing written, M025 still applied. The
-        //    published M026 to M028 after it go first, as a retained later migration holds an earlier one's rollback.
-        new MigrationRunner(datasource, chain).rollback(List.of(MigrationKey.of(new M028_KnownAddresses()),
-            MigrationKey.of(new M027_SpeedMeasurements()),
-            MigrationKey.of(new M026_GuestAndNetworkNames()))).requireSuccess();
+        // 4. Rolling M025 back is refused while two servers hold 8001: nothing written, M025 still applied. What
+        //    came after it goes first, as a retained later migration holds an earlier one's rollback.
+        new MigrationRunner(datasource, chain).rollback(InstallsAt.ownKeysFrom(new M026_GuestAndNetworkNames()))
+            .requireSuccess();
         MigrationRunnerResult refused = new MigrationRunner(datasource, chain)
             .rollback(MigrationKey.of(new M025_SandboxesAndComputers()));
         assertThat(refused.isSuccess()).as("step 4: the rollback is refused").isFalse();
@@ -615,38 +520,6 @@ class MigrationIntegrityTest {
             .as("step 1: every hohenheim migration declares the module's version stream")
             .isNotEmpty()
             .allSatisfy(entry -> assertThat(entry).endsWith(" stream=" + HohenheimMigration.STREAM));
-        assertThat(found)
-            .as("step 1: and the stream is the published baseline and its published successors through M028, then"
-                + " the open M029; a new one is appended here")
-            .containsExactly("M001_HohenheimBaseline stream=" + HohenheimMigration.STREAM,
-                "M002_AfterBaseline stream=" + HohenheimMigration.STREAM,
-                "M003_CertificateSigningRequests stream=" + HohenheimMigration.STREAM,
-                "M004_SiteOutages stream=" + HohenheimMigration.STREAM,
-                "M005_LinkedServers stream=" + HohenheimMigration.STREAM,
-                "M006_SharedRecords stream=" + HohenheimMigration.STREAM,
-                "M007_LinkConfirmations stream=" + HohenheimMigration.STREAM,
-                "M008_StreamPortLists stream=" + HohenheimMigration.STREAM,
-                "M009_StorageChoices stream=" + HohenheimMigration.STREAM,
-                "M010_GamePagesAndProjects stream=" + HohenheimMigration.STREAM,
-                "M011_SharedRowsRetakenWithoutSecrets stream=" + HohenheimMigration.STREAM,
-                "M012_ProjectDatabaseSwitch stream=" + HohenheimMigration.STREAM,
-                "M013_KeptRowsRetakenWithBases stream=" + HohenheimMigration.STREAM,
-                "M014_ContainerVolumesOnHostFolders stream=" + HohenheimMigration.STREAM,
-                "M015_FolderFirstFill stream=" + HohenheimMigration.STREAM,
-                "M016_SpamServiceAtAnAddress stream=" + HohenheimMigration.STREAM,
-                "M017_AppLinks stream=" + HohenheimMigration.STREAM,
-                "M018_StorageAreas stream=" + HohenheimMigration.STREAM,
-                "M019_SharedSnapshots stream=" + HohenheimMigration.STREAM,
-                "M020_FirstAreaOfEveryServer stream=" + HohenheimMigration.STREAM,
-                "M021_AppMoves stream=" + HohenheimMigration.STREAM,
-                "M022_GuestRestoreJournal stream=" + HohenheimMigration.STREAM,
-                "M023_KeptDatabases stream=" + HohenheimMigration.STREAM,
-                "M024_RemoteFoldersAndRoutedLans stream=" + HohenheimMigration.STREAM,
-                "M025_SandboxesAndComputers stream=" + HohenheimMigration.STREAM,
-                "M026_GuestAndNetworkNames stream=" + HohenheimMigration.STREAM,
-                "M027_SpeedMeasurements stream=" + HohenheimMigration.STREAM,
-                "M028_KnownAddresses stream=" + HohenheimMigration.STREAM,
-                "M029_UnansweredServers stream=" + HohenheimMigration.STREAM);
 
         // 2. The deployed high-water mark. Every migration at or below DEPLOYED_THROUGH is
         //    APPLIED somewhere, so its structural checksum is recorded in that install's
