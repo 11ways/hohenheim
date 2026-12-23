@@ -97,6 +97,9 @@ class InstanceVariablesSectionTest extends HohenheimTestBase {
             assertThat(line.remove() == null).isEqualTo(line.at().startsWith("setting:"));
         });
 
+        assertThat(TabPresses.variables(HohenheimSlugs.ADMIN, ownInstance, admin).get("deploys"))
+            .as("step 1: a container of an image has no Deploy, its change waits for the next start").isEqualTo(false);
+
         // 2. No withheld text reaches the render state anywhere.
         assertThat(String.valueOf(TabPresses.variables(HohenheimSlugs.ADMIN, ownInstance, admin)))
             .as("step 2: no withheld text").doesNotContain(SECRET_PLAINTEXT, UNKNOWN_PLAINTEXT, SETTING_PLAINTEXT);

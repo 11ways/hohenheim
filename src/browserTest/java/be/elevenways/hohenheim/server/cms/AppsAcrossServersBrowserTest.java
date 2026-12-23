@@ -309,6 +309,12 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             assertThat(page.locator("[data-hh-app-variable='variable:APP_MODE'] button").allTextContents().stream()
                 .map(String::trim).toList()).as("step 6: a plain one").containsExactly("Change", "Remove");
             page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("held-app-variables-1280.png")));
+            //    On a phone each variable is a card of its own: no button of one runs off the screen.
+            page.setViewportSize(390, 844);
+            page.waitForFunction("() => { const all = [...document.querySelectorAll('[data-hh-app-variable] button')];"
+                + " return all.length > 0 && all.every(b => b.getBoundingClientRect().right <= innerWidth); }");
+            page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("held-app-variables-390.png")));
+            page.setViewportSize(1280, 900);
             page.locator("[data-hh-app-variable='variable:API_TOKEN'] button").first().click();
             BoundedAssertions.assertThat(page.locator("textarea[name='secret_value']")).isVisible();
             Locator replace = page.locator(".pl-alertdialog-modal[data-open]");

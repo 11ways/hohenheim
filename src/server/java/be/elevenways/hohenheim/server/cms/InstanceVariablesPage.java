@@ -74,8 +74,9 @@ public final class InstanceVariablesPage implements RecordTab.Rendered<Row> {
      * places an operation once.
      */
     private static final PanelAction<Row> SET = PanelAction.<Row, String>places(InstanceVariableOperations.SET_VARIABLE,
-            ActionPlacement.ROW, (request, key) -> CmsActionResult.refreshWithToast(
-                HohenheimMicrocopy.INSTANCE_VARIABLE.of("variable_saved").withArg("key", String.valueOf(key))))
+            ActionPlacement.ROW, (request, key) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.INSTANCE_VARIABLE
+                .of(InstanceKinds.deploysCode(request.subject()) ? "variable_saved" : "variable_saved_start")
+                .withArg("key", String.valueOf(key))))
         .query(CmsEndpoints.ITEM_PARAM)
         .fixed(InstanceVariablesPage::fixed)
         .inputValues(InstanceVariablesPage::opening)
@@ -86,7 +87,8 @@ public final class InstanceVariablesPage implements RecordTab.Rendered<Row> {
     private static final PanelAction<Row> UNSET = PanelAction.<Row, String>places(
             InstanceVariableOperations.UNSET_VARIABLE, ActionPlacement.ROW,
             (request, key) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.INSTANCE_VARIABLE
-                .of("variable_removed").withArg("key", String.valueOf(key))))
+                .of(InstanceKinds.deploysCode(request.subject()) ? "variable_removed" : "variable_removed_start")
+                .withArg("key", String.valueOf(key))))
         .perItem(InstanceVariableModel.KEY.getName())
         .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE_VARIABLE.of("unset"),
             HohenheimMicrocopy.INSTANCE_VARIABLE.of("variable_remove_lead"), ActionStyle.DESTRUCTIVE))
@@ -125,6 +127,7 @@ public final class InstanceVariablesPage implements RecordTab.Rendered<Row> {
         vars.put("title", CmsSupport.pageTitle(request.conduit(), HohenheimMicrocopy.INSTANCE_VARIABLE,
             app.get(InstanceModel.NAME)));
         vars.put("head", this.recordHead(request.conduit()));
+        vars.put("deploys", InstanceKinds.deploysCode(app));
         vars.put("lines", this.lines(request, app, pageUrl));
         vars.put("set", CmsSupport.tabAction(request, SET, HohenheimSlugs.INSTANCES, app, this.slug(), pageUrl));
         return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_VARIABLES, vars);
@@ -144,7 +147,8 @@ public final class InstanceVariablesPage implements RecordTab.Rendered<Row> {
             lines.add(new InstanceVariableLine("variable:" + key, key, words(kind, reader), kind.isSecret(),
                 InstanceVariableParts.plainValue(variable), null, false, marked,
                 marked ? null : changing(this.offered(request, SET, app, item(kind, key), pageUrl), key, kind),
-                marked ? null : removing(this.offered(request, UNSET, app, key, pageUrl), key)));
+                marked ? null : removing(this.offered(request, UNSET, app, key, pageUrl), key,
+                    InstanceKinds.deploysCode(app))));
         }
         for (String key : settingNames(app, reader)) {
             lines.add(new InstanceVariableLine("setting:" + key, key, words(VariableKind.SECRET, reader), true, null,
@@ -262,11 +266,13 @@ public final class InstanceVariablesPage implements RecordTab.Rendered<Row> {
             dialog(HohenheimMicrocopy.INSTANCE_VARIABLE.of("variable_change_title").withArg("key", key), null));
     }
 
-    /** @return the removal as a line offers it, its dialog naming the variable */
-    private static @Nullable InvokeActionState removing(@Nullable InvokeActionState unset, @NonNull String key) {
+    /** @return the removal as a line offers it, its dialog naming the variable and when the app loses it */
+    private static @Nullable InvokeActionState removing(@Nullable InvokeActionState unset, @NonNull String key,
+                                                        boolean deploys) {
         return drawn(unset, HohenheimMicrocopy.INSTANCE_VARIABLE.of("variable_remove"), ConfirmationSpec.builder()
             .title(HohenheimMicrocopy.INSTANCE_VARIABLE.of("variable_remove_title").withArg("key", key))
-            .body(HohenheimMicrocopy.INSTANCE_VARIABLE.of("variable_remove_lead"))
+            .body(HohenheimMicrocopy.INSTANCE_VARIABLE
+                .of(deploys ? "variable_remove_lead" : "variable_remove_lead_start"))
             .confirmLabel(HohenheimMicrocopy.INSTANCE_VARIABLE.of("variable_remove"))
             .style(ActionStyle.DESTRUCTIVE).build());
     }
