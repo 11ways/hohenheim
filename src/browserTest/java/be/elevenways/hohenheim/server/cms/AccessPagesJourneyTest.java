@@ -250,11 +250,12 @@ class AccessPagesJourneyTest extends HohenheimHttpTestBase {
         assertThat(access).as("step 3: the tab reads sign-in providers").contains("Sign-in providers")
             .doesNotContain("Auth providers");
 
-        // 4. The People page keeps ONE primary button, its New user: Invite by email beside it steps down.
+        // 4. The People page has one button to add somebody, Add a person, its primary: no New user beside it.
         String people = adminGet("/admin/users").body();
         String invite = people.substring(people.indexOf("data-action-id=\"zenit:invite_user\""));
-        assertThat(invite.substring(0, invite.indexOf('>'))).as("step 4: the invite is a secondary button")
-            .contains("variant=\"secondary\"");
+        assertThat(invite.substring(0, invite.indexOf("</pl-button>"))).as("step 4: one primary button, in its words")
+            .contains("variant=\"primary\"", "Add a person");
+        assertThat(people).as("step 4: and no second way in").doesNotContain("data-cms-create");
 
         // 5. A person whose address nobody confirmed is offered "Confirm address" on the People list, the local half of
         //    joining a Proteus sign-in to the account by its address.
