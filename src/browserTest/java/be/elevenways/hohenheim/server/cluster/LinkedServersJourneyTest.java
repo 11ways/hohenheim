@@ -51,6 +51,7 @@ import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
 import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.speed.SpeedHeld;
 import be.elevenways.hohenheim.server.speed.SpeedKnown;
 import be.elevenways.hohenheim.server.speed.SpeedMachines;
@@ -3020,17 +3021,20 @@ class LinkedServersJourneyTest {
     }
 
     /**
-     * What a page read costs once warm, counted with this master's syncs and nudges settled first (DashboardAttention-
-     * JourneyTest's measure).
+     * What a page read costs once warm, counted with this master's syncs, nudges and hostname refreshes settled first
+     * (DashboardAttentionJourneyTest's measure).
      *
      * AIDEV-NOTE: the page is served on the server's own thread, so the probe counts every thread while it is read; a
      * cold first render may read what later renders find cached. A nudge of the master's own write in the background
      * read linked_servers once to ask who the master is, landing in one count and not the next (the Domains list read
      * it three times for few rows and twice for many, 2026-12-01; four and five, 2026-12-15): a server with no master
-     * now reads nothing to nudge (ClusterNudge.tellMaster, step 2b).
+     * now reads nothing to nudge (ClusterNudge.tellMaster, step 2b). A server just linked has its hostname resolved in
+     * the background, which reads linked_servers too; a slow resolver put that in a count (1 against 3, 2026-12-23).
      */
     private static DatasourceProbe.Statements quietStatements(DatasourceProbe probe, Runnable read) {
         assertThat(ClusterNudge.awaitIdle(Duration.ofSeconds(20))).as("nudges settled before a count").isTrue();
+        assertThat(HohenheimSecurity.awaitHostnamesIdle(Duration.ofSeconds(60)))
+            .as("hostnames resolved before a count").isTrue();
         awaitSyncs();
         read.run();
         return probe.statementsOf(read);

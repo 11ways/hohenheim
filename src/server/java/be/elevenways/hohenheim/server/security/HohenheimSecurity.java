@@ -21,6 +21,7 @@ import be.elevenways.zenit.server.security.SecurityEvents;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -108,6 +109,15 @@ public final class HohenheimSecurity {
     private static void linkedServersChanged() {
         Models.get(LinkedServerModel.class).getResolvedDatasource().afterCommit(() ->
             PROTECTED_REFRESH.offer(LinkedServerHostnames.INSTANCE::refreshIfChanged));
+    }
+
+    /**
+     * Waits for the hostname refreshes a change of the linked servers or the never-ban list asked for, for tests.
+     *
+     * @return false when one was still resolving after the timeout
+     */
+    public static boolean awaitHostnamesIdle(@NonNull Duration timeout) {
+        return PROTECTED_REFRESH.awaitIdle(timeout);
     }
 
     /**
