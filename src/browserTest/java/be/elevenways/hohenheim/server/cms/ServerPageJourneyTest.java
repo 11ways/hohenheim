@@ -221,21 +221,21 @@ class ServerPageJourneyTest extends HohenheimHttpTestBase {
                 new TrafficScreens.Asked(TrafficReads.windowOf("hour"), third.plus(Duration.ofMinutes(1))));
             for (UsageView.Graph graph : List.of(view.processor(), view.memory())) {
                 var unassigned = graph.series().getLast();
-                assertThat(unassigned.getKey()).as("step 4: " + graph.key()).isEqualTo(UsageScreens.UNATTRIBUTED);
-                int step = unassigned.getPoints().size() - 1;
+                assertThat(unassigned.key()).as("step 4: " + graph.key()).isEqualTo(UsageScreens.UNATTRIBUTED);
+                int step = unassigned.points().size() - 1;
                 double total = graph == view.processor() ? 25d : (double) latest.usedBytes();
                 double measuredApp = graph == view.processor() ? 6.25d : (double) GIB;
-                assertThat(graph.series().stream().filter(series -> series.getKey().equals(HohenheimTraffic.appSource(busy)))
-                    .findFirst().orElseThrow().getPoints().get(step).getY()).as("step 4: the measured app's share")
+                assertThat(graph.series().stream().filter(series -> series.key().equals(HohenheimTraffic.appSource(busy)))
+                    .findFirst().orElseThrow().points().get(step).y()).as("step 4: the measured app's share")
                     .isEqualTo(measuredApp);
-                assertThat(unassigned.getPoints().get(step).getY()).as("step 4: only the missing share")
+                assertThat(unassigned.points().get(step).y()).as("step 4: only the missing share")
                     .isEqualTo(total - measuredApp);
-                double drawn = graph.series().stream().map(series -> series.getPoints().get(step).getY())
+                double drawn = graph.series().stream().map(series -> series.points().get(step).y())
                     .filter(Objects::nonNull).mapToDouble(Double::doubleValue).sum();
                 assertThat(drawn).as("step 4: measured total once")
                     .isEqualTo(total);
-                assertThat(graph.series().stream().filter(series -> series.getKey().equals(UsageScreens.ITSELF))
-                    .findFirst().orElseThrow().getPoints().get(step).getY()).as("step 4: attribution unknown").isNull();
+                assertThat(graph.series().stream().filter(series -> series.key().equals(UsageScreens.ITSELF))
+                    .findFirst().orElseThrow().points().get(step).y()).as("step 4: attribution unknown").isNull();
             }
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();

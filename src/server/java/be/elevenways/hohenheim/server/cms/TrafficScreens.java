@@ -454,13 +454,10 @@ final class TrafficScreens {
             }
             String key = each.key() != null ? each.key() : "";
             Microcopy worded = words.apply(key);
-            ChartSeries drawn = new ChartSeries(key, worded != null ? worded
-                : Microcopy.literal(each.label() != null ? each.label() : key), points);
             BadgeVariant tone = tones.apply(key);
-            if (tone != null) {
-                drawn.setColorSet(tone.token());
-            }
-            series.add(drawn);
+            series.add(new ChartSeries(key, worded != null ? worded
+                : Microcopy.literal(each.label() != null ? each.label() : key), points)
+                .withColorSet(tone == null ? null : tone.token()));
         }
         return series;
     }

@@ -238,8 +238,8 @@ final class UsageScreens {
                                                   @NonNull Map<String, String> opens, @Nullable Microcopy warning) {
         boolean kept = false;
         for (ChartSeries each : series) {
-            for (ChartPoint point : each.getPoints()) {
-                kept |= point.getY() != null;
+            for (ChartPoint point : each.points()) {
+                kept |= point.y() != null;
             }
         }
         return new UsageView.Graph(key, label, type, stacked, kind, yMax, series, opens,
@@ -281,13 +281,9 @@ final class UsageScreens {
         for (String source : order) {
             DataSeries each = appSeries.get(source);
             if (each != null) {
-                ChartSeries drawn = drawn(source, Microcopy.literal(Objects.requireNonNullElse(each.label(), source)),
-                    each, scale);
                 ColorHue hue = ColorHue.forIdentity(source);
-                if (hue != null) {
-                    drawn.setColorSet(hue.token());
-                }
-                series.add(drawn);
+                series.add(drawn(source, Microcopy.literal(Objects.requireNonNullElse(each.label(), source)), each,
+                    scale).withColorSet(hue == null ? null : hue.token()));
             }
         }
         List<ChartPoint> itself = new ArrayList<>(steps);
@@ -299,13 +295,13 @@ final class UsageScreens {
             boolean known = series.size() == read.expectedApps();
             double sum = 0;
             for (ChartSeries app : series) {
-                Double value = app.getPoints().get(i).getY();
+                Double value = app.points().get(i).y();
                 if (value == null) known = false;
                 else sum += value;
             }
             // Samples taken at different times can disagree. Never draw more than the measured server.
             if (total != null && sum > total) {
-                for (ChartSeries app : series) app.getPoints().get(i).setY(null);
+                for (ChartSeries app : series) app.points().set(i, new ChartPoint(app.points().get(i).x(), null));
                 known = false;
                 sum = 0;
             }
@@ -314,10 +310,8 @@ final class UsageScreens {
             unattributed.add(new ChartPoint(bucket.label(), known ? null : remainder));
             incomplete |= !known && total != null;
         }
-        ChartSeries drawn = new ChartSeries(ITSELF, HohenheimMicrocopy.USAGE.of("itself").withArg("name", serverName),
-            itself).asPinned();
-        drawn.setColorSet(BadgeVariant.OUTLINE.token());
-        series.add(drawn);
+        series.add(new ChartSeries(ITSELF, HohenheimMicrocopy.USAGE.of("itself").withArg("name", serverName), itself)
+            .asPinned().withColorSet(BadgeVariant.OUTLINE.token()));
         if (incomplete) {
             series.add(new ChartSeries(UNATTRIBUTED, HohenheimMicrocopy.USAGE.of(UNATTRIBUTED),
                 unattributed).asPinned());
@@ -369,9 +363,8 @@ final class UsageScreens {
                 points.add(new ChartPoint(bucket.label(), bucket.value() == null || passed <= 0 ? null
                     : bucket.value() * 1000 / passed));
             }
-            ChartSeries drawn = new ChartSeries(each.key(), HohenheimMicrocopy.USAGE.of(in ? "in" : "out"), points);
-            drawn.setColorSet((in ? BadgeVariant.PRIMARY : BadgeVariant.SECONDARY).token());
-            series.add(drawn);
+            series.add(new ChartSeries(each.key(), HohenheimMicrocopy.USAGE.of(in ? "in" : "out"), points)
+                .withColorSet((in ? BadgeVariant.PRIMARY : BadgeVariant.SECONDARY).token()));
         }
         return graph("network", HohenheimMicrocopy.USAGE.of("network_title"), ChartType.LINE, false,
             ChartValueKind.BYTES_PER_SECOND, null, series, opens, read.network().coverage().warning());

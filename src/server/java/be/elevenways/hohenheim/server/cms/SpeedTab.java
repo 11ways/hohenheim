@@ -748,11 +748,8 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                     continue;
                 }
                 ChartPoint point = new ChartPoint(xs.get(run.id()), score);
-                if (run.disturbed(family)) {
-                    point.setLabel(HohenheimMicrocopy.SPEED.of("speed_point_aside"));
-                    point.aside();
-                }
-                points.add(point);
+                points.add(run.disturbed(family)
+                    ? point.asAside(HohenheimMicrocopy.SPEED.of("speed_point_aside")) : point);
             }
             Microcopy label = BenchWords.family(family);
             charts.add(new SpeedCard.Chart(family.key(), reader.text(label),
