@@ -7,6 +7,9 @@ import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.setting.SettingDefinition;
+import be.elevenways.zenit.server.net.FetchRequest;
+import be.elevenways.zenit.server.net.OutboundUrlGuard;
+import be.elevenways.zenit.server.net.PinnedFetcher;
 import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -14,10 +17,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -48,6 +47,11 @@ public final class NixpacksDistribution {
 
     private static final String DOWNLOAD_URL =
         "https://github.com/railwayapp/nixpacks/releases/download/v%s/nixpacks-v%s-x86_64-unknown-linux-musl.tar.gz";
+
+    /** GitHub answers a release with a redirect to its asset store, which is followed. */
+    private static final PinnedFetcher FETCHER = PinnedFetcher.builder(OutboundUrlGuard.PUBLIC_INTERNET)
+        .connectTimeout(Duration.ofSeconds(30)).deadline(Duration.ofMinutes(2))
+        .maxBodyBytes(64L * 1024 * 1024).userAgent("Hohenheim").build();
 
     /**
      * @return the directory containing the verified {@code nixpacks} binary
@@ -108,23 +112,8 @@ public final class NixpacksDistribution {
     }
 
     private static byte[] download(@NonNull String version) throws IOException {
-        String url = DOWNLOAD_URL.formatted(version, version);
-        try {
-            HttpClient client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(30))
-                .build();
-            HttpResponse<byte[]> response = client.send(HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofMinutes(2)).GET().build(),
-                HttpResponse.BodyHandlers.ofByteArray());
-            if (response.statusCode() != 200) {
-                throw new IOException("Downloading " + url + " answered " + response.statusCode());
-            }
-            return response.body();
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Downloading " + url + " was interrupted");
-        }
+        return FETCHER.fetch(FetchRequest.get(DOWNLOAD_URL.formatted(version, version)))
+            .requireSuccess("Downloading nixpacks " + version).body();
     }
 
     /**
