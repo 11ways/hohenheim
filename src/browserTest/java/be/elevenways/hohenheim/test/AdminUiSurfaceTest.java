@@ -637,7 +637,8 @@ class AdminUiSurfaceTest extends HohenheimTestBase {
      */
     @Test
     void destructiveRecordActionsAreNeverInline() throws Exception {
-        String page = adminGet("/admin/instances/" + workspaceId + "/page/overview").body();
+        String overview = "/admin/instances/" + workspaceId + "/page/overview";
+        String page = adminGet(overview).body();
 
         int band = page.indexOf("data-cms-record-actions");
         assertThat(band).as("step 1: the record renders its action band").isGreaterThan(-1);
@@ -645,7 +646,8 @@ class AdminUiSurfaceTest extends HohenheimTestBase {
         assertThat(menu).as("step 1: and its one overflow").isGreaterThan(band);
 
         String inline = page.substring(band, menu);
-        String overflow = page.substring(menu);
+        // The menu draws its items when a person opens it: the served page holds its button alone.
+        String overflow = openedRecordMenu(overview);
 
         // 2. Deploy is the FIRST placed operation actions() declares, and the band keeps
         //    declaration order, so it leads without any style saying so -- which is why
