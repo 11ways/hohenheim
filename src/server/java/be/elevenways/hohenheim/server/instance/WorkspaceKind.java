@@ -146,10 +146,17 @@ public final class WorkspaceKind implements InstanceKindHandler {
 
     /**
      * On a Docker server, the size of its /dev/shm inside its memory; a server of another runtime is refused
-     * ({@link InstanceDeclarations#requireNoShmOnIncus}). The last field, so the fields before it keep their places.
+     * ({@link InstanceDeclarations#requireNoShmOnIncus}).
      */
     public static final IntegerField SHM_SIZE_MB = SETTINGS_SCHEMA.addField(
         InstanceKindFields.shmSize(HohenheimMicrocopy.HELP.of("workspace_shm_size")));
+
+    /**
+     * The most processes it may hold: on a Docker server also above that server's default, on an Incus server its
+     * {@code limits.processes}. The last field, so the fields before it keep their places.
+     */
+    public static final IntegerField PROCESS_LIMIT = SETTINGS_SCHEMA.addField(
+        InstanceKindFields.processLimit(HohenheimMicrocopy.HELP.of("workspace_process_limit")));
 
     // What a person DECIDES when creating a workspace is where the code comes from, what
     // builds it, what starts it and which port it serves. Everything else has a working
@@ -177,7 +184,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
                 HohenheimFormSections.limitsNote(), List.of(
                 HOME_QUOTA_MB.getName(), ENVIRONMENT_VARIABLES.getName(),
                 MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), SHM_SIZE_MB.getName(), CPU_LIMIT.getName(),
-                CONSOLE_KIND.getName(), STORAGE_POOL.getName())));
+                PROCESS_LIMIT.getName(), CONSOLE_KIND.getName(), STORAGE_POOL.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
     }
 

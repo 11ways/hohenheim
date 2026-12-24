@@ -179,9 +179,10 @@ public final class RuntimeImageSeeder implements Seeder {
         // print PDFs and drive web pages (a Zenit app finds it as `sketerm` on the PATH). Its own image for the reason
         // node-24-chrome is one: the browser is several hundred MB. 4096 MiB follows node-24-chrome, whose layers are
         // the same kind and size (a library apt layer plus an unpacked browser); this build's peak was never measured.
+        // Tag :2 takes Sketerm 0.2.6, whose browser keeps its shared memory out of /dev/shm.
         new Builtin("java-25-browsing",
             "Temurin JDK 25 with Sketerm's headless browser, for a Zenit app that prints PDFs or drives web pages.",
-            "flask", "hohenheim/java-25-browsing:1", "images/java-25-browsing",
+            "flask", "hohenheim/java-25-browsing:2", "images/java-25-browsing",
             "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096, LARGE_BUILD_SECONDS),
 
         // AIDEV-NOTE: java-25-media is java-25-browsing plus ffmpeg, fpcalc and Python with venv, for a Zenit app that
@@ -191,7 +192,7 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin("java-25-media",
             "Temurin JDK 25 with Sketerm's headless browser, ffmpeg, fpcalc and Python, for a Zenit app that works"
                 + " with audio and video.",
-            "flask", "hohenheim/java-25-media:1", "images/java-25-media",
+            "flask", "hohenheim/java-25-media:2", "images/java-25-media",
             "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096, LARGE_BUILD_SECONDS));
 
     public RuntimeImageSeeder() {

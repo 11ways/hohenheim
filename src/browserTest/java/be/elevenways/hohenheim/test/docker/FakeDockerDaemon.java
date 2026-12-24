@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.docker;
 import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerStreamConnection;
 import be.elevenways.hohenheim.server.docker.DockerStreamTransport;
@@ -279,6 +280,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     /** The commands whose exec never ends on its own; see {@link #hangCommand}. */
     private final Set<List<String>> hangingCommands = ConcurrentHashMap.newKeySet();
+
+    /** The execs of such a command, which the daemon reads as running. */
+    private final Set<String> runningExecs = ConcurrentHashMap.newKeySet();
 
     /** Name prefixes of containers that run until stopped; see {@link #keepsRunningWhenNamed}. */
     private final Set<String> keptRunning = ConcurrentHashMap.newKeySet();
@@ -1312,6 +1316,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         private static @NonNull Map<String, Object> limitsOf(@NonNull InstanceSpec spec) {
             Map<String, Object> limits = new LinkedHashMap<>();
             spec.limits().applyTo(limits);
+            limits.put("PidsLimit", ContainerHardening.processesOf(spec.limits().processCap()));
             return limits;
         }
 
@@ -2060,6 +2065,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             return buffered(roundTrip(request, connectTimeoutMs));
         }
         if (load != null && this.hangingCommands.contains(load.command())) {
+            this.runningExecs.add(execId);
             return hangingStream(roundTrip(request, connectTimeoutMs));
         }
         return buffered(roundTrip(request, connectTimeoutMs));
@@ -2677,7 +2683,11 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             return FakeContainerFiles.raw(200, Map.of("Content-Type", "application/vnd.docker.raw-stream"), stream);
         }
         if ("GET".equals(method) && path.startsWith("/exec/") && path.endsWith("/json")) {
-            Integer exit = this.execExits.get(path.substring("/exec/".length(), path.length() - "/json".length()));
+            String asked = path.substring("/exec/".length(), path.length() - "/json".length());
+            if (this.runningExecs.contains(asked)) {
+                return json(200, Map.of("Running", true));
+            }
+            Integer exit = this.execExits.get(asked);
             return exit == null ? json(404, Map.of("message", "No such exec instance"))
                 : json(200, Map.of("ExitCode", exit, "Running", false));
         }

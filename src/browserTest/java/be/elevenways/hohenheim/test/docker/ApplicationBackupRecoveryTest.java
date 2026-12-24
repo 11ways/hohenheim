@@ -197,11 +197,13 @@ class ApplicationBackupRecoveryTest {
                     app.set(InstanceModel.HOST_ID, HostModel.localHostId());
                     app.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
                     // Its operator allows it sandboxes from the start, so it holds its key; its folder allowance comes
-                    // after its release (step 7), as an operator gives one to a running app.
+                    // after its release (step 7), as an operator gives one to a running app. Its process limit is
+                    // above the server's default, which an operator's restore keeps (step 8).
                     app.set(InstanceModel.SETTINGS, Map.of(ApplicationKind.SANDBOXES.getName(), 1,
                         ApplicationKind.SANDBOX_MEMORY_MB.getName(), 128,
                         ApplicationKind.SANDBOXES_ALLOWED.getName(), 1,
-                        ApplicationKind.SANDBOX_MEMORY_ALLOWED_MB.getName(), 128));
+                        ApplicationKind.SANDBOX_MEMORY_ALLOWED_MB.getName(), 128,
+                        ApplicationKind.PROCESS_LIMIT.getName(), 2048));
                     Models.get(InstanceModel.class).save(app);
                     int appId = app.get(InstanceModel.ID);
                     // 0. (RB1) Its kept folder settings and its folder cache that is not kept, on its machine's storage
@@ -670,11 +672,32 @@ class ApplicationBackupRecoveryTest {
                     Files.deleteIfExists(sourcePath);
                     Files.delete(jar);
                     transport.hasImage = false;
+                    // Since the backup its runtime image got another tag. On an image of the server's own that is
+                    // another image and the restore is refused, nothing made; a built-in's tag counts the versions of
+                    // one recipe (RuntimeImageSeeder), so the backup is still of that image and restores.
+                    Row newer = Models.get(RuntimeImageModel.class).findById(image.get(RuntimeImageModel.ID));
+                    newer.set(RuntimeImageModel.DOCKER_IMAGE, "fake/runtime:2");
+                    Models.get(RuntimeImageModel.class).save(newer);
+                    long appsBefore = Models.get(InstanceModel.class).find().count();
+                    Throwable otherImage = catchThrowable(() -> backups.restoreToNew(backup,
+                        BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID)), "of-another-image",
+                        HostModel.localHostId()));
+                    assertThat(List.of(String.valueOf(otherImage).contains("differs from the backup"),
+                            Models.get(InstanceModel.class).find().count()))
+                        .as("step 8: another tag of the server's own image is refused: %s", otherImage)
+                        .isEqualTo(List.of(true, appsBefore));
+                    newer.set(RuntimeImageModel.BUILTIN, true);
+                    Models.get(RuntimeImageModel.class).save(newer);
                     InstanceBackups.Restored restored = backups.restoreToNew(backup,
                         BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID)),
                         "recovered-upload-app", HostModel.localHostId());
                     assertThat(restored.instanceId()).isNotEqualTo(appId);
-                    assertThat(restored.complete()).isTrue();
+                    assertThat(restored.complete()).as("step 8: THE ASSERTION, restored whole over a built-in's newer"
+                        + " version; refused before 2026-12-24").isTrue();
+                    assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(
+                            restored.instanceId())))
+                        .as("step 8: its process limit with it")
+                        .containsEntry(ApplicationKind.PROCESS_LIMIT.getName(), 2048);
                     assertThat(restored.foldersLeft() == null ? null : MicrocopyText.say(restored.foldersLeft()))
                         .as("step 8: the folder it carries is named, not made: the new app holds no allowance")
                         .contains("notes");

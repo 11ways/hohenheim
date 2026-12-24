@@ -860,17 +860,17 @@ public class DockerClient {
     }
 
     /**
-     * Create a hardened container with a TIGHTER process cap than the host default.
+     * Create a hardened container with a process cap other than the server's default.
      *
-     * @param tighterPidsLimit only ever lowers the cap (see
-     *                         {@link ContainerHardening#applyTo(Map, ContainerHardening.Profile, Integer)})
+     * @param cap the caller's own process cap, null for the server's default (see
+     *            {@link ContainerHardening.ProcessCap}, which says whose may be above it)
      */
     @SuppressWarnings("unchecked")
     public String createContainer(String name, Map<String, Object> spec,
                                   ContainerHardening.Profile profile,
-                                  Integer tighterPidsLimit) throws IOException {
+                                  ContainerHardening.@Nullable ProcessCap cap) throws IOException {
         Map<String, Object> hardened = new LinkedHashMap<>(spec);
-        ContainerHardening.applyTo(hardened, profile, tighterPidsLimit);
+        ContainerHardening.applyTo(hardened, profile, cap);
         this.capCpusAtHost(hardened);
         String path = "/containers/create" + (name != null && !name.isBlank() ? "?name=" + enc(name) : "");
         Map<String, Object> result = (Map<String, Object>) parseJson(

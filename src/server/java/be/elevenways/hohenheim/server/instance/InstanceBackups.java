@@ -37,6 +37,7 @@ import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.DockerReclaim;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ImageIds;
 import be.elevenways.hohenheim.server.sandbox.Computers;
@@ -2010,6 +2011,12 @@ public final class InstanceBackups {
         if (moved == null) {
             // A restore or a copy is a new app: the operator's sandbox allowance was the word on the one it came from.
             settings = ApplicationKind.withoutOperatorSettings(settings);
+        }
+        if (tenant != null && TenantWrites.operatorProcessLimit(manifest.kind(), settings, tenant.templateId())) {
+            // The same for a process limit above the server's default: a tenant's new app starts at that default.
+            settings = new LinkedHashMap<>(settings);
+            notRestored.add("process limit " + settings.remove(InstanceKindFields.PROCESS_LIMIT) + ": only an"
+                + " administrator gives an app one above its server's default, so this app has that default");
         }
         int serverId = serverSpelling != null
             ? HostModel.canonicalHostId(serverSpelling)
@@ -4465,9 +4472,25 @@ public final class InstanceBackups {
         return image.get(RuntimeImageModel.ID);
     }
 
-    /** @return whether this controller's image of an archive's runtime image name is another one, or disabled */
+    /**
+     * AIDEV-NOTE: a built-in's tag counts the versions of its recipe (RuntimeImageSeeder), so another tag of a
+     * built-in is the same image at another version: an application restored here runs the image its archive carries,
+     * and its next deploy, as a workspace's, takes the version here. Judged by the whole reference, every backup made
+     * before a built-in's new tag could never be restored as a new app (java-25-browsing and java-25-media,
+     * 2026-12-24).
+     *
+     * @return whether this controller's image of an archive's runtime image name is another one, or disabled
+     */
     private static boolean differs(@NonNull Map<String, Object> identity, @NonNull Row image) {
-        return !identity.equals(runtimeIdentity(image)) || !Boolean.TRUE.equals(image.get(RuntimeImageModel.ENABLED));
+        Map<String, Object> archived = new LinkedHashMap<>(identity);
+        Map<String, Object> here = runtimeIdentity(image);
+        if (Boolean.TRUE.equals(image.get(RuntimeImageModel.BUILTIN))) {
+            for (Map<String, Object> each : List.of(archived, here)) {
+                each.computeIfPresent("docker_image",
+                    (key, reference) -> DockerReclaim.repositoryOf(String.valueOf(reference)));
+            }
+        }
+        return !archived.equals(here) || !Boolean.TRUE.equals(image.get(RuntimeImageModel.ENABLED));
     }
 
     private static void requireApplicationInventory(BackupManifest manifest) {

@@ -1189,7 +1189,7 @@ public final class InstanceService {
     private static final Microcopy MADE_AGAIN_NETWORKS =
         HohenheimMicrocopy.INSTANCE.of("container_made_again_networks");
 
-    /** Why a container is made again at its start: a memory, swap or cpu limit was changed since it was made. */
+    /** Why a container is made again at its start: its memory, swap, cpu or process limit changed since it was made. */
     private static final Microcopy MADE_AGAIN_LIMITS = HohenheimMicrocopy.INSTANCE.of("container_made_again_limits");
 
     /** Why a container is made again at its start: a value of its environment, a database's password among them. */

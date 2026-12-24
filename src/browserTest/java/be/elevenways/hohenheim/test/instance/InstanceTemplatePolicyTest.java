@@ -3,6 +3,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.instance.ImageOrigin;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.ReadinessKind;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.instance.variable.StringVariableType;
@@ -12,6 +13,7 @@ import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.cms.InstanceParts;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.instance.InstanceImagePolicy;
@@ -241,6 +243,18 @@ class InstanceTemplatePolicyTest extends HohenheimHttpTestBase {
         templates.save(cleared);
         assertThat((Object) cleared.get(InstanceTemplateModel.ID))
             .as("step 5: a blank line on the default kind saves untouched").isNotNull();
+    }
+
+    /** Saves a Docker container app the tenant makes from the template with these settings. */
+    private static void tenantCreates(String name, int templateId, Map<String, Object> settings) {
+        TenantConduits.as(tenantPrincipal, () -> {
+            Row row = Models.get(InstanceModel.class).createEmptyRow();
+            row.set(InstanceModel.NAME, PREFIX + name);
+            row.set(InstanceModel.KIND, "hohenheim:docker_container");
+            row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(settings));
+            row.set(InstanceModel.TEMPLATE_ID, templateId);
+            Models.get(InstanceModel.class).save(row);
+        });
     }
 
     private static int template(String name, boolean approved, Map<String, Object> settings) {
@@ -633,6 +647,27 @@ class InstanceTemplatePolicyTest extends HohenheimHttpTestBase {
         // but for a reason that has nothing to do with the image policy under test.
         RecordGrants.grant(GrantSubjectType.USER, tenantId, InstanceModel.MODEL_ID, created[0],
             HohenheimCapabilities.MANAGE, true);
+
+        // 2b. A process limit above the server's default is an administrator's word: a tenant's create that adds one to
+        //     its template's settings is refused by name, the default itself is not, and a template that sets one gives
+        //     it to the app a tenant makes from it. An app's own limit is frozen to a tenant as every such setting is.
+        int byDefault = ContainerHardening.pidsLimit();
+        Map<String, Object> raised = new LinkedHashMap<>(alpineSettings());
+        raised.put(InstanceKindFields.PROCESS_LIMIT, byDefault + 1);
+        Map<String, Object> asDefault = new LinkedHashMap<>(alpineSettings());
+        asDefault.put(InstanceKindFields.PROCESS_LIMIT, byDefault);
+        int raisedId = template(PREFIX + "raised", true, raised);
+        assertThat(violationKeys(catchThrowable(() -> tenantCreates("lifted", approvedId, raised))))
+            .as("step 2b: THE ASSERTION, a tenant lifting the cap is refused, named")
+            .contains("settings.process_limit=process_limit_operator");
+        assertThat(instances.find().where(InstanceModel.NAME.eq(PREFIX + "lifted")).count())
+            .as("step 2b: and nothing was made").isZero();
+        tenantCreates("at-default", approvedId, asDefault);
+        tenantCreates("raised-by-template", raisedId, raised);
+        assertThat(InstanceModel.settingsOf(instances.find().where(InstanceModel.NAME.eq(PREFIX
+                + "raised-by-template")).first()))
+            .as("step 2b: its template's own comes with the app")
+            .containsEntry(InstanceKindFields.PROCESS_LIMIT, byDefault + 1);
 
         // 3. An UNAPPROVED template is not an image source for a tenant: pointing
         //    template_id at it does not launder the image in.

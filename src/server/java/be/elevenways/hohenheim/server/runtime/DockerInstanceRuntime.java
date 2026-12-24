@@ -262,7 +262,8 @@ public final class DockerInstanceRuntime
                 freshVolume = true;
             }
         }
-        this.docker.createContainer(spec.handle(), buildSpec(spec, network, kept), spec.hardening());
+        this.docker.createContainer(spec.handle(), buildSpec(spec, network, kept), spec.hardening(),
+            spec.limits().processCap());
         // An extra card joins after the create and before the first start, never as its default route, under the
         // name a card Hohenheim sets up has inside (NetworkCard.nameInside), so its connection stays eth0.
         for (NetworkCard card : spec.networkCards()) {
@@ -378,8 +379,8 @@ public final class DockerInstanceRuntime
                 body.put("Entrypoint", List.of("/bin/sh", "-c"));
                 body.put("Cmd", List.of(CardRoutes.script(NetworkCard.routedOnce(cards), false)));
                 body.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "container:" + handle)));
-                outcome = this.runToCompletion(helper, body, ContainerHardening.NETWORK_ROUTES, ROUTES_TIMEOUT_MS, 20,
-                    ignored -> { }, "routes", this::endByDaemon);
+                outcome = this.runToCompletion(helper, body, ContainerHardening.NETWORK_ROUTES, null,
+                    ROUTES_TIMEOUT_MS, 20, ignored -> { }, "routes", this::endByDaemon);
             } catch (IOException | RuntimeException failed) {
                 if (this.ended(handle)) {
                     return;
@@ -3628,8 +3629,8 @@ public final class DockerInstanceRuntime
         }
         containerSpec.put("HostConfig", hostConfig);
 
-        PreDeploySupport.Outcome outcome = runToCompletion(handle, containerSpec, spec.hardening(), timeoutMs, 100,
-            ignored -> { }, "install", this::endByPoll);
+        PreDeploySupport.Outcome outcome = runToCompletion(handle, containerSpec, spec.hardening(), null, timeoutMs,
+            100, ignored -> { }, "install", this::endByPoll);
         if (outcome.timedOut()) {
             throw new IOException("Install step for '" + spec.handle()
                 + "' exceeded its " + timeoutMs + "ms timeout and was removed");
@@ -3656,7 +3657,8 @@ public final class DockerInstanceRuntime
         String handle = OneShot.PRE_DEPLOY.beside(spec.handle());
         OwnerLabels.removeHelperIfOwnedBy(this.docker, handle, owner.model(), owner.id());
         return runToCompletion(handle, buildSpec(spec.asOneShot(argv, env), network, this.siblingImageVolumes(spec)),
-            spec.hardening(), timeoutMs, tailLines, beforeStart, "pre-deploy", this::endByPoll);
+            spec.hardening(), spec.limits().processCap(), timeoutMs, tailLines, beforeStart, "pre-deploy",
+            this::endByPoll);
     }
 
     @Override
@@ -3680,6 +3682,7 @@ public final class DockerInstanceRuntime
     /**
      * THE one create, start, wait, tail and remove of a one-shot sibling.
      *
+     * @param cap  its own process cap, null for the server's default
      * @param what the one-shot's name in a refusal ("install", "pre-deploy")
      * @param end  how its end is waited for
      * @return the outcome; timed out when the limit passed while it still ran, its tail read before the removal
@@ -3687,11 +3690,12 @@ public final class DockerInstanceRuntime
     private PreDeploySupport.@NonNull Outcome runToCompletion(@NonNull String handle,
                                                              @NonNull Map<String, Object> containerSpec,
                                                              ContainerHardening.@NonNull Profile hardening,
+                                                             ContainerHardening.@Nullable ProcessCap cap,
                                                              long timeoutMs, int tailLines,
                                                              @NonNull BeforeStart beforeStart,
                                                              @NonNull String what, @NonNull EndWait end)
             throws IOException {
-        this.docker.createContainer(handle, containerSpec, hardening);
+        this.docker.createContainer(handle, containerSpec, hardening, cap);
         try {
             beforeStart.run(handle);
             this.docker.startContainer(handle);
@@ -4241,6 +4245,7 @@ public final class DockerInstanceRuntime
         return limitOf(held, "Memory") == memory
             && limitOf(held, "MemoryReservation") == limitOf(given, "MemoryReservation")
             && limitOf(held, "NanoCpus") == this.docker.cpusAtHost(limitOf(given, "NanoCpus"))
+            && limitOf(held, "PidsLimit") == ContainerHardening.processesOf(spec.limits().processCap())
             && (given.containsKey("MemorySwap") ? swap == limitOf(given, "MemorySwap")
                 : swap <= 0 || swap == 2 * memory);
     }

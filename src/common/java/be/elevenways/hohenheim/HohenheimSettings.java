@@ -919,7 +919,8 @@ public class HohenheimSettings {
 
         // AIDEV-NOTE: the pids cap and the two log-rotation caps below are the ONLY
         // tunable parts of ContainerHardening, and all three are the same KIND of knob:
-        // a NUMBER on a resource the policy caps unconditionally, never an on/off switch
+        // a NUMBER on a resource the policy caps unconditionally (for one app its own process_limit takes the
+        // pids cap's place, an administrator's number too), never an on/off switch
         // over the policy itself. Everything else in the baseline (drop-ALL capabilities,
         // no-new-privileges, the escape refusals) is deliberately not a setting: a
         // security policy an operator can switch off from a form is a policy a
@@ -930,8 +931,9 @@ public class HohenheimSettings {
             .description("Maximum number of processes a single managed container may have "
                 + "(stacks, Docker sites, managed databases and instances alike). A fork "
                 + "bomb inside one tenant's container then exhausts its own cgroup instead "
-                + "of the host's process table. Raise it only for a workload that genuinely "
-                + "forks per connection; 0 or less falls back to the default")
+                + "of the host's process table. An app's own process limit takes its place for that app, also "
+                + "when it is higher; raise this one only when every container needs more. 0 or less falls back "
+                + "to the default")
             .build();
 
         public static final SettingDefinition<Integer> CONTAINER_LOG_MAX_SIZE_MB = GROUP

@@ -23,8 +23,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Sketerm exactly as java-25-browsing pins it (version and hash): a newer one is a new tag of both.
-ARG SKETERM_VERSION=0.2.5
-ARG SKETERM_SHA256=3f7f593e482b629a2a37508e67b762ca949777f2ed5a580ad562068cb17724f3
+ARG SKETERM_VERSION=0.2.6
+ARG SKETERM_SHA256=ae1e628aa4411c30cf37a369a6f3d29f5f9ac132ca76a07f5a63c157d14f6451
 RUN curl -fsSL -o /tmp/sketerm.tar.gz \
         "https://github.com/skerit/sketerm/releases/download/v${SKETERM_VERSION}/sketerm-headless-${SKETERM_VERSION}-linux-x86_64.tar.gz" \
  && echo "${SKETERM_SHA256}  /tmp/sketerm.tar.gz" | sha256sum -c - \

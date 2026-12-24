@@ -187,6 +187,24 @@ class ContainerEscapeKeyTest {
         assertThat(transport.lastCreateBody)
             .as("step 5: and nothing reached the daemon under STRICT either").isNull();
 
+        // 5a. THE PROCESS CAP, the one number of the baseline a caller may name, and never as PidsLimit (a probe of
+        //     step 2): with none named it is the server's default, a build's or a sandbox's only ever lowers it, and an
+        //     app's own is stamped as it is, above the default too. Red before 2026-12-24: every cap was lowered to it.
+        int byDefault = ContainerHardening.pidsLimit();
+        record Capped(String who, ContainerHardening.@Nullable ProcessCap cap, int stamped) {}
+        for (Capped capped : List.of(
+                new Capped("a caller naming none", null, byDefault),
+                new Capped("a build below the default", ContainerHardening.ProcessCap.atMost(32), 32),
+                new Capped("a build above the default", ContainerHardening.ProcessCap.atMost(byDefault * 4), byDefault),
+                new Capped("an app's own below the default", ContainerHardening.ProcessCap.declared(64), 64),
+                new Capped("an app's own above the default", ContainerHardening.ProcessCap.declared(byDefault * 4),
+                    byDefault * 4))) {
+            transport.lastCreateBody = null;
+            docker.createContainer("capped", spec(), DockerContainerKind.HARDENING, capped.cap());
+            assertThat(transport.lastCreateBody).as("step 5a: " + capped.who())
+                .containsPattern("\"PidsLimit\":" + capped.stamped() + "\\b");
+        }
+
         // 6. THE CASE FOLD. Docker unmarshals HostConfig with Go's encoding/json, which
         //    prefers an exact field match but ACCEPTS a case-insensitive one -- so
         //    "privileged" and "capAdd" are honoured by the daemon exactly like their
@@ -504,7 +522,7 @@ class ContainerEscapeKeyTest {
         // 1. The positive anchor: both caps given, the create reaches the daemon with the policy's own stamps.
         Map<String, Object> capped = spec();
         capped.put("HostConfig", new LinkedHashMap<>(Map.of("Memory", memory, "NanoCpus", 500_000_000L)));
-        docker.createContainer("confined-capped", capped, confined, 32);
+        docker.createContainer("confined-capped", capped, confined, ContainerHardening.ProcessCap.atMost(32));
         assertThat(transport.lastCreateBody).as("step 1: a capped create reaches the daemon").isNotNull()
             .contains("\"MemorySwap\":" + memory)
             .contains("\"PidsLimit\":32")
@@ -524,7 +542,8 @@ class ContainerEscapeKeyTest {
             Map<String, Object> body = spec();
             body.put("HostConfig", new LinkedHashMap<>(missing.hostConfig()));
             transport.lastCreateBody = null;
-            assertThatThrownBy(() -> docker.createContainer("confined-refused", body, confined, missing.pids()))
+            assertThatThrownBy(() -> docker.createContainer("confined-refused", body, confined,
+                    ContainerHardening.ProcessCap.atMost(missing.pids())))
                 .as("step 2: " + missing.step() + " is refused")
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(missing.named());

@@ -86,7 +86,7 @@ class InstanceSpecDeclarationTest {
             "image", "redis", "tag", "7",
             "command", "redis-server --appendonly yes",
             "environment_variables", Map.of("TZ", "UTC"),
-            "container_port", 6379, "shm_size_mb", 128));
+            "container_port", 6379, "shm_size_mb", 128, "process_limit", 1024));
         assertThat(declared.image()).as("step 2: the tag is folded into the reference")
             .isEqualTo("redis:7");
         assertThat(declared.command())
@@ -105,6 +105,7 @@ class InstanceSpecDeclarationTest {
         assertThat(declared.rootDiskGb()).as("step 2: as is this one").isNull();
         assertThat(declared.tmpfs()).as("step 2: the shared memory size is a RAM-backed /dev/shm of that size")
             .isEqualTo(Map.of("/dev/shm", 128L * 1024 * 1024));
+        assertThat(declared.limits().processes()).as("step 2: and its own process limit").isEqualTo(1024);
 
         // 3. THE PAIR THE ARITY TRAP DROPPED: an Incus VM declares root disk AND the
         //    bandwidth ceiling, plus the two booleans no other kind moves. All four are
@@ -149,14 +150,14 @@ class InstanceSpecDeclarationTest {
                 ManagedDatabase.Engine.POSTGRES.imageOf(null)), "/dev/shm");
 
         // 6. A workspace sizes its shared memory on a Docker server; on an Incus server, whose driver mounts none, the
-        //    size is refused in words at the write.
+        //    size is refused in words at the write. Its process limit is taken on both.
         Row image = Models.get(RuntimeImageModel.class).createEmptyRow();
         image.set(RuntimeImageModel.NAME, "spec-image");
         image.set(RuntimeImageModel.DOCKER_IMAGE, "hohenheim/spec:1");
         image.set(RuntimeImageModel.BUILD_CONTEXT, "images/spec-image");
         image.set(RuntimeImageModel.ENABLED, true);
         Models.get(RuntimeImageModel.class).save(image);
-        Row workspace = record(WorkspaceKind.ID.toString(), Map.of("shm_size_mb", 256));
+        Row workspace = record(WorkspaceKind.ID.toString(), Map.of("shm_size_mb", 256, "process_limit", 1024));
         workspace.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
         workspace.set(InstanceModel.HOST_ID, HostFixtures.admittedDockerHost("spec-docker", 16_384));
         Models.get(InstanceModel.class).save(workspace);

@@ -218,7 +218,8 @@ public final class InstanceDeclarations {
     }
 
     /**
-     * A process limit is a whole number of at least {@link InstanceKindFields#PROCESS_LIMIT_FLOOR}, and a guest's own
+     * A process limit is a whole number of at least {@link InstanceKindFields#PROCESS_LIMIT_FLOOR} and at most
+     * {@link InstanceKindFields#PROCESS_LIMIT_CEILING}, and a guest's own
      * range of user numbers is refused beside privileged (which uses the server's numbers as they are), beside nesting
      * and beside folders of its own: each in words before anything is stored. An empty value is no declaration.
      *
@@ -238,6 +239,10 @@ public final class InstanceDeclarations {
         if (processes != null && processes < InstanceKindFields.PROCESS_LIMIT_FLOOR) {
             throw Violations.ofField(processField, processes, HohenheimMicrocopy.VIOLATIONS.of("process_limit_too_low")
                 .withArg("least", InstanceKindFields.PROCESS_LIMIT_FLOOR));
+        }
+        if (processes != null && processes > InstanceKindFields.PROCESS_LIMIT_CEILING) {
+            throw Violations.ofField(processField, processes, HohenheimMicrocopy.VIOLATIONS.of("process_limit_too_high")
+                .withArg("most", InstanceKindFields.PROCESS_LIMIT_CEILING));
         }
         if (!RawValues.isOn(settings, SystemContainerKind.ISOLATED_IDS)) {
             return;

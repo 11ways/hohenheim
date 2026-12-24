@@ -553,6 +553,24 @@ What runs is an **instance**. Instance kinds are discovered the same way
 | `database_container` | The engine container a managed database lowers onto. Written only by the record that owns it: a `dedicated` database, or the shared **database engine** serving many logical databases. |
 | `stack_service`      | One service of a compose-style stack.                  |
 
+### Shared memory and processes of a container
+
+An `application`, a `docker_container` and a `workspace` on a Docker server take two limits a headless browser runs
+into, beside their memory and CPU:
+
+- `shm_size_mb`: the size of `/dev/shm`, 64 MB when empty. What it holds counts inside the maximum memory.
+- `process_limit`: the most processes the container may hold, threads included, from 64 to 4194304. Empty keeps the
+  installation's `hohenheim.security.container_pids_limit` (512); a number takes its place for that app alone, also
+  above it. It is a security cap, so only an administrator sets it. A tenant can make an app from an approved template
+  that sets one, but no other one above the installation's; an app a tenant restores from a backup starts at the
+  installation's, unless its template sets that very limit. A workspace on an Incus server takes one too; empty sets
+  none there.
+
+An application's releases, previews and pre-deploy command get a change at the next deploy; a running
+`docker_container` or workspace on Docker is made anew when it is saved. A static site, a stack service and a managed
+database have neither. A build keeps its own cap (`hohenheim.builds.pids_limit`), which only ever lowers the
+installation's.
+
 ### A background worker beside an app ("Image from app")
 
 A worker that must run the same build as an app (a queue consumer, a scheduler) is a `docker_container` whose

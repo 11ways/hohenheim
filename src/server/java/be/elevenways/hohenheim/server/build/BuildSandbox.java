@@ -190,7 +190,7 @@ public final class BuildSandbox {
         OwnerLabels.removeIfOwnedBy(this.docker, handle, BuildOperationModel.MODEL_ID, buildId, true);
 
         this.docker.createContainer(handle, containerSpec(plan, quota, network, ownerLabels),
-            HARDENING, quota.effectivePidsLimit());
+            HARDENING, ContainerHardening.ProcessCap.atMost(quota.effectivePidsLimit()));
         try {
             pushContext(handle, plan, contextDir);
             stageFiles(handle, plan);
@@ -410,7 +410,8 @@ public final class BuildSandbox {
         quota.limits().applyTo(hostConfig);
         spec.put("HostConfig", hostConfig);
 
-        this.docker.createContainer(handle, spec, HARDENING, quota.effectivePidsLimit());
+        this.docker.createContainer(handle, spec, HARDENING,
+            ContainerHardening.ProcessCap.atMost(quota.effectivePidsLimit()));
         try {
             // putArchiveCreating, not putArchiveFromDirectory: a phase image is a plain
             // base image with no /workspace (or tool dir) baked in, and Docker's archive

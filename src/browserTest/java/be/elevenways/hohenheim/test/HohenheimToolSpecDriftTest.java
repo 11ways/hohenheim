@@ -196,15 +196,20 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
             .contains("reachable_over_vpn", "vpn_reaches");
 
         // 5. The size of an app's shared memory is an argument of each tool whose kind runs a Docker container that can
-        //    use it: never a static site's, which only serves files, nor a guest's with a system of its own.
-        assertThat(server.tools().stream().map(McpHostTool::name).filter(name -> name.startsWith("app_"))
+        //    use it: never a static site's, which only serves files, nor a guest's with a system of its own. The most
+        //    processes it may hold is one of the same tools and of the system container's, which has its own system.
+        Map<String, List<String>> takenBy = Map.of(
+            "shm_size_mb", List.of("app_application_set", "app_docker_container_set", "app_workspace_set"),
+            "process_limit", List.of("app_application_set", "app_docker_container_set", "app_system_container_set",
+                "app_workspace_set"));
+        takenBy.forEach((limit, tools) -> assertThat(server.tools().stream().map(McpHostTool::name)
+            .filter(name -> name.startsWith("app_"))
             .filter(name -> Objects.requireNonNull(server.tool(name)).inputSchema(TenantConduits.operator())
-                .get("properties") instanceof Map<?, ?> arguments && arguments.containsKey("shm_size_mb")))
-            .as("step 5: who takes it").containsExactlyInAnyOrder("app_application_set", "app_docker_container_set",
-                "app_workspace_set");
+                .get("properties") instanceof Map<?, ?> arguments && arguments.containsKey(limit)))
+            .as("step 5: who takes " + limit).containsExactlyInAnyOrderElementsOf(tools));
 
-        // 6. An application's is set through its tool: refused above its memory in words, else stored, the answer
-        //    saying the app gets it at its next deploy, as its memory.
+        // 6. An application's are set through its tool: the size refused above its memory in words, else both stored,
+        //    the answer saying the app gets them at its next deploy, as its memory.
         Row app = Models.get(InstanceModel.class).createEmptyRow();
         app.set(InstanceModel.NAME, "tool-shm");
         app.set(InstanceModel.KIND, ApplicationKind.ID.toString());
@@ -219,12 +224,13 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
             assertThat(refused.error()).as("step 6: refused " + refused.text()).isTrue();
             assertThat(refused.text()).as("step 6: naming both amounts").contains("shm_size_mb", "1024", "512");
             McpHttpSession.Answer set = admin().call("app_application_set", Map.of("code", code, "memory_limit_mb",
-                2048, "shm_size_mb", 1024));
+                2048, "shm_size_mb", 1024, "process_limit", 2048));
             assertThat(set.error()).as("step 6: set " + set.text()).isFalse();
             assertThat(set.text()).as("step 6: THE ASSERTION, when it arrives")
-                .contains("shm_size_mb", "The app gets the change at its next deploy.");
+                .contains("shm_size_mb", "process_limit", "The app gets the change at its next deploy.");
             assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(appId)))
-                .as("step 6: stored").containsEntry("shm_size_mb", 1024).containsEntry("memory_limit_mb", 2048);
+                .as("step 6: stored").containsEntry("shm_size_mb", 1024).containsEntry("memory_limit_mb", 2048)
+                .containsEntry("process_limit", 2048);
         } finally {
             HardDeletes.byId(Models.get(InstanceModel.class), appId);
         }

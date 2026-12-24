@@ -192,9 +192,13 @@ public final class ReleaseKind implements InstanceKindHandler {
 
     public static final DoubleField CPU_LIMIT = SETTINGS_SCHEMA.addField(InstanceKindFields.cpuLimit());
 
-    /** The size of its container's /dev/shm, copied per release from its application; the last field, as a container's. */
+    /** The size of its container's /dev/shm, copied per release from its application. */
     public static final IntegerField SHM_SIZE_MB = SETTINGS_SCHEMA.addField(
         InstanceKindFields.shmSize(HohenheimMicrocopy.HELP.of("application_shm_size")));
+
+    /** The most processes its container may hold, copied the same way; the last field, as a container's. */
+    public static final IntegerField PROCESS_LIMIT = SETTINGS_SCHEMA.addField(
+        InstanceKindFields.processLimit(HohenheimMicrocopy.HELP.of("application_process_limit")));
 
     // A release is GENERATED per deploy: what a reader wants is what it runs, and the provenance
     // handles the release engine stamped (the file secret digests among them) are evidence, not
@@ -204,7 +208,7 @@ public final class ReleaseKind implements InstanceKindHandler {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.LIMITS,
             HohenheimFormSections.releaseLimitsNote(),
             List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), SHM_SIZE_MB.getName(),
-                CPU_LIMIT.getName())));
+                CPU_LIMIT.getName(), PROCESS_LIMIT.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.MANAGED,
             List.of(BUILT_IMAGE_ID.getName(), IMAGE_REF.getName(), SOURCE_FINGERPRINT.getName(),
                 FILE_SECRET_DIGESTS.getName(), RUN_USER.getName(), CONFIG_FILE_DIGESTS.getName(),

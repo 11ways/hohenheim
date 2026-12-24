@@ -787,15 +787,21 @@ class ApplicationReleaseContractTest {
                 assertThat(HohenheimAccess.hasInstanceCapability(tenant, firstId, HohenheimCapabilities.POWER))
                     .as("step 1: the tenant holds no POWER on the generated release itself").isFalse();
 
-                // 2. The tenant deploys v2 through the power verb: a new release takes traffic.
+                // 2. The tenant deploys v2 through the power verb: a new release takes traffic. An administrator raised
+                //    the application's process limit above the server's default, which no tenant's own create may; the
+                //    release the deploy writes is the application's, so it carries the limit.
                 Row application = Models.get(InstanceModel.class).findById(applicationId);
-                application.set(InstanceModel.SETTINGS, settingsFor("v2"));
+                Map<String, Object> raised = new LinkedHashMap<>(settingsFor("v2"));
+                raised.put("process_limit", 2048);
+                application.set(InstanceModel.SETTINGS, raised);
                 Models.get(InstanceModel.class).save(application);
                 TenantConduits.as(tenant,
                     () -> new InstanceService().deploy(applicationId, DeployTrigger.MANUAL));
                 Row op = latestOp(applicationId);
                 assertThat(servingOf(applicationId).get(InstanceModel.ID))
                     .as("step 2: the tenant's release took traffic").isNotEqualTo(firstId);
+                assertThat(InstanceModel.settingsOf(servingOf(applicationId)))
+                    .as("step 2: with the application's raised process limit").containsEntry("process_limit", 2048);
 
                 // 3. The tenant loses the application inside the drain window.
                 RecordGrants.revokeAllForSubject(GrantSubjectType.USER, tenantId);

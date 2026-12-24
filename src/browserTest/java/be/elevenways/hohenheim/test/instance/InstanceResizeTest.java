@@ -318,13 +318,15 @@ class InstanceResizeTest {
             assertThat(this.applied).as("step 6: beside the memory, a ceiling")
                 .containsExactly("CEILINGS " + container);
 
-            // 6a. A process limit is a whole number of at least the floor, and own user numbers never beside
-            //     privileged, nesting or a folder of the guest's own: each refused in words at the save, nothing of
-            //     it stored.
+            // 6a. A process limit is a whole number from the floor to what a kernel takes, and own user numbers never
+            //     beside privileged, nesting or a folder of the guest's own: each refused in words at the save, nothing
+            //     of it stored.
             this.applied.clear();
             Map<String, Object> confined = with(carried, InstanceKindFields.SWAP_LIMIT_MB, 256);
             assertThat(refusalsOf(container, with(confined, InstanceKindFields.PROCESS_LIMIT, 10)))
                 .as("step 6a: a process limit below the floor").containsExactly("process_limit_too_low");
+            assertThat(refusalsOf(container, with(confined, InstanceKindFields.PROCESS_LIMIT, 4_194_305)))
+                .as("step 6a: one more than a kernel takes").containsExactly("process_limit_too_high");
             assertThat(refusalsOf(container, with(confined, InstanceKindFields.PROCESS_LIMIT, "many")))
                 .as("step 6a: text is no process limit, never read as none").containsExactly(
                     "process_limit_not_a_number");

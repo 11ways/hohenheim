@@ -102,8 +102,9 @@ public final class InstanceKindFields {
     public static final int STOP_GRACE_SECONDS = 30;
 
     /**
-     * The most processes a system container may hold at once ({@code limits.processes}), so a fork bomb stays inside
-     * it; absent, it holds as many as its server lets it, as before the setting existed.
+     * The most processes a container may hold at once, so a fork bomb stays inside it. Absent, a Docker container holds
+     * at most its server's default ({@code hohenheim.security.container_pids_limit}), which this may exceed, and an
+     * Incus container as many as its server lets it.
      */
     public static final String PROCESS_LIMIT = "process_limit";
 
@@ -112,6 +113,12 @@ public final class InstanceKindFields {
      * holds 14 processes doing nothing, and a command's own share is three quarters of the limit.
      */
     public static final int PROCESS_LIMIT_FLOOR = 64;
+
+    /**
+     * The most {@link #PROCESS_LIMIT} a write takes, the most a kernel's {@code pids.max} takes: one more fails the
+     * container's start (Docker 29.10.2, 2026-12-24: "write .../pids.max: invalid argument").
+     */
+    public static final int PROCESS_LIMIT_CEILING = 4_194_304;
 
     private InstanceKindFields() {
     }
@@ -289,8 +296,13 @@ public final class InstanceKindFields {
 
     /** @return the most processes a system container may hold at once, empty by default ({@link #PROCESS_LIMIT}) */
     public static @NonNull IntegerField processLimit() {
+        return processLimit(HohenheimMicrocopy.HELP.of(PROCESS_LIMIT));
+    }
+
+    /** @param help the kind's own words: what empty means and when a change reaches its container */
+    public static @NonNull IntegerField processLimit(@NonNull Microcopy help) {
         return IntegerField.builder().name(PROCESS_LIMIT)
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(PROCESS_LIMIT))
-            .help(HohenheimMicrocopy.HELP.of(PROCESS_LIMIT).withArg("least", PROCESS_LIMIT_FLOOR)).build();
+            .help(help.withArg("least", PROCESS_LIMIT_FLOOR)).build();
     }
 }

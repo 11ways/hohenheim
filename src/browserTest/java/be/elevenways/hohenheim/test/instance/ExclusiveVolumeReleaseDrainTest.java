@@ -30,6 +30,8 @@ import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -45,6 +47,7 @@ import be.elevenways.hohenheim.server.instance.ReleaseCopies;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.protoblast.testsupport.thread.Racers;
@@ -1162,6 +1165,35 @@ class ExclusiveVolumeReleaseDrainTest {
     }
 
     /**
+     * Makes a release's container with the real driver on a server of its own, as its settings make it.
+     *
+     * @param since the release's settings as changed since
+     * @return the process cap it was created with, then whether a start leaves the container as it is, by the settings
+     *         it was made of and by {@code since}
+     */
+    private static List<Object> madeByTheDriver(int releaseId, Map<String, Object> since) {
+        FakeDockerDaemon server = new FakeDockerDaemon();
+        DockerInstanceRuntime driver = server.sharedBridgeDriver();
+        InstanceSpec spec = new InstanceService().resolve(releaseId).spec();
+        try {
+            // The release's image, which its spec names by digest, is on this server as it is on the app's own.
+            new DockerClient(server).ensureImage(String.valueOf(since.get("image_ref")), null);
+            driver.create(spec);
+            return List.of(processCapOf(server, spec.handle()), driver.createdWithLimits(spec),
+                driver.createdWithLimits(new ReleaseKind().specFor(releaseId, since)));
+        } catch (IOException refused) {
+            throw new UncheckedIOException(refused);
+        }
+    }
+
+    /** @return the process cap a container was created with, as the policy stamped it on its create body */
+    private static long processCapOf(FakeDockerDaemon server, String container) {
+        Map<?, ?> hostConfig = (Map<?, ?>) Objects.requireNonNull(server.createBodyOf(container), container)
+            .get("HostConfig");
+        return ((Number) hostConfig.get("PidsLimit")).longValue();
+    }
+
+    /**
      * A folder declared, moved or taken away after an app's release is a change its next deploy releases, and a deploy
      * that changes nothing names what it compared (ReleaseInputs); a nested folder's mount point, now and as a former
      * release bound it, is given to the app's user before the container is made (its truth on a real daemon:
@@ -1255,12 +1287,14 @@ class ExclusiveVolumeReleaseDrainTest {
                 assertThat(List.of(fourth != third, daemon.bindsOf(FakeDockerDaemon.handleOf(fourth)).keySet()))
                     .as("step 5: a new release binds data alone").containsExactly(true, Set.of(dataPath));
 
-                // 6. A new memory limit (AP26's 8192 MB) and shared memory size are a change of its settings: released
-                //    with them, the release's container and its pre-deploy command's both holding that /dev/shm.
+                // 6. A new memory limit (AP26's 8192 MB), shared memory size and process limit (Magpie's four browsers
+                //    met the server's 512) are a change of its settings: released with them, the release's container
+                //    and its pre-deploy command's both holding that /dev/shm and that cap, above the server's own.
                 drained(applicationId, "step 6");
                 Map<String, Object> limited = new LinkedHashMap<>(ownUser);
                 limited.put("memory_limit_mb", 768);
                 limited.put("shm_size_mb", 256);
+                limited.put("process_limit", 2048);
                 limited.put("pre_deploy_command", "migrate --up");
                 Row withLimit = Models.get(InstanceModel.class).findById(applicationId);
                 withLimit.set(InstanceModel.SETTINGS, limited);
@@ -1275,6 +1309,15 @@ class ExclusiveVolumeReleaseDrainTest {
                     .as("step 6: its container's shared memory").isEqualTo(Map.of("/dev/shm", 256L * 1024 * 1024));
                 assertThat(String.valueOf(daemon.createBodyOf(FakeDockerDaemon.handleOf(fifth) + "-predeploy")))
                     .as("step 6: and its pre-deploy command's").contains("Target=/dev/shm", "SizeBytes=268435456");
+                Map<String, Object> takenAway = new LinkedHashMap<>(InstanceModel.settingsOf(
+                    Models.get(InstanceModel.class).findById(fifth)));
+                takenAway.remove("process_limit");
+                assertThat(List.of(processCapOf(daemon, FakeDockerDaemon.handleOf(fifth) + "-predeploy"),
+                        madeByTheDriver(fifth, takenAway)))
+                    .as("step 6: THE ASSERTION, both containers are made with exactly the app's process limit, which"
+                        + " its next start leaves as it is, and makes again once it was taken away; red before"
+                        + " 2026-12-24, both at the server's 512")
+                    .isEqualTo(List.of(2048L, List.of(2048L, true, false)));
 
                 // 7. A shared folder given while it runs: its container was made without it, so the next deploy
                 //    releases, its log naming the shared folders, and the new release binds it.

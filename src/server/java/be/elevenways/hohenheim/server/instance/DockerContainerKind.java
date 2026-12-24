@@ -181,11 +181,15 @@ public final class DockerContainerKind implements InstanceKindHandler {
     /** What its image needs beyond {@link #HARDENING} to start ({@link CapabilitiesField}), a stack service's field. */
     public static final CapabilitiesField CAPABILITIES = SETTINGS_SCHEMA.addField(CapabilitiesField.field(HARDENING));
 
-    /**
-     * The size of its /dev/shm inside its memory, a tmpfs mounted there ({@code ResourceLimits.sharedMemory}); the
-     * last field, so the fields before it keep their places.
-     */
+    /** The size of its /dev/shm inside its memory, a tmpfs mounted there ({@code ResourceLimits.sharedMemory}). */
     public static final IntegerField SHM_SIZE_MB = SETTINGS_SCHEMA.addField(InstanceKindFields.shmSize());
+
+    /**
+     * The most processes it may hold, stamped by {@code ContainerHardening} also above the server's default; the last
+     * field, so the fields before it keep their places.
+     */
+    public static final IntegerField PROCESS_LIMIT = SETTINGS_SCHEMA.addField(
+        InstanceKindFields.processLimit(HohenheimMicrocopy.HELP.of("container_process_limit")));
 
     // Image, tag, command, port and what the container carries are the create decisions;
     // HOW the port is published and what it may consume have safe defaults and fold.
@@ -198,7 +202,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.LIMITS,
             HohenheimFormSections.limitsNote(),
             List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), SWAP_LIMIT_MB.getName(),
-                SHM_SIZE_MB.getName(), CPU_LIMIT.getName())));
+                SHM_SIZE_MB.getName(), CPU_LIMIT.getName(), PROCESS_LIMIT.getName())));
         // The console shape has a working default (plain); a TUI workload opts in. A game opens on its Play page. How
         // it stops has a working default too (its stop signal, then the default grace).
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME,

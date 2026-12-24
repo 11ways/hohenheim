@@ -334,10 +334,17 @@ public final class ApplicationKind implements InstanceKindHandler {
 
     /**
      * The size of /dev/shm in its releases', previews' and pre-deploy command's containers, carried onto each as its
-     * memory is ({@code ResourceLimits.carry}); the last field, so the fields before it keep their places.
+     * memory is ({@code ResourceLimits.carry}).
      */
     public static final IntegerField SHM_SIZE_MB = SETTINGS_SCHEMA.addField(
         InstanceKindFields.shmSize(HohenheimMicrocopy.HELP.of("application_shm_size")));
+
+    /**
+     * The most processes each of those containers may hold, carried the same way and stamped by {@code
+     * ContainerHardening} also above the server's default; the last field, so the fields before it keep their places.
+     */
+    public static final IntegerField PROCESS_LIMIT = SETTINGS_SCHEMA.addField(
+        InstanceKindFields.processLimit(HohenheimMicrocopy.HELP.of("application_process_limit")));
 
     /**
      * The settings an operator alone writes, each declaring {@link #OPERATOR_ALLOWANCE}: the app's sandbox allowance.
@@ -413,7 +420,8 @@ public final class ApplicationKind implements InstanceKindHandler {
         SETTINGS_SCHEMA.addSection(
             HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME, HohenheimFormSections.releaseLimitsNote(),
                 List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), SHM_SIZE_MB.getName(),
-                    CPU_LIMIT.getName(), CONSOLE_KIND.getName(), COMMAND.getName(), WORKDIR.getName(),
+                    CPU_LIMIT.getName(), PROCESS_LIMIT.getName(), CONSOLE_KIND.getName(), COMMAND.getName(),
+                    WORKDIR.getName(),
                     RUNS_AS_OWN_USER.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.SANDBOXES, List.of(

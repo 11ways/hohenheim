@@ -224,6 +224,11 @@ and variable inventory, and restore into a NEW application. Unapplied secret,
 command or runtime-default changes are refused before stopping the workload:
 pairing the old image with newer configuration is not a coherent recovery point.
 Code-only rollback remains backupable through the serving artifact's identity.
+A new version of the app's built-in runtime image, which an update of Hohenheim
+brings, is such a runtime-default change too: until the app is deployed once
+after the update, its backups are refused. A backup made before the update still
+restores as a new app, on the image it carries; the restored app takes the new
+version at its next deploy.
 
 `ApplicationBackupRecoveryTest` exercises restore after source/image loss, secret
 restoration and failed-capture handling with real archive encryption and HTTP health

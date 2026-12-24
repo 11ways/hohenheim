@@ -13,13 +13,13 @@ import java.util.Objects;
  * Optional, OPERATOR-CONFIGURED cgroup caps: memory in MiB and CPUs as a decimal
  * (1.5 = one and a half cores), the memory reserved below the memory cap, the most processes it may hold, and the
  * size of a Docker container's {@code /dev/shm} inside that memory. Null or
- * non-positive members mean "unlimited" (for shared memory: Docker's own 64 MB); a reservation that is absent, or not
- * below the cap, is the cap.
+ * non-positive members mean "unlimited" (for shared memory: Docker's own 64 MB; for a Docker container's processes:
+ * its server's default); a reservation that is absent, or not below the cap, is the cap.
  *
  * AIDEV-NOTE: this type is cgroup knobs (a memory cap, its soft reservation, CPUs) and NOTHING
  * about isolation -- the name once read as though a container carrying a ResourceLimits was
  * confined, and it never was.
- * Container isolation (capability dropping, no-new-privileges, the per-container process
+ * Container isolation (capability dropping, no-new-privileges, the default per-container process
  * cap, the privilege-escape refusals) is {@link ContainerHardening}, applied inside
  * DockerClient.createContainer where no caller can omit it. The split is deliberate and
  * is about PROVENANCE: what is here is per-workload configuration an operator chooses,
@@ -40,9 +40,11 @@ import java.util.Objects;
  * the Docker runtime does not, so a spec carrying {@code rootDiskGb} is refused by name.
  * Do not add a memoryMb-style {@code diskGb} member here to make the sentence true.
  *
- * AIDEV-NOTE: {@code processes} is the system container's own process limit ({@code limits.processes}, declared by
- * {@code SystemContainerKind} alone, so no Docker kind carries it and {@link #applyTo} stamps nothing for it): a Docker
- * container's process cap is the hardening's, which an operator does not set.
+ * AIDEV-NOTE: {@code processes} is an app's own process limit. A system container's is its Incus
+ * {@code limits.processes}; a Docker container's is stamped by {@link ContainerHardening} alone ({@link #processCap}),
+ * so {@link #applyTo} writes nothing for it and a spec carrying {@code PidsLimit} stays refused. Null is the server's
+ * default on Docker ({@link ContainerHardening#pidsLimit()}) and no limit of its own on Incus. A stack service and a
+ * managed database have none: their limits are columns, and none holds it.
  */
 public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, @Nullable Integer reservedMb,
                              @Nullable Integer swapMb, @Nullable Integer processes, @Nullable Integer shmMb) {
@@ -102,17 +104,17 @@ public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, 
     }
 
     /**
-     * Copies the positive numeric limits of an instance's settings, and the size of its shared memory, into the
-     * settings of a workload derived from it.
+     * Copies the positive numeric limits of an instance's settings, the size of its shared memory and its process limit
+     * among them, into the settings of a workload derived from it.
      *
      * AIDEV-NOTE: a number only, never text {@link #fromSettings(Map)} would parse: a release and a preview carry the
      * limits exactly as the instance stores them.
      */
     public static void carry(@NonNull Map<String, Object> settings, @NonNull Map<String, Object> into) {
-        for (String megabytes : new String[] {InstanceKindFields.MEMORY_LIMIT_MB, InstanceKindFields.MEMORY_RESERVED_MB,
-                InstanceKindFields.SHM_SIZE_MB}) {
-            if (settings.get(megabytes) instanceof Number amount && amount.intValue() > 0) {
-                into.put(megabytes, amount.intValue());
+        for (String whole : new String[] {InstanceKindFields.MEMORY_LIMIT_MB, InstanceKindFields.MEMORY_RESERVED_MB,
+                InstanceKindFields.SHM_SIZE_MB, InstanceKindFields.PROCESS_LIMIT}) {
+            if (settings.get(whole) instanceof Number amount && amount.intValue() > 0) {
+                into.put(whole, amount.intValue());
             }
         }
         if (settings.get(InstanceKindFields.CPU_LIMIT) instanceof Number cpu && cpu.doubleValue() > 0) {
@@ -174,6 +176,11 @@ public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, 
         if (cpus != null && cpus > 0) {
             hostConfig.put("NanoCpus", (long) (cpus * 1_000_000_000L));
         }
+    }
+
+    /** @return the process cap a Docker container of these limits is made with, null for the server's default */
+    public ContainerHardening.@Nullable ProcessCap processCap() {
+        return ContainerHardening.ProcessCap.declared(this.processes);
     }
 
     /**

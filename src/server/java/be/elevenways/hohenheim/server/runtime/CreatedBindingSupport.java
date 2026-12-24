@@ -59,7 +59,7 @@ public interface CreatedBindingSupport {
     boolean createdOnNetworks(@NonNull InstanceSpec spec) throws IOException;
 
     /**
-     * Whether the container holds the memory, swap and cpu limits a create of this spec would give it.
+     * Whether the container holds the memory, swap, cpu and process limits a create of this spec would give it.
      *
      * @throws IOException when the workload is absent or the daemon unreachable
      */

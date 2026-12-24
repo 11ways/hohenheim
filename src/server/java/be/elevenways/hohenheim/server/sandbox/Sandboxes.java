@@ -379,7 +379,7 @@ public final class Sandboxes {
         ContainerHardening.Confinement confinement = new ContainerHardening.Confinement(UID, limits.tmpMb(),
             workVolumeOf(sandboxId), WORK_PATH);
         docker.createContainer(handleOf(sandboxId), spec, runtime.profile(confinement),
-            sandbox.get(SandboxModel.PIDS));
+            ContainerHardening.ProcessCap.atMost(sandbox.get(SandboxModel.PIDS)));
         docker.startContainer(handleOf(sandboxId));
     }
 

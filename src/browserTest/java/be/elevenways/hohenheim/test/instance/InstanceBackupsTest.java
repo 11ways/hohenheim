@@ -483,8 +483,10 @@ class InstanceBackupsTest {
             template.set(InstanceTemplateModel.SETTINGS, Map.of("image", "fake/image"));
             Models.get(InstanceTemplateModel.class).save(template);
             int instanceId = instanceRecord("backup-tenant-source", hostId);
+            // An administrator raised its process limit above the server's default: their word on this app alone.
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
-                .assign(InstanceModel.TEMPLATE_ID, template.get(InstanceTemplateModel.ID)).updateAll();
+                .assign(InstanceModel.TEMPLATE_ID, template.get(InstanceTemplateModel.ID))
+                .assign(InstanceModel.SETTINGS, Map.of("image", "fake/image", "process_limit", 2048)).updateAll();
             service.deploy(instanceId);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 0);
             Row backup = Models.get(InstanceBackupModel.class).findById(backups.backupNow(instanceId, targetId,
@@ -544,6 +546,9 @@ class InstanceBackupsTest {
                     .as("step 4: bound to the approved template").isEqualTo(template.get(InstanceTemplateModel.ID));
                 assertThat(HohenheimAccess.canManageInstance(tenant, copy))
                     .as("step 4: and the tenant owns the copy").isTrue();
+                assertThat(InstanceModel.settingsOf(copied)).as("step 4: THE ASSERTION, a tenant's copy starts at the"
+                        + " server's default process limit, never the raised one of the app it is of")
+                    .isEqualTo(Map.of("image", "fake/image"));
             } finally {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                 restored.forEach(service::destroy);

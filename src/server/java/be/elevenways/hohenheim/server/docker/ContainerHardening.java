@@ -48,11 +48,12 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
  * sites, managed databases, instances)", and after three lowerings that count is wrong in a
  * way a future reader would act on. Stacks, Docker sites and managed databases all OWN
  * instances now, so the instance runtime is the single container authority for workloads;
- * what remains beside it is {@code BuildSandbox} (the build lane, which also passes the
+ * what remains beside it is {@code BuildSandbox} (the build lane, which also passes a
  * tighter pids cap) and {@code HostPreflight} (the throwaway probe container). Place a new
  * authority against THAT map, not against a count. ResourceLimits is the caller-supplied half (cgroup caps
  * the operator configures per workload); this is the half the operator does not get
- * to weaken.
+ * to weaken, but for one number: the process cap of ONE app, which an administrator sets on that app
+ * ({@link ProcessCap#declared}) and which is stamped here all the same.
  *
  * AIDEV-NOTE: a {@link Profile} is an IMAGE-SHAPE declaration, NOT a trust declaration.
  * All four authorities declare {@link #SERVICE} today, tenant-authored instances
@@ -262,7 +263,7 @@ public final class ContainerHardening {
      * of these is an IMAGE-SHAPE statement exactly like declaring a {@link Profile} is (see
      * the class note): it says what the published image needs to start, and it does NOT
      * move the tenant boundary, which is the structural refusals, the pids cap and the
-     * per-workload network policy -- none of which any declaration can touch.
+     * per-workload network policy -- none of which a declared capability can touch.
      *
      * AIDEV-NOTE: what is deliberately NOT here, with the reason, because these are the
      * ones an operator will ask for. {@code NET_ADMIN} would let a service reconfigure its
@@ -610,20 +611,50 @@ public final class ContainerHardening {
     }
 
     /**
-     * Stamp the baseline, optionally with a TIGHTER process cap than the host default.
+     * The process cap a caller asks this policy to stamp instead of the server's default ({@link #pidsLimit()}); null
+     * for that default.
      *
-     * AIDEV-NOTE: {@code tighterPidsLimit} can only ever LOWER the cap -- the value used
-     * is the minimum of it and {@link #pidsLimit()}. That direction is the whole reason
-     * this parameter is allowed to exist next to {@code PidsLimit} being an
-     * {@link #PERMITTED_KEYS} refusal: a caller still cannot raise or remove the cap, and a
-     * workload class that wants a smaller one (the build sandbox: a Dockerfile has no
-     * business forking 512 processes) does not need a second funnel to get it.
+     * AIDEV-NOTE: two factories because they are two rights. {@link #atMost} is a workload class's own smaller cap (a
+     * build, a task sandbox): the lower of it and the default, so no such caller ever raises the cap.
+     * {@link #declared} is an app's own {@code process_limit}, stamped as it is, above the default too: a browser app
+     * needs more than 512 (Magpie's rehearsal, 2026-12-24: 535 with four browsers open, and at the cap Java started
+     * no thread). Who may set it is judged where it is written, never here: a tenant changes no such setting and makes
+     * no app with one above the default but its approved template's own (TenantWrites). Only the app's own container
+     * and its pre-deploy command's are made with it (DockerInstanceRuntime), no other helper beside it. {@code
+     * PidsLimit} itself stays outside {@link #PERMITTED_KEYS}, so a raw spec sets neither.
      *
-     * @param tighterPidsLimit the caller's own cap, or null for the host default
+     * @param processes the most processes the container may hold
+     * @param declared  whether the number is the app's own, also above the default
+     */
+    public record ProcessCap(int processes, boolean declared) {
+
+        /** @return the lower of {@code processes} and the server's default; null, that default, for none */
+        public static @Nullable ProcessCap atMost(@Nullable Integer processes) {
+            return processes == null ? null : new ProcessCap(processes, false);
+        }
+
+        /** @return an app's own process limit, exactly; null, the server's default, for an app that sets none */
+        public static @Nullable ProcessCap declared(@Nullable Integer processes) {
+            return processes == null || processes <= 0 ? null : new ProcessCap(processes, true);
+        }
+    }
+
+    /** @return the {@code PidsLimit} a container asking for {@code cap} is stamped with */
+    public static int processesOf(@Nullable ProcessCap cap) {
+        if (cap == null || cap.processes() <= 0) {
+            return pidsLimit();
+        }
+        return cap.declared() ? cap.processes() : Math.min(cap.processes(), pidsLimit());
+    }
+
+    /**
+     * Stamp the baseline, optionally with a process cap other than the server's default.
+     *
+     * @param cap the caller's own process cap, or null for the server's default
      */
     public static void applyTo(@NonNull Map<String, Object> containerSpec,
                                @NonNull Profile profile,
-                               @Nullable Integer tighterPidsLimit) {
+                               @Nullable ProcessCap cap) {
         refuseBodyKeys(containerSpec);
 
         // Taken by FOLD and removed: a body carrying both "HostConfig" and "hostconfig"
@@ -654,7 +685,7 @@ public final class ContainerHardening {
         requireOwnNetworkEndpoint(containerSpec, hostConfig, connection);
         Confinement confinement = profile.confinement();
         if (confinement != null) {
-            refuseUnconfined(containerSpec, hostConfig, tighterPidsLimit);
+            refuseUnconfined(containerSpec, hostConfig, cap);
         }
         // The routes helper of an app that is a way out is that app's by its labels, never the way out itself.
         boolean wayOut = confinement == null && profile != NETWORK_ROUTES
@@ -671,11 +702,7 @@ public final class ContainerHardening {
         // Blocks every setuid/file-capability escalation lane inside the container, which
         // is what makes dropping SETPCAP/SETFCAP stick rather than being re-earned.
         hostConfig.put("SecurityOpt", List.of("no-new-privileges"));
-        int pids = pidsLimit();
-        if (tighterPidsLimit != null && tighterPidsLimit > 0) {
-            pids = Math.min(pids, tighterPidsLimit);
-        }
-        hostConfig.put("PidsLimit", (long) pids);
+        hostConfig.put("PidsLimit", (long) processesOf(cap));
         hostConfig.put("LogConfig", logConfig());
         hostConfig.put("Ulimits", ULIMITS);
         if (confinement != null) {
@@ -724,7 +751,7 @@ public final class ContainerHardening {
      */
     private static void refuseUnconfined(@NonNull Map<String, Object> containerSpec,
                                          @NonNull Map<String, Object> hostConfig,
-                                         @Nullable Integer tighterPidsLimit) {
+                                         @Nullable ProcessCap cap) {
         for (Object key : containerSpec.keySet()) {
             if (!CONFINED_BODY_KEYS.contains(fold(String.valueOf(key)))) {
                 throw new Refused("REFUSED to create a confined container: " + key + " is stamped by the policy"
@@ -742,7 +769,7 @@ public final class ContainerHardening {
             throw new Refused("REFUSED to create a confined container: it needs a positive HostConfig.Memory, its"
                 + " memory cap, which also stamps it no swap.");
         }
-        if (tighterPidsLimit == null || tighterPidsLimit <= 0) {
+        if (cap == null || cap.processes() <= 0) {
             throw new Refused("REFUSED to create a confined container: it needs its own process cap.");
         }
     }

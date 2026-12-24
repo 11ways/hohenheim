@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.model.DnsDyndnsCredentialModel;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
@@ -26,10 +27,12 @@ import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.files.SitePicks;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceImagePolicy;
+import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.sitetype.ProbeableUpstream;
 import be.elevenways.hohenheim.server.upstream.kinds.AddressUpstreamKind;
 import be.elevenways.hohenheim.server.upstream.kinds.SiteManagerSettings;
@@ -1043,7 +1046,8 @@ public final class TenantWrites {
 
     /**
      * A tenant may not choose an operator-only network mode (a guest on the host's local network) nor a fixed MAC
-     * address (one names a guest on that network) on a create, nor grant an app sandboxes (ApplicationKind
+     * address (one names a guest on that network) on a create, nor a process limit only an operator gives
+     * ({@link #operatorProcessLimit}), nor grant an app sandboxes (ApplicationKind
      * OPERATOR_SETTINGS); an update cannot reach any of them since every settings member outside the image keys is
      * frozen to a tenant; and no tenant imports a machine from a file on a server nor changes which file an imported
      * one names, on a create or an update: naming a server's file is host power.
@@ -1051,7 +1055,8 @@ public final class TenantWrites {
      * @param stored the stored record of an update, null for a create
      * @throws Violations {@code vm_network_mode_operator} on {@code settings.network_mode},
      *         {@code mac_address_operator} on {@code settings.mac_address},
-     *         {@code sandbox_allowance_operator} on each sandbox allowance field it names and
+     *         {@code sandbox_allowance_operator} on each sandbox allowance field it names,
+     *         {@code process_limit_operator} on {@code settings.process_limit} and
      *         {@code image_origin_imported_operator} on {@code settings.image_origin}, together
      */
     private static void refuseOperatorGuestSettings(@NonNull Row row, @Nullable Row stored) {
@@ -1078,6 +1083,12 @@ public final class TenantWrites {
                 refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + granted.getName(),
                     settings.get(granted.getName()), HohenheimMicrocopy.VIOLATIONS.of("sandbox_allowance_operator")));
             }
+            if (operatorProcessLimit(row.get(InstanceModel.KIND), settings, row.get(InstanceModel.TEMPLATE_ID))) {
+                refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "."
+                    + InstanceKindFields.PROCESS_LIMIT, settings.get(InstanceKindFields.PROCESS_LIMIT),
+                    HohenheimMicrocopy.VIOLATIONS.of("process_limit_operator")
+                        .withArg("most", ContainerHardening.pidsLimit())));
+            }
         }
         if (namesFile(settings)) {
             Map<String, Object> before = stored == null ? Map.of() : RawValues.map(stored.get(InstanceModel.SETTINGS));
@@ -1092,6 +1103,30 @@ public final class TenantWrites {
         if (!refused.isEmpty()) {
             throw refused;
         }
+    }
+
+    /**
+     * Whether only an operator gives a new app these settings' process limit: one above the server's default for a
+     * container ({@link ContainerHardening#pidsLimit()}) that is not its approved template's own.
+     *
+     * AIDEV-NOTE: the cap is a security one and nothing else bounds it, where the memory a tenant names is bounded by
+     * its owner's quota and the shared memory by that memory. An update cannot reach it (checkInstanceSettingsWrite). A
+     * template is an operator's word for every app made of it. A system container has no default to go above: a limit
+     * there only ever lowers what it may hold.
+     *
+     * @param templateId the template the new app is made from, null for none
+     */
+    public static boolean operatorProcessLimit(@Nullable String kind, @NonNull Map<String, ?> settings,
+                                               @Nullable Integer templateId) {
+        Integer processes = RawValues.parsedInt(settings.get(InstanceKindFields.PROCESS_LIMIT));
+        if (processes == null || processes <= ContainerHardening.pidsLimit()
+                || SystemContainerKind.ID.toString().equals(kind)) {
+            return false;
+        }
+        Row template = templateId == null ? null : Models.get(InstanceTemplateModel.class).findById(templateId);
+        return template == null || template.get(InstanceTemplateModel.APPROVED_AT) == null
+            || !processes.equals(RawValues.parsedInt(RawValues.map(template.get(InstanceTemplateModel.SETTINGS))
+                .get(InstanceKindFields.PROCESS_LIMIT)));
     }
 
     /**

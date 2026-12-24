@@ -2236,6 +2236,8 @@ public final class FakeNativeDaemons {
         /** Where it comes back after its server started, declared as every app kind declares it. */
         static final IntegerField START_ORDER = SETTINGS_SCHEMA.addField(StartOrder.orderField());
         static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
+        /** The most processes it may hold, declared as the container kinds declare it, so a backup carries it. */
+        static final IntegerField PROCESS_LIMIT = SETTINGS_SCHEMA.addField(InstanceKindFields.processLimit());
 
         static void register() {
             // Each kind on its own: a warm host's registry can hold one of them without the others (the volume kinds
