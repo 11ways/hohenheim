@@ -1299,6 +1299,36 @@ public final class InstanceService {
     }
 
     /**
+     * Ends a failed release of which nothing runs in stopped, for a Stop of its application; one its daemon still
+     * runs is stopped as any other.
+     *
+     * AIDEV-NOTE: the daemon is asked under the release's own claim. One that does not answer is no "nothing runs":
+     * the status stays and the Stop refuses.
+     *
+     * @throws Violations {@code instance_stop_failed} when the daemon does not answer, the status untouched
+     */
+    public void settleStopped(int releaseId) {
+        operation(releaseId, () -> {
+            HohenheimAccess.requireOperationCapability(releaseId, HohenheimCapabilities.POWER);
+            Resolved resolved = resolve(releaseId);
+            InstanceOperationGuard.requireOperable(resolved.row());
+            ContainerState live = resolved.liveStatus().state();
+            if (live == ContainerState.UNREACHABLE) {
+                throw HohenheimViolations.instanceRefusal("instance_stop_failed", resolved.row(),
+                    new IOException("its server did not answer whether it runs"));
+            }
+            if (live == ContainerState.RUNNING) {
+                stopNow(releaseId);
+                return null;
+            }
+            this.leases.requireFence(resolved.serverId());
+            stampGuarded(resolved, InstanceModel.STATUS_STOPPED);
+            recordPower(releaseId, HohenheimActivityAction.STOPPED, resolved);
+            return null;
+        });
+    }
+
+    /**
      * Stops a running workload because the place of a shared folder it uses is closing under it (a drive of its pool
      * went away): ERROR with that cause, so the place's opening starts it again ({@link RemoteFolders#startWaiting})
      * while a workload someone stopped stays stopped. A workload not running is left as it is.

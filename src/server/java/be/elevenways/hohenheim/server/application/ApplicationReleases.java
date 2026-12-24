@@ -441,6 +441,9 @@ public final class ApplicationReleases {
      * AIDEV-NOTE: the daemon is asked beside the record: a start that failed halfway (its health probe refused)
      * leaves a record that says otherwise over a container the daemon still runs, which a Stop skipped (RS2).
      *
+     * AIDEV-NOTE: a serving release in error with nothing running is the app's state too: skipped, Stop answered
+     * "stopped" over an app that stayed in error and kept asking for attention. A retired or in-flight release is not.
+     *
      * @throws DomainRefusal a release's refusal of its stop
      * @throws Violations    a release's refusal of its stop, in its words
      */
@@ -448,12 +451,17 @@ public final class ApplicationReleases {
         try {
             inScope(applicationId, () -> {
                 InstanceService instances = new InstanceService();
+                Row serving = ownedServing(applicationId);
+                Integer servingId = serving == null ? null : serving.get(InstanceModel.ID);
                 for (Row instance : ownedInstances(applicationId)) {
                     int releaseId = instance.get(InstanceModel.ID);
                     if (InstanceModel.STATUS_RUNNING.equals(instance.get(InstanceModel.STATUS))
                             || InstanceModel.STATUS_STARTING.equals(instance.get(InstanceModel.STATUS))
                             || instances.liveStatus(releaseId).running()) {
                         instances.stop(releaseId);
+                    } else if (InstanceModel.STATUS_ERROR.equals(instance.get(InstanceModel.STATUS))
+                            && Integer.valueOf(releaseId).equals(servingId)) {
+                        instances.settleStopped(releaseId);
                     }
                 }
                 return null;

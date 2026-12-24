@@ -1863,7 +1863,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             .contains(" disabled");
         assertThat(play).as("step 4: saying it runs already").contains("It is running already");
         assertThat(List.of(actionTag(play, "restart_instance_now"),
-                actionTag(play, "stop_instance")))
+                actionTag(play, "stop_instance_now")))
             .as("step 4: Restart and Stop are in sight and offered").allSatisfy(tag ->
                 assertThat(tag).isNotEmpty().doesNotContain(" disabled"));
 
@@ -1930,7 +1930,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         assertThat(actionTag(stopped, "deploy_instance"))
             .as("step 7: Start is offered").isNotEmpty().doesNotContain(" disabled");
         assertThat(List.of(actionTag(stopped, "restart_instance_now"),
-                actionTag(stopped, "stop_instance")))
+                actionTag(stopped, "stop_instance_now")))
             .as("step 7: Restart and Stop stay in sight, dead").allSatisfy(tag ->
                 assertThat(tag).contains(" disabled"));
         assertThat(stopped).as("step 7: saying nothing runs").contains("It is not running");

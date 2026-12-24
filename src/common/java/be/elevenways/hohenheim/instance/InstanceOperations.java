@@ -37,6 +37,7 @@ import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.widget.common.arrange.WidgetArrangeView;
 import java.util.List;
+import java.util.Objects;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -139,6 +140,16 @@ public final class InstanceOperations {
         .command(POWER_FACET)
         .register();
 
+    /**
+     * {@link #STOP} as a background run: the panel's Stop, followed on the app's page until it is over.
+     *
+     * AIDEV-NOTE: a twin for the reason {@link #RESTART_NOW} is one: a stop alone lasts as long as the app's grace,
+     * which unset is the 30 s after which the panel's own address ends an exchange on which nothing moved. Both run
+     * the one funnel, InstanceService.stop.
+     */
+    public static final Operation<Row, Void, Void> STOP_NOW = asRun(STOP,
+        OperationSteps.step("stop", HohenheimMicrocopy.INSTANCE.of("stop_step")));
+
     public static final Operation<Row, Void, PowerResult> RESTART =
         Operation.declare(HohenheimIds.id("restart_instance"))
             .happened(OperationSentences.of("restart_instance"))
@@ -163,21 +174,8 @@ public final class InstanceOperations {
      * (UpstreamSettings.DEFAULT_REQUEST_TIMEOUT_SECONDS), here and on a linked server alike, so the page said "We could
      * not confirm the result" of a restart that worked (2026-12-23). Both run the one funnel, InstanceService.restart.
      */
-    public static final Operation<Row, Void, Void> RESTART_NOW =
-        Operation.declare(HohenheimIds.id("restart_instance_now"))
-            .happened(OperationSentences.of("restart_instance"))
-            .label(HohenheimMicrocopy.POWER_OPERATION.of("restart").withFallback("Restart"))
-            .description(HohenheimMicrocopy.HOHENHEIM.of("restart_instance_description"))
-            .icon(Icon.of("rotate-right"))
-            .one(INSTANCE)
-            .gate(gate(HohenheimCapabilities.POWER))
-            .command(COMMAND_FACET)
-            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
-            .notForAssistants("power restarts by restart_instance, which answers the app's status in the call; this"
-                + " twin is the page's, followed there as a run")
-            .background(OperationSteps.of(
-                OperationSteps.step("restart", HohenheimMicrocopy.INSTANCE.of("restart_step"))))
-            .register();
+    public static final Operation<Row, Void, Void> RESTART_NOW = asRun(RESTART,
+        OperationSteps.step("restart", HohenheimMicrocopy.INSTANCE.of("restart_step")));
 
     public static final Operation<Row, Void, Integer> BACKUP = Operation.declare(HohenheimIds.id("backup_instance"))
         .happened(OperationSentences.of("backup_instance"))
@@ -1000,6 +998,30 @@ public final class InstanceOperations {
     }
 
     private InstanceOperations() {
+    }
+
+    /**
+     * Declares the background twin a panel's button places of a power verb: the verb's own subject, gate, claim, facts
+     * and words under the id with {@code _now} behind it, for the verb itself answers the API, a schedule step and an
+     * assistant in the call.
+     *
+     * @param step the run's one step
+     */
+    public static @NonNull Operation<Row, Void, Void> asRun(@NonNull Operation<Row, Void, PowerResult> verb,
+                                                            OperationSteps.@NonNull Step step) {
+        return Operation.declare(HohenheimIds.id(verb.id().getPath() + "_now"))
+            .happened(Objects.requireNonNull(verb.happened(), "a power verb says what happened"))
+            .label(verb.label())
+            .description(Objects.requireNonNull(verb.description(), "a power verb is described"))
+            .icon(Objects.requireNonNull(verb.icon(), "a power verb has its icon"))
+            .one(Objects.requireNonNull(verb.subjectType(), "a power verb acts on a record"))
+            .gate(verb.gate())
+            .command(Objects.requireNonNull(verb.command(), "a power verb is a command"))
+            .facts(verb.facts().toArray(OperationFact[]::new))
+            .notForAssistants("power runs " + verb.id().getPath() + ", which answers the status in the call; this"
+                + " twin is the page's, followed there as a run")
+            .background(OperationSteps.of(step))
+            .register();
     }
 
     /** @return the gate admitting a caller holding the capability on the app, refusing in the app's own words */

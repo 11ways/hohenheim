@@ -132,14 +132,14 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
                 .containsExactly(false, "It is running already");
             assertThat(hidden(InstanceOperations.RESTART_NOW.id(), vm)).as("step 2b: it offers Restart")
                 .isFalse();
-            assertThat(List.of(hidden(InstanceOperations.STOP.id(), vm), String.valueOf(disabled(
-                    InstanceOperations.STOP.id(), vm)))).as("step 2b: and Stop").containsExactly(false, "null");
+            assertThat(List.of(hidden(InstanceOperations.STOP_NOW.id(), vm), String.valueOf(disabled(
+                    InstanceOperations.STOP_NOW.id(), vm)))).as("step 2b: and Stop").containsExactly(false, "null");
             Row stoppedVm = Models.get(InstanceModel.class).findById(vm.get(InstanceModel.ID));
             stoppedVm.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
             assertThat(String.valueOf(disabled(InstanceOperations.DEPLOY.id(), stoppedVm)))
                 .as("step 2b: a stopped VM's Start says no longer that it runs").doesNotContain("start_running");
-            assertThat(List.of(hidden(InstanceOperations.STOP.id(), stoppedVm),
-                    say(disabled(InstanceOperations.STOP.id(), stoppedVm))))
+            assertThat(List.of(hidden(InstanceOperations.STOP_NOW.id(), stoppedVm),
+                    say(disabled(InstanceOperations.STOP_NOW.id(), stoppedVm))))
                 .as("step 2b: and keeps Stop in sight, dead").containsExactly(false, "It is not running");
             assertThat(say(disabled(InstanceOperations.DEPLOY.id(), app)))
                 .as("step 2b: a running image app's Start is dead too").isEqualTo("It is running already");

@@ -114,7 +114,8 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
                     ? "sf_read_write" : "sf_read_only"),
                 waits ? HohenheimMicrocopy.SHARED_FOLDER.of(takenAway ? "sf_use_leaves" : "sf_use_arrives")
                     : remote && awaySince != null && app != null
-                        && InstanceModel.STATUS_ERROR.equals(app.get(InstanceModel.STATUS))
+                        && InstanceModel.STATUS_ERROR.equals(
+                            runtimes.getOrDefault(appId, app).get(InstanceModel.STATUS))
                         ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_use_waits_machine").withArg("machine", machine)
                         : null,
                 takeAway == null ? null : CmsSupport.relabelled(takeAway, takeAwayLabel),

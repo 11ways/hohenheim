@@ -173,6 +173,65 @@ class ApplicationReleaseContractTest {
         });
     }
 
+    /**
+     * A person's Stop of an application whose serving release is in error: refused with nothing changed while the
+     * daemon does not answer, ended in stopped once it answers that nothing runs, and an ordinary stop of a container
+     * that runs after all; another release's error is never the application's.
+     */
+    @Test
+    void aStopEndsAServingReleaseInErrorInStoppedOnceItsDaemonAnswers() {
+        Db.run(datasource, () -> {
+            int applicationId = application("stopped-in-error-app");
+            InstanceService instances = new InstanceService();
+            try {
+                // 1. Its release failed and its container is gone; a retired release of it is in error too.
+                int serving = ApplicationReleases.converge(applicationId, Map.of()).instanceId();
+                int retired = ownedRelease(applicationId, "stopped-in-error-old", InstanceModel.ROLE_RETIRED, "v0");
+                String handle = FakeDockerDaemon.handleOf(serving);
+                daemon.removeOutside(handle);
+                stored(serving, InstanceModel.STATUS_ERROR);
+                stored(retired, InstanceModel.STATUS_ERROR);
+
+                // 2. A daemon that does not answer never says that nothing runs: refused in words, the error stays.
+                daemon.unreachable(handle);
+                try {
+                    assertThatThrownBy(() -> instances.stop(applicationId)).as("step 2: THE ASSERTION, refused")
+                        .isInstanceOfSatisfying(Violations.class, refused ->
+                            assertThat(refused.all().getFirst().message().key()).isEqualTo("instance_stop_failed"));
+                } finally {
+                    daemon.answers(handle);
+                }
+                assertThat(InstanceService.poweredStatus(applicationId)).as("step 2: its status as it was")
+                    .isEqualTo(InstanceModel.STATUS_ERROR);
+
+                // 3. It answers that nothing runs: the app is stopped. Red before: Stop answered done and the release
+                //    stayed in error, asking for attention.
+                instances.stop(applicationId);
+                assertThat(InstanceService.poweredStatus(applicationId)).as("step 3: THE ASSERTION, stopped")
+                    .isEqualTo(InstanceModel.STATUS_STOPPED);
+                assertThat((String) Models.get(InstanceModel.class).findById(retired).get(InstanceModel.STATUS))
+                    .as("step 3: the retired release is not the app's state").isEqualTo(InstanceModel.STATUS_ERROR);
+
+                // 4. A record in error over a container that runs is stopped for real.
+                ApplicationReleases.converge(applicationId, Map.of());
+                stored(serving, InstanceModel.STATUS_ERROR);
+                assertThat(daemon.isRunning(handle)).as("step 4: it runs").isTrue();
+                instances.stop(applicationId);
+                assertThat(List.of(daemon.isRunning(handle), InstanceService.poweredStatus(applicationId)))
+                    .as("step 4: its container stopped, and it reads so")
+                    .containsExactly(false, InstanceModel.STATUS_STOPPED);
+            } finally {
+                ApplicationReleases.destroyFor(applicationId);
+            }
+        });
+    }
+
+    /** Stores a status as the engine's own stamp leaves it, no container touched. */
+    private static void stored(int instanceId, String status) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+            .assign(InstanceModel.STATUS, status).bypassBehaviours().updateAll();
+    }
+
     @Test
     void runtimeDefaultsAndEncryptedVariableSnapshotsConvergeAndRollback() {
         Db.run(datasource, () -> {

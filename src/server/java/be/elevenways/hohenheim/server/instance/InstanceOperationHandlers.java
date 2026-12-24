@@ -107,6 +107,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * The handlers of the instance operations and their schedule placements, attached once per JVM.
@@ -184,6 +185,15 @@ public final class InstanceOperationHandlers {
                 InstanceKindHandler kind = InstanceKinds.handlerOf(app);
                 call.reportStepDone((kind == null ? InstanceKindHandler.RESTARTED : kind.restarted())
                     .withArg("name", InstanceModel.nameOf(app)));
+                return null;
+            });
+        // The panel's stop, a background run as its restart is.
+        OperationHandlers.attach(InstanceOperations.STOP_NOW).source(SUBJECTS)
+            .applies(InstanceOperationHandlers::authored)
+            .availability(MoveWork.NOT_MOVING)
+            .handle(call -> {
+                powerInRun(call, HohenheimMicrocopy.INSTANCE.of("stopped_toast")
+                    .withArg("name", InstanceModel.nameOf(call.subject())), () -> stop(call));
                 return null;
             });
         Availability<Row> backupAvailability = (row, access) -> InstanceBackups.backupRefusal(row);
@@ -983,6 +993,27 @@ public final class InstanceOperationHandlers {
             () -> service.stop(instanceId));
         return ran ? new PowerResult(InstanceService.poweredStatus(instanceId), null, false)
             : PowerResult.already(InstanceModel.STATUS_STOPPED);
+    }
+
+    /**
+     * Runs a power verb inside the background run {@code call} ends: what it did is its step's line, that nothing had
+     * to change when it already was so, and what it told its caller is the run's outcome.
+     *
+     * @param done the step's line once the verb ran
+     * @throws DomainRefusal in the words the verb was refused with
+     */
+    public static void powerInRun(@NonNull OperationCall<Row, Void> call, @NonNull Microcopy done,
+                                  @NonNull Supplier<PowerResult> verb) {
+        OperationTold.Told<PowerResult> powered;
+        try {
+            powered = OperationTold.around(verb);
+        } catch (Violations refused) {
+            throw HohenheimViolations.runRefusal("power", refused);
+        }
+        PowerResult result = powered.value();
+        call.reportStepDone(!result.unchanged() ? done : HohenheimMicrocopy.INSTANCE.of(
+            InstanceModel.STATUS_RUNNING.equals(result.status()) ? "start_running" : "power_not_running"));
+        powered.told().forEach(call::reportOutcome);
     }
 
     private static @NonNull PowerResult restart(@NonNull OperationCall<Row, Void> call) {

@@ -889,7 +889,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             int id = app.get(InstanceModel.ID);
             // 1. Nothing serves yet and nothing ever did: it is not deployed yet.
             assertThat(headlineOf(id)).as("step 1: no release ever, so it is not deployed yet").isEqualTo("not_deployed");
-            assertThat(List.of(deadBecause(InstanceOperations.STOP, id),
+            assertThat(List.of(deadBecause(InstanceOperations.STOP_NOW, id),
                     deadBecause(InstanceOperations.RESTART_NOW, id)))
                 .as("step 1: nothing serves it, so Stop and Restart are dead").containsOnly("power_not_running");
 
@@ -916,9 +916,10 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             // 2a. Its Stop and Restart are live, as its release runs. Red before: both read the application's own record,
             //     which stays "created", and were dead with "It is not running" on every live application.
             assertThat(live).as("step 2a: both stand on its page, neither says it does not run")
-                .contains("/invoke/hohenheim.stop_instance").contains("/invoke/hohenheim.restart_instance")
+                .contains("/invoke/hohenheim.stop_instance_now").contains("/invoke/hohenheim.restart_instance_now")
                 .doesNotContain("It is not running");
-            assertThat(deadBecause(InstanceOperations.STOP, id)).as("step 2a: THE ASSERTION, Stop is live").isEmpty();
+            assertThat(deadBecause(InstanceOperations.STOP_NOW, id)).as("step 2a: THE ASSERTION, Stop is live")
+                .isEmpty();
             assertThat(deadBecause(InstanceOperations.RESTART_NOW, id)).as("step 2a: and Restart has what to restart")
                 .isNotEqualTo("power_not_running");
             assertThat(adminGet("/admin/instances?filter.status=running").body())
@@ -973,12 +974,12 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
 
             // 2g. While its release is held by a backup, Stop waits for it in those words, never "not running".
             status(release[0], InstanceModel.STATUS_CAPTURING);
-            assertThat(deadBecause(InstanceOperations.STOP, id)).as("step 2g: the backup holds it")
+            assertThat(deadBecause(InstanceOperations.STOP_NOW, id)).as("step 2g: the backup holds it")
                 .isEqualTo("instance_busy");
 
             // 3. The release stopped: so is the app, and nothing is left to stop.
             status(release[0], InstanceModel.STATUS_STOPPED);
-            assertThat(deadBecause(InstanceOperations.STOP, id)).as("step 3: a stopped app's Stop is dead")
+            assertThat(deadBecause(InstanceOperations.STOP_NOW, id)).as("step 3: a stopped app's Stop is dead")
                 .isEqualTo("power_not_running");
             assertThat(headlineOf(id)).as("step 3: a stopped release is a stopped app").isEqualTo("stopped");
             assertThat(adminGet("/admin/instances?filter.status=stopped").body())

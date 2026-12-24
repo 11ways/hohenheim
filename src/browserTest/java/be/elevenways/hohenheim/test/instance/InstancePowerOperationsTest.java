@@ -39,9 +39,11 @@ import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.conduit.ConduitAttributes;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationResult;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.operation.PlacementSurface;
 import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
 import be.elevenways.hohenheim.test.RecordedChanges;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -62,6 +64,7 @@ import be.elevenways.zenit.common.task.record.StepStatus;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.task.record.RecordScheduleTestSupport;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -377,6 +380,31 @@ class InstancePowerOperationsTest {
             assertThat(activity(instanceId, HohenheimActivityAction.STOPPED))
                 .as("step 4: neither no-op stop recorded a stop").isEqualTo(stopsAfterFirst);
 
+            // 4d. The page's Stop is a run beside it. Of a stopped app it ends done, saying nothing runs, and records
+            //     no stop; refused by the daemon (it holds no such workload) it ends refused in the words the API's
+            //     stop has; of a running one it stops it and its step says so.
+            OperationRun idle = pageStop(instanceId, "step 4d");
+            assertThat(List.of(idle.status(), idle.stepDetail(0).key())).as("step 4d: nothing ran, said so")
+                .containsExactly(OperationRunStatus.SUCCEEDED, "power_not_running");
+            assertThat(activity(instanceId, HohenheimActivityAction.STOPPED)).as("step 4d: no stop recorded")
+                .isEqualTo(stopsAfterFirst);
+            new InstanceService().deploy(instanceId);
+            var workloads = FakeNativeDaemons.daemonOf(fixture.hostId);
+            var workload = workloads.remove(handle);
+            OperationRun refusedStop = pageStop(instanceId, "step 4d");
+            workloads.put(handle, workload);
+            assertThat(refusedStop.status()).as("step 4d: THE ASSERTION, refused in the run")
+                .isEqualTo(OperationRunStatus.REFUSED);
+            assertThat(refusedStop.outcome().key()).as("step 4d: in the stop's own words")
+                .isEqualTo("instance_stop_failed");
+            OperationRun stoppedByPage = pageStop(instanceId, "step 4d");
+            assertThat(List.of(stoppedByPage.status(), stoppedByPage.stepDetail(0).key(),
+                    Models.get(InstanceModel.class).findById(instanceId).get(InstanceModel.STATUS)))
+                .as("step 4d: THE ASSERTION, stopped, its step saying so")
+                .containsExactly(OperationRunStatus.SUCCEEDED, "stopped_toast", InstanceModel.STATUS_STOPPED);
+            assertThat(activity(instanceId, HohenheimActivityAction.STOPPED)).as("step 4d: one stop recorded")
+                .isEqualTo(stopsAfterFirst + 1);
+
             // 5. Backup and snapshot: the service writes exactly one activity row each, whichever surface asked;
             //    a scheduled snapshot carries its stored note.
             new InstanceService().deploy(instanceId);
@@ -465,6 +493,14 @@ class InstancePowerOperationsTest {
             assertThat(activity(instanceId, HohenheimActivityAction.STOPPED))
                 .as("step 7: halted once, by the resent invocation").isEqualTo(beforeRestart + 1);
         });
+    }
+
+    /** @return the ended run of the panel's Stop, pressed on the app as the operator */
+    private static OperationRun pageStop(int instanceId, String step) {
+        AccessContext operator = TenantConduits.operator();
+        return RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(OperationRequest
+            .of(InstanceOperations.STOP_NOW, CmsPlacementSurface.ADMIN_ACTION).caller(operator)
+            .subjectKeys(List.of(String.valueOf(instanceId))))), operator, step);
     }
 
     /** The request {@code InstanceApi}'s routes build: the API surface, the key's caller, the visible row. */

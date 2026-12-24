@@ -1941,6 +1941,18 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .doesNotContain("Nothing is lost");
             assertThat(page.locator("[data-hh-shared-folder-lives-on]").textContent()).as("step 7: where it lives")
                 .contains("Another machine").contains(nas + ":alia");
+            //     Its app's release failed to start meanwhile: the page says the app waits for that machine, read from
+            //     the release. Red before: the application's own record was read, which never runs and never fails.
+            String folderPage = "/admin/shared-folders/" + folderId + "/page/summary";
+            String waitsForMachine = "Waiting to start: " + nas + " does not answer";
+            assertThat(adminGet(folderPage).body()).as("step 7: a running app waits for nothing")
+                .doesNotContain(waitsForMachine);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(serving))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_ERROR).bypassBehaviours().updateAll();
+            assertThat(adminGet(folderPage).body()).as("step 7: THE ASSERTION, its failed app waits for the machine")
+                .contains(waitsForMachine);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(serving))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).bypassBehaviours().updateAll();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("5-remote-away.png"))
                 .setFullPage(true));
 

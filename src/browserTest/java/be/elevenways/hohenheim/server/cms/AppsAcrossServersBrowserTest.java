@@ -720,7 +720,7 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                 String.valueOf(id))))
             .assign(PeerRecordModel.DOCUMENT, Zenit.DRY.toJson(Map.of(
                 InstanceOperations.RESTART_NOW.id().toString(), Map.of(),
-                InstanceOperations.STOP.id().toString(), Map.of(),
+                InstanceOperations.STOP_NOW.id().toString(), Map.of(),
                 InstanceVariableOperations.SET_VARIABLE.id().toString(), Map.of(),
                 InstanceVariableOperations.UNSET_VARIABLE.id().toString(), Map.of()))).updateAll();
     }
@@ -792,7 +792,7 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         keep(server, InstanceModel.MODEL_ID, String.valueOf(id), name, portable(instances, instance));
         keep(server, CarriedOperations.OFFERS, CarriedOperations.offerKey(InstanceModel.MODEL_ID, String.valueOf(id)),
             String.valueOf(id), Zenit.DRY.toJson(Map.of(InstanceOperations.RESTART_NOW.id().toString(), Map.of(),
-                InstanceOperations.STOP.id().toString(), Map.of())));
+                InstanceOperations.STOP_NOW.id().toString(), Map.of())));
         InstanceVolumeModel volumes = Models.get(InstanceVolumeModel.class);
         Row volume = volumes.createEmptyRow();
         volume.set(InstanceVolumeModel.ID, 512);

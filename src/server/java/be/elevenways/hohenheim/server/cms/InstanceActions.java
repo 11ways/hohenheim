@@ -137,14 +137,14 @@ final class InstanceActions {
 
     /**
      * Stop stands beside Start and Restart on the record (it is confirmed, and destroys nothing, so it takes an inline
-     * slot as a routine verb does: {@code inDestructiveTail(false)}), and stays in a row's menu. On a user-powerable
-     * record that is not being destroyed it is always in sight, dead with why while nothing runs; a direct POST on a
-     * stopped one is a no-op success.
+     * slot as a routine verb does: {@code inDestructiveTail(false)}), and stays in a row's menu. A background run that
+     * lands on the app's front door, as {@link #restartAction} does. On a user-powerable record that is not being
+     * destroyed it is always in sight, dead with why while nothing runs; a direct POST on a stopped one ends its run
+     * saying so.
      */
     private static @NonNull PanelAction<Row> stopAction() {
-        return PanelAction.<Row, InstanceOperations.PowerResult>places(InstanceOperations.STOP, ActionPlacement.ROW,
-                (request, result) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.INSTANCE.of("stopped_toast")
-                    .withArg("name", request.subject().get(InstanceModel.NAME))))
+        return PanelAction.<Row, Void>placesRun(InstanceOperations.STOP_NOW, ActionPlacement.ROW)
+            .startedRunOpens(Row.class, app -> null)
             .label(HohenheimMicrocopy.INSTANCE.of("stop"))
             .icon(Icon.of("stop"))
             .inlineInRow(false)

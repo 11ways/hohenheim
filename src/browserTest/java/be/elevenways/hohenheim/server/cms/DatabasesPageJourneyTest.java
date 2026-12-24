@@ -31,6 +31,7 @@ import be.elevenways.hohenheim.server.cluster.ClusterNudge;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -40,6 +41,8 @@ import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.action.PanelAction;
@@ -56,6 +59,7 @@ import be.elevenways.zenit.test.support.EndpointConduit;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
@@ -768,12 +772,23 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
                 .contains("status: already " + InstanceModel.STATUS_STOPPED).doesNotContain("Not reachable");
             assertThat(daemon.callCount("stop:" + handle)).as("step 3: nothing stopped").isEqualTo(stops);
 
-            // 4. Started on its page (the panel's own action): it runs and serves, and the app's read says nothing of
-            //    its database any more.
-            Object started = OperationPipeline.invoke(OperationRequest.of(DatabasePower.START_SERVER,
-                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
-                .subjects(List.of(Models.get(DatabaseEngineModel.class).findById(serverId)))).value();
-            assertThat(String.valueOf(started)).as("step 4: started").startsWith(InstanceModel.STATUS_RUNNING);
+            // 4. Started on its page (the panel's own action, a run the page follows): it runs and serves, and the
+            //    app's read says nothing of its database any more. Its page's Stop is a run too, whose outcome names
+            //    what cannot be reached; asked again it says nothing runs.
+            OperationRun started = pagePower(DatabasePower.START_SERVER_NOW, serverId, "step 4");
+            assertThat(List.of(started.status(), say(started.stepDetail(0)))).as("step 4: started")
+                .containsExactly(OperationRunStatus.SUCCEEDED, PREFIX + "power-server started");
+            OperationRun stoppedOnPage = pagePower(DatabasePower.STOP_SERVER_NOW, serverId, "step 4");
+            assertThat(List.of(stoppedOnPage.status(), say(stoppedOnPage.stepDetail(0)), daemon.isRunning(handle)))
+                .as("step 4: THE ASSERTION, stopped by its page's run")
+                .containsExactly(OperationRunStatus.SUCCEEDED, PREFIX + "power-server stopped", false);
+            assertThat(say(stoppedOnPage.outcome())).as("step 4: THE ASSERTION, its run says what loses it")
+                .contains("Not reachable until it starts again: " + PREFIX + "power-shop, used by " + PREFIX
+                    + "power-shop-app");
+            assertThat(say(pagePower(DatabasePower.STOP_SERVER_NOW, serverId, "step 4").stepDetail(0)))
+                .as("step 4: a second stop says nothing runs").isEqualTo("It is not running");
+            assertThat(pagePower(DatabasePower.START_SERVER_NOW, serverId, "step 4").status())
+                .as("step 4: started again").isEqualTo(OperationRunStatus.SUCCEEDED);
             assertThat(List.of(daemon.isRunning(handle), DatabaseVerdict.ofEngine(server).state()))
                 .as("step 4: THE ASSERTION, it runs and reads so").containsExactly(true,
                     DatabaseVerdict.State.RUNNING);
@@ -781,8 +796,8 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
                 .as("step 4: the app's database is not said down").doesNotContain("database " + shopCode + ":");
             assertThat(DatabaseParts.engines().actions()).extracting(PanelAction::id)
                 .as("step 4: its page offers the three verbs")
-                .contains(DatabasePower.START_SERVER.id(), DatabasePower.STOP_SERVER.id(),
-                    DatabasePower.RESTART_SERVER.id());
+                .contains(DatabasePower.START_SERVER_NOW.id(), DatabasePower.STOP_SERVER_NOW.id(),
+                    DatabasePower.RESTART_SERVER_NOW.id());
 
             // 5. Restarted by tool: it runs again, on a container made anew over the same kept volume, and no
             //    anonymous volume is made or left (P6, review of 2026-12-06: a remake lost what the image's volume
@@ -808,7 +823,7 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
             assertThat(List.of(daemon.callCount("create:" + handle), daemon.callCount("start:" + handle)))
                 .as("step 5b: THE ASSERTION, nothing made again or started").containsExactly(made, startedBefore);
             PanelAction<Row> pageStart = DatabaseParts.engines().actions().stream()
-                .filter(action -> action.id().equals(DatabasePower.START_SERVER.id())).findFirst().orElseThrow();
+                .filter(action -> action.id().equals(DatabasePower.START_SERVER_NOW.id())).findFirst().orElseThrow();
             assertThat(say(pageStart.disabledFor(Models.get(DatabaseEngineModel.class)
                     .findById(serverId), TenantConduits.operator())))
                 .as("step 5b: its page's Start is dead in words").isEqualTo("It is running already");
@@ -1356,6 +1371,14 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
             InstanceVolumeModel.INSTANCE_ID.getName(), app.get(InstanceModel.ID),
             InstanceVolumeModel.NAME.getName(), "data", InstanceVolumeModel.CONTAINER_PATH.getName(), "/data"));
         return app;
+    }
+
+    /** @return the ended run of a power button of the server's page, pressed as the operator */
+    private static OperationRun pagePower(Operation<Row, Void, Void> verb, int serverId, String step) {
+        AccessContext operator = TenantConduits.operator();
+        return RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(OperationRequest.of(verb,
+                CmsPlacementSurface.ADMIN_ACTION).caller(operator)
+            .subjects(List.of(Models.get(DatabaseEngineModel.class).findById(serverId))))), operator, step);
     }
 
     private static Row row(List<Runnable> cleanup, Model model, Map<String, Object> values) {

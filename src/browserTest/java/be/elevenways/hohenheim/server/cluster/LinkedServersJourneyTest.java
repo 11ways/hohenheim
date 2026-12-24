@@ -1179,7 +1179,7 @@ class LinkedServersJourneyTest {
             assertThat(shown.body()).as("step 8: by Kuifje's facts").contains("carried-app")
                 .contains(ForkedHohenheim.FAKE_HOST).contains("Kuifje")
                 .contains("History and Access wait").doesNotContain("Console, logs, files")
-                .contains("restart_instance").contains("stop_instance").doesNotContain("rollback_instance")
+                .contains("restart_instance_now").contains("stop_instance_now").doesNotContain("rollback_instance")
                 .doesNotContain(InstanceOperations.APP_UPDATE.id().getPath());
             assertThat(pagesLinked(shown.body(), appBase))
                 .as("step 8: beside the overview only the tabs drawn from what Kuifje tells and the master keeps, and"
@@ -1263,16 +1263,11 @@ class LinkedServersJourneyTest {
             //     Stop pressed on the app's page while that deploy is still starting it is refused, in words, never
             //     answered as done while nothing stops (the deploy ends below, the app running).
             assertThat(kuifje.ask("start-reached")).isEqualTo("reached");
-            String stopRefused = null;
-            try {
-                OperationPipeline.invoke(OperationRequest.of(InstanceOperations.STOP, CmsPlacementSurface.ADMIN_ACTION)
-                    .caller(TenantConduits.operator()).subjectKeys(List.of(listKey)));
-            } catch (DomainRefusal refusing) {
-                stopRefused = english(refusing.shown());
-            } catch (Violations refusing) {
-                stopRefused = words(refusing);
-            }
-            assertThat(stopRefused).as("step 11: a Stop while it starts is refused in words").isNotBlank();
+            OperationRun refusedStop = RunWaits.ended(RunWaits.runOf(invokeHeld(kuifje, InstanceOperations.STOP_NOW,
+                listKey, Uuids.v7())), TenantConduits.operator(), "step 11");
+            assertThat(refusedStop.status()).as("step 11: a Stop while it starts is refused")
+                .isEqualTo(OperationRunStatus.REFUSED);
+            assertThat(english(Objects.requireNonNull(refusedStop.outcome()))).as("step 11: in words").isNotBlank();
             assertThat(OperationRuns.requestStop(run, TenantConduits.operator())).as("step 11: stopped on the master")
                 .isTrue();
             assertThat(kuifje.ask("run-stop " + deploying)).as("step 11: the stop reached Kuifje's run")
@@ -1286,11 +1281,18 @@ class LinkedServersJourneyTest {
             assertThat(ended.status()).as("step 11: as Kuifje's did").isEqualTo(OperationRunStatus.SUCCEEDED);
             assertThat(ended.stepsDone()).as("step 11: its step done").isEqualTo(1L);
 
-            //     Stop pressed on the page stops it ON Kuifje: Kuifje's record says it is stopped.
+            //     Stop pressed on the page stops it ON Kuifje, a run of the master's that ends as Kuifje's does:
+            //     Kuifje's record says it is stopped.
             settle(kuifje);
-            assertThat(pressOnPage(HohenheimSlugs.INSTANCES, InstanceOperations.STOP, listKey))
+            assertThat(pressOnPage(HohenheimSlugs.INSTANCES, InstanceOperations.STOP_NOW, listKey))
                 .as("step 11: the page's Stop answered")
                 .isNotNull();
+            OperationRun stopping = OperationRuns.recentFor(InstanceOperations.INSTANCE, listKey, 1,
+                TenantConduits.operator()).getFirst();
+            assertThat(Objects.requireNonNull(stopping.operation()).id()).as("step 11: the stop's run")
+                .isEqualTo(InstanceOperations.STOP_NOW.id());
+            assertThat(RunWaits.ended(stopping.id(), TenantConduits.operator(), "step 11").status())
+                .as("step 11: it ends as Kuifje's stop did").isEqualTo(OperationRunStatus.SUCCEEDED);
             assertThat(after("started ", kuifje.ask("started " + appKey)).split(" ")[0])
                 .as("step 11: stopped on Kuifje").isEqualTo(InstanceModel.STATUS_STOPPED);
             //     Roll back is not offered (step 8), and pressed anyway it is refused here: nothing is asked of Kuifje,
@@ -1334,12 +1336,12 @@ class LinkedServersJourneyTest {
             //      are live, and its console and gauges are that release's, read from the releases the master keeps of
             //      Kuifje. Red before: the app's own kept record, which never runs, answered for all of them.
             assertThat(asAdministrator(releasingPage).body()).as("step 11b: Stop and Restart in sight, dead")
-                .contains("stop_instance").contains("restart_instance").contains("It is not running");
+                .contains("stop_instance_now").contains("restart_instance_now").contains("It is not running");
             assertThat(kuifje.ask("serve-release " + releasing)).isEqualTo("ok");
             settle(kuifje);
             awaitSyncs();
             assertThat(asAdministrator(releasingPage).body()).as("step 11b: THE ASSERTION, live once a release runs")
-                .contains("stop_instance").contains("restart_instance").doesNotContain("It is not running")
+                .contains("stop_instance_now").contains("restart_instance_now").doesNotContain("It is not running")
                 .contains("hh-instance-gauges");
             assertThat(asAdministrator("/admin/" + HohenheimSlugs.INSTANCES + "/" + peer + "-" + releasing + "/page/"
                 + HohenheimSlugs.Tab.CONSOLE).body()).as("step 11b: its console is the running release's")

@@ -19,12 +19,12 @@ import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
-import be.elevenways.zenit.cms.common.action.CmsActionResult;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationFact;
+import be.elevenways.zenit.common.operation.OperationSteps;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -65,27 +65,40 @@ import java.util.function.Function;
  * down until an unrelated resize recreated it (R14). Each declaration here is the instance verb's own (label, icon,
  * verb, facts, result) on another subject, never re-spelled; only the gate is the database tier's operator gate.
  *
+ * AIDEV-NOTE: the panel places each verb's background twin ({@link InstanceOperations#asRun}): a start answers once
+ * its engine serves and a stop takes its grace, both longer than the panel's own address keeps a silent exchange open.
+ * An assistant's call runs the verb itself.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public final class DatabasePower {
 
-    /** One power verb on both records it is offered on. */
+    /** One power verb on both records it is offered on, and the background twin the panel places on each. */
     private record Verb(@NonNull Operation<Row, Void, PowerResult> server,
-                        @NonNull Operation<Row, Void, PowerResult> database) {
+                        @NonNull Operation<Row, Void, PowerResult> database,
+                        @NonNull Operation<Row, Void, Void> serverRun,
+                        @NonNull Operation<Row, Void, Void> databaseRun) {
+
+        /** @param step the twins' one step, its words' key too */
+        Verb(@NonNull Operation<Row, Void, PowerResult> server, @NonNull Operation<Row, Void, PowerResult> database,
+             OperationSteps.@NonNull Step step) {
+            this(server, database, InstanceOperations.asRun(server, step), InstanceOperations.asRun(database, step));
+        }
     }
 
     private static final Verb START = new Verb(like(InstanceOperations.START, DatabaseParts.ENGINE,
         "start_database_server", "power_start_description"), like(InstanceOperations.START, DatabaseParts.DATABASE,
-        "start_database", "power_start_description"));
+        "start_database", "power_start_description"), step("start", "power_start_step"));
 
     private static final Verb STOP = new Verb(like(InstanceOperations.STOP, DatabaseParts.ENGINE,
         "stop_database_server", "power_stop_description"), like(InstanceOperations.STOP, DatabaseParts.DATABASE,
-        "stop_database", "power_stop_description"));
+        "stop_database", "power_stop_description"), step("stop", "power_stop_step"));
 
     private static final Verb RESTART = new Verb(like(InstanceOperations.RESTART, DatabaseParts.ENGINE,
         "restart_database_server", "power_restart_description"), like(InstanceOperations.RESTART,
-        DatabaseParts.DATABASE, "restart_database", "power_restart_description"));
+        DatabaseParts.DATABASE, "restart_database", "power_restart_description"),
+        step("restart", "power_restart_step"));
 
     /** Start of a database server. */
     public static final Operation<Row, Void, PowerResult> START_SERVER = START.server();
@@ -99,11 +112,19 @@ public final class DatabasePower {
     public static final Operation<Row, Void, PowerResult> STOP_DATABASE = STOP.database();
     /** Restart of a dedicated database's own server. */
     public static final Operation<Row, Void, PowerResult> RESTART_DATABASE = RESTART.database();
+    /** The panel's Start of a database server, a background run. */
+    public static final Operation<Row, Void, Void> START_SERVER_NOW = START.serverRun();
+    /** The panel's Stop of a database server, a background run. */
+    public static final Operation<Row, Void, Void> STOP_SERVER_NOW = STOP.serverRun();
+    /** The panel's Restart of a database server, a background run. */
+    public static final Operation<Row, Void, Void> RESTART_SERVER_NOW = RESTART.serverRun();
 
     static {
-        attach(START, false, (host, call, server) -> DatabaseInstances.start(host, trigger(call)));
-        attach(STOP, false, (host, call, server) -> stopped(call, server, DatabaseInstances.stop(host)));
-        attach(RESTART, true, (host, call, server) -> DatabaseInstances.restart(host, trigger(call)));
+        attach(START, false, "power_started", (host, call, server) -> DatabaseInstances.start(host, trigger(call)));
+        attach(STOP, false, "power_stopped", (host, call, server) ->
+            stopped(call, server, DatabaseInstances.stop(host)));
+        attach(RESTART, true, "power_restarted", (host, call, server) ->
+            DatabaseInstances.restart(host, trigger(call)));
     }
 
     private DatabasePower() {
@@ -119,6 +140,10 @@ public final class DatabasePower {
     private interface Powering {
         @NonNull PowerResult power(@NonNull EngineHost host, @NonNull OperationCall<Row, Void> call, boolean server)
             throws Exception;
+    }
+
+    private static OperationSteps.@NonNull Step step(@NonNull String id, @NonNull String said) {
+        return OperationSteps.step(id, HohenheimMicrocopy.DATABASE_ENGINE.of(said));
     }
 
     /**
@@ -143,10 +168,25 @@ public final class DatabasePower {
             .register();
     }
 
-    /** Attaches the verb on both records it is offered on. */
-    private static void attach(@NonNull Verb verb, boolean restarts, @NonNull Powering powering) {
-        attach(verb.server(), true, restarts, powering);
-        attach(verb.database(), false, restarts, powering);
+    /**
+     * Attaches the verb and its background twin on both records they are offered on.
+     *
+     * @param done the words of a twin's step once the verb ran, given the record's name
+     */
+    private static void attach(@NonNull Verb verb, boolean restarts, @NonNull String done,
+                               @NonNull Powering powering) {
+        attach(verb.server(), verb.serverRun(), true, restarts, done, powering);
+        attach(verb.database(), verb.databaseRun(), false, restarts, done, powering);
+    }
+
+    private static void attach(@NonNull Operation<Row, Void, PowerResult> verb, @NonNull Operation<Row, Void, Void> run,
+                               boolean server, boolean restarts, @NonNull String done, @NonNull Powering powering) {
+        offered(verb, server, restarts).handle(call -> powered(call, server, powering));
+        offered(run, server, restarts).handle(call -> {
+            InstanceOperationHandlers.powerInRun(call, HohenheimMicrocopy.DATABASE_ENGINE.of(done)
+                .withArg("name", named(call.subject(), server)), () -> powered(call, server, powering));
+            return null;
+        });
     }
 
     /**
@@ -156,9 +196,9 @@ public final class DatabasePower {
      *
      * @param restarts whether this is the restart, the one verb refused where it would do nothing
      */
-    private static void attach(@NonNull Operation<Row, Void, PowerResult> operation, boolean server, boolean restarts,
-                               @NonNull Powering powering) {
-        OperationHandlers.Attachment<Row, Void, PowerResult> attached = OperationHandlers.attach(operation)
+    private static <R> OperationHandlers.@NonNull Attachment<Row, Void, R> offered(
+            @NonNull Operation<Row, Void, R> operation, boolean server, boolean restarts) {
+        OperationHandlers.Attachment<Row, Void, R> attached = OperationHandlers.attach(operation)
             .applies(Applicability.batch((rows, access, source) -> {
                 Map<Integer, Row> engines = enginesOf(rows, server);
                 List<Boolean> verdicts = new ArrayList<>(rows.size());
@@ -178,26 +218,33 @@ public final class DatabasePower {
         }
         // A shared database owns no engine of its own: a call naming one by its code is refused naming the server that
         // powers it (R17 P3: "Nothing here is named DB118" for a database that exists); its row offers no verb.
-        if (!server) attached = attached.notApplicable(DatabasePower::notPowered);
-        attached
-            .handle(call -> {
-                EngineHost host = server ? EngineHost.ofEngine(call.subject()) : EngineHost.dedicated(call.subject());
-                try {
-                    return powering.power(host, call, server);
-                } catch (IOException neverServed) {
-                    // Only a start (or a restart's start) waits for its engine to serve: it did not, so it is refused
-                    // in the words a database on it is failed with.
-                    Violations words = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(
-                        "database_engine_not_started").withArg("name", host.name())
-                        .withArg("reason", DeployFailure.storedReason(neverServed)));
-                    words.initCause(neverServed);
-                    throw words;
-                } catch (RuntimeException refused) {
-                    throw refused;
-                } catch (Exception unexpected) {
-                    throw new IllegalStateException(unexpected);
-                }
-            });
+        return server ? attached : attached.notApplicable(DatabasePower::notPowered);
+    }
+
+    private static @NonNull PowerResult powered(@NonNull OperationCall<Row, Void> call, boolean server,
+                                                @NonNull Powering powering) {
+        EngineHost host = server ? EngineHost.ofEngine(call.subject()) : EngineHost.dedicated(call.subject());
+        try {
+            return powering.power(host, call, server);
+        } catch (IOException neverServed) {
+            // Only a start (or a restart's start) waits for its engine to serve: it did not, so it is refused in the
+            // words a database on it is failed with.
+            Violations words = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_engine_not_started")
+                .withArg("name", host.name()).withArg("reason", DeployFailure.storedReason(neverServed)));
+            words.initCause(neverServed);
+            throw words;
+        } catch (RuntimeException refused) {
+            throw refused;
+        } catch (Exception unexpected) {
+            throw new IllegalStateException(unexpected);
+        }
+    }
+
+    /** @return the server's or the database's name as people read it */
+    private static @NonNull String named(@NonNull Row subject, boolean server) {
+        return server ? String.valueOf((Object) subject.get(DatabaseEngineModel.NAME))
+            : Objects.requireNonNullElse(PageShownNames.ofDatabase(subject),
+                String.valueOf((Object) subject.get(DatabaseModel.NAME)));
     }
 
     /**
@@ -316,57 +363,50 @@ public final class DatabasePower {
 
     /** @return Start, Stop and Restart on a database server's row and page */
     static @NonNull List<PanelAction<Row>> serverActions() {
-        Function<Row, String> named = engine -> String.valueOf((Object) engine.get(DatabaseEngineModel.NAME));
-        return actions(START.server(), STOP.server(), RESTART.server(), HohenheimMicrocopy.DATABASE_ENGINE, named,
+        return actions(START.serverRun(), STOP.serverRun(), RESTART.serverRun(), HohenheimMicrocopy.DATABASE_ENGINE,
             true);
     }
 
     /** @return Start, Stop and Restart on a dedicated database's row and page */
     static @NonNull List<PanelAction<Row>> databaseActions() {
-        Function<Row, String> named = database -> Objects.requireNonNullElse(PageShownNames.ofDatabase(database),
-            String.valueOf((Object) database.get(DatabaseModel.NAME)));
-        return actions(START.database(), STOP.database(), RESTART.database(), HohenheimMicrocopy.DATABASE, named,
+        return actions(START.databaseRun(), STOP.databaseRun(), RESTART.databaseRun(), HohenheimMicrocopy.DATABASE,
             false);
     }
 
     /**
-     * In the record's More menu, as an app's Stop and Restart are; Stop confirmed as a destructive act naming what
-     * loses the server, Restart confirmed as a routine one. Start and Stop are dead where they would do nothing, as an
-     * app's buttons are: presentation, read once per page, since their call answers success there.
+     * In the record's More menu, as an app's Stop and Restart are, each landing on the record's front door, which
+     * follows its run; Stop confirmed as a destructive act naming what loses the server, Restart confirmed as a
+     * routine one. Start and Stop are dead where they would do nothing, as an app's buttons are: presentation, read
+     * once per page, since their call answers success there.
      */
-    private static @NonNull List<PanelAction<Row>> actions(@NonNull Operation<Row, Void, PowerResult> start,
-                                                          @NonNull Operation<Row, Void, PowerResult> stop,
-                                                          @NonNull Operation<Row, Void, PowerResult> restart,
-                                                          @NonNull HohenheimMicrocopy scope,
-                                                          @NonNull Function<Row, String> named,
-                                                          boolean server) {
+    private static @NonNull List<PanelAction<Row>> actions(@NonNull Operation<Row, Void, Void> start,
+                                                          @NonNull Operation<Row, Void, Void> stop,
+                                                          @NonNull Operation<Row, Void, Void> restart,
+                                                          @NonNull HohenheimMicrocopy scope, boolean server) {
         ConfirmationSpec stopping = ConfirmationSpec.verb(stop.label(), scope.of("power_stop_confirm_generic"),
             ActionStyle.DESTRUCTIVE);
         ConfirmationSpec restarting = ConfirmationSpec.verb(restart.label(),
             scope.of("power_restart_confirm_generic"), ActionStyle.DEFAULT);
         return List.of(
-            PanelAction.<Row, PowerResult>places(start, ActionPlacement.ROW, (request, result) ->
-                    CmsActionResult.refreshWithToast(HohenheimMicrocopy.DATABASE_ENGINE.of("power_started")
-                        .withArg("name", named.apply(request.subject()))))
+            PanelAction.<Row, Void>placesRun(start, ActionPlacement.ROW)
+                .startedRunOpens(Row.class, row -> null)
                 .inlineInRow(false)
                 .disabledWhenAmong((rows, access) -> idle(rows, server, true))
                 .build(),
-            PanelAction.<Row, PowerResult>places(stop, ActionPlacement.ROW, (request, result) ->
-                    CmsActionResult.refreshWithToast(HohenheimMicrocopy.DATABASE_ENGINE.of("power_stopped")
-                        .withArg("name", named.apply(request.subject()))))
+            PanelAction.<Row, Void>placesRun(stop, ActionPlacement.ROW)
+                .startedRunOpens(Row.class, row -> null)
                 .inlineInRow(false)
                 .disabledWhenAmong((rows, access) -> idle(rows, server, false))
                 .inDestructiveTail(false)
                 .confirmation(stopping)
-                .dynamicConfirmation(row -> stopping.withBody(losing(row, server).confirm(scope, named.apply(row))))
+                .dynamicConfirmation(row -> stopping.withBody(losing(row, server).confirm(scope, named(row, server))))
                 .build(),
-            PanelAction.<Row, PowerResult>places(restart, ActionPlacement.ROW, (request, result) ->
-                    CmsActionResult.refreshWithToast(HohenheimMicrocopy.DATABASE_ENGINE.of("power_restarted")
-                        .withArg("name", named.apply(request.subject()))))
+            PanelAction.<Row, Void>placesRun(restart, ActionPlacement.ROW)
+                .startedRunOpens(Row.class, row -> null)
                 .inlineInRow(false)
                 .confirmation(restarting)
                 .dynamicConfirmation(row -> restarting.withBody(scope.of("power_restart_confirm")
-                    .withArg("name", named.apply(row))))
+                    .withArg("name", named(row, server))))
                 .build());
     }
 

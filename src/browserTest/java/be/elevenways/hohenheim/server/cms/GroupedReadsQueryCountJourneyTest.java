@@ -882,7 +882,7 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
                     try (DatasourceProbe.Armed ignored = verbProbe.recordStatements();
                          DatasourceProbe.Armed onlyThis = verbProbe.measuringOnlyThisThread()) {
                         verbProbe.reset();
-                        for (Operation<Row, ?, ?> verb : List.of(InstanceOperations.STOP,
+                        for (Operation<Row, ?, ?> verb : List.of(InstanceOperations.STOP_NOW,
                                 InstanceOperations.RESTART_NOW, InstanceOperations.CONSOLE_COMMAND)) {
                             PanelAction<Row> action = InstanceActions.placedOperator().stream()
                                 .filter(placed -> placed.id().equals(verb.id())).findFirst().orElseThrow();

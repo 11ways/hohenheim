@@ -64,7 +64,7 @@ class InstanceRecordRouteTest {
         //    (deploy, restart and stop), the two artifacts, the app update, the console line, and the two its Play
         //    tab posts (a game package's action and the cards' arrangement).
         assertThat(delegated).as("step 1: the delegated instance verbs")
-            .containsExactly("instance_open_site", "deploy_instance", "restart_instance_now", "stop_instance",
+            .containsExactly("instance_open_site", "deploy_instance", "restart_instance_now", "stop_instance_now",
                 "snapshot_instance",
                 "back_up_instance_now", "app_update_instance", "console_command_instance", "game_action_instance",
                 "arrange_cards_instance");
