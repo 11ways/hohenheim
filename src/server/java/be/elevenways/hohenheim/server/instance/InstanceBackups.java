@@ -164,6 +164,8 @@ public final class InstanceBackups {
 
     private final @NonNull InstanceService instances;
     private final @NonNull Function<Violations, RuntimeException> prerequisite;
+    /** How a backup meets an operation that holds its app now (a deploy). */
+    private final InstanceOperationLock.@NonNull Contention contention;
 
     public InstanceBackups() {
         this(new InstanceService());
@@ -174,8 +176,14 @@ public final class InstanceBackups {
     }
 
     InstanceBackups(@NonNull InstanceService instances, @NonNull Function<Violations, RuntimeException> prerequisite) {
+        this(instances, prerequisite, InstanceOperationLock.Contention.QUEUE);
+    }
+
+    InstanceBackups(@NonNull InstanceService instances, @NonNull Function<Violations, RuntimeException> prerequisite,
+                    InstanceOperationLock.@NonNull Contention contention) {
         this.prerequisite = prerequisite;
         this.instances = instances;
+        this.contention = contention;
     }
 
     /**
@@ -462,8 +470,8 @@ public final class InstanceBackups {
      * nor a repository kept from every other app's backup by ONE app's deploy (BG2c, found 2026-12-17: a nightly
      * backup queued for an hour-long deploy inside the turn). Holding the turn, the claim is only TAKEN when free
      * (runIfIdle); when an operation holds it, the turn is given back, the operation is waited for holding nothing
-     * (an empty QUEUE claim), and the turn is queued for again; no new wait starts once
-     * {@link InstanceOperationLock#QUEUE_SECONDS} passed since the first, which then refuses as a QUEUE claim gives
+     * (an empty claim), and the turn is queued for again; no new wait starts once the time this backup may wait
+     * ({@link #contention}) passed since the first, which then refuses as such a claim gives
      * up. A caller that holds the app's claim itself (its own operation, as a restore's fresh backup first) captures
      * re-entrant and so waits for the turn holding that claim: its own operation already holds the app.
      */
@@ -484,7 +492,7 @@ public final class InstanceBackups {
         attempt.repository = repository;
         attempt.run = run;
         InstanceOperationLock claims = this.instances.operations();
-        Now.Deadline giveUp = Now.deadline(Duration.ofSeconds(InstanceOperationLock.QUEUE_SECONDS));
+        Now.Deadline giveUp = Now.deadline(Duration.ofSeconds(this.contention.waitSeconds()));
         return recorded(instanceId, attempt, () -> {
             while (true) {
                 Integer sent = BorgRuns.writing(repository.address(),
@@ -513,24 +521,26 @@ public final class InstanceBackups {
                         null);
                 }
                 // The app is busy (a deploy): waited for with the turn given back, so other apps' backups go on.
-                claims.exclusive(instanceId, InstanceOperationLock.Contention.QUEUE, () -> { });
+                claims.exclusive(instanceId, this.contention, () -> { });
             }
         });
     }
 
     /**
-     * Runs a backup's capture holding the app's claim, QUEUED behind an operation that holds it now (a deploy).
+     * Runs a backup's capture holding the app's claim, waiting for an operation that holds it now (a deploy) as long
+     * as this backup may ({@link #contention}).
      *
-     * AIDEV-NOTE: QUEUED for every kind since a backup's command is no longer the app's claim
+     * AIDEV-NOTE: QUEUED unless its caller waits for the answer, since a backup's command is no longer the app's claim
      * (InstanceOperations.BACKUP_COMMAND): a schedule's backup that meets a deploy waits for it, as it did while the
-     * command's lease waited for that claim, never refused. An application's serving release must moreover be the one
-     * a finished converge left.
+     * command's lease waited for that claim, never refused. The HTTP API's was refused after that lease's half minute
+     * and queued for an hour from 2026-12-17 to 2026-12-24, its caller long gone. An application's serving release must
+     * moreover be the one a finished converge left.
      *
      * @return the backup's row id
      */
     private int captured(int instanceId, @NonNull Row owner, @Nullable Integer targetId,
                          @Nullable StorageAdapter target, @NonNull Attempt attempt) {
-        return this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.QUEUE,
+        return this.instances.operations().exclusive(instanceId, this.contention,
             () -> capture(instanceId, owner, targetId, target, attempt));
     }
 

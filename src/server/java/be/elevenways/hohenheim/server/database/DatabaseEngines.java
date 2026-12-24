@@ -345,7 +345,8 @@ public final class DatabaseEngines {
                            @NonNull LockedWork<T> work) throws IOException {
         KeyedLocks.@Nullable Held claim = switch (contention) {
             case QUEUE -> LOCKS.hold(engineId);
-            case REFUSE -> LOCKS.tryHold(engineId);
+            // The engine's lock knows no timed wait: who wants an answer now gets the refusal now.
+            case REFUSE, ANSWER -> LOCKS.tryHold(engineId);
         };
         if (claim == null) throw DatabaseContentLock.busy(databaseId);
         try (claim) {

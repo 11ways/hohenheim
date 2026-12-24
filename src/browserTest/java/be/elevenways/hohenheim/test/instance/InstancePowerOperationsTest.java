@@ -155,29 +155,31 @@ class InstancePowerOperationsTest {
                 }
                 AccessContext tenant = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(tenantId,
                         "Power Operator")));
-                String commandKey = InstanceOperations.BACKUP.command().leaseKey().apply(
+                // The backup's command holds no claim of the app (its copies may be sent for hours): its capture asks
+                // for the app's own claim, the one the deploy holds.
+                String claim = InstanceOperations.KEYS.key(id);
+                assertThat(InstanceOperations.BACKUP.command().leaseKey().apply(
                     new OperationInvocation(InstanceOperations.BACKUP.id(), List.of(String.valueOf(id)),
-                        null, null, null, Map.of()));
-                assertThat(commandKey).as("step 1: the command and deploy claim use one physical key")
-                    .isEqualTo(InstanceOperations.KEYS.key(id));
+                        null, null, null, Map.of())))
+                    .as("step 1: a backup's command never holds the claim a deploy asks for").isNotEqualTo(claim);
                 AtomicReference<Throwable> refused = new AtomicReference<>();
                 InstanceOperationLock.production().exclusive(id, InstanceOperationLock.Contention.REFUSE, () -> {
-                    // The backup waits the production 30 seconds for the deploy's claim, passing on the moved clock;
-                    // a backup queueing for an hour would not finish, and outwaited would fail.
+                    // The backup waits its moment for the deploy's claim, passing on the moved clock; one queueing for
+                    // an hour, as a schedule's does, would not finish, and outwaited would fail.
                     Throwable thrown = catchThrowable(() -> LeaseObservations.outwaited(Leases.of(datasource),
-                        commandKey, () -> Db.supply(datasource, () -> api(InstanceOperations.BACKUP, tenant, id))));
+                        claim, () -> Db.supply(datasource, () -> api(InstanceOperations.BACKUP, tenant, id))));
                     assertThat(thrown)
                             .as("step 2: the API refuses after the normal wait, never queues for an hour")
                         .isNotInstanceOf(AssertionError.class);
                     refused.set(thrown);
                 });
-                // 2. The production deploy claim yields typed core contention and the frozen instance wire answer.
+                // 2. The deploy's claim refuses it as the service refuses a busy app, in the frozen instance wire answer.
                 assertThat(refused.get()).as("step 2: a live deploy is contention, not a crash")
-                    .isInstanceOfSatisfying(DomainRefusal.class, refusal -> assertThat(refusal.reason())
-                        .isEqualTo(ZenitRefusalReason.IN_PROGRESS));
+                    .isInstanceOfSatisfying(Violations.class, refusal ->
+                        assertThat(InstanceOperationLock.refusedAsBusy(refusal)).isTrue());
                 EndpointConduit conduit = answering();
                 String body = Json.stringify(ApiConduits.refusal(conduit,
-                        (DomainRefusal) refused.get(), row).get());
+                        (Violations) refused.get()).get());
                 assertThat(conduit.status).as("step 2: the instance wire remains a 422 refusal").isEqualTo(422);
                 assertThat(body).as("step 2: backup during deploy has the byte-identical instance in-progress body")
                     .isEqualTo(

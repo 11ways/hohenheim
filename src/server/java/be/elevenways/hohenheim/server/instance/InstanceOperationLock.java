@@ -67,6 +67,12 @@ public final class InstanceOperationLock {
      */
     public static final int QUEUE_SECONDS = 3600;
 
+    /**
+     * How long a {@link Contention#ANSWER} caller waits: under the 30 seconds after which the proxy before the panel
+     * ends an exchange in which nothing moved, so the refusal still reaches its caller.
+     */
+    public static final int ANSWER_SECONDS = 20;
+
     /** How a caller meets an operation that is already running on the same record. */
     public enum Contention {
 
@@ -75,6 +81,12 @@ public final class InstanceOperationLock {
          * click, an API call, a background step whose refusal is recorded.
          */
         REFUSE,
+
+        /**
+         * Wait a moment ({@link #ANSWER_SECONDS}), then refuse: a caller that stands at its call for the answer and
+         * would read an hour's wait as a failure, asking again while the first still queues.
+         */
+        ANSWER,
 
         /**
          * Wait for the running operation (up to {@link #QUEUE_SECONDS}): a forge push of
@@ -87,6 +99,7 @@ public final class InstanceOperationLock {
         public int waitSeconds() {
             return switch (this) {
                 case REFUSE -> 0;
+                case ANSWER -> ANSWER_SECONDS;
                 case QUEUE -> QUEUE_SECONDS;
             };
         }

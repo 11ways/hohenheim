@@ -1025,10 +1025,13 @@ public final class InstanceOperationHandlers {
     }
 
     private static @NonNull Integer backup(@NonNull OperationCall<Row, Void> call) {
-        // Only the prerequisite check before capture supplies a final refusal, never a later backup failure.
+        // Only the prerequisite check before capture supplies a final refusal, never a later backup failure. A schedule
+        // waits for a deploy; who asked for it in a call hears that the app is busy.
         return new InstanceBackups(new InstanceService(), refused ->
             new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "Backup prerequisite refused",
-                StoredRefusalWords.wordsOf(refused)).asFinalReport()).backupNow(instanceId(call));
+                StoredRefusalWords.wordsOf(refused)).asFinalReport(),
+            triggerOf(call.surface()).pressedByPerson() ? InstanceOperationLock.Contention.ANSWER
+                : InstanceOperationLock.Contention.QUEUE).backupNow(instanceId(call));
     }
 
     /** What a resumed backup's run keeps: the row its sending follows. */
