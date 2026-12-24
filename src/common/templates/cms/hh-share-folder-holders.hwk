@@ -39,6 +39,7 @@
         </div>
         {% /each %}
         <zf-field-errors path={% openers.path %} violations={% openers.violations %}></zf-field-errors>
+        {% else %}
         {% /match %}
         {% /each %}
         {% /each %}
