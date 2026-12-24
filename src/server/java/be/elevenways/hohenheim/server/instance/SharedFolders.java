@@ -574,7 +574,8 @@ public final class SharedFolders {
     public static long freeBeside(@NonNull Row folder) {
         Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
         StorageAreas.Area area = areaOf(folder, server);
-        return StorageAreas.operations(server, area).availableBytes(pathOn(area, folder.get(SharedFolderModel.NAME)));
+        // Of the area, never of the folder, which only its group may enter.
+        return StorageAreas.operations(server, area).availableBytes(area.root());
     }
 
     /** Removes a copy {@link #fetchBeside} made, logged when its server keeps it. */

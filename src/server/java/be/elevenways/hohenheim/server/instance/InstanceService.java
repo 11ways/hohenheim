@@ -545,6 +545,23 @@ public final class InstanceService {
     }
 
     /**
+     * Ends the one-shot of {@link #runPreDeploy} a stopped Hohenheim left running for this release.
+     *
+     * @throws IllegalStateException when its server could not establish it gone, so it may still write
+     */
+    public void endPreDeploy(int instanceId) {
+        Resolved resolved = resolve(instanceId);
+        if (resolved.runtime() instanceof PreDeploySupport support) {
+            try {
+                support.endPreDeploy(resolved.spec());
+            } catch (IOException unestablished) {
+                throw new IllegalStateException("the command before each deploy of " + resolved.spec().handle()
+                    + " may still run: " + unestablished.getMessage(), unestablished);
+            }
+        }
+    }
+
+    /**
      * The kind's host preparation ({@link InstanceKindHandler#prepareForDeploy}), then the first use of each folder it
      * names never filled: the files the workload's image ships at its path, as Docker fills a new named volume, and the
      * fill recorded on the volume.
@@ -782,7 +799,11 @@ public final class InstanceService {
             // write: a mismatch (wrong bind address, wrong pre-allocated number) stops
             // the workload and refuses the deploy -- never a success report over a bind
             // nothing declared.
-            PortPublications.verifyPublished(resolved, spec, status);
+            try {
+                PortPublications.verifyPublished(resolved, spec, status);
+            } catch (PortPublications.PublicationMismatch unpublished) {
+                throw InstanceConsoles.endedOr(unpublished, resolved, instanceId, status);
+            }
             // The template's DECLARED readiness, for the two kinds that can only be
             // answered once the workload is up and its host port is known. console_line
             // is the console hub's and was already armed above.

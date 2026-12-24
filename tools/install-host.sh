@@ -2057,7 +2057,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=76
+HELPER_VERSION=77
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3088,6 +3088,7 @@ usage() {
     printf '       hohenheim-helper volume-read <snapshot>\n' >&2
     printf '       hohenheim-helper volume-copy-usage <snapshot>\n' >&2
     printf '       hohenheim-helper volume-write <path> <uid|keep> [confined]\n' >&2
+    printf '       hohenheim-helper volume-renumber <path> <uid>\n' >&2
     printf '       hohenheim-helper nft-apply < ruleset\n' >&2
     printf '       hohenheim-helper nft-list table inet|bridge <table> | chain inet|bridge <table> <chain> | table bridge incus\n' >&2
     printf '       hohenheim-helper helper-version\n' >&2
@@ -6293,6 +6294,39 @@ case "$verb" in
             tar --numeric-owner --acls -xf -
         fi
         [ "$2" = keep ] || chown -R -h "$2:$2" .
+        ;;
+    volume-renumber)
+        # (since 77) A folder put back from the archive of an app that ran as its own user, given to the app it was put
+        # back into: the number owning the folder itself, as the archive laid it, is that user, and what it owned in
+        # the folder becomes <uid>'s, its group and the ACL entries naming either alike. Root's, a shared folder's
+        # group and every other number stay as archived. A folder owned below the uid floor was no such app's, so
+        # nothing in it changes.
+        [ $# -eq 2 ] || usage
+        volume "$1"
+        rel="$BELOW"
+        case "$2" in
+            ''|*[!0-9]*) refuse "'$2' is not a numeric uid" ;;
+        esac
+        if [ "${#2}" -gt 10 ] || [ "$2" -lt "$MIN_OWNER_UID" ] || [ "$2" -gt "$MAX_OWNER_UID" ]; then
+            refuse "uid $2 is outside $MIN_OWNER_UID..$MAX_OWNER_UID"
+        fi
+        for program in getfacl setfacl; do
+            command -v "$program" >/dev/null 2>&1 || refuse "$program is missing (package acl); nothing was changed"
+        done
+        enter "$VOLUME_ROOT" "$rel"
+        from="$(stat -c %u .)"
+        if [ "$from" -lt "$MIN_OWNER_UID" ] || [ "$from" = "$2" ]; then
+            exit 0
+        fi
+        # A chown takes the set-user and set-group bits off a file: each such file is given its mode again after.
+        mapfile -d '' -t special < <(find . -xdev -type f -perm /6000 -printf '%m %p\0')
+        wait "$!" || refuse "'$1' could not be read; nothing was changed"
+        chown -R -h --from="$from" "$2" .
+        chown -R -h --from=":$from" ":$2" .
+        for file in "${special[@]}"; do
+            chmod "${file%% *}" -- "${file#* }"
+        done
+        getfacl -R -P -n -p -s . | sed -E "s/^((default:)?(user|group)):$from:/\\1:$2:/" | setfacl --restore=-
         ;;
     nft-apply)
         # One command per line, refused WHOLE before nft reads any of it: add, flush or

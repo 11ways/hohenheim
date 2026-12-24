@@ -1406,7 +1406,9 @@ public final class InstanceVolumes {
         for (Map.Entry<String, Long> root : neededByRoot.entrySet()) {
             Located located = anyByRoot.get(root.getKey());
             String folders = String.join(", ", foldersByRoot.get(root.getKey()));
-            long free = operations.of(located).availableBytes(located.hostPath());
+            // Of the area, never of the folder: the folder of an app that runs as its own user is closed to this
+            // controller, and one with a size limit would answer with that where the kind counts per folder.
+            long free = operations.of(located).availableBytes(root.getKey());
             if (free < 0) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unpack_room_unknown")
                     .withArg("folders", folders).withArg("root", root.getKey()));
@@ -2337,6 +2339,25 @@ public final class InstanceVolumes {
         }
         for (Map.Entry<String, Located> folder : located.entrySet()) {
             filler.fill(folder.getKey(), folder.getValue().hostPath(), operations.of(folder.getValue()));
+        }
+    }
+
+    /**
+     * Gives the named folders, just put back from the archive of an app that ran as its own user, to the user their
+     * owner here runs as ({@link VolumeOperations#renumber}).
+     *
+     * @throws Violations {@code volume_own_failed} naming the first folder its server could not give
+     */
+    public static void renumberAll(int ownerInstanceId, @NonNull String serverName, @NonNull Collection<String> names,
+                                   int uid) {
+        if (names.isEmpty()) {
+            return;
+        }
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
+        for (String name : names) {
+            Located located = locate(requireDeclared(ownerInstanceId, name), server);
+            operations.of(located).renumber(located.hostPath(), uid);
         }
     }
 

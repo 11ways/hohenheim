@@ -543,7 +543,11 @@ public final class ApplicationKind implements InstanceKindHandler {
         throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("application_owns_no_container"));
     }
 
-    /** Its own user's when it runs as one ({@link #RUNS_AS_OWN_USER}): a restore or a move gives its files to it. */
+    /**
+     * Its own user's when it runs as one ({@link #RUNS_AS_OWN_USER}): each folder itself is given to it. What a restore
+     * or a move lands in one keeps its owners, the source's own user alone becoming this one
+     * (InstanceVolumes.renumberAll).
+     */
     @Override
     public @Nullable Integer volumeOwnerUid(int instanceId, @NonNull String serverName) {
         Row application = Models.get(InstanceModel.class).findById(instanceId);

@@ -104,6 +104,13 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
         run(script, "volume_own_failed", hostPath);
     }
 
+    /** Through the helper alone, as {@link #share}; it walks the whole folder, so it is given a payload's time. */
+    @Override
+    public void renumber(@NonNull String hostPath, int uid) {
+        run(PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.Verb.VOLUME_RENUMBER, hostPath,
+            String.valueOf(uid)), "volume_own_failed", hostPath, HostShell.PAYLOAD_TIMEOUT_SECONDS);
+    }
+
     /**
      * AIDEV-NOTE: through the helper alone, a root controller too, as a pool's verbs are: its arm is the one place
      * that refuses a path other than {@code <area>/shared/<name>}, a symlink, a group outside the window or one the

@@ -849,10 +849,9 @@ public final class InstanceBackups {
                 applicationEntry = captureApplication(owner, resolved, applicationImage,
                     staging, applicationFiles);
             } catch (IOException | RuntimeException error) {
-                FileTrees.deleteQuietly(staging);
-                failedRow(attempt, instanceId, targetId, started, null, "Application source/image capture failed");
-                throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner,
-                    new IOException("Application source/image capture failed", error));
+                Blast.log("BACKUP: the program of application", instanceId, "could not be captured -",
+                    ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, instanceId, error));
+                throw captureFailed(attempt, instanceId, targetId, started, owner, staging, error);
             }
         }
 
@@ -2245,6 +2244,12 @@ public final class InstanceBackups {
                 // a first use already (a backup of an older build carries them through the daemon instead, below).
                 Set<String> folders = payload.landFolders(newId, HostModel.nameOf(serverId), null,
                     staging.resolve("host-volumes"));
+                // An app that runs as its own user runs as another number here than the one its files were backed up
+                // under: what that user owned becomes this one's, every other owner stays as archived.
+                Integer runUser = ApplicationKind.runUserOf(record);
+                if (runUser != null) {
+                    InstanceVolumes.renumberAll(newId, HostModel.nameOf(serverId), folders, runUser);
+                }
                 InstanceVolumes.markFilled(newId, folders);
                 Map<String, Path> tars = payload.volumes(staging.resolve("volumes"));
                 Map<String, String> declared = applicationVolumes(newId);
@@ -2269,9 +2274,12 @@ public final class InstanceBackups {
                 }
                 return restored;
             } catch (IOException | RuntimeException error) {
-                throw HohenheimViolations.instanceRefusal("instance_restore_failed", record,
-                    new IOException("Application restore failed; the new application is not"
-                        + " a verified recovery", error));
+                // Said and logged before the caller takes the new app back, its releases and their output with it.
+                Blast.log("BACKUP: the restore as new application", newId, "failed -",
+                    ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, newId, error));
+                Violations refused = HohenheimViolations.instanceRefusal("instance_restore_failed", record, error);
+                refused.initCause(error);
+                throw refused;
             }
         }
 

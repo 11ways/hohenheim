@@ -9024,6 +9024,10 @@
     "text": "The candidate release never answered a healthy HTTP response: {$reason}",
     "scope": "violations"
   },
+  "failed_with_last_lines": {
+    "text": "{$failure} (the last lines it printed: {$lines})",
+    "scope": "violations"
+  },
   "release_no_published_port": {
     "text": "The candidate release published no port, so it can never serve traffic",
     "scope": "violations"
@@ -9046,7 +9050,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Runs once before every deploy, in a temporary container made from the new version, with the app's variables and volumes. If it ends with an error or runs out of time, the deploy stops and the current version keeps serving. While it runs, Stop, Restart and Roll back of this app are refused. An app with an exclusive volume is stopped while the command runs. The command is ended at once when its time is up, and when Hohenheim itself restarts during it. Not run on a rollback, a restore, a preview or a restart. Split on spaces, no shell; \\{\\{KEY\\}\\} is not replaced, the variables are in the environment. Empty runs nothing. Containers that take their image from this app keep running the old version until the deploy switches.",
+      "text": "Runs once before every deploy, in a temporary container made from the new version, with the app's variables and volumes. If it ends with an error or runs out of time, the deploy stops and the current version keeps serving. While it runs, Stop, Restart and Roll back of this app are refused. An app with an exclusive volume is stopped while the command runs. The command is ended at once when its time is up, and when Hohenheim itself restarts during it. After a backup or a snapshot is put back into the app it was made of, it runs on the folders put back, before the app starts; if it fails there, the folders go back as they were. Not run on a rollback, a restore as a new app, a preview or a restart. Split on spaces, no shell; \\{\\{KEY\\}\\} is not replaced, the variables are in the environment. Empty runs nothing. Containers that take their image from this app keep running the old version until the deploy switches.",
       "scope": "help"
     }
   ],

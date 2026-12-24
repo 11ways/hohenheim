@@ -57,9 +57,13 @@ import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.ReleaseCopies;
 import be.elevenways.hohenheim.server.instance.RestoreWaits;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.instance.WorkspaceUids;
+import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
@@ -69,6 +73,7 @@ import be.elevenways.hohenheim.test.instance.ForwardingKindHandler;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
+import be.elevenways.hohenheim.server.runtime.PreDeploySupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
@@ -117,6 +122,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
@@ -734,6 +740,186 @@ class ApplicationBackupRecoveryTest {
     }
 
     /**
+     * An app that runs as its own user is backed up and put back, as a new app and in place, and works: its files go
+     * to the user of the app they land in, its folders are closed to this controller, and a program newer than what
+     * it is given back runs its command before each deploy on that first (Gobelijn, 2026-12-24).
+     */
+    @Test
+    void anAppThatRunsAsItsOwnUserComesBackBothWaysJourney(@TempDir Path tmp) throws Exception {
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        daemon.install();
+        ProgramRuntime program = new ProgramRuntime(daemon.runtime());
+        InstanceKinds.replace(new SnapshotKind(program));
+        DockerTransport transport = new ImageTransport(daemon);
+        DockerClient.overrideLocalTransportForTest(() -> transport);
+        String priorData = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH);
+        String priorStaging = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.STAGING_PATH);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, tmp.resolve("data").toString());
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STAGING_PATH, tmp.resolve("staging").toString());
+        FieldEncryption.installKeyring(EncryptionKeyring.loadOrCreate(tmp.resolve("ring.keys")));
+        try {
+            Db.run(APP.database(), () -> {
+                HostFixtures.admitLocal();
+                HostFixtures.giveLocalVolumeQuota();
+                try {
+                    ownUserJourney(tmp, program);
+                } catch (IOException failed) {
+                    throw new IllegalStateException(failed);
+                }
+            });
+        } finally {
+            FakeHostVolumes.uninstall();
+            daemon.close();
+            FakeDockerDaemon.restore();
+            FieldEncryption.installKeyring(null);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STAGING_PATH, priorStaging);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, priorData);
+        }
+    }
+
+    private static void ownUserJourney(Path tmp, ProgramRuntime program) throws IOException {
+        FakeHostVolumes volumes = FakeHostVolumes.install();
+        program.volumes = volumes;
+        String here = HostModel.nameOf(HostModel.localHostId());
+        Row image = Models.get(RuntimeImageModel.class).createEmptyRow();
+        image.set(RuntimeImageModel.NAME, "own-user-runtime");
+        image.set(RuntimeImageModel.DOCKER_IMAGE, "fake/runtime:1");
+        image.set(RuntimeImageModel.BUILD_CONTEXT, "images/java-25");
+        image.set(RuntimeImageModel.DEFAULT_COMMAND, "java -jar app.jar");
+        image.set(RuntimeImageModel.DEFAULT_PORT, 8080);
+        Models.get(RuntimeImageModel.class).save(image);
+        Row storage = Models.get(BackupTargetModel.class).createEmptyRow();
+        storage.set(BackupTargetModel.NAME, "own-user-target");
+        storage.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
+        storage.set(BackupTargetModel.SETTINGS, Map.of(LocalFolderStorageKind.FOLDER.getName(),
+            Files.createDirectories(tmp.resolve("own-user-target")).toString()));
+        Models.get(BackupTargetModel.class).save(storage);
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        app.set(InstanceModel.NAME, "own-user-app");
+        // No restart after a crash: it would hold a console session open, which this program has none of.
+        app.set(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_NONE);
+        app.set(InstanceModel.KIND, ApplicationKind.ID.toString());
+        app.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        app.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
+        app.set(InstanceModel.BACKUP_TARGET_ID, storage.get(BackupTargetModel.ID));
+        app.set(InstanceModel.SETTINGS, Map.of(ApplicationKind.RUNS_AS_OWN_USER.getName(), true,
+            ApplicationKind.PRE_DEPLOY_COMMAND.getName(), "java -jar app.jar migrate"));
+        Models.get(InstanceModel.class).save(app);
+        int appId = app.get(InstanceModel.ID);
+        int user = WorkspaceUids.forInstance(appId);
+        InstanceVolumes.declare(appId, "data", "/home/site/data", 8L << 20, false, false, null);
+        InstanceVolumes.declare(appId, "settings", "/home/site/settings", 8L << 20, false, false, null);
+        InstanceVolumes.markKept(InstanceVolumes.declare(appId, "models", "/home/site/data/models", null, false,
+            false, null), false);
+        Path jar = tmp.resolve("own-user.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("app.txt"));
+            zip.closeEntry();
+        }
+        ArtifactDeploys.restoreSource(appId, jar);
+        ApplicationReleases.restore(appId, IMAGE, ignored -> { });
+
+        // 1. It runs as its own number, which owns its folders and a secret nobody else may read; a file of root's and
+        //    one in a shared folder's group lie among its own. It is backed up, and a release's copy is taken.
+        Path data = folderOf(volumes, here, appId, "data");
+        Path settings = folderOf(volumes, here, appId, "settings");
+        write(settings.resolve("host-network.dry"), "as backed up", user, user, 0600);
+        write(data.resolve("root.txt"), "root's", 0, 0, 0644);
+        write(data.resolve("shared.txt"), "shared", user, 8001, 0640);
+        write(folderOf(volumes, here, appId, "models").resolve("large.bin"), "made again", user, user, 0644);
+        InstanceBackups backups = new InstanceBackups();
+        int backupId = backups.backupNow(appId);
+        int copy = Objects.requireNonNull(ReleaseCopies.record(appId, here, 0,
+            InstanceVolumes.snapshotAll(appId, here, ReleaseCopies.LABEL)));
+
+        // 2. As a new app, which runs as another number: it starts on what it was given.
+        Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
+        int newId = backups.restoreToNew(backup, BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID)),
+            "own-user-new", HostModel.localHostId()).instanceId();
+        int newUser = WorkspaceUids.forInstance(newId);
+        Path newData = folderOf(volumes, here, newId, "data");
+        Path newSettings = folderOf(volumes, here, newId, "settings");
+        Path newModels = folderOf(volumes, here, newId, "models");
+        assertThat(newUser).as("step 2 anchor: another number").isNotEqualTo(user);
+        assertThat(Arrays.asList(FakeHostVolumes.ownedOf(newSettings), FakeHostVolumes.ownedOf(newSettings
+                .resolve("host-network.dry")), FakeHostVolumes.ownedOf(newData.resolve("shared.txt")),
+                FakeHostVolumes.ownedOf(newData.resolve("root.txt")), FakeHostVolumes.ownedOf(newModels)))
+            .as("step 2: THE ASSERTION, what its own user owned is the new app's, every other owner as archived")
+            .containsExactly(new FakeHostVolumes.Owned(newUser, newUser, 0700),
+                new FakeHostVolumes.Owned(newUser, newUser, 0600), new FakeHostVolumes.Owned(newUser, 8001, 0640),
+                new FakeHostVolumes.Owned(0, 0, 0644), new FakeHostVolumes.Owned(newUser, newUser, 0700));
+        assertThat(List.of(running(newId), Files.exists(newModels.resolve("large.bin")),
+                program.did.contains("migrate")))
+            .as("step 2: it runs, its folder that is not kept empty, no command run on the program's own data")
+            .containsExactly(true, false, false);
+
+        // 3. In place, into a folder this controller may not enter, under a program a version newer than the backup:
+        //    its command runs on the data put back, then the app starts on it.
+        program.needs = "2";
+        Files.writeString(data.resolve("version"), "2");
+        Files.writeString(settings.resolve("host-network.dry"), "changed since");
+        InstanceBackups.InPlace back = backups.restoreInPlace(backupId, () -> { });
+        assertThat(List.of(back.proven(), back.kept(), Files.readString(settings.resolve("host-network.dry")),
+                Files.readString(data.resolve("version")), program.lastTwo(), running(appId)))
+            .as("step 3: THE ASSERTION, put back, brought to the program's version, then started")
+            .containsExactly(true, List.of("data", "settings"), "as backed up", "2", List.of("migrate", "start"), true);
+
+        // 4. A command that fails there undoes the restore, in the words a deploy refuses with and its last lines.
+        Files.writeString(settings.resolve("host-network.dry"), "changed again");
+        program.failsToMigrate = true;
+        assertThat(said(catchThrowable(() -> backups.restoreInPlace(backupId, () -> { }))))
+            .as("step 4: THE ASSERTION, why, and that nothing changed")
+            .contains("its data is as it was before the restore").contains("ended with exit code 1")
+            .contains("migration 2 failed: disk full");
+        program.failsToMigrate = false;
+        assertThat(List.of(Files.readString(settings.resolve("host-network.dry")),
+                Files.readString(data.resolve("version")), running(appId)))
+            .as("step 4: as it was, running").containsExactly("changed again", "2", true);
+
+        // 5. A release's copy put back is older than the program all the same; an app that was stopped too, whose next
+        //    start runs no command, is left stopped with its data ready.
+        new InstanceService().stop(appId);
+        new InstanceSnapshots().restore(copy);
+        assertThat(List.of(Files.readString(settings.resolve("host-network.dry")),
+                Files.readString(data.resolve("version")), program.did.getLast(), running(appId)))
+            .as("step 5: THE ASSERTION, put back and brought to the program's version, still stopped")
+            .containsExactly("as backed up", "2", "migrate", false);
+        new InstanceService().deploy(appId);
+        assertThat(running(appId)).as("step 5: and it starts").isTrue();
+
+        // 6. A new app whose program ends as it starts: the refusal says what it printed last, without the frames of
+        //    its stack trace, and nothing of it is left.
+        program.needs = "3";
+        assertThat(said(catchThrowable(() -> backups.restoreToNew(backup, BackupStorages.forTarget(
+                backup.get(InstanceBackupModel.TARGET_ID)), "own-user-late", HostModel.localHostId()))))
+            .as("step 6: THE ASSERTION, the program's own words")
+            .startsWith("Restore of own-user-late failed: ").contains("its container stopped as it started")
+            .contains("the data is at 1, this program needs 3")
+            .doesNotContain("at site.Main");
+        assertThat(Models.get(InstanceModel.class).find().where(InstanceModel.NAME.eq("own-user-late")).count())
+            .as("step 6: taken back").isZero();
+        program.needs = "2";
+        for (int each : List.of(appId, newId)) {
+            ApplicationReleases.destroyFor(each);
+            Files.deleteIfExists(ArtifactDeploys.acceptedArtifact(each));
+        }
+    }
+
+    private static Path folderOf(FakeHostVolumes volumes, String server, int appId, String name) {
+        return volumes.directoryOf(server, InstanceVolumes.hostPathFor(appId, name));
+    }
+
+    private static void write(Path file, String content, int uid, int gid, int mode) throws IOException {
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, content);
+        FakeHostVolumes.give(file, uid, gid, mode);
+    }
+
+    private static boolean running(int appId) {
+        return Objects.requireNonNull(ApplicationReleases.liveStatus(appId)).running();
+    }
+
+    /**
      * RB2: the way from a night's dump and backup back to a working app, once the app and its database are gone. Its
      * database lives in the tests' real PostgreSQL; only the engine's dump program is a fixture's.
      */
@@ -1159,7 +1345,7 @@ class ApplicationBackupRecoveryTest {
     }
 
     /** The fake daemon's runtime with a snapshot lane of its own; its link networks are the daemon's. */
-    private static final class SnapshotRuntime implements InstanceRuntime, VolumeSnapshotSupport, FileStagingSupport,
+    private static class SnapshotRuntime implements InstanceRuntime, VolumeSnapshotSupport, FileStagingSupport,
             LinkNetworkSupport {
         private final InstanceRuntime delegate;
         /** Every file staged, as {@code "<handle> <container path>"}: never its content. */
@@ -1211,6 +1397,76 @@ class ApplicationBackupRecoveryTest {
         }
         public void removeLinkNetwork(String linkHandle) throws IOException {
             ((LinkNetworkSupport) delegate).removeLinkNetwork(linkHandle);
+        }
+    }
+
+    /**
+     * A release whose program reads its folders as it starts, as the user it runs as: it ends on a file it may not
+     * read and on data of another version than it needs, saying so; its command before each deploy brings the data to
+     * that version.
+     */
+    private static final class ProgramRuntime extends SnapshotRuntime implements PreDeploySupport,
+            ConsoleStreamSupport {
+        private final Map<String, InstanceSpec> specs = new ConcurrentHashMap<>();
+        private final Map<String, String> printed = new ConcurrentHashMap<>();
+        /** {@code start} and {@code migrate}, as they were done. */
+        final List<String> did = new CopyOnWriteArrayList<>();
+        FakeHostVolumes volumes;
+        String needs = "1";
+        boolean failsToMigrate;
+        ProgramRuntime(InstanceRuntime delegate) { super(delegate); }
+        List<String> lastTwo() { return List.copyOf(did.subList(did.size() - 2, did.size())); }
+        @Override public String create(InstanceSpec spec) throws IOException {
+            specs.put(spec.handle(), spec);
+            return super.create(spec);
+        }
+        @Override public void start(String handle) throws IOException {
+            super.start(handle);
+            did.add("start");
+            String died = endsOn(specs.get(handle));
+            printed.put(handle, died == null ? "listening\n" : "Exception in thread \"main\" " + died
+                + "\n\tat site.Main.main(Main.java:12)\n\t... 3 more\n");
+            if (died != null) super.stop(handle, 0);
+        }
+        /** @return what the program ends on, null when it runs */
+        private String endsOn(InstanceSpec spec) throws IOException {
+            for (String hostPath : spec.binds().keySet()) {
+                Path folder = volumes.directoryOf(HostModel.nameOf(HostModel.localHostId()), hostPath);
+                try (Stream<Path> files = Files.walk(folder)) {
+                    for (Path file : files.toList()) {
+                        FakeHostVolumes.Owned owned = FakeHostVolumes.ownedOf(file);
+                        if (owned != null && (owned.mode() & 07) == 0 && owned.uid() != spec.runUser()) {
+                            return "java.nio.file.AccessDeniedException: " + folder.relativize(file);
+                        }
+                    }
+                }
+            }
+            Path version = versionOf(spec);
+            if (!Files.exists(version)) write(version, needs, spec.runUser(), spec.runUser(), 0644);
+            String at = Files.readString(version);
+            return at.equals(needs) ? null : "java.lang.IllegalStateException: the data is at " + at
+                + ", this program needs " + needs;
+        }
+        private Path versionOf(InstanceSpec spec) {
+            String data = spec.binds().keySet().stream().filter(path -> path.endsWith("/data")).findFirst()
+                .orElseThrow();
+            return volumes.directoryOf(HostModel.nameOf(HostModel.localHostId()), data).resolve("version");
+        }
+        @Override public Outcome runPreDeploy(InstanceSpec spec, List<String> argv, Map<String, String> env,
+                                              long timeoutMs, int tailLines, BeforeStart before) throws IOException {
+            if (status(spec.handle()).running()) throw new IOException("the command ran beside the running app");
+            did.add("migrate");
+            if (failsToMigrate) return new Outcome(false, 1, "migration 2 failed: disk full\n");
+            Files.writeString(versionOf(spec), needs);
+            return new Outcome(false, 0, "migrated\n");
+        }
+        @Override public void endPreDeploy(InstanceSpec spec) { }
+        @Override public Console openConsole(String handle) throws IOException {
+            throw new IOException("no console is asked of this program");
+        }
+        @Override public String consoleTail(String handle, int lines) { return printed.getOrDefault(handle, ""); }
+        @Override public Integer exitCode(String handle) {
+            return consoleTail(handle, 1).startsWith("listening") ? null : 1;
         }
     }
 

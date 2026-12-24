@@ -2498,7 +2498,7 @@ class AppMoveJourneyTest {
             String failed = moved(assistant, code, ROBBEDOES, "step 4");
             assertThat(failed).as("step 4: the run failed in the landing's words\n%s", moveLines())
                 .doesNotContain("status: succeeded").contains("step 3: Stop the app (skipped)")
-                .contains("outcome: Restore of " + name + " failed: Application restore failed");
+                .contains("outcome: Restore of " + name + " failed: Deploy of " + name + " failed: ");
             assertThat(kuifje.ask("upstream " + name)).as("step 4: served at home").isEqualTo(home);
             assertThat(place(ROBBEDOES).ask("holds " + name)).as("step 4: nothing there").isEqualTo("holds none");
             assertThat(place(ROBBEDOES).ask("git-held " + connection[1])).as("step 4: no copy of the connection")

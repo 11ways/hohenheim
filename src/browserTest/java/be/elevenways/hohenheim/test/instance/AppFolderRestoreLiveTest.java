@@ -271,6 +271,23 @@ class AppFolderRestoreLiveTest {
                 + landed);
             assertThat(landed).as("step 8: THE ASSERTION, content, owner, mode, ACL and limit as held").isEqualTo(copied);
 
+            // 8b. (2026-12-24) Into an app that runs as its own user, from the archive of one that did: what the
+            //     source's user owned, the links, set-id files and ACL entries naming it among it, becomes the new
+            //     app's; root's, a shared folder's group and another app's number stay as archived.
+            String theirs = InstanceVolumes.hostPathFor(newAppId, "data");
+            in("set -e; cd " + theirs + "; echo s > secret; chmod 0600 secret; echo r > rooted; echo g > grouped;"
+                + " echo o > other; echo x > special; ln -s /etc/passwd link; setfacl -b .;"
+                + " chown 200090:200090 . secret special; chown -h 200090:200090 link; chown 200090:8001 grouped;"
+                + " chown 200091:200091 other;"
+                + " chmod 0700 .; chmod 6750 special; setfacl -m u:200090:r rooted", 60);
+            InstanceVolumes.renumberAll(newAppId, vm, List.of("data"), 200095);
+            String renumbered = in("cd " + theirs + " && stat -c '%n %u:%g %a' . secret rooted grouped other special"
+                + " link && getfacl -cn rooted | grep '^user:2' && stat -c %u /etc/passwd", 30).replace('\n', ' ');
+            System.out.println("OWN USER FACT renumbered: " + renumbered);
+            assertThat(renumbered).as("step 8b: THE ASSERTION, the source's user became the new app's, nobody else")
+                .isEqualTo(". 200095:200095 700 secret 200095:200095 600 rooted 0:0 644 grouped 200095:8001 644"
+                    + " other 200091:200091 644 special 200095:200095 6750 link 200095:200095 777 user:200095:r-- 0");
+
             // 9. (RB1) In place: both folders changed again; the archive unpacked beside them while nothing stops, as
             //    copies where their copies lie, then put back as a whole as step 5 did; nothing unpacked stays beside.
             for (String folder : List.of(data, logs)) {

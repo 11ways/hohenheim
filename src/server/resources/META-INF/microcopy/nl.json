@@ -9024,6 +9024,10 @@
     "text": "De kandidaat-release gaf nooit een gezond HTTP-antwoord: {$reason}",
     "scope": "violations"
   },
+  "failed_with_last_lines": {
+    "text": "{$failure} (de laatste regels ervan: {$lines})",
+    "scope": "violations"
+  },
   "release_no_published_port": {
     "text": "De kandidaat-release publiceerde geen poort en kan dus nooit verkeer bedienen",
     "scope": "violations"
@@ -9046,7 +9050,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Loopt een keer voor elke uitrol, in een tijdelijke container van de nieuwe versie, met de variabelen en volumes van de app. Eindigt de opdracht met een fout of is de tijd om, dan stopt de uitrol en blijft de huidige versie draaien. Zolang de opdracht loopt, worden Stoppen, Herstarten en Terugrollen van deze app geweigerd. Een app met een exclusief volume ligt stil terwijl de opdracht loopt. De opdracht wordt meteen afgebroken als de tijd om is, en ook als Hohenheim zelf herstart terwijl ze loopt. Loopt niet bij terugrollen, herstellen, een preview of een herstart. Gesplitst op spaties, zonder shell; \\{\\{KEY\\}\\} wordt niet vervangen, de variabelen staan in de omgeving. Leeg voert niets uit. Containers die hun image van deze app nemen, blijven de oude versie draaien tot de uitrol omschakelt.",
+      "text": "Loopt een keer voor elke uitrol, in een tijdelijke container van de nieuwe versie, met de variabelen en volumes van de app. Eindigt de opdracht met een fout of is de tijd om, dan stopt de uitrol en blijft de huidige versie draaien. Zolang de opdracht loopt, worden Stoppen, Herstarten en Terugrollen van deze app geweigerd. Een app met een exclusief volume ligt stil terwijl de opdracht loopt. De opdracht wordt meteen afgebroken als de tijd om is, en ook als Hohenheim zelf herstart terwijl ze loopt. Na het terugzetten van een back-up of een snapshot in de app waarvan ze gemaakt is, loopt ze op de teruggezette mappen, voor de app start; mislukt ze dan, dan worden de mappen weer zoals ze waren. Loopt niet bij terugrollen, herstellen als nieuwe app, een preview of een herstart. Gesplitst op spaties, zonder shell; \\{\\{KEY\\}\\} wordt niet vervangen, de variabelen staan in de omgeving. Leeg voert niets uit. Containers die hun image van deze app nemen, blijven de oude versie draaien tot de uitrol omschakelt.",
       "scope": "help"
     }
   ],

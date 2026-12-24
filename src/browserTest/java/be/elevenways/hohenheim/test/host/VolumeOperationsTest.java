@@ -534,6 +534,13 @@ class VolumeOperationsTest {
         VolumeOperations.forBackend(HostFixtures.btrfs(), root).ownAs(volume, 911, 8002);
         assertThat(root.last()).as("step 5: a root shell gives the folder itself, never what it holds")
             .isEqualTo("chown 911:8002 '" + volume + "' && chmod 0770 '" + volume + "'");
+
+        // 6. What an app's own user owned in a folder put back into another app: through the helper alone, a root
+        //    shell too, given the time a payload is.
+        VolumeOperations.forBackend(HostFixtures.btrfs(), root).renumber(volume, 200095);
+        assertThat(root.last()).as("step 6: THE ASSERTION, helper 77 or later alone")
+            .contains("-ge 77 ]").contains("then " + helper + " volume-renumber '" + volume + "' '200095'; else { ")
+            .contains(HostShell.quote(PrivilegedHelper.MISSING));
     }
 
     /** Usage is parsed off the qgroup report, and an unreadable answer is -1, never 0. */

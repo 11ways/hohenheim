@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 76;
+    public static final int VERSION = 77;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -434,6 +434,13 @@ public final class PrivilegedHelper {
          * the uid; confined ({@link #CONFINED_WRITE_SINCE}) with no device node and no file keeping a set-id bit.
          */
         VOLUME_WRITE("volume-write", 1),
+
+        /**
+         * {@code <path> <uid>}: what the number owning the folder itself owns in it, and every ACL entry naming that
+         * number, given to the uid; every other owner stays (since 77). Asked only where an app that runs as its own
+         * user is put back into another app, so an older helper refuses that alone, in words.
+         */
+        VOLUME_RENUMBER("volume-renumber", 77, false, true),
 
         /**
          * Apply the nft ruleset on stdin, one command per line, refused whole unless every line
@@ -906,9 +913,10 @@ public final class PrivilegedHelper {
         }
 
         /**
-         * @return whether only a read of the host's health or screen, a disk pool's operation or an operator's install
-         *         of missing programs, card given whole, restart or choice of what the screen shows asks this verb: an
-         *         older helper leaves the read unknown and the others refused in words, and no other work lacks it
+         * @return whether only a read of the host's health or screen, a disk pool's operation, an operator's install
+         *         of missing programs, card given whole, restart or choice of what the screen shows, or the restore of
+         *         an app that runs as its own user into another app asks this verb: an older helper leaves the read
+         *         unknown and the others refused in words, and no other work lacks it
          */
         public boolean optional() {
             return this.optional;

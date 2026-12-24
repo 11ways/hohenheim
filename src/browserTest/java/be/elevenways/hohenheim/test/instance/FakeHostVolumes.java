@@ -22,6 +22,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -130,6 +132,26 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
      */
     public static final Deque<HostShell.Result> WALKS = new ConcurrentLinkedDeque<>();
 
+    /**
+     * Whose an entry of the fake tree is, by its path there: a folder given to an app's user ({@code own}), an entry a
+     * test gave to somebody ({@link #give}); one nobody gave is this test's own user's, as every file here really is.
+     */
+    private static final Map<Path, Owned> OWNED = new ConcurrentHashMap<>();
+
+    /** The numbers owning an entry, and its mode. */
+    public record Owned(int uid, int gid, int mode) {
+    }
+
+    /** Gives an entry of the fake tree to somebody, as the program running on it would have written it. */
+    public static void give(@NonNull Path entry, int uid, int gid, int mode) {
+        OWNED.put(entry, new Owned(uid, gid, mode));
+    }
+
+    /** @return whose an entry of the fake tree is, null when nobody gave it to anyone */
+    public static @Nullable Owned ownedOf(@NonNull Path entry) {
+        return OWNED.get(entry);
+    }
+
     /** What a fake host's volume storage counts, as btrfs's quota accounting does or does not. */
     public enum Accounting {
         /** It counts every folder. */
@@ -174,6 +196,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         DURING_REVERT.set(null);
         FOLDER_FILE_GROUPS.clear();
         WALKS.clear();
+        OWNED.clear();
         return fake;
     }
 
@@ -345,6 +368,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
+            carryOwners(from, to);
             SEEN.add("snapshot " + hostPath);
             return target;
         }
@@ -423,6 +447,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
                 // A snapshot keeps the folder's own attributes, its in-place mark among them.
                 IN_PLACE.put(this.server + ":" + hostPath, 0);
             }
+            carryOwners(from, to);
             SEEN.add("revert " + hostPath);
         }
 
@@ -433,6 +458,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             }
             IN_PLACE.remove(this.server + ":" + hostPath);
             Path directory = dir(hostPath);
+            OWNED.keySet().removeIf(entry -> entry.startsWith(directory));
             if (!Files.exists(directory)) {
                 return;
             }
@@ -464,6 +490,30 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         @Override
         public void own(@NonNull String hostPath, int uid) {
+            give(dir(hostPath), uid, uid, 0700);
+        }
+
+        /** As the helper's volume-renumber: what the number owning the folder itself owns in it goes to {@code uid}. */
+        @Override
+        public void renumber(@NonNull String hostPath, int uid) {
+            Path directory = dir(hostPath);
+            Owned top = OWNED.get(directory);
+            SEEN.add("renumber " + hostPath + " " + uid);
+            if (top == null || top.uid() < PrivilegedHelper.MIN_OWNER_UID) {
+                return;
+            }
+            OWNED.replaceAll((entry, owned) -> !entry.startsWith(directory) ? owned : new Owned(
+                owned.uid() == top.uid() ? uid : owned.uid(), owned.gid() == top.uid() ? uid : owned.gid(),
+                owned.mode()));
+        }
+
+        /** A copy of a folder keeps whose each entry is. */
+        private void carryOwners(@NonNull Path from, @NonNull Path to) {
+            Map.copyOf(OWNED).forEach((entry, owned) -> {
+                if (entry.startsWith(from)) {
+                    OWNED.put(to.resolve(from.relativize(entry).toString()), owned);
+                }
+            });
         }
 
         /** Notes the owner a folder's declaration gave it to, as {@code own <path> <uid>:<gid>}. */
@@ -585,8 +635,14 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             Path directory = dir(snapshotPath);
             CountingOutputStream counted = new CountingOutputStream(sink);
             try (ZipOutputStream zip = new ZipOutputStream(counted); Stream<Path> walk = Files.walk(directory)) {
+                Owned top = OWNED.get(directory);
+                if (top != null) {
+                    // The folder itself, as a tar's "./" carries it.
+                    zip.putNextEntry(entryOf("./", top));
+                    zip.closeEntry();
+                }
                 for (Path file : walk.filter(Files::isRegularFile).toList()) {
-                    zip.putNextEntry(new ZipEntry(directory.relativize(file).toString()));
+                    zip.putNextEntry(entryOf(directory.relativize(file).toString(), OWNED.get(file)));
                     Files.copy(file, zip);
                     zip.closeEntry();
                 }
@@ -596,6 +652,16 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             return counted.count();
         }
 
+        /** @return a zip's entry carrying whose it is, where that is known, in an extra field of its own */
+        private @NonNull ZipEntry entryOf(@NonNull String name, @Nullable Owned owned) {
+            ZipEntry entry = new ZipEntry(name);
+            if (owned != null) {
+                entry.setExtra(ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putShort((short) 0x4F57)
+                    .putShort((short) 12).putInt(owned.uid()).putInt(owned.gid()).putInt(owned.mode()).array());
+            }
+            return entry;
+        }
+
         /** The zip {@link #archive} wrote, read back as a listing: each file by its path, its size and content its own. */
         @Override
         public Tar.@NonNull Listing listingOf(@NonNull Path archive) throws IOException {
@@ -603,6 +669,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             Map<String, String> contents = new LinkedHashMap<>();
             try (InputStream in = Files.newInputStream(archive); ZipInputStream zip = new ZipInputStream(in)) {
                 for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                    if (entry.isDirectory()) {
+                        continue;
+                    }
                     byte[] content = zip.readAllBytes();
                     entries.put(entry.getName(), new Tar.Entry(entry.getName(), Tar.Kind.FILE, content.length, "",
                         0644, new Tar.Owner(0, 0), 0));
@@ -643,8 +712,17 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
                     if (fails && written > 0) {
                         throw new IllegalStateException("tar: ./dev/null: Cannot mknod: Operation not permitted");
                     }
-                    written++;
                     Path file = directory.resolve(entry.getName()).normalize();
+                    byte[] owner = entry.getExtra();
+                    if (owner != null && owner.length == 16) {
+                        ByteBuffer owned = ByteBuffer.wrap(owner).order(ByteOrder.LITTLE_ENDIAN).position(4);
+                        give(file, ownerUid != null ? ownerUid : owned.getInt(4), ownerUid != null ? ownerUid
+                            : owned.getInt(8), owned.getInt(12));
+                    }
+                    if (entry.isDirectory()) {
+                        continue;
+                    }
+                    written++;
                     Files.createDirectories(file.getParent());
                     byte[] content = zip.readAllBytes();
                     if (content.length > 0 && ALTER_NEXT_RESTORE.compareAndSet(true, false)) {
@@ -669,8 +747,13 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             return free > 0 ? new DiskSpace(free, free) : null;
         }
 
+        /** Unanswered for a folder given to an app's own user: this controller may not enter it, as df does. */
         @Override
         public long availableBytes(@NonNull String path) {
+            Owned owned = OWNED.get(dir(path));
+            if (owned != null && owned.mode() == 0700) {
+                return -1;
+            }
             for (Map.Entry<String, Long> area : FREE_UNDER.entrySet()) {
                 if (path.equals(area.getKey()) || path.startsWith(area.getKey() + "/")) {
                     return area.getValue();

@@ -54,7 +54,8 @@ import java.util.Set;
  * what the folders hold now kept as a snapshot of its own (the rollback point, each copy's place journaled before it is
  * taken and the copy once whole, all before any folder changes (InstanceSnapshots.takeRollbackPoint), then recorded
  * as a snapshot row, the answer's way back); each folder put back from the copy; the mark lifted only
- * once every folder is back and read back present; the same serving release started again (never a new release).
+ * once every folder is back and read back present and that release's command before each deploy ran on them
+ * (ApplicationReleases.prepareRestored); the same serving release started again (never a new release).
  * Nothing the folders held is deleted before what replaces it stands: btrfs's revert deletes a folder only after the
  * rollback point holds it.
  *
@@ -181,7 +182,10 @@ public final class ApplicationFolderRestore {
             if (whileStopped != null) {
                 alongside = true;
                 whileStopped.run();
+                alongside = false;
             }
+            // While a restart still owes the folders their put back: a command cut off part way is undone with them.
+            TenantWrites.inAuthorizedOperation(() -> ApplicationReleases.prepareRestored(appId));
             InstanceSnapshots.markPutBack(appId, false);
         } catch (RuntimeException failed) {
             undo(snapshots, app, serverName, point, wasRunning, failed, unpacked);
@@ -414,6 +418,7 @@ public final class ApplicationFolderRestore {
             folders = journal.folders();
             unconfirmed = journal.unconfirmed();
             if (owed) {
+                ApplicationReleases.endPreparing(appId);
                 InstanceVolumes.RollbackPoint.recorded(appId, serverName, folders).putBack();
             }
             // The folders it owns that a put back replaced go back from their way back when one is owed, before the

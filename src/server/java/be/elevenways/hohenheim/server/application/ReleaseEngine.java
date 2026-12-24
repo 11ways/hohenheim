@@ -31,6 +31,7 @@ import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
+import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -447,12 +448,12 @@ public final class ReleaseEngine {
                     ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.DEPLOYING),
                     "instance " + instanceId + " created");
                 if (preDeploy) {
-                    PreDeployCommand.run(op, instanceId, desired);
+                    PreDeployCommand.run(line -> step(op, line), instanceId, desired);
                 }
                 InstanceService instances = new InstanceService();
                 InstanceStatus status = restoreVolumes == null ? instances.deploy(instanceId)
                     : instances.deployRestored(instanceId, restoreVolumes);
-                requireHealthy(status, desired, serverId);
+                requireHealthy(instanceId, status, desired, serverId);
                 transition(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.SWITCHING),
                     "promoting healthy initial release");
                 new InstanceService().assignRuntimeRole(instanceId, InstanceModel.ROLE_SERVING);
@@ -549,7 +550,7 @@ public final class ReleaseEngine {
                     && serverId == HostModel.canonicalHostId(
                         serving.get(InstanceModel.HOST_ID))) {
                 try {
-                    requireHealthy(oldLive, desired, serverId);
+                    requireHealthy(servingId, oldLive, desired, serverId);
                 } catch (RuntimeException unhealthy) {
                     finish(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED),
                         HohenheimViolations.reasonOf(unhealthy), "existing release failed its health gate");
@@ -840,14 +841,14 @@ public final class ReleaseEngine {
             // The command before each deploy runs for a forward release only: a rollback returns to a release whose
             // command already ran against the data it then served (its stored settings still carry it).
             if (ReleaseOperationModel.KIND_RELEASE.equals(op.get(ReleaseOperationModel.KIND))) {
-                PreDeployCommand.run(op, candidateId, desired);
+                PreDeployCommand.run(line -> step(op, line), candidateId, desired);
             } else if (!trimmed(desired.get(InstanceKindFields.PRE_DEPLOY_COMMAND)).isEmpty()) {
                 step(op, "rollback: pre-deploy command not run");
             }
             InstanceStatus candidateStatus = instances.deploy(candidateId);
             transition(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.PROBING),
                 "probing candidate HTTP health");
-            requireHealthy(candidateStatus, desired, serverId);
+            requireHealthy(candidateId, candidateStatus, desired, serverId);
             step(op, "health probe passed");
 
             // The switch: roles flip candidate-first, so a crash between the two writes
@@ -1417,13 +1418,22 @@ public final class ReleaseEngine {
 
     // -- the health probe -----------------------------------------------------
 
-    /** All release success lanes use the same configured HTTP gate. */
-    static void requireHealthy(@NonNull InstanceStatus status,
+    /**
+     * All release success lanes use the same configured HTTP gate.
+     *
+     * @throws Violations why the release is not healthy, with the last lines it printed: a program that ended
+     *                    on its own data answers no request, and only its lines say why
+     */
+    static void requireHealthy(int releaseId, @NonNull InstanceStatus status,
                                @NonNull Map<String, Object> desired, int serverId) {
-        if (!status.running() || status.workloadDead() || status.publishedPort() == null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("release_no_published_port"));
+        try {
+            if (!status.running() || status.workloadDead() || status.publishedPort() == null) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("release_no_published_port"));
+            }
+            probe(status.publishedPort(), healthPathOf(desired), PublishedPortProbe.forHost(serverId));
+        } catch (Violations unhealthy) {
+            throw Violations.ofForm(InstanceConsoles.withLastLines(unhealthy.all().getFirst().message(), releaseId));
         }
-        probe(status.publishedPort(), healthPathOf(desired), PublishedPortProbe.forHost(serverId));
     }
 
     /**

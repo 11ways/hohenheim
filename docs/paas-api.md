@@ -173,8 +173,8 @@ the lane carries its own read rate limit.
 ## Artifact deployments
 
 The site must expose an application. Uploads require both site `manage` and the
-application's `config` capability, with the same gates checked again after the
-bounded upload. A site manager does not thereby gain authority over its application.
+application's `config` and `power` capabilities (its release starts), with the same
+gates checked again after the bounded upload. A site manager does not thereby gain authority over its application.
 
 The POST carries raw JAR bytes. The acceptance response contains `operation_id`,
 `status: pending` and `artifact_sha256`. Poll the operation until `succeeded`,
@@ -485,8 +485,11 @@ Settings per kind (every key optional unless said otherwise):
   spaces, no shell, `{{KEY}}` not replaced, the variables in its environment); a
   non-zero exit (`release_pre_deploy_failed`) or a time-out
   (`release_pre_deploy_timed_out`) stops the deploy and the current release keeps
-  serving. It never runs on a rollback, a restore, a preview or a restart, and
-  changing only it makes the next deploy a new release. `drain_seconds` is how long
+  serving. A restore in place, of a backup or of a snapshot, runs it too, on the
+  folders put back and before the app starts, whether or not the app ran: the
+  release that serves may be newer than its data. When it fails there the folders
+  go back as they were. It never runs on a rollback, a restore as a new app, a
+  preview or a restart, and changing only it makes the next deploy a new release. `drain_seconds` is how long
   the superseded release keeps running after a deploy or rollback switched traffic;
   a newer deploy, a rollback, a Stop or a controller restart ends it early. All
   three, and `build_directory`, are operator-only: a tenant write is refused

@@ -3659,6 +3659,16 @@ public final class DockerInstanceRuntime
             spec.hardening(), timeoutMs, tailLines, beforeStart, "pre-deploy", this::endByPoll);
     }
 
+    @Override
+    public void endPreDeploy(@NonNull InstanceSpec spec) throws IOException {
+        OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
+        if (owner == null) {
+            throw new IOException("InstanceSpec '" + spec.handle() + "' carries no valid owner labels");
+        }
+        OwnerLabels.removeHelperIfOwnedBy(this.docker, OneShot.PRE_DEPLOY.beside(spec.handle()), owner.model(),
+            owner.id());
+    }
+
     /** How the end of a started one-shot is waited for: {@link #endByPoll} or {@link #endByDaemon}. */
     @FunctionalInterface
     private interface EndWait {

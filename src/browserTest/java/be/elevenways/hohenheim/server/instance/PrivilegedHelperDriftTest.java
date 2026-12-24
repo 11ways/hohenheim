@@ -118,7 +118,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("76 44d19708e0fb8e77980fd92b2cd21ccd5a163b57d7aac9515c04063db7aac84c");
+            .isEqualTo("77 2e94f14d57085ac3c4b7f9f82a688e21100e21415df4546837f5857f6620793e");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -1059,5 +1059,15 @@ class PrivilegedHelperDriftTest {
                 + LoopDirectIo.DIRECT + "\nLOOP_SWITCHED=" + LoopDirectIo.SWITCHED + "\nLOOP_REFUSED="
                 + LoopDirectIo.REFUSED + "\nLOOP_UNKNOWN=" + LoopDirectIo.UNKNOWN + "\nLOOP_WHY='" + LoopDirectIo.WHY
                 + "'\n");
+
+        // 55. (2026-12-24) Helper 77: volume-renumber keeps to the uids volume-own gives folders to, on both sides, and
+        //     only the restore of an app that runs as its own user into another app asks it, so no server needs 77.
+        PrivilegedHelper.Verb renumbers = PrivilegedHelper.Verb.VOLUME_RENUMBER;
+        String renumber = body.substring(body.indexOf("    volume-renumber)\n"), body.indexOf("    nft-apply)\n"));
+        assertThat(List.of(renumbers.since(), PrivilegedHelper.needed() < 77,
+                renumber.contains("[ \"$2\" -lt \"$MIN_OWNER_UID\" ]"),
+                renumber.contains("[ \"$from\" -lt \"$MIN_OWNER_UID\" ]")))
+            .as("step 55: since 77, asked of no other server, both numbers above the floor")
+            .containsExactly(77, true, true, true);
     }
 }

@@ -44,6 +44,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
@@ -597,6 +599,77 @@ public final class InstanceConsoles {
             }
             throw HohenheimViolations.instanceRefusal("logs_unavailable", resolved.row(), null);
         }
+    }
+
+    /** How many of a workload's newest lines are read for {@link #withLastLines}, and how many of those it says. */
+    private static final int LAST_LINES_READ = 200;
+    private static final int LAST_LINES_SAID = 10;
+
+    /** How much text {@link #withLastLines} says at most. */
+    private static final int LAST_LINES_LENGTH = 1500;
+
+    /** A stack trace's frame, or its count of frames left out: it hides the failure printed above it. */
+    private static final Pattern STACK_FRAME =
+        Pattern.compile("\\s+(at\\s.*|\\.\\.\\. \\d+ (more|common frames omitted))");
+
+    /**
+     * A failure of a workload with the last lines it printed, which say what a person can act on; the failure alone
+     * when it printed none or they could not be read.
+     */
+    public static @NonNull Microcopy withLastLines(@NonNull Microcopy failure, int workloadId) {
+        try {
+            InstanceService.Resolved resolved = new InstanceService().resolve(workloadId);
+            return resolved.runtime() instanceof ConsoleStreamSupport support ? withLastLines(failure, workloadId,
+                support.consoleTail(resolved.spec().handle(), LAST_LINES_READ)) : failure;
+        } catch (IOException | RuntimeException unread) {
+            Blast.log("CONSOLE: the last lines of", workloadId, "could not be read -", unread.getMessage());
+            return failure;
+        }
+    }
+
+    /**
+     * {@link #withLastLines(Microcopy, int)} over what was read of its output already.
+     *
+     * AIDEV-NOTE: redacted here, where the lines enter the words: a refusal is told to its caller before any store that
+     * redacts it.
+     */
+    public static @NonNull Microcopy withLastLines(@NonNull Microcopy failure, int workloadId,
+                                                   @NonNull String printed) {
+        String lines = lastLines(workloadId, printed);
+        return lines == null ? failure : HohenheimMicrocopy.VIOLATIONS.of("failed_with_last_lines")
+            .withArg("failure", failure).withArg("lines", lines);
+    }
+
+    /**
+     * What a start that found its workload publishing nothing failed of: a program that ended as it started publishes
+     * nothing either, and its exit and last lines are why.
+     *
+     * @return the end of the workload in {@link DeployFailure#EXITED}'s words, else {@code unpublished}
+     */
+    static @NonNull IOException endedOr(@NonNull IOException unpublished, InstanceService.@NonNull Resolved resolved,
+                                        int workloadId, @NonNull InstanceStatus status) {
+        if (status.state() != ContainerState.STOPPED
+                || !(resolved.runtime() instanceof ConsoleStreamSupport support)) {
+            return unpublished;
+        }
+        String handle = resolved.spec().handle();
+        try {
+            Integer exit = support.exitCode(handle);
+            String lines = lastLines(workloadId, support.consoleTail(handle, LAST_LINES_READ));
+            return new DeployFailure.Named(DeployFailure.EXITED, handle + " ended as it started, exit " + exit,
+                Map.of("exit", exit == null ? "-" : exit, "lines", lines == null ? "-" : lines), unpublished);
+        } catch (IOException | RuntimeException unread) {
+            unpublished.addSuppressed(unread);
+            return unpublished;
+        }
+    }
+
+    /** @return the last lines among {@code printed} worth saying, redacted; null when there are none */
+    private static @Nullable String lastLines(int workloadId, @NonNull String printed) {
+        String lines = ConsoleEpisodes.lastLines(ConsoleRedaction.redactWhole(printed, workloadId).lines()
+            .filter(line -> !line.isBlank() && !STACK_FRAME.matcher(line).matches())
+            .collect(Collectors.joining("\n")), LAST_LINES_SAID);
+        return lines == null ? null : lines.substring(Math.max(0, lines.length() - LAST_LINES_LENGTH));
     }
 
     /**

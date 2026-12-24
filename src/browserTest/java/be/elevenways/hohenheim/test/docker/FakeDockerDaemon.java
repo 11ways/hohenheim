@@ -1346,6 +1346,11 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 beforeStart);
         }
 
+        @Override
+        public void endPreDeploy(@NonNull InstanceSpec spec) throws IOException {
+            FakeDockerDaemon.this.sharedBridgeDriver().endPreDeploy(spec);
+        }
+
         /**
          * A database attachment's link network joins the workload to its engine before start
          * (InstanceDatabaseNetworks): the fake keeps the networks and refuses a member it does not hold, as the

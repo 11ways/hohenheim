@@ -50,4 +50,11 @@ public interface PreDeploySupport {
     @NonNull Outcome runPreDeploy(@NonNull InstanceSpec spec, @NonNull List<String> argv,
                                   @NonNull Map<String, String> env, long timeoutMs, int tailLines,
                                   @NonNull BeforeStart beforeStart) throws IOException;
+
+    /**
+     * Ends and removes the one-shot of a release that a stopped Hohenheim left running; nothing when none is there.
+     *
+     * @throws IOException when the daemon could not establish it gone
+     */
+    void endPreDeploy(@NonNull InstanceSpec spec) throws IOException;
 }

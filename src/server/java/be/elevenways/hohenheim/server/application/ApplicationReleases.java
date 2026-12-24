@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.docker.*;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.RestoreWaits;
 import be.elevenways.hohenheim.server.instance.StaticSiteKind;
@@ -359,13 +360,13 @@ public final class ApplicationReleases {
                         reusableStatus(docker, servingId, storedSettings(serving));
                     if (ReleaseInputs.changedBeyondSource(applicationId, serving, live != null).isEmpty()) {
                         if (live != null) {
-                            ReleaseEngine.requireHealthy(live, storedSettings(serving), serverId);
+                            ReleaseEngine.requireHealthy(servingId, live, storedSettings(serving), serverId);
                             return new Release(servingId, live, null, unchangedWords(applicationName, serving));
                         }
                         // The immutable image and encrypted variable snapshot still represent
                         // this source; restarting needs neither a checkout nor a rebuild.
                         InstanceStatus restarted = new InstanceService().deploy(servingId);
-                        ReleaseEngine.requireHealthy(restarted, storedSettings(serving), serverId);
+                        ReleaseEngine.requireHealthy(servingId, restarted, storedSettings(serving), serverId);
                         return new Release(servingId, restarted);
                     }
                 }
@@ -382,7 +383,7 @@ public final class ApplicationReleases {
                         InstanceStatus live =
                             reusableStatus(docker, servingId, storedSettings(serving));
                         if (live != null) {
-                            ReleaseEngine.requireHealthy(live, storedSettings(serving),
+                            ReleaseEngine.requireHealthy(servingId, live, storedSettings(serving),
                                 HostModel.canonicalHostId(serving.get(InstanceModel.HOST_ID)));
                             List<ReleaseInputs.Input> beyond =
                                 ReleaseInputs.changedBeyondSource(applicationId, serving, true);
@@ -395,7 +396,7 @@ public final class ApplicationReleases {
                         }
                     }
                     InstanceStatus restarted = new InstanceService().deploy(servingId);
-                    ReleaseEngine.requireHealthy(restarted, storedSettings(serving),
+                    ReleaseEngine.requireHealthy(servingId, restarted, storedSettings(serving),
                         HostModel.canonicalHostId(serving.get(InstanceModel.HOST_ID)));
                     return new Release(servingId, restarted);
                 }
@@ -491,10 +492,42 @@ public final class ApplicationReleases {
         int servingId = serving.get(InstanceModel.ID);
         InstanceStatus[] started = new InstanceStatus[1];
         inScopeUnchecked(applicationId, () -> started[0] = new InstanceService().deploy(servingId));
-        ReleaseEngine.requireHealthy(started[0], storedSettings(serving),
+        ReleaseEngine.requireHealthy(servingId, started[0], storedSettings(serving),
             HostModel.canonicalHostId(serving.get(InstanceModel.HOST_ID)));
         ApplicationUpstreams.invalidate(applicationId);
         return started[0];
+    }
+
+    /**
+     * Runs the serving release's command before each deploy on kept folders a restore just put back, while the app
+     * stands stopped; nothing for an app without one, or that nothing serves.
+     *
+     * AIDEV-NOTE: the release stays and its data becomes older than it, which no start makes good: a start of a release
+     * runs no command (its own deploy ran it), so a program that migrates its data there refused to start on what it
+     * was given back (Gobelijn, 2026-12-24). An app that was stopped too: its later Start runs none either.
+     *
+     * @throws Violations in the words a deploy refuses with when the command fails or its time is up
+     */
+    public static void prepareRestored(int applicationId) {
+        Row serving = ownedServing(applicationId);
+        if (serving == null) {
+            return;
+        }
+        int servingId = serving.get(InstanceModel.ID);
+        inScopeUnchecked(applicationId, () -> PreDeployCommand.run(line -> Blast.log("APPLICATION: restore of",
+            applicationId, "-", ConsoleRedaction.redactWhole(line, servingId)), servingId, storedSettings(serving)));
+    }
+
+    /**
+     * Ends the command {@link #prepareRestored} ran when Hohenheim stopped, before its folders are put back again.
+     *
+     * @throws IllegalStateException when it may still run
+     */
+    public static void endPreparing(int applicationId) {
+        Row serving = ownedServing(applicationId);
+        if (serving != null && !trimmed(storedSettings(serving).get(InstanceKindFields.PRE_DEPLOY_COMMAND)).isEmpty()) {
+            new InstanceService().endPreDeploy(serving.get(InstanceModel.ID));
+        }
     }
 
     /**

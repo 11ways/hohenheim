@@ -216,6 +216,18 @@ public interface VolumeOperations {
     void ownAs(@NonNull String hostPath, int uid, int gid);
 
     /**
+     * Give a folder just put back from the archive of an app that ran as its own user to the app it was put back
+     * into: what that user owned in it, its group and the ACL entries naming it alike, becomes {@code uid}'s; root's,
+     * a shared folder's group and every other owner stay as archived.
+     *
+     * AIDEV-NOTE: the number to replace is read off the folder itself, as the archive laid it: such an app's folder is
+     * given to its user at every deploy ({@link #own}), so its top names that user in every archive, an older one and
+     * one made on another server among them, and no manifest has to. Asked before anything runs on the folder and
+     * before {@link #own} gives its top to {@code uid}.
+     */
+    void renumber(@NonNull String hostPath, int uid);
+
+    /**
      * Give a shared folder its group: the group and the setgid bit on the folder itself, and a default ACL giving the
      * group read and write, so what one writer makes inside it the next may change.
      */
@@ -494,6 +506,7 @@ public interface VolumeOperations {
 
         @Override public void own(@NonNull String hostPath, int uid) { throw refuse(); }
         @Override public void ownAs(@NonNull String hostPath, int uid, int gid) { throw refuse(); }
+        @Override public void renumber(@NonNull String hostPath, int uid) { throw refuse(); }
         @Override public void share(@NonNull String hostPath, int group) { throw refuse(); }
         @Override public int claimGroup(@NonNull String hostPath, @Nullable Integer own) { throw refuse(); }
         @Override public void mapGroup(@NonNull String hostPath) { throw refuse(); }
