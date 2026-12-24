@@ -18,7 +18,7 @@
 {% snippet addField() %}
 {% if add != null %}{% render "zenitcms:form/page-action" var:page=add var:inline=true var:lead=null var:formSave=null %}{% /if %}
 {% /snippet %}
-<section class="cms-resource-list-page" state:hawkeye.form.unsaved={% false %} state:hawkeye.form.changed={% [] %}>
+<section class="cms-resource-list-page cms-record-tab-page" state:hawkeye.form.unsaved={% false %} state:hawkeye.form.changed={% [] %}>
     {% if head != null %}{% render "zenitcms:record-head" var:head=head var:formSave=formSave %}{% /if %}
     <div data-project-addresses state:hawkeye.form.unsaved={% false %} state:hawkeye.form.changed={% [] %}>
         {% each sections as section key section.resourceSlug %}

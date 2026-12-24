@@ -9,38 +9,40 @@
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
-<section class="cms-resource-list-page">
+<section class="cms-resource-list-page cms-record-tab-page">
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     {% each sections as section key section.resourceSlug %}
     {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug %}
     {% /each %}
 
-    <h2>{{ t("recent_runs") }}</h2>
-    {% if runs %}
-    <pl-table>
-        <pl-table-header><pl-table-row>
-            <pl-table-head>{{ t("started") }}</pl-table-head>
-            <pl-table-head>{{ t("state") }}</pl-table-head>
-            <pl-table-head>{{ t("steps") }}</pl-table-head>
-        </pl-table-row></pl-table-header>
-        <pl-table-body>
-            {% each runs as index, run %}
-            <pl-table-row>
-                <pl-table-cell>{% render "zenitcms:cell/datetime" var:value=run.startedAt %}</pl-table-cell>
-                {#- The verdict badge is ScheduleRunStatuses' declared state: this template
-                    does not classify a status, so "running" is not red and "completed with
-                    failures" is not indistinguishable from an outright failure. -#}
-                <pl-table-cell data-run-status={% run.status != null ? run.status.key : "" %}>
-                    {% render "zenitcms:cell/enum-badge" var:value=run.status %}
-                    {% if run.error != "" %} {{ run.error }}{% /if %}
-                </pl-table-cell>
-                <pl-table-cell>{{ run.summary }}</pl-table-cell>
-            </pl-table-row>
-            {% /each %}
-        </pl-table-body>
-    </pl-table>
-    {% else %}
-    <p>{{ t("no_runs") }}</p>
-    {% /if %}
+    <section>
+        <h2>{{ t("recent_runs") }}</h2>
+        {% if runs %}
+        <pl-table>
+            <pl-table-header><pl-table-row>
+                <pl-table-head>{{ t("started") }}</pl-table-head>
+                <pl-table-head>{{ t("state") }}</pl-table-head>
+                <pl-table-head>{{ t("steps") }}</pl-table-head>
+            </pl-table-row></pl-table-header>
+            <pl-table-body>
+                {% each runs as index, run %}
+                <pl-table-row>
+                    <pl-table-cell>{% render "zenitcms:cell/datetime" var:value=run.startedAt %}</pl-table-cell>
+                    {#- The verdict badge is ScheduleRunStatuses' declared state: this template
+                        does not classify a status, so "running" is not red and "completed with
+                        failures" is not indistinguishable from an outright failure. -#}
+                    <pl-table-cell data-run-status={% run.status != null ? run.status.key : "" %}>
+                        {% render "zenitcms:cell/enum-badge" var:value=run.status %}
+                        {% if run.error != "" %} {{ run.error }}{% /if %}
+                    </pl-table-cell>
+                    <pl-table-cell>{{ run.summary }}</pl-table-cell>
+                </pl-table-row>
+                {% /each %}
+            </pl-table-body>
+        </pl-table>
+        {% else %}
+        <p>{{ t("no_runs") }}</p>
+        {% /if %}
+    </section>
 </section>
 {% /block %}

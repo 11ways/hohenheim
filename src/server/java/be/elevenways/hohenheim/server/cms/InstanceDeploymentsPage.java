@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
@@ -32,6 +33,7 @@ import be.elevenways.hohenheim.server.source.GitWebhookProvisioning;
 import be.elevenways.hohenheim.server.source.HookUrls;
 import be.elevenways.hohenheim.server.source.WebhookOutcome;
 import be.elevenways.hohenheim.source.GitSourceSchema;
+import be.elevenways.plumage.component.AccentVariant;
 import be.elevenways.plumage.component.Pager;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
@@ -76,6 +78,7 @@ import be.elevenways.zenit.common.security.StoredRecordPrincipal;
 import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.narration.FieldValueText;
 import be.elevenways.zenit.widget.common.data.WidgetBadge;
+import be.elevenways.zenit.common.ui.BadgeVariant;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.hohenheim.instance.DeployDetail;
 import be.elevenways.hohenheim.instance.InstanceDeploys;
@@ -287,8 +290,10 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
             && PageActions.open(request, this, instance, ROLLBACK.id()) instanceof PageActions.Form form
             ? form.state() : null;
         Map<String, Object> settings = ApplicationReleases.storedSettings(instance);
+        Standing standing = Standing.of(instance);
         InstanceDeploys.Band band = lane.currentCommit().isEmpty() ? null : new InstanceDeploys.Band(
-            lane.currentCommit(), Objects.toString(settings.get(GitSourceSchema.BRANCH), ""), lane.keptCommit(),
+            CmsSupport.resolvedTextOrDefault(standing.title(lane.currentCommit(),
+                Objects.toString(settings.get(GitSourceSchema.BRANCH), ""))), standing.tone(), lane.keptCommit(),
             lane.liveSinceIso(), releaseManaged, lane.keptSameCommit(), lane.keptNewer(), rollbackForm);
         return new InstanceDeploys(instanceId, band,
             new InstanceDeploys.History(releaseManaged, deployments, deployForm, pager),
@@ -412,6 +417,7 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
         Instant liveSince = serving == null ? null : serving.get(InstanceModel.CREATED_AT);
         Integer servingId = serving == null ? null : serving.get(InstanceModel.ID);
         Integer keptId = kept == null ? null : kept.get(InstanceModel.ID);
+        Standing standing = Standing.of(application);
 
         Map<Integer, String> commits = legacyCommits(operations);
         Map<PrincipalRef, String> triggerers = triggerers(operations, reader);
@@ -428,9 +434,9 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
             boolean draining = ReleaseOperationModel.LIFECYCLE.is(
                     row.get(ReleaseOperationModel.STATUS), OperationStatus.DRAINING);
             ReleaseMark mark = candidate == null ? null
-                : draining && candidate.equals(servingId) ? ReleaseMark.LIVE
-                : !succeeded ? null
-                : candidate.equals(servingId) ? ReleaseMark.LIVE
+                : !succeeded && !(draining && candidate.equals(servingId)) ? null
+                // The release that would serve is live only while it runs: its mark says what the band above says.
+                : candidate.equals(servingId) ? standing.live() ? ReleaseMark.LIVE : ReleaseMark.STILL
                 : candidate.equals(keptId) ? ReleaseMark.KEPT
                 : ReleaseMark.REPLACED;
             InstanceDeploys.Status status = statusOf(ReleaseOperationModel.STATUS,
@@ -439,12 +445,14 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
             // log of a build row: without it a release that runs the wrong thing cannot be traced to its build.
             Row build = builtImages.get(Objects.toString(row.get(ReleaseOperationModel.IMAGE_ID), ""));
             Started started = startedBy(row, triggerers);
-            Microcopy markWords = mark == null ? null : draining ? HohenheimMicrocopy.DEPLOYMENTS
-                .of("mark_live_draining") : mark.label;
+            boolean still = mark == ReleaseMark.STILL;
+            Microcopy markWords = mark == null ? null : still ? standing.state()
+                : draining ? HohenheimMicrocopy.DEPLOYMENTS.of("mark_live_draining") : mark.label;
             deployments.add(new Entry(ReleaseOperationModel.MODEL_ID, row.get(ReleaseOperationModel.ID),
                 deploy("release-" + row.get(ReleaseOperationModel.ID),
                 mark == null ? status : new InstanceDeploys.Status(status.value(),
-                    CmsSupport.resolvedTextOrDefault(markWords), status.variant(), status.colorSet(), status.known()),
+                    CmsSupport.resolvedTextOrDefault(markWords), still ? standing.badge() : status.variant(),
+                    still ? null : status.colorSet(), status.known()),
                 ownCommit != null ? ownCommit : candidate == null ? null : commits.get(candidate),
                 releaseDurationMs(row, ranBuilds.get(row.get(ReleaseOperationModel.ID))),
                 row.get(ReleaseOperationModel.STARTED_AT),
@@ -982,16 +990,63 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
             .wording(shortSha(check.remoteCommit()));
     }
 
-    /** Where a succeeded release stands now: serving, kept for one-step rollback, or replaced and removed. */
+    /**
+     * What the release that serves, or would, does now: live while its app runs, else the app's state in the words its
+     * overview's band says it in. The status is the runtime row's ({@link AppRuntimes}), never read anew here.
+     *
+     * @param state     the state's words, null while it is live
+     * @param comesBack whether only a deploy brings its commit back: it was stopped, failed or never started
+     */
+    private record Standing(@Nullable Microcopy state, boolean comesBack, @NonNull AccentVariant tone,
+                            @NonNull BadgeVariant badge) {
+
+        static @NonNull Standing of(@NonNull Row app) {
+            Row runtime = AppRuntimes.of(app);
+            InstanceStatus status = InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
+            if (status == null) {
+                return new Standing(HohenheimMicrocopy.APP_HEALTH.of("status_unknown"), false,
+                    AccentVariant.WARNING, BadgeVariant.WARNING);
+            }
+            if (status == InstanceStatus.ERROR) {
+                return new Standing(WorkloadErrors.stoppageOf(runtime).headline(), true,
+                    AccentVariant.DESTRUCTIVE, BadgeVariant.DESTRUCTIVE);
+            }
+            return AppHealth.workloadServes(status) && status != InstanceStatus.STARTING
+                ? new Standing(null, false, AccentVariant.SUCCESS, BadgeVariant.SUCCESS)
+                : new Standing(status.label().withFilter("case", "sentence"),
+                    status == InstanceStatus.STOPPED || status == InstanceStatus.CREATED, AccentVariant.INFO,
+                    BadgeVariant.SECONDARY);
+        }
+
+        boolean live() {
+            return this.state == null;
+        }
+
+        /** @return the band's title: the live commit and its branch, else the app's state and the commit it concerns */
+        @NonNull Microcopy title(@NonNull String commit, @NonNull String branch) {
+            Microcopy words = this.state != null ? HohenheimMicrocopy.DEPLOYMENTS
+                    .of(this.comesBack ? "stopped_commit" : "state_commit")
+                    .withArg("state", CmsSupport.resolvedTextOrDefault(this.state))
+                : branch.isEmpty() ? HohenheimMicrocopy.DEPLOYMENTS.of("live_commit")
+                : HohenheimMicrocopy.DEPLOYMENTS.of("live_from_branch").withArg("branch", branch);
+            return words.withArg("commit", commit);
+        }
+    }
+
+    /**
+     * Where a succeeded release stands now: serving, the one that would serve while its app does not run (worded by
+     * its {@link Standing}), kept for one-step rollback, or replaced and removed.
+     */
     private enum ReleaseMark {
         LIVE("live", HohenheimMicrocopy.DEPLOYMENTS.of("mark_live")),
+        STILL("still", null),
         KEPT("kept", HohenheimMicrocopy.DEPLOYMENTS.of("mark_kept")),
         REPLACED("replaced", HohenheimMicrocopy.DEPLOYMENTS.of("mark_replaced"));
 
         private final String token;
-        private final Microcopy label;
+        private final @Nullable Microcopy label;
 
-        ReleaseMark(String token, Microcopy label) {
+        ReleaseMark(String token, @Nullable Microcopy label) {
             this.token = token;
             this.label = label;
         }

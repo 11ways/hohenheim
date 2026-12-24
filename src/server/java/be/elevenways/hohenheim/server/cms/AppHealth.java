@@ -514,7 +514,7 @@ final class AppHealth {
      * Whether a workload in this status leaves visitors something to reach. servable() keeps a route through an ERROR
      * (the handler answers its own failure page), which is exactly what a visitor experiences as an error page.
      */
-    private static boolean workloadServes(@NonNull InstanceStatus status) {
+    static boolean workloadServes(@NonNull InstanceStatus status) {
         return status.servable() && status != InstanceStatus.ERROR;
     }
 

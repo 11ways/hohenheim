@@ -10,7 +10,7 @@
 
 {% block "main" %}
 {% setTitle(title) %}
-<section class="cms-resource-list-page">
+<section class="cms-resource-list-page cms-record-tab-page">
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     <pl-alert variant={% summary.spam ? AccentVariant.DESTRUCTIVE : AccentVariant.SUCCESS %}>
         <strong>{% if summary.spam %}{{ t("verdict_spam") }}{% else %}{{ t("verdict_ham") }}{% /if %}</strong>

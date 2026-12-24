@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.FixtureRows;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.RunWaits;
@@ -98,6 +99,7 @@ class ReleasesTabJourneyTest extends HohenheimTestBase {
             Map<String, Object> liveSpec = spec(LIVE_SHA, 512,
                 Map.of("DB_PASSWORD", LIVE_SECRET, "API_URL", "https://api.test"));
             int live = release(shop, "live", liveSpec, InstanceModel.ROLE_SERVING);
+            FixtureRows.stampStatus(live, InstanceModel.STATUS_RUNNING);
             snapshot(operation(shop, OperationStatus.SUCCEEDED, kept, DeployTrigger.WEBHOOK, null, KEPT_SHA,
                 "kept release steps", T0, null), spec(KEPT_SHA, 256,
                 Map.of("DB_PASSWORD", KEPT_SECRET, "API_URL", "https://api.test", "OLD_FLAG", "on")));

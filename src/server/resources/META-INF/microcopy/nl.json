@@ -28271,5 +28271,7 @@
   "move_server_name_shared": {"text": "{$name} kan niet verhuizen: {$address} wordt ook bediend door {$sharer}, dat niet meeverhuist, en een naam verhuist in zijn geheel naar een andere server. U kunt {$address} weghalen bij {$sharer} of {$sharer} pauzeren, en {$name} daarna opnieuw verhuizen.", "scope": "instance_migrate"},
   "move_server_target_keeps_sharers": {"text": "{$server} neemt nog geen verschillende adressen van één naam mee: werk {$server} bij om ze te verplaatsen.", "scope": "instance_migrate"},
   "move_server_source_unaddressed": {"text": "{$address} heeft een {$type}-record, en het veld {$field} van {$server} is niet ingevuld (in de instellingen van zijn host), dus een verhuizing kan niet weten of dat record naar {$server} wijst en moet wijzigen. U kunt het invullen, of het record verwijderen als {$server} zo'n adres niet heeft, en daarna opnieuw verhuizen.", "scope": "instance_migrate"},
-  "move_server_source_unknown": {"text": "Het publieke adres van de server die {$address} verliet is niet ingesteld (in de instellingen van zijn host), dus niets zegt of zijn record daarheen wijst, en het bleef zoals het is: u moet {$address} zelf naar {$to} laten wijzen.", "scope": "instance_migrate"}
+  "move_server_source_unknown": {"text": "Het publieke adres van de server die {$address} verliet is niet ingesteld (in de instellingen van zijn host), dus niets zegt of zijn record daarheen wijst, en het bleef zoals het is: u moet {$address} zelf naar {$to} laten wijzen.", "scope": "instance_migrate"},
+  "state_commit": {"text": "{$state}: commit {$commit}", "scope": "deployments"},
+  "stopped_commit": {"text": "{$state}. Commit {$commit} komt terug wanneer de app wordt uitgerold.", "scope": "deployments"}
 }

@@ -11,7 +11,7 @@
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
-<section class="cms-resource-list-page">
+<section class="cms-resource-list-page cms-record-tab-page">
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     {% if disclosedToken %}
     <pl-one-time-secret heading={% t("registration_token_disclosure_title", scope: "site") %} warning={% t("registration_token_disclosure_warning", scope: "site") %} value={% disclosedToken %}></pl-one-time-secret>

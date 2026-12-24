@@ -31,7 +31,7 @@
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
-<section class="cms-resource-list-page">
+<section class="cms-resource-list-page cms-record-tab-page">
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     {% if disclosedTokens %}
     <pl-one-time-secret heading={% t("dyndns_disclosure_title", scope: "dns_record") %} warning={% t("dyndns_disclosure_warning", scope: "dns_record") %} value={% disclosedTokens %}></pl-one-time-secret>

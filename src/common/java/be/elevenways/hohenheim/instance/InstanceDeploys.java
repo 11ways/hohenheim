@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.instance;
 
 import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
+import be.elevenways.plumage.component.AccentVariant;
 import be.elevenways.plumage.component.Pager;
 import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.zenit.cms.common.render.action.PageFormState;
@@ -31,16 +32,17 @@ public record InstanceDeploys(int instanceId, @Nullable Band band, @NonNull Hist
                               @Nullable Previews previews, @Nullable Source source) {
 
     /**
-     * The live release band.
+     * The band of the release that serves, or would while its app does not run.
      *
-     * @param branch        the branch the deploys come from, "" when the source names none
+     * @param title         what it does now and its commit: live, or in the app's own state (stopped, starting, ...)
+     * @param tone          the band's variant, success only while it is live
      * @param keepsReleases whether the lane keeps a previous release (an application does, a workspace never)
      * @param keptCommit    the kept release's short commit, "" for none
      * @param liveSinceIso  when the live release started serving, "" when unknown
      * @param rollbackForm  the placed rollback operation's form, set only where its offer stands for this reader
      */
     @HawkeyeClass
-    public record Band(@NonNull String currentCommit, @NonNull String branch, @NonNull String keptCommit,
+    public record Band(@NonNull String title, @NonNull AccentVariant tone, @NonNull String keptCommit,
                        @NonNull String liveSinceIso,
                        boolean keepsReleases, boolean keptSameCommit, boolean keptNewer,
                        @Nullable PageFormState rollbackForm) {

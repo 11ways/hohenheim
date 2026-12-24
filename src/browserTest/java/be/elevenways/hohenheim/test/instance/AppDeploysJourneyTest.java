@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.source.WebhookOutcome;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.FixtureRows;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -192,6 +193,8 @@ class AppDeploysJourneyTest extends HohenheimTestBase {
             created[0] = row.get(InstanceModel.ID);
         });
         releaseIds.add(created[0]);
+        // A release runs once it was deployed; which of them serves is its role.
+        FixtureRows.stampStatus(created[0], InstanceModel.STATUS_RUNNING);
         return created[0];
     }
 
@@ -402,8 +405,23 @@ class AppDeploysJourneyTest extends HohenheimTestBase {
         //    open, and a deploy started elsewhere shows with its live log, all on the one page load.
         assertThat(body).as("step 6: the tab is one live part").contains("<hh-instance-deploys")
             .as("step 6: an idle tab follows no deploy log").doesNotContain("data-hh-deploy-live");
-        navigateToApp(pageUrl());
+        // The tab bar stands on every tab where the overview has it, and a tab's cards stand the section gap apart.
+        String strip = "a[href$='/page/overview']";
+        String gaps = "() => { const cards = [...document.querySelectorAll('.cms-record-tab-page pl-card,"
+            + " .cms-record-tab-page pl-alert')].filter(card => !card.parentElement.closest('pl-card'))"
+            + ".map(card => card.getBoundingClientRect()); return cards.slice(1).map((card, at) =>"
+            + " Math.round(card.top - cards[at].bottom)); }";
+        navigateToApp("/admin/instances/" + applicationId + "/page/overview");
         waitForHydration();
+        double beside = this.page.locator(strip).first().boundingBox().y;
+        for (String tab : List.of("console", HohenheimSlugs.Tab.DEPLOYMENTS)) {
+            navigateToApp("/admin/instances/" + applicationId + "/page/" + tab);
+            waitForHydration();
+            assertThat(this.page.locator(strip).first().boundingBox().y).as("step 6: %s, the tab bar stands", tab)
+                .isEqualTo(beside);
+            assertThat((List<?>) this.page.evaluate(gaps)).as("step 6: %s, the cards stand apart", tab)
+                .isNotEmpty().allSatisfy(gap -> assertThat(((Number) gap).intValue()).isEqualTo(28));
+        }
         this.page.evaluate("name => { window.hhRenders = 0; document.addEventListener(name, () => window.hhRenders++); }",
             Hawkeye.NAVIGATION_RENDERED_EVENT);
         click("[data-hh-rollback] [data-cms-page-action-submit]");
@@ -413,6 +431,25 @@ class AppDeploysJourneyTest extends HohenheimTestBase {
         assertIsVisible(".pl-alertdialog-modal[data-open]", "step 6: the open confirmation held through the push");
         assertThat(pageRenders()).as("step 6: the push rendered no page, the part redrew alone").isZero();
         click("[data-cms-confirm-cancel]");
+
+        // 6a. Its app is stopped: band and history row say so in place, with the commit a deploy brings back, and
+        //     neither says Live; started again both do.
+        String bandTitle = "[data-hh-live-release] pl-alert-title";
+        FixtureRows.stampStatus(liveId, InstanceModel.STATUS_STOPPED);
+        waitForText(bandTitle, "Stopped. Commit aaaa1111 comes back when the app is deployed.");
+        assertThat(this.page.locator("[data-hh-release-mark='live']").count()).as("step 6a: no row is live").isZero();
+        assertThat(getTextContent("[data-hh-release-mark='still'] pl-badge").strip())
+            .as("step 6a: the row's mark says the same").isEqualTo("Stopped");
+        assertThat(getTextContent("[data-hh-live-release]")).as("step 6a: the kept release and the deploy's time stay")
+            .contains("bbbb2222").contains("Deployed");
+        FixtureRows.stampStatus(liveId, InstanceModel.STATUS_STARTING);
+        waitForText(bandTitle, "Starting: commit aaaa1111");
+        FixtureRows.stampStatus(liveId, InstanceModel.STATUS_ERROR);
+        waitForText(bandTitle, "Stopped after an error. Commit aaaa1111");
+        FixtureRows.stampStatus(liveId, InstanceModel.STATUS_RUNNING);
+        waitForText(bandTitle, "Live: commit aaaa1111 from main");
+        waitForSelector("[data-hh-release-mark='live']");
+        assertThat(pageRenders()).as("step 6a: no page was rendered for it").isZero();
         Row running = Models.get(BuildOperationModel.class).createEmptyRow();
         running.set(BuildOperationModel.FOR_MODEL, InstanceModel.MODEL_ID.toString());
         running.set(BuildOperationModel.FOR_ID, applicationId);

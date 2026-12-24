@@ -7,7 +7,7 @@
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
-<section class="cms-resource-list-page">
+<section class="cms-resource-list-page cms-record-tab-page">
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     <pl-card data-hh-remembered-names>
         <pl-card-header>

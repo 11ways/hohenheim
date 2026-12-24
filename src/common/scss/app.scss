@@ -432,11 +432,10 @@
         }
     }
 
-    // Deploys tab: the live band, history, previews and recent pushes stand apart as the record overview's cards do
-    .hh-deploys {
-        display: flex;
-        flex-direction: column;
-        gap: var(--pl-space-lg);
+    // Deploys tab: its live part draws no box of its own, so the band, history, previews and recent pushes in it stand
+    // apart as a record tab's blocks do (zenit-cms' cms-record-tab-page).
+    hh-instance-deploys > * + * {
+        @include m.page-section-gap(margin-block-start);
     }
 
     .hh-deploys-sub {
@@ -581,7 +580,6 @@
         flex-wrap: wrap;
         align-items: center;
         gap: var(--pl-space-sm) var(--pl-space-md);
-        margin-block-end: var(--pl-space-md);
     }
 
     .hh-console-mode-hint {
@@ -603,15 +601,13 @@
         align-items: center;
         justify-content: flex-end;
         gap: var(--pl-space-sm);
-        margin-block-end: var(--pl-space-md);
 
         > .cms-list-search {
             margin-inline-end: auto;
         }
     }
 
-    .hh-server-overview,
-    .hh-instance-migrate {
+    .hh-server-overview {
         .hh-overview-card {
             margin-bottom: var(--pl-space-md);
         }
@@ -1152,12 +1148,6 @@
     }
 
     // A template's Game page tab (template-game-page.hwk): its lead with Export, then how it asks beside its facts.
-    .hh-game-page {
-        display: flex;
-        flex-direction: column;
-        gap: var(--pl-space-md);
-    }
-
     .hh-game-page-lead {
         display: flex;
         flex-wrap: wrap;

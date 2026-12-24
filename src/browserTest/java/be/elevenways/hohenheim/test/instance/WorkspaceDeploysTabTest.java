@@ -119,10 +119,11 @@ class WorkspaceDeploysTabTest extends HohenheimTestBase {
         assertThat(body)
             .as("step 4: the When and Took cells never wrap word by word").contains("hh-deploys-when");
 
-        // 5. The live band leads a workspace too: what serves now, and in words why there is no way back.
+        // 5. The band leads a workspace too: it is stopped, so its commit comes back with a deploy, never "Live"; and
+        //    in words why there is no way back.
         assertThat(body)
-            .as("step 5: the band names the live commit and branch")
-            .contains("Live: commit e590c03e from hohenheim-rewrite")
+            .as("step 5: the band names the commit a stopped workspace comes back with")
+            .contains("Stopped. Commit e590c03e comes back when the app is deployed.").doesNotContain("Live: commit")
             .as("step 5: and says why a workspace has nothing to roll back to")
             .contains("no earlier release to go back to")
             .as("step 5: without offering a rollback").doesNotContain("Roll back");

@@ -28271,5 +28271,7 @@
   "move_server_name_shared": {"text": "{$name} cannot move: {$address} is also served by {$sharer}, which does not move with it, and a name moves to another server whole. Take {$address} off {$sharer} or pause {$sharer}, then move {$name} again.", "scope": "instance_migrate"},
   "move_server_target_keeps_sharers": {"text": "{$server} does not take several addresses of one name along yet: update {$server} to move them.", "scope": "instance_migrate"},
   "move_server_source_unaddressed": {"text": "{$address} has an {$type} record, and the {$field} of {$server} is not set (in its host's settings), so a move cannot tell whether that record points at {$server} and has to change. Set it, or delete the record if {$server} has no such address, then move again.", "scope": "instance_migrate"},
-  "move_server_source_unknown": {"text": "The public address of the server {$address} left is not set (in its host's settings), so nothing tells whether its record points there, and it was left as it is: point {$address} to {$to} yourself.", "scope": "instance_migrate"}
+  "move_server_source_unknown": {"text": "The public address of the server {$address} left is not set (in its host's settings), so nothing tells whether its record points there, and it was left as it is: point {$address} to {$to} yourself.", "scope": "instance_migrate"},
+  "state_commit": {"text": "{$state}: commit {$commit}", "scope": "deployments"},
+  "stopped_commit": {"text": "{$state}. Commit {$commit} comes back when the app is deployed.", "scope": "deployments"}
 }

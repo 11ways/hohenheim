@@ -29,7 +29,7 @@
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
-<section class="cms-resource-list-page">
+<section class="cms-resource-list-page cms-record-tab-page">
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     {% if goneTitle != null %}
     <pl-alert variant="warning" data-devices-gone="1">
@@ -47,7 +47,7 @@
     {% /if %}
     {#- The devices table is its own section under its own heading, the Add a device in that heading's actions, so
         it never reads as part of the install-media section beside it. -#}
-    <section id="devices" class="mb-xl">
+    <section id="devices">
         <pl-section-header>
             <h2>{{ t("plural") }}</h2>
             {% if add != null %}
@@ -93,7 +93,7 @@
     </section>
 
     {% if mediaSection %}
-    <section id="attach-media" class="mb-xl">
+    <section id="attach-media">
         <pl-section-header>
             <h2>{{ t("install_media") }}</h2>
             <pl-section-header-actions>

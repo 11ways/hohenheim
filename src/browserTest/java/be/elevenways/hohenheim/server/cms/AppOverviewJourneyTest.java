@@ -38,10 +38,12 @@ import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.history.HistoryVisibility;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.widget.common.WidgetInstance;
 import be.elevenways.zenit.widget.common.data.UsageData;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
@@ -53,6 +55,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -926,6 +929,47 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             assertThat(adminGet("/admin/instances?filter.status=running").body())
                 .as("step 2a: so does its row in the list").contains("app-journey-released")
                 .doesNotContain("It is not running");
+
+            // 2a'. A Stop, then a start, end while the overview stands open: until the run's end the page's own paint
+            //      stands and nothing is read for it; then the band and the gauges turn in place, read once. A running
+            //      app without an address has no more to say than "Running" beside its title, so it has no band.
+            for (boolean stops : List.of(true, false)) {
+                String step = stops ? "step 2a', stopped" : "step 2a', started";
+                Row run = openRun(id);
+                try {
+                    navigateToApp("/admin/instances/" + id + "/page/overview");
+                    waitForHydration();
+                    List<String> reads = new CopyOnWriteArrayList<>();
+                    page.onRequest(request -> {
+                        if (request.url().contains("cms_record_overview")) reads.add(request.url());
+                    });
+                    page.evaluate("() => { window.hhStands = true; }");
+                    String gauges = "hh-instance-gauges";
+                    assertThat(page.locator(gauges).count()).as(step + ": as the page drew it").isEqualTo(stops ? 1 : 0);
+                    FixtureRows.stampStatus(release[0], stops ? InstanceModel.STATUS_STOPPED
+                        : InstanceModel.STATUS_RUNNING);
+                    assertThat(reads).as(step + ": nothing is read while the run goes").isEmpty();
+                    run.set(OperationRunModel.STATUS, OperationRunStatus.SUCCEEDED.storageKey());
+                    run.set(OperationRunModel.ENDED_AT, Now.instant());
+                    Models.get(OperationRunModel.class).save(run);
+                    waitForSelector(stops ? "[data-cms-record-health='unknown']" : gauges + " [data-live-gauge]");
+                    assertThat(page.locator("[data-cms-record-health]").count()).as(step + ": the band follows")
+                        .isEqualTo(stops ? 1 : 0);
+                    assertThat(page.locator(gauges).count()).as(step + ": the gauges follow").isEqualTo(stops ? 0 : 1);
+                    assertThat(page.locator("cms-record-overview-live").textContent().contains("Stopped"))
+                        .as(step + ": and says what the app does now").isEqualTo(stops);
+                    assertThat(page.evaluate("() => window.hhStands")).as(step + ": on the same page").isEqualTo(true);
+                    assertThat(reads).as(step + ": THE ASSERTION, read at the run's end").isNotEmpty();
+                    String reread = reads.getFirst();
+                    DatasourceProbe probe = DatasourceProbe.on(
+                        (SqlDatasource) Models.get(InstanceModel.class).getResolvedDatasource());
+                    int asked = probe.statementsOf(() -> page.request().get(reread)).executed().size();
+                    System.out.println(step + ": " + reads.size() + " re-read(s), one asks " + asked + " statements");
+                    assertThat(asked).as(step + ": what one re-read asks the database").isLessThan(150);
+                } finally {
+                    HardDeletes.row(Models.get(OperationRunModel.class), run);
+                }
+            }
 
             // 2b. The Instances list draws and filters the release's status: the app is among the running ones, read
             //     as Running there, and no longer among the never-started.

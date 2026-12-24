@@ -15,7 +15,7 @@
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
-<section class="cms-resource-list-page">
+<section class="cms-resource-list-page cms-record-tab-page">
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     <div class="hh-tab-tools">
         {% if canAddFile %}
@@ -36,30 +36,32 @@
         </pl-card-content>
     </pl-card>
 
-    <h2>{{ t("files") }}</h2>
-    {% if files %}
-    <pl-table striped={% true %}>
-        <pl-table-header><pl-table-row>
-            <pl-table-head>{{ t("path") }}</pl-table-head>
-            <pl-table-head>{{ t("mode") }}</pl-table-head>
-        </pl-table-row></pl-table-header>
-        <pl-table-body>
-            {% each files as index, file %}
-            <pl-table-row>
-                <pl-table-cell>
-                    {% if file.get("editTarget") != null %}
-                    <a use:Zenit.route={% file.get("editTarget") %}><code>{{ file.get("path") }}</code></a>
-                    {% else %}
-                    <code>{{ file.get("path") }}</code>
-                    {% /if %}
-                </pl-table-cell>
-                <pl-table-cell><code>{{ file.get("mode") }}</code></pl-table-cell>
-            </pl-table-row>
-            {% /each %}
-        </pl-table-body>
-    </pl-table>
-    {% else %}
-    <p>{{ t("no_files") }}</p>
-    {% /if %}
+    <section>
+        <h2>{{ t("files") }}</h2>
+        {% if files %}
+        <pl-table striped={% true %}>
+            <pl-table-header><pl-table-row>
+                <pl-table-head>{{ t("path") }}</pl-table-head>
+                <pl-table-head>{{ t("mode") }}</pl-table-head>
+            </pl-table-row></pl-table-header>
+            <pl-table-body>
+                {% each files as index, file %}
+                <pl-table-row>
+                    <pl-table-cell>
+                        {% if file.get("editTarget") != null %}
+                        <a use:Zenit.route={% file.get("editTarget") %}><code>{{ file.get("path") }}</code></a>
+                        {% else %}
+                        <code>{{ file.get("path") }}</code>
+                        {% /if %}
+                    </pl-table-cell>
+                    <pl-table-cell><code>{{ file.get("mode") }}</code></pl-table-cell>
+                </pl-table-row>
+                {% /each %}
+            </pl-table-body>
+        </pl-table>
+        {% else %}
+        <p>{{ t("no_files") }}</p>
+        {% /if %}
+    </section>
 </section>
 {% /block %}

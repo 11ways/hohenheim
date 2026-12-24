@@ -9,7 +9,7 @@
 
 {% block "main" %}
 {% snippet mark(words: Microcopy) %} <span class="hh-game-page-mark" data-game-page-mark>{{ words }}</span>{% /snippet %}
-<section class="cms-resource-list-page hh-game-page" data-game-page>
+<section class="cms-resource-list-page cms-record-tab-page" data-game-page>
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     {% if page != null %}
     <div class="hh-game-page-lead">

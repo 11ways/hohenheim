@@ -9,13 +9,9 @@
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
-<section class="cms-resource-list-page" data-hh-server-screen>
+<section class="cms-resource-list-page cms-record-tab-page" data-hh-server-screen>
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
-    {#- The carrier form every line's Change and Remove submit through by form=, so its dialog and gate come with it. -#}
-    <form id="hh-screen-actions-form" method="post" hidden>
-        {% csrf() %}
-    </form>
-    <section class="mb-xl" data-hh-server-screen-card>
+    <section data-hh-server-screen-card>
         <pl-section-header>
             <h2>{{ card.title }}</h2>
         </pl-section-header>
@@ -24,7 +20,7 @@
         {% if card.waits != null %}<p data-hh-screen-waits>{{ card.waits }}</p>{% /if %}
     </section>
     {% if card.brightnessLead != null %}
-    <section class="mb-xl" data-hh-screen-brightness>
+    <section data-hh-screen-brightness>
         <pl-section-header>
             <h2>{{ t("screen_brightness") }}</h2>
             {% if card.addHours != null or card.clear != null %}
@@ -52,11 +48,11 @@
         {% /if %}
     </section>
     {% /if %}
-    <section class="mb-xl" data-hh-screen-today>
+    <section data-hh-screen-today>
         <pl-schedule from={% card.day %} fromHour={% 0 %} toHour={% 24 %} rows={% card.strips %} fit={% true %}
                      label={% card.today %} rowHeading={% card.today %} navigates={% false %}></pl-schedule>
     </section>
-    <section class="mb-xl" data-hh-screen-rows>
+    <section data-hh-screen-rows>
         <pl-section-header>
             <h2>{{ t("screen_shows_head") }}</h2>
             {% if card.add != null %}
@@ -94,5 +90,10 @@
         {% /if %}
         <p class="text-muted" data-hh-screen-note>{{ card.note }}</p>
     </section>
+    {#- The carrier form every line's Change and Remove submit through by form=, so its dialog and gate come with it.
+        Last, as it draws nothing the block after it would stand apart from. -#}
+    <form id="hh-screen-actions-form" method="post" hidden>
+        {% csrf() %}
+    </form>
 </section>
 {% /block %}

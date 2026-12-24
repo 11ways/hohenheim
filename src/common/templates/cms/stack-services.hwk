@@ -12,7 +12,7 @@
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
-<section class="cms-resource-list-page">
+<section class="cms-resource-list-page cms-record-tab-page">
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     <div class="hh-tab-tools">
         <pl-button variant="primary" use:Zenit.route={% addServiceTarget %} id="add-service-link">{{ t("add_service") }}</pl-button>

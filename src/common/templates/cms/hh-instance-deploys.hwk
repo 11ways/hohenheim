@@ -23,10 +23,11 @@
         {% if shown.band != null %}
         {% let band = shown.band %}
         {#- The live release first, as the record overview leads with its verdict: what serves
-            now, and the one-step way back when a previous release is kept. A workspace says in
-            words why it has no way back, rather than leaving the band out. -#}
-        <pl-alert class="cms-record-health" variant={% "success" %} data-hh-live-release>
-            <pl-alert-title>{% if band.branch != "" %}{{ t("live_from_branch", commit: band.currentCommit, branch: band.branch) }}{% else %}{{ t("live_commit", commit: band.currentCommit) }}{% /if %}</pl-alert-title>
+            now (or that the app does not run, and which commit comes back), and the one-step
+            way back when a previous release is kept. A workspace says in words why it has no
+            way back, rather than leaving the band out. -#}
+        <pl-alert class="cms-record-health" variant={% band.tone %} data-hh-live-release>
+            <pl-alert-title>{{ band.title }}</pl-alert-title>
             <pl-alert-description>
                 {% if band.liveSinceIso != "" %}<span>{{ t("live_since") }} <pl-relative-time datetime={% band.liveSinceIso %} wording={% wording %} title={% band.liveSinceIso %}></pl-relative-time>.</span>{% /if %}
                 {% if !band.keepsReleases %}{{ t("live_workspace_no_rollback") }}{% elseif band.keptSameCommit %}{{ t("live_kept_same_commit", commit: band.keptCommit) }}{% elseif band.keptNewer %}{{ t("live_kept_newer", commit: band.keptCommit) }}{% elseif band.keptCommit != "" %}{{ t("live_kept", commit: band.keptCommit) }}{% else %}{{ t("live_nothing_kept") }}{% /if %}
@@ -75,7 +76,7 @@
                             <pl-table-cell>{{ deploy.kindLabel }}{% if deploy.triggerText != "" %}<div class="hh-deploys-sub" data-hh-deploy-trigger={% deploy.trigger %}>{{ deploy.triggerText }}</div>{% /if %}</pl-table-cell>
                             {% /if %}
                             <pl-table-cell>
-                                {% if deploy.mark == "live" %}<pl-badge variant={% "success" %}>{{ deploy.status.label }}</pl-badge>{% elseif deploy.mark == "kept" %}<pl-badge variant={% "info" %}>{{ deploy.status.label }}</pl-badge>{% elseif deploy.mark == "replaced" %}<pl-badge variant={% "secondary" %}>{{ deploy.status.label }}</pl-badge>{% elseif deploy.status.known %}<pl-badge variant={% deploy.status.variant %} colorSet={% deploy.status.colorSet %}>{% if deploy.status.label != null %}{{ deploy.status.label }}{% else %}{{ deploy.status.value }}{% /if %}</pl-badge>{% else %}{{ deploy.status.value }}{% /if %}
+                                {% if deploy.mark == "live" %}<pl-badge variant={% "success" %}>{{ deploy.status.label }}</pl-badge>{% elseif deploy.mark == "still" %}<pl-badge variant={% deploy.status.variant %}>{{ deploy.status.label }}</pl-badge>{% elseif deploy.mark == "kept" %}<pl-badge variant={% "info" %}>{{ deploy.status.label }}</pl-badge>{% elseif deploy.mark == "replaced" %}<pl-badge variant={% "secondary" %}>{{ deploy.status.label }}</pl-badge>{% elseif deploy.status.known %}<pl-badge variant={% deploy.status.variant %} colorSet={% deploy.status.colorSet %}>{% if deploy.status.label != null %}{{ deploy.status.label }}{% else %}{{ deploy.status.value }}{% /if %}</pl-badge>{% else %}{{ deploy.status.value }}{% /if %}
                             </pl-table-cell>
                             <pl-table-cell class="hh-deploys-when">
                                 {% if deploy.startedAtIso != "" %}
