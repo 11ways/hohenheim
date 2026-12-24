@@ -179,7 +179,11 @@ gates checked again after the bounded upload. A site manager does not thereby ga
 The POST carries raw JAR bytes. The acceptance response contains `operation_id`,
 `status: pending` and `artifact_sha256`. Poll the operation until `succeeded`,
 `failed` or `interrupted`; `pending` and `running` are not successful deployments.
-The operation also carries `instance_id`, `image_id` and a safe `error` code.
+The operation also carries `instance_id`, `image_id`, a safe `error` code and, for a
+release refused in words, that `reason`: the words the app's Deploys tab shows. A key
+that may not read its server reads that the reason is withheld, unless the refusal
+has words naming no server. `reason` is null for a failure Hohenheim has no words for:
+its text can carry a secret, so only the server's log has it, by the operation's id.
 A controller restart marks unfinished old operations interrupted.
 
 JARs are content-addressed and immutable. A per-application lock serializes artifact
@@ -225,10 +229,13 @@ command or runtime-default changes are refused before stopping the workload:
 pairing the old image with newer configuration is not a coherent recovery point.
 Code-only rollback remains backupable through the serving artifact's identity.
 A new version of the app's built-in runtime image, which an update of Hohenheim
-brings, is such a runtime-default change too: until the app is deployed once
-after the update, its backups are refused. A backup made before the update still
-restores as a new app, on the image it carries; the restored app takes the new
-version at its next deploy.
+brings, is no such change: the backup carries the image that serves. Restored as a
+new app it runs on that image, and the restored app takes the new version at its next
+deploy. An archive of before 2026-12-24 does not tell which version its image was built
+on, so the app restored from it always takes the version here at its next deploy.
+A backup asked while the version a deploy just replaced still finishes its last
+requests waits until that one stopped, and is refused in words past the app's own
+drain time and the time its stop takes.
 
 `ApplicationBackupRecoveryTest` exercises restore after source/image loss, secret
 restoration and failed-capture handling with real archive encryption and HTTP health

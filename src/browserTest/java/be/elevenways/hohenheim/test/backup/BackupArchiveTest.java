@@ -818,7 +818,8 @@ class BackupArchiveTest {
             new BackupManifest.PayloadEntry("app.jar", BackupArchive.sha256Of(source), Files.size(source)),
             new BackupManifest.PayloadEntry("data.tar", BackupArchive.sha256Of(image), Files.size(image)),
             List.of(new BackupManifest.VolumeDeclaration("data", "/data", 1048576L, true),
-                new BackupManifest.VolumeDeclaration("keys", "/keys", null, false, false, true)));
+                new BackupManifest.VolumeDeclaration("keys", "/keys", null, false, false, true)), null,
+            "digest of the runtime image's recipe");
         BackupManifest manifest = new BackupManifest(BackupManifest.FORMAT_VERSION,
             base.created(), base.controllerVersion(), "uploaded-app", "hohenheim:application",
             base.payload(), Map.of(), base.imageReference(), "sha256:" + "a".repeat(64), base.installMedia(),
@@ -842,13 +843,18 @@ class BackupArchiveTest {
         assertThat(opened.manifest().application().declarations()).containsExactly(
             new BackupManifest.VolumeDeclaration("data", "/data", 1048576L, true),
             new BackupManifest.VolumeDeclaration("keys", "/keys", null, false, false, true));
-        // A manifest written before a folder could be Hohenheim's alone reads every folder as anyone's.
+        assertThat(opened.manifest().application().recipe()).as("the recipe of the runtime image under it")
+            .isEqualTo("digest of the runtime image's recipe");
+        // A manifest written before a folder could be Hohenheim's alone reads every folder as anyone's; one of before
+        // 2026-12-24 tells no recipe, and none is made up for it.
         Map<String, Object> older = opened.manifest().toMap();
+        ((Map<?, ?>) older.get("application")).remove("recipe");
         for (Object declared : (List<?>) ((Map<?, ?>) older.get("application")).get("declarations")) {
             ((Map<?, ?>) declared).remove("managed");
         }
         assertThat(BackupManifest.fromMap(older).application().declarations())
             .extracting(BackupManifest.VolumeDeclaration::managed).containsExactly(false, false);
+        assertThat(BackupManifest.fromMap(older).application().recipe()).as("not known").isNull();
         assertThat(opened.manifest().profile().variables()).contains(
             new BackupManifest.VariableEntry("FORWARDING_SECRET", "secret", "f0rward"));
         assertThat(opened.manifest().toSummary().toString()).doesNotContain("f0rward");

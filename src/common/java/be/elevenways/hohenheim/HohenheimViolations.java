@@ -76,6 +76,9 @@ public final class HohenheimViolations {
      * Deploys tab verbatim. Where a reason is stored there is no reader to localize for, so it is the installation's
      * default content locale, the choice {@code Violations.describedIn} makes for the same reason.
      *
+     * AIDEV-NOTE: a {@code DomainRefusal} that carries its own words reads as those; its message is the diagnostic
+     * ("device refused"), which reached the Deploys tab of an app whose device was gone.
+     *
      * @return the refusal's messages, else the failure's message, else its type
      */
     public static @NonNull String reasonOf(@NonNull Throwable cause) {
@@ -88,6 +91,9 @@ public final class HohenheimViolations {
                 text.append(textOf(violation.message()));
             }
             return text.toString();
+        }
+        if (cause instanceof DomainRefusal refused && refused.words() != null) {
+            return textOf(refused.words());
         }
         return cause.getMessage() != null ? cause.getMessage() : cause.toString();
     }

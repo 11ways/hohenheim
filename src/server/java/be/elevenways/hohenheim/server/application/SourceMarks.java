@@ -62,6 +62,9 @@ public final class SourceMarks {
     /** What the mark of an attached database's last write starts with, its id following. */
     private static final String DATABASE_WRITTEN = "database_";
 
+    /** The recipe of a runtime image nobody recorded: equal to none, so a deploy takes the one here. */
+    private static final String NOT_KNOWN = "not known";
+
     private SourceMarks() {
     }
 
@@ -120,6 +123,26 @@ public final class SourceMarks {
             replace(marked, marks, IMAGE_WRITTEN);
         }
         return marked.equals(settings) ? settings : marked;
+    }
+
+    /**
+     * @param reference the reference the runtime image under a carried image had, null when its archive names none
+     * @param recipe    the digest of that image's recipe, null when its archive does not tell
+     * @return the resolved settings with the runtime image as a carried image was built over, a recipe the archive
+     *         does not tell being not known and never the one here
+     */
+    static @NonNull Map<String, Object> imageCarried(@NonNull Map<String, Object> settings,
+                                                     @Nullable String reference, @Nullable String recipe) {
+        Map<String, String> marks = new TreeMap<>();
+        put(marks, IMAGE_REFERENCE, reference);
+        marks.put(IMAGE_CONTENT, recipe == null ? NOT_KNOWN : recipe);
+        return imageAsMarked(settings, marks);
+    }
+
+    /** @return the digest of the runtime image's recipe these settings name, null for none or one not known */
+    static @Nullable String recipeIn(@NonNull Map<String, Object> settings) {
+        String recipe = trimmed(settings.get(IMAGE_CONTENT));
+        return recipe.isEmpty() || recipe.equals(NOT_KNOWN) ? null : recipe;
     }
 
     private static void replace(@NonNull Map<String, Object> settings, @NonNull Map<String, String> marks,

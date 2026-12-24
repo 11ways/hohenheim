@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.application;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.ArtifactOperationModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -70,7 +71,8 @@ class ArtifactSourceTest {
                 Row operation = ArtifactDeploys.accept(site, app, failed);
                 int id = operation.get(ArtifactOperationModel.ID);
                 ArtifactDeploys.run(id, failed, DeployTrigger.API);
-                assertThat(ArtifactDeploys.operation(site, app, id)).containsEntry("status", "failed");
+                assertThat(ArtifactDeploys.operation(site, app, id, TenantConduits.operator()))
+                    .containsEntry("status", "failed");
                 assertThat(failed).doesNotExist();
                 assertThat(ArtifactDeploys.sourceOverrides(app)).isEqualTo(source);
                 assertThatThrownBy(() -> ArtifactDeploys.restoreSource(app, jar))
@@ -95,8 +97,10 @@ class ArtifactSourceTest {
                 Row live = ArtifactDeploys.accept(site, app, current);
                 int liveId = live.get(ArtifactOperationModel.ID);
                 ArtifactDeploys.recoverInterrupted();
-                assertThat(ArtifactDeploys.operation(site, app, oldId)).containsEntry("status", "interrupted");
-                assertThat(ArtifactDeploys.operation(site, app, liveId)).containsEntry("status", "pending");
+                assertThat(ArtifactDeploys.operation(site, app, oldId, TenantConduits.operator()))
+                    .containsEntry("status", "interrupted");
+                assertThat(ArtifactDeploys.operation(site, app, liveId, TenantConduits.operator()))
+                    .containsEntry("status", "pending");
                 assertThat(old).doesNotExist();
                 assertThat(current).exists();
                 ArtifactDeploys.handoffFailed(live);

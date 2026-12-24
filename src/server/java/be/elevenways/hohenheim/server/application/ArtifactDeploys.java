@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.application;
 
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.HohenheimActivityAction;
@@ -12,14 +13,18 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.DataDirectory;
+import be.elevenways.hohenheim.server.cms.WithheldFailure;
 import be.elevenways.hohenheim.server.host.HostLeases;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.DeployStartPolicy;
 import be.elevenways.hohenheim.model.DeployTrigger;
+import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
+import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.history.Change;
@@ -27,8 +32,11 @@ import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.security.SecureTokens;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.File;
@@ -67,6 +75,17 @@ public final class ArtifactDeploys {
     public static File directoryFor(int applicationId) {
         return DataDirectory.resolve("artifacts", InstanceModel.MODEL_ID.getPath(), String.valueOf(applicationId))
             .toFile();
+    }
+
+    /** Deletes every program uploaded for an application whose rows are gone; one the disk keeps is logged. */
+    public static void discard(int applicationId) {
+        Path programs = directoryFor(applicationId).toPath();
+        try {
+            FileTrees.delete(programs);
+        } catch (IOException kept) {
+            Blast.log("ARTIFACT: the uploaded programs of the deleted application", applicationId, "stay in",
+                programs, "-", kept.getMessage());
+        }
     }
 
     public static Path uploadPathFor(int applicationId) throws IOException {
@@ -110,6 +129,8 @@ public final class ArtifactDeploys {
         InstanceOperationLock.production().exclusive(applicationId,
                 InstanceOperationLock.Contention.QUEUE, () -> {
             boolean completed = false;
+            // The app's claim is held: a release operation newer than this one is this upload's own.
+            Integer before = ReleaseEngine.newestOperationId(applicationId);
             try {
                 operation.set(ArtifactOperationModel.STATUS,
                     ArtifactOperationModel.LIFECYCLE.stored(OperationStatus.RUNNING));
@@ -139,8 +160,9 @@ public final class ArtifactDeploys {
                 if (serving == null || release.instanceId() != serving.get(InstanceModel.ID)
                         || !digest.equals(settings.get("commit_sha"))
                         || !requested.madeFrom(serving)) {
-                    finish(operation, ArtifactOperationModel.LIFECYCLE.stored(OperationStatus.FAILED),
-                        "artifact_release_failed");
+                    // Kept beside the old release: refused, or pinned by a roll back to the release that serves.
+                    releaseFailed(operation, trigger, before, release.refused() != null || release.unchanged() == null
+                        ? release.refused() : Violations.ofForm(release.unchanged()));
                     return;
                 }
                 operation.set(ArtifactOperationModel.INSTANCE_ID, release.instanceId());
@@ -152,16 +174,48 @@ public final class ArtifactDeploys {
                     Change.fact(HohenheimActivityAction.DEPLOYED, Map.of(HohenheimActivityAction.TRIGGER_KEY,
                         trigger.word())));
             } catch (IOException invalid) {
+                logFailed(operation, invalid);
                 finish(operation, ArtifactOperationModel.LIFECYCLE.stored(OperationStatus.FAILED),
                     "artifact_unreadable");
             } catch (RuntimeException failed) {
-                // Never persist/log exception text: build and runtime errors can carry secrets.
-                if (!completed) {
-                    finish(operation, ArtifactOperationModel.LIFECYCLE.stored(OperationStatus.FAILED),
-                        "artifact_release_failed");
+                if (completed) {
+                    // What it deployed serves; only the history's line of it is missing.
+                    logFailed(operation, failed);
+                } else {
+                    releaseFailed(operation, trigger, before, failed);
                 }
             }
         });
+    }
+
+    /**
+     * Ends an upload no release of it came to serve for, naming the release operation that says why.
+     *
+     * AIDEV-NOTE: only a refusal's own words are kept and answered. An unknown failure's text (a build's, a program's)
+     * can carry a secret: its receipt says the code alone, and the log, redacted, names the upload it is of.
+     *
+     * @param before  the app's newest release operation before this upload's own, null when it had none
+     * @param failure why no release of it serves, null when the pass ended on another release and said nothing
+     */
+    private static void releaseFailed(@NonNull Row operation, @NonNull DeployTrigger trigger, @Nullable Integer before,
+                                      @Nullable RuntimeException failure) {
+        if (StoredRefusalWords.wordsOf(failure) == null) {
+            logFailed(operation, failure);
+        } else {
+            int applicationId = operation.get(ArtifactOperationModel.APPLICATION_ID);
+            Integer made = ReleaseEngine.newestOperationId(applicationId);
+            operation.set(ArtifactOperationModel.RELEASE_OPERATION_ID, made != null && !made.equals(before) ? made
+                : DeployAttribution.supply(trigger, () -> ReleaseEngine.recordRefused(applicationId,
+                    operation.get(ArtifactOperationModel.ARTIFACT_SHA256), failure)));
+        }
+        finish(operation, ArtifactOperationModel.LIFECYCLE.stored(OperationStatus.FAILED), "artifact_release_failed");
+    }
+
+    private static void logFailed(@NonNull Row operation, @Nullable Exception failure) {
+        int applicationId = operation.get(ArtifactOperationModel.APPLICATION_ID);
+        Blast.log("ARTIFACT: upload", operation.get(ArtifactOperationModel.ID), "of application", applicationId,
+            "failed -", failure == null ? "another release serves than one of it" : failure.getClass().getSimpleName()
+                + ": " + ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, applicationId, failure));
     }
 
     public static void handoffFailed(Row operation) {
@@ -286,7 +340,9 @@ public final class ArtifactDeploys {
         model.save(source);
     }
 
-    public static @Nullable Map<String, Object> operation(int siteId, int applicationId, int operationId) {
+    /** @param reader who the receipt is answered to: why it failed is worded as the app's deploys word it to them */
+    public static @Nullable Map<String, Object> operation(int siteId, int applicationId, int operationId,
+                                                           @NonNull AccessContext reader) {
         Row row = Models.get(ArtifactOperationModel.class).find()
             .where(ArtifactOperationModel.ID.eq(operationId))
             .where(ArtifactOperationModel.SITE_ID.eq(siteId))
@@ -299,6 +355,11 @@ public final class ArtifactDeploys {
         result.put("instance_id", row.get(ArtifactOperationModel.INSTANCE_ID));
         result.put("image_id", row.get(ArtifactOperationModel.IMAGE_ID));
         result.put("error", row.get(ArtifactOperationModel.ERROR));
+        Integer releaseId = row.get(ArtifactOperationModel.RELEASE_OPERATION_ID);
+        Row release = releaseId == null ? null : Models.get(ReleaseOperationModel.class).findById(releaseId);
+        String reason = release == null ? "" : WithheldFailure.ofWork(reader).shown(
+            release.get(ReleaseOperationModel.FAILURE_REASON), release.get(ReleaseOperationModel.FAILURE_WORDS));
+        result.put("reason", reason.isEmpty() ? null : reason);
         return result;
     }
 

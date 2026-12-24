@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -15,6 +16,7 @@ import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.RuntimeImageBuilds;
@@ -59,13 +61,18 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -157,7 +164,7 @@ class ApplicationReleaseContractTest {
             Models.get(ArtifactSourceModel.class).save(source);
             try {
                 int first = ApplicationReleases.restore(applicationId,
-                    FakeDockerDaemon.digestOf("fake/app:v1"), resolved -> {
+                    imageAlone(FakeDockerDaemon.digestOf("fake/app:v1")), resolved -> {
                         assertThat(resolved.runtime().status(resolved.spec().handle()).running()).isFalse();
                         assertThat(daemon.exists(resolved.spec().handle())).isTrue();
                     }).instanceId();
@@ -364,6 +371,8 @@ class ApplicationReleaseContractTest {
                 //    release's): the release lays the file over it and builds nothing in a sandbox.
                 pull(docker, oldBase);
                 int loadsBefore = daemon.callCount("api:POST /images/load");
+                // The class shares one daemon: what other journeys committed before this one is not counted.
+                int commitsBefore = daemon.callCount("api:POST /commit");
                 converge(applicationId, source);
                 Map<String, Object> first = settingsOf(servingOf(applicationId));
                 String releaseImage = String.valueOf(first.get("image"));
@@ -372,7 +381,8 @@ class ApplicationReleaseContractTest {
                     .isEqualTo(FakeDockerDaemon.digestOf(oldBase));
                 assertThat(daemon.callCount("api:POST /images/load"))
                     .as("step 1: no sandbox build loaded an image").isEqualTo(loadsBefore);
-                assertThat(daemon.callCount("api:POST /commit")).as("step 1: one image made, by a commit").isEqualTo(1);
+                assertThat(daemon.callCount("api:POST /commit") - commitsBefore)
+                    .as("step 1: one image made, by a commit").isEqualTo(1);
                 Row build = Models.get(BuildOperationModel.class)
                     .findById(latestOp(applicationId).get(ReleaseOperationModel.BUILD_OPERATION_ID));
                 assertThat(List.of(String.valueOf((Object) build.get(BuildOperationModel.BUILDER_KIND)),
@@ -395,7 +405,8 @@ class ApplicationReleaseContractTest {
                     .as("step 2: THE ASSERTION, a new release on the same image").containsExactly(true, releaseImage);
                 assertThat(new InstanceService().resolve(second.get(InstanceModel.ID)).spec().env())
                     .as("step 2: with the new environment").containsEntry("GREETING", "two");
-                assertThat(daemon.callCount("api:POST /commit")).as("step 2: no image was made").isEqualTo(1);
+                assertThat(daemon.callCount("api:POST /commit") - commitsBefore)
+                    .as("step 2: no image was made").isEqualTo(1);
                 await("step 2: the variable release settled", () -> ReleaseSettling.settled(applicationId));
 
                 // 3. A restart after another variable change releases FIRST, the live release serving: its candidate
@@ -1279,7 +1290,7 @@ class ApplicationReleaseContractTest {
                 restoredApp.set(InstanceModel.SETTINGS, withPreDeploy(settingsFor("v1"), "migrate --up"));
                 Models.get(InstanceModel.class).save(restoredApp);
                 int oneShots = daemon.callCount("api:POST /containers/create");
-                ApplicationReleases.restore(restoredId, "sha256:" + "b".repeat(64), ignored -> { });
+                ApplicationReleases.restore(restoredId, imageAlone("sha256:" + "b".repeat(64)), ignored -> { });
                 assertThat(servingOf(restoredId)).as("step 7: the restored release serves").isNotNull();
                 assertThat(daemon.callCount("api:POST /containers/create"))
                     .as("step 7: and no one-shot ran").isEqualTo(oneShots);
@@ -1358,6 +1369,184 @@ class ApplicationReleaseContractTest {
                 ApplicationReleases.destroyFor(applicationId);
             }
         });
+    }
+
+    /**
+     * An app made of uploaded programs tells what became of each: an upload that does not come to serve says why in
+     * its receipt and among the app's deploys, an unknown failure by its code alone; and a rolled back app is told
+     * apart from one somebody changed.
+     */
+    @Test
+    void anAppOfUploadedProgramsTellsWhyOneWasRefusedAndThatItWasRolledBackJourney() {
+        Db.run(datasource, () -> {
+            HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+            int applicationId = application("uploaded-programs");
+            Row runtime = Models.get(RuntimeImageModel.class).createEmptyRow();
+            runtime.set(RuntimeImageModel.NAME, "uploaded-programs-runtime");
+            runtime.set(RuntimeImageModel.ENABLED, true);
+            runtime.set(RuntimeImageModel.DOCKER_IMAGE, "fake/uploaded-programs:1");
+            runtime.set(RuntimeImageModel.BUILD_CONTEXT, "images/java-25");
+            runtime.set(RuntimeImageModel.DEFAULT_COMMAND, "java -jar app.jar");
+            runtime.set(RuntimeImageModel.DEFAULT_PORT, 8080);
+            runtime.set(RuntimeImageModel.WORKDIR, "/home/site");
+            Models.get(RuntimeImageModel.class).save(runtime);
+            Row app = Models.get(InstanceModel.class).findById(applicationId);
+            app.set(InstanceModel.RUNTIME_IMAGE_ID, runtime.get(RuntimeImageModel.ID));
+            app.set(InstanceModel.SETTINGS, Map.of());
+            Models.get(InstanceModel.class).save(app);
+            Row site = Models.get(SiteModel.class).createEmptyRow();
+            site.set(SiteModel.NAME, "uploaded-programs");
+            site.set(SiteModel.SLUG, "uploaded-programs");
+            site.set(SiteModel.UPSTREAM_KIND, "hohenheim:instance");
+            site.set(SiteModel.INSTANCE_ID, applicationId);
+            site.set(SiteModel.ENABLED, false);
+            Models.get(SiteModel.class).save(site);
+            int siteId = site.get(SiteModel.ID);
+            try {
+                // 1. (2026-12-24) The first upload, on a server whose memory cannot hold the build of its runtime
+                //    image: refused before any release was made, which left the code alone and the reason nowhere.
+                HostFixtures.makeLocalPlaceable(1024);
+                Map<String, Object> noRoom = upload(siteId, applicationId, "one");
+                assertThat(noRoom).as("step 1: the receipt keeps its code").containsEntry("status", "failed")
+                    .containsEntry("error", "artifact_release_failed");
+                assertThat(String.valueOf(noRoom.get("reason"))).as("step 1: THE ASSERTION, and says why")
+                    .contains("Runtime image 'uploaded-programs-runtime' could not be built on this host");
+                Row recorded = latestOp(applicationId);
+                assertThat(Arrays.asList(recorded.get(ReleaseOperationModel.STATUS),
+                        recorded.get(ReleaseOperationModel.FAILURE_REASON), recorded.get(ReleaseOperationModel.COMMIT_SHA),
+                        recorded.get(ReleaseOperationModel.TRIGGER)))
+                    .as("step 1: THE ASSERTION, listed among the app's deploys: which program, why, who asked")
+                    .isEqualTo(Arrays.asList(ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED),
+                        noRoom.get("reason"), noRoom.get("artifact_sha256"), DeployTrigger.API.word()));
+
+                // 2. A failure Hohenheim has no words for (a fault of its own, here an upload nothing started): the
+                //    code alone, never its text, and never the refusal of the upload before it.
+                HostFixtures.makeLocalPlaceable(16L * 1024);
+                pull(new HostService().clientFor(HostModel.localHostId()), RuntimeImageBuilds.reference(runtime));
+                assertThat(upload(siteId, applicationId, "one", null)).as("step 2: THE ASSERTION, the code alone")
+                    .containsEntry("error", "artifact_release_failed").containsEntry("reason", null);
+                assertThat(opCount(applicationId)).as("step 2: and no words among its deploys").isEqualTo(1);
+
+                // 3. It serves once nothing refuses it.
+                assertThat(upload(siteId, applicationId, "one")).as("step 3: it serves")
+                    .containsEntry("status", "succeeded").containsEntry("reason", null);
+                String one = ApplicationReleases.storedCommit(servingOf(applicationId));
+                await("step 3: its release settled", () -> ReleaseSettling.settled(applicationId));
+
+                // 4. The next one answers its health check with an error: the version before it keeps serving, and the
+                //    receipt reads the words of the release operation it made, no second one recorded for it.
+                int before = opCount(applicationId);
+                daemon.answerWithForNextWorkload(503);
+                Map<String, Object> unhealthy = upload(siteId, applicationId, "two");
+                assertThat(String.valueOf(unhealthy.get("reason"))).as("step 4: THE ASSERTION, why it never served")
+                    .contains("HTTP 503").isEqualTo(latestOp(applicationId).get(ReleaseOperationModel.FAILURE_REASON));
+                assertThat(List.of(opCount(applicationId) - before, ApplicationReleases.storedCommit(
+                        servingOf(applicationId))))
+                    .as("step 4: one operation, the version before it serving").isEqualTo(List.of(1, one));
+
+                // 5. The app gets a config file, and the second program with it comes to serve. Rolled back, the app
+                //    runs what a person chose and nobody changed it since: the file is no change of theirs.
+                Row file = Models.get(InstanceFileModel.class).createEmptyRow();
+                file.set(InstanceFileModel.INSTANCE_ID, applicationId);
+                file.set(InstanceFileModel.CONTAINER_PATH, "/home/site/app.conf");
+                file.set(InstanceFileModel.CONTENT, "greeting=two");
+                file.set(InstanceFileModel.MODE, "0644");
+                Models.get(InstanceFileModel.class).save(file);
+                assertThat(upload(siteId, applicationId, "two")).as("step 5: the second program serves")
+                    .containsEntry("status", "succeeded");
+                String two = ApplicationReleases.storedCommit(servingOf(applicationId));
+                await("step 5: its release settled", () -> ReleaseSettling.settled(applicationId));
+                assertThat(notLive(applicationId)).as("step 5 anchor: nothing waits").isEqualTo(
+                    ApplicationReleases.NotLive.NOTHING);
+                ReleaseEngine.rollback(applicationId, DeployTrigger.MANUAL);
+                await("step 5: the roll back settled", () -> ReleaseSettling.settled(applicationId));
+                ReleaseEngine.RolledBack rolledBack = Objects.requireNonNull(
+                    ReleaseEngine.RolledBack.of(applicationId));
+                assertThat(List.of(notLive(applicationId), ApplicationReleases.storedCommit(servingOf(applicationId)),
+                        ApplicationReleases.storedCommit(Objects.requireNonNull(rolledBack.rejected()))))
+                    .as("step 5: THE ASSERTION, rolled back from the newer one, no change waiting")
+                    .isEqualTo(List.of(ApplicationReleases.NotLive.ROLLED_BACK, one, two));
+
+                // 6. The rejected program uploaded again stays rejected, and the receipt says so.
+                assertThat(String.valueOf(upload(siteId, applicationId, "two").get("reason")))
+                    .as("step 6: THE ASSERTION, it stays rolled back, in words")
+                    .contains("stays on the release it was rolled back to");
+                assertThat(notLive(applicationId)).as("step 6: still rolled back").isEqualTo(
+                    ApplicationReleases.NotLive.ROLLED_BACK);
+
+                // 7. A real change beside the roll back is one: a variable, then the file, each alone.
+                InstanceVariables variables = new InstanceVariables();
+                variables.setValue(applicationId, null, "GREETING", InstanceVariableModel.KIND_PLAIN, "hello");
+                ApplicationReleases.NotLive variable = notLive(applicationId);
+                variables.unset(applicationId, "GREETING");
+                file.set(InstanceFileModel.CONTENT, "greeting=three");
+                Models.get(InstanceFileModel.class).save(file);
+                ApplicationReleases.NotLive changedFile = notLive(applicationId);
+                file.set(InstanceFileModel.CONTENT, "greeting=two");
+                Models.get(InstanceFileModel.class).save(file);
+                assertThat(List.of(variable, changedFile, notLive(applicationId)))
+                    .as("step 7: THE ASSERTION, each a change not live yet, and rolled back again once taken back")
+                    .containsExactly(ApplicationReleases.NotLive.CHANGES, ApplicationReleases.NotLive.CHANGES,
+                        ApplicationReleases.NotLive.ROLLED_BACK);
+
+                // 8. A person's deploy brings the newer one back; so does a roll back of the roll back.
+                ApplicationReleases.converge(applicationId, Map.of(), true);
+                List<Object> deployed = List.of(ApplicationReleases.storedCommit(servingOf(applicationId)),
+                    notLive(applicationId));
+                await("step 8: the deploy settled", () -> ReleaseSettling.settled(applicationId));
+                ReleaseEngine.rollback(applicationId, DeployTrigger.MANUAL);
+                await("step 8: rolled back again", () -> ReleaseSettling.settled(applicationId));
+                ReleaseEngine.rollback(applicationId, DeployTrigger.MANUAL);
+                await("step 8: and forward again", () -> ReleaseSettling.settled(applicationId));
+                assertThat(List.of(deployed, ApplicationReleases.storedCommit(servingOf(applicationId)),
+                        notLive(applicationId), ReleaseEngine.RolledBack.of(applicationId) == null))
+                    .as("step 8: THE ASSERTION, the newer one serves and nothing is said to be rolled back")
+                    .isEqualTo(List.of(List.of(two, ApplicationReleases.NotLive.NOTHING), two,
+                        ApplicationReleases.NotLive.NOTHING, true));
+            } finally {
+                Models.get(SiteModel.class).delete(siteId);
+                ApplicationReleases.destroyFor(applicationId);
+                ArtifactDeploys.discard(applicationId);
+                local.restore();
+            }
+        });
+    }
+
+    /** @return the receipt of a program uploaded to the app through the site by its API, once its deploy ended */
+    private static Map<String, Object> upload(int siteId, int applicationId, String program) {
+        return upload(siteId, applicationId, program, DeployTrigger.API);
+    }
+
+    private static Map<String, Object> upload(int siteId, int applicationId, String program, DeployTrigger trigger) {
+        try {
+            Path jar = ArtifactDeploys.uploadPathFor(applicationId);
+            try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+                ZipEntry entry = new ZipEntry("app.txt");
+                // One program is one file: no moment of its packing in it.
+                entry.setLastModifiedTime(FileTime.fromMillis(0));
+                zip.putNextEntry(entry);
+                zip.write(program.getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+            int id = ArtifactDeploys.accept(siteId, applicationId, jar).get(ArtifactOperationModel.ID);
+            ArtifactDeploys.run(id, jar, trigger);
+            return Objects.requireNonNull(ArtifactDeploys.operation(siteId, applicationId, id,
+                TenantConduits.operator()));
+        } catch (IOException unwritten) {
+            throw new UncheckedIOException(unwritten);
+        }
+    }
+
+    /** @return what of the app its page says is not live */
+    private static ApplicationReleases.NotLive notLive(int applicationId) {
+        Row application = Models.get(InstanceModel.class).findById(applicationId);
+        return ApplicationReleases.notLive(application, ApplicationReleases.PendingReads.among(List.of(application)),
+            InstanceDevices.madeWithOf(applicationId));
+    }
+
+    /** @return an imported image of an app that stands on no runtime image */
+    private static ApplicationReleases.CarriedImage imageAlone(String id) {
+        return new ApplicationReleases.CarriedImage(id, null, null);
     }
 
     private static Map<String, Object> withPreDeploy(Map<String, Object> settings, String command) {

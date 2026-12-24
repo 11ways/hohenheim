@@ -33,6 +33,15 @@ public class ArtifactOperationModel extends Model {
     public static final StringField IMAGE_ID = SCHEMA.addField(StringField.builder().name("image_id").build());
     /** Safe machine error code only: exception messages can contain paths or credentials. */
     public static final StringField ERROR = SCHEMA.addField(StringField.builder().name("error").build());
+    /**
+     * The release operation that says in words why this upload does not serve: the one it made, or the refusal recorded
+     * for it; null while it runs, once it serves, and for a failure Hohenheim has no words for.
+     *
+     * AIDEV-NOTE: written, never told from the two rows' times: several uploads of an app queue for its claim, so a
+     * failure without words would read the refusal of the upload before it.
+     */
+    public static final IntegerField RELEASE_OPERATION_ID = SCHEMA.addField(
+        IntegerField.builder().name("release_operation_id").build());
     public static final DateTimeField FINISHED_AT = SCHEMA.addField(DateTimeField.builder()
             .name("finished_at").build());
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());

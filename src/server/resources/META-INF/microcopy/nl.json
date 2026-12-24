@@ -28302,5 +28302,10 @@
   "move_server_source_unaddressed": {"text": "{$address} heeft een {$type}-record, en het veld {$field} van {$server} is niet ingevuld (in de instellingen van zijn host), dus een verhuizing kan niet weten of dat record naar {$server} wijst en moet wijzigen. U kunt het invullen, of het record verwijderen als {$server} zo'n adres niet heeft, en daarna opnieuw verhuizen.", "scope": "instance_migrate"},
   "move_server_source_unknown": {"text": "Het publieke adres van de server die {$address} verliet is niet ingesteld (in de instellingen van zijn host), dus niets zegt of zijn record daarheen wijst, en het bleef zoals het is: u moet {$address} zelf naar {$to} laten wijzen.", "scope": "instance_migrate"},
   "state_commit": {"text": "{$state}: commit {$commit}", "scope": "deployments"},
-  "stopped_commit": {"text": "{$state}. Commit {$commit} komt terug wanneer de app wordt uitgerold.", "scope": "deployments"}
+  "stopped_commit": {"text": "{$state}. Commit {$commit} komt terug wanneer de app wordt uitgerold.", "scope": "deployments"},
+  "rolled_back_detail": {"text": "Deze app is teruggedraaid: versie {$running} draait in plaats van de nieuwere {$newer}. Een uitrol brengt de nieuwere terug.", "scope": "app_health"},
+  "rolled_back_unnamed_detail": {"text": "Deze app is teruggedraaid: de versie van voor de laatste uitrol draait. Een uitrol brengt de nieuwere terug.", "scope": "app_health"},
+  "back_up_waits_wind_down": {"text": "Wacht tot de vorige versie van {$app} haar laatste verzoeken heeft afgehandeld en gestopt is", "scope": "instance"},
+  "instance_backup_winding_down": {"text": "Er is geen back-up van {$name} gemaakt: er kwam net een andere versie live en de vorige is nog niet gestopt. Probeer het over enkele minuten opnieuw.", "scope": "violations"},
+  "instance_backup_former_runs": {"text": "Er is geen back-up van {$name} gemaakt: een eerdere versie draait nog naast de versie die bezoekers bedient, waardoor bestanden tijdens de back-up kunnen veranderen. Stop {$name}, start opnieuw en maak dan een back-up.", "scope": "violations"}
 }

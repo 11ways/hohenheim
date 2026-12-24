@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel.UsedDatabase;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.protoblast.common.Blast;
@@ -66,11 +67,12 @@ public final class RestoreWaits {
      * @param taken     when that backup was taken, what each database's nearest dump is judged against
      * @param databases the databases the app it came from used, null when that is not known
      * @param variables the keys of its own variables naming a database this Hohenheim manages
-     * @param image     the program it ran then, as its imported image (an application's), which its first deploy runs;
+     * @param image     the program it ran then, as its imported image and what that was built over (an application's),
+     *                  which its first deploy runs;
      *                  null for every other kind
      */
     public record Waits(int backupId, @Nullable Instant taken, @Nullable List<UsedDatabase> databases,
-                        @NonNull List<String> variables, @Nullable String image) {
+                        @NonNull List<String> variables, ApplicationReleases.@Nullable CarriedImage image) {
 
         /** @return whether the app waits at all: it used a database, may have, or a variable of its own names one */
         public boolean holds() {
@@ -103,7 +105,8 @@ public final class RestoreWaits {
      * @param sourceId the app the backup was made of, null when unknown
      * @param image    the imported image an application's first deploy runs, null for another kind
      */
-    static @NonNull Waits judge(@NonNull Row backup, @Nullable Integer sourceId, int newId, @Nullable String image) {
+    static @NonNull Waits judge(@NonNull Row backup, @Nullable Integer sourceId, int newId,
+                                ApplicationReleases.@Nullable CarriedImage image) {
         List<UsedDatabase> databases = InstanceBackupModel.databasesOf(backup);
         if (databases == null && sourceId != null) {
             // A backup of an older build names none: the app it came from says, while its record (trashed or not) is
@@ -125,7 +128,9 @@ public final class RestoreWaits {
         mark.put("databases", waits.databases() == null ? null
             : waits.databases().stream().map(UsedDatabase::toSummary).toList());
         mark.put("variables", waits.variables());
-        mark.put("image", waits.image());
+        mark.put("image", waits.image() == null ? null : waits.image().id());
+        mark.put("image_reference", waits.image() == null ? null : waits.image().reference());
+        mark.put("image_recipe", waits.image() == null ? null : waits.image().recipe());
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
             .assign(InstanceModel.RESTORE_WAITS, Json.line(mark)).updateAll();
     }
@@ -164,11 +169,13 @@ public final class RestoreWaits {
                 variables.add(text);
             }
         }
+        // A mark of before 2026-12-24 tells nothing of what the image was built over: not known, then.
+        String image = Texts.stringOrNull(mark.get("image"));
         return new Waits(backup.intValue(), taken == null ? null : Instant.parse(taken), databases, variables,
-            Texts.stringOrNull(mark.get("image")));
+            image == null ? null : new ApplicationReleases.CarriedImage(image,
+                Texts.stringOrNull(mark.get("image_reference")), Texts.stringOrNull(mark.get("image_recipe"))));
     }
 
-    /** @return the program an application that waits runs at its first deploy, null for any other app */
     /**
      * @return what the app waits for as its stored row says now, read past any cache: a start is judged on what was
      *         written, never on a row read before
@@ -179,7 +186,8 @@ public final class RestoreWaits {
         return now == null ? null : of(now);
     }
 
-    public static @Nullable String heldImage(@NonNull Row app) {
+    /** @return the program an application that waits runs at its first deploy, null for any other app */
+    public static ApplicationReleases.@Nullable CarriedImage heldImage(@NonNull Row app) {
         Waits waits = stored(app);
         return waits == null ? null : waits.image();
     }

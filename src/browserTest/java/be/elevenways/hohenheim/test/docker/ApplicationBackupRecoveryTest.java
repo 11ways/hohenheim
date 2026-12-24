@@ -35,6 +35,7 @@ import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
 import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
+import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
@@ -49,6 +50,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerStreamConnection;
 import be.elevenways.hohenheim.server.docker.DockerStreamTransport;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
+import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -56,8 +58,10 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
@@ -66,6 +70,7 @@ import be.elevenways.hohenheim.server.instance.ReleaseCopies;
 import be.elevenways.hohenheim.server.instance.RestoreWaits;
 import be.elevenways.hohenheim.server.instance.RuntimeImageBuilds;
 import be.elevenways.hohenheim.server.instance.RuntimeImageSeeder;
+import be.elevenways.hohenheim.server.instance.RuntimeImages;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.WorkspaceUids;
 import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
@@ -73,6 +78,7 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
+import be.elevenways.hohenheim.test.instance.BackupLaneFixture;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.instance.ForwardingKindHandler;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
@@ -84,18 +90,27 @@ import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
 import be.elevenways.hohenheim.test.RecordedChanges;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.protoblast.common.thread.ExecutionContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.task.record.StepFailurePolicy;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
+import be.elevenways.zenit.server.operation.OperationCall;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.common.validation.Violations;
@@ -103,6 +118,7 @@ import be.elevenways.zenit.orm.SharedPostgres;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.orm.seed.Seeds;
 import be.elevenways.zenit.server.setting.ServerSettings;
+import be.elevenways.zenit.server.task.record.RecordSchedules;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -130,9 +146,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -239,7 +259,7 @@ class ApplicationBackupRecoveryTest {
                     }
                     byte[] source = Files.readAllBytes(jar);
                     ArtifactDeploys.restoreSource(appId, jar);
-                    int servingId = ApplicationReleases.restore(appId, IMAGE, ignored -> {}).instanceId();
+                    int servingId = ApplicationReleases.restore(appId, onImage(image), ignored -> {}).instanceId();
                     Path settingsDir = Files.createDirectories(volumes.directoryOf(here,
                         InstanceVolumes.hostPathFor(appId, "settings")));
                     Path cacheDir = Files.createDirectories(volumes.directoryOf(here,
@@ -715,6 +735,11 @@ class ApplicationBackupRecoveryTest {
                         .isEqualTo(source);
                     int restoredRelease = ApplicationReleases.ownedServing(restored.instanceId()).get(InstanceModel.ID);
                     assertThat(new InstanceService().liveStatus(restoredRelease).running()).isTrue();
+                    // Until 2026-12-24 its release claimed the version here, so no deploy ever brought it.
+                    assertThat(List.of(notLive(restored.instanceId()), servesAsMadeNow(restored.instanceId())))
+                        .as("step 8: THE ASSERTION, it runs the version it was backed up on, the newer one waiting for"
+                            + " its next deploy")
+                        .isEqualTo(List.of(ApplicationReleases.NotLive.NEWER_RUNTIME_IMAGE, false));
                     int newId = restored.instanceId();
                     assertThat(List.of(Files.readString(volumes.directoryOf(here, InstanceVolumes.hostPathFor(newId,
                             "settings")).resolve("conf.txt")), Files.exists(volumes.directoryOf(here,
@@ -777,10 +802,20 @@ class ApplicationBackupRecoveryTest {
      */
     @Test
     void anAppThatRunsAsItsOwnUserComesBackBothWaysJourney(@TempDir Path tmp) throws Exception {
+        onFakeHost(tmp, ProgramRuntime::new, program -> ownUserJourney(tmp, program));
+    }
+
+    /** What a journey does on the fake host, whose releases run on {@code runtime}. */
+    private interface OnHost<R> {
+        void run(R runtime) throws Exception;
+    }
+
+    private static <R extends SnapshotRuntime> void onFakeHost(Path tmp, Function<InstanceRuntime, R> runtimes,
+                                                               OnHost<R> journey) throws Exception {
         FakeDockerDaemon daemon = new FakeDockerDaemon();
         daemon.install();
-        ProgramRuntime program = new ProgramRuntime(daemon.runtime());
-        InstanceKinds.replace(new SnapshotKind(program));
+        R runtime = runtimes.apply(daemon.runtime());
+        InstanceKinds.replace(new SnapshotKind(runtime));
         DockerTransport transport = new ImageTransport(daemon);
         DockerClient.overrideLocalTransportForTest(() -> transport);
         String priorData = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH);
@@ -793,8 +828,8 @@ class ApplicationBackupRecoveryTest {
                 HostFixtures.admitLocal();
                 HostFixtures.giveLocalVolumeQuota();
                 try {
-                    ownUserJourney(tmp, program);
-                } catch (IOException failed) {
+                    journey.run(runtime);
+                } catch (Exception failed) {
                     throw new IllegalStateException(failed);
                 }
             });
@@ -848,7 +883,7 @@ class ApplicationBackupRecoveryTest {
             zip.closeEntry();
         }
         ArtifactDeploys.restoreSource(appId, jar);
-        ApplicationReleases.restore(appId, IMAGE, ignored -> { });
+        ApplicationReleases.restore(appId, onImage(image), ignored -> { });
 
         // 1. It runs as its own number, which owns its folders and a secret nobody else may read; a file of root's and
         //    one in a shared folder's group lie among its own. It is backed up, and a release's copy is taken.
@@ -883,6 +918,9 @@ class ApplicationBackupRecoveryTest {
                 program.did.contains("migrate")))
             .as("step 2: it runs, its folder that is not kept empty, no command run on the program's own data")
             .containsExactly(true, false, false);
+        assertThat(List.of(notLive(newId), servesAsMadeNow(newId)))
+            .as("step 2: THE ASSERTION, restored on the version it was backed up on, a deploy finds nothing to do")
+            .isEqualTo(List.of(ApplicationReleases.NotLive.NOTHING, true));
 
         // 3. In place, into a folder this controller may not enter, under a program a version newer than the backup:
         //    its command runs on the data put back, then the app starts on it.
@@ -934,6 +972,171 @@ class ApplicationBackupRecoveryTest {
             ApplicationReleases.destroyFor(each);
             Files.deleteIfExists(ArtifactDeploys.acceptedArtifact(each));
         }
+    }
+
+    /**
+     * A backup asked while the version a deploy just replaced winds down waits for its end, holding nothing and saying
+     * so in its run, whoever asked: a schedule too. A person's call waits as long as a call may, then hears why.
+     */
+    @Test
+    void aBackupWaitsUntilTheVersionBeforeHasStoppedJourney(@TempDir Path tmp) throws Exception {
+        Duration offset = Now.offset();
+        try {
+            onFakeHost(tmp, SnapshotRuntime::new, ignored -> windDownJourney(tmp, offset));
+        } finally {
+            Now.setOffset(offset);
+        }
+    }
+
+    private static void windDownJourney(Path tmp, Duration offset) throws Exception {
+        FakeHostVolumes.install();
+        Row image = Models.get(RuntimeImageModel.class).createEmptyRow();
+        image.set(RuntimeImageModel.NAME, "wind-down-runtime");
+        image.set(RuntimeImageModel.DOCKER_IMAGE, "fake/wind-down:1");
+        image.set(RuntimeImageModel.BUILD_CONTEXT, "images/java-25");
+        image.set(RuntimeImageModel.DEFAULT_COMMAND, "java -jar app.jar");
+        image.set(RuntimeImageModel.DEFAULT_PORT, 8080);
+        Models.get(RuntimeImageModel.class).save(image);
+        Row storage = Models.get(BackupTargetModel.class).createEmptyRow();
+        storage.set(BackupTargetModel.NAME, "wind-down-target");
+        storage.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
+        storage.set(BackupTargetModel.SETTINGS, Map.of(LocalFolderStorageKind.FOLDER.getName(),
+            Files.createDirectories(tmp.resolve("wind-down-target")).toString()));
+        Models.get(BackupTargetModel.class).save(storage);
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        app.set(InstanceModel.NAME, "wind-down-app");
+        app.set(InstanceModel.KIND, ApplicationKind.ID.toString());
+        app.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        app.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
+        app.set(InstanceModel.BACKUP_TARGET_ID, storage.get(BackupTargetModel.ID));
+        app.set(InstanceModel.SETTINGS, Map.of(ApplicationKind.DRAIN_SECONDS.getName(), 300));
+        Models.get(InstanceModel.class).save(app);
+        int appId = app.get(InstanceModel.ID);
+        // A folder it keeps: the app stands still while its backup holds that folder.
+        InstanceVolumes.declare(appId, "settings", "/data/settings", 8L << 20, false, false, null);
+        Path jar = tmp.resolve("wind-down.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("app.txt"));
+            zip.closeEntry();
+        }
+        ArtifactDeploys.restoreSource(appId, jar);
+        ApplicationReleases.restore(appId, onImage(image), ignored -> { });
+        new HostService().clientFor(HostModel.localHostId()).ensureImage(RuntimeImageBuilds.reference(image), null);
+
+        // 1. No version winds down: a backup waits for nothing.
+        Said quiet = new Said();
+        new InstanceBackups().backupNow(appId, quiet);
+        assertThat(quiet.lines).as("step 1: nothing to wait for").noneMatch(line -> line.startsWith("Waits until"));
+
+        // 2. A deploy just replaced the version before, which runs on for the app's own 300 seconds. The backup says
+        //    what it waits for, writes nothing and leaves the app free; it is made once that version stopped.
+        int before = replaced(appId, "two");
+        Said run = new Said();
+        CompletableFuture<Integer> asked = beside(() -> new InstanceBackups().backupNow(appId, run));
+        Poll.until("step 2: the run says what it waits for", Duration.ofSeconds(10), Duration.ofMillis(20),
+            () -> !run.lines.isEmpty());
+        assertThat(List.of(run.lines.getFirst(), InstanceOperationLock.production().runIfIdle(appId, () -> { }),
+                backupCount(appId), asked.isDone()))
+            .as("step 2: THE ASSERTION, it waits, says so, and holds nothing")
+            .isEqualTo(List.of("Waits until the previous version of wind-down-app finished its last requests and"
+                + " stopped", true, 1L, false));
+        Now.setOffset(offset.plusSeconds(301));
+        Row made = Models.get(InstanceBackupModel.class).findById(asked.get(30, TimeUnit.SECONDS));
+        assertThat(List.of(made.get(InstanceBackupModel.STATUS), new InstanceService().liveStatus(before).running()))
+            .as("step 2: THE ASSERTION, made once that version stopped")
+            .isEqualTo(List.of(InstanceBackupModel.STATUS_COMPLETE, false));
+
+        // 3. A schedule's backup waits the same way.
+        replaced(appId, "three");
+        int nightly = BackupLaneFixture.schedule(appId, "wind-down nightly", StepFailurePolicy.ABORT, false);
+        CompletableFuture<Row> fired = beside(() -> new RecordSchedules(APP.database()).runNow(nightly));
+        Poll.never("step 3: nothing is made while that version runs", Duration.ofMillis(600),
+            () -> backupCount(appId) != 2 || fired.isDone());
+        Now.setOffset(offset.plusSeconds(610));
+        fired.get(30, TimeUnit.SECONDS);
+        assertThat(completeBackups(appId)).as("step 3: THE ASSERTION, the schedule's backup is made").isEqualTo(3);
+
+        // 4. A person's call waits no longer than a call may; then it is refused in words, nothing written, and the
+        //    version before still has its time.
+        int last = replaced(appId, "four");
+        CompletableFuture<Throwable> called = beside(() -> catchThrowable(() -> OperationPipeline.invoke(
+            OperationRequest.of(InstanceOperations.BACKUP, ZenitPlacementSurface.HTTP_API)
+                .caller(TenantConduits.operator())
+                .subjects(List.of(Models.get(InstanceModel.class).findById(appId))))));
+        Poll.never("step 4: it waits", Duration.ofMillis(600), called::isDone);
+        Now.setOffset(offset.plusSeconds(640));
+        assertThat(MicrocopyText.say(HohenheimViolations.wordsOf(called.get(30, TimeUnit.SECONDS))))
+            .as("step 4: THE ASSERTION, why, in words")
+            .contains("No backup of wind-down-app was made").contains("the previous one has not stopped yet");
+        assertThat(List.of(backupCount(appId), new InstanceService().liveStatus(last).running()))
+            .as("step 4: nothing written, nothing stopped").isEqualTo(List.of(3L, true));
+        new InstanceService().stop(appId);
+        ApplicationReleases.destroyFor(appId);
+        ArtifactDeploys.discard(appId);
+    }
+
+    /** @return the release that served, replaced by one of the same program with another variable */
+    private static int replaced(int appId, String greeting) {
+        int before = ApplicationReleases.ownedServing(appId).get(InstanceModel.ID);
+        new InstanceVariables().setValue(appId, null, "GREETING", InstanceVariableModel.KIND_PLAIN, greeting);
+        ApplicationReleases.converge(appId, Map.of());
+        assertThat(Objects.requireNonNull(ReleaseEngine.windingDown(appId)).get(InstanceModel.ID))
+            .as("the version before winds down").isEqualTo(before);
+        return before;
+    }
+
+    private static long completeBackups(int appId) {
+        return Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(appId))
+            .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE)).count();
+    }
+
+    /** Asks {@code work} on a thread of its own, as this one's operator. */
+    private static <T> CompletableFuture<T> beside(Supplier<T> work) {
+        CompletableFuture<T> answer = new CompletableFuture<>();
+        Thread.ofVirtual().start(ExecutionContext.wrap(() -> Db.run(APP.database(), () -> {
+            try {
+                answer.complete(work.get());
+            } catch (RuntimeException | Error failed) {
+                answer.completeExceptionally(failed);
+            }
+        })));
+        return answer;
+    }
+
+    /** The run of a backup that keeps what it is told, in English. */
+    private static final class Said implements BackupRun {
+        final List<String> lines = new CopyOnWriteArrayList<>();
+        @Override public void progress(@NonNull Microcopy line) { lines.add(MicrocopyText.say(line)); }
+        @Override public void stepDone(@NonNull Microcopy detail) { }
+        @Override public void stepSkipped() { }
+        @Override public void stepUndone(@NonNull Microcopy why) { }
+        @Override public void lead(@NonNull Microcopy lead) { }
+        @Override public void outcome(@NonNull Microcopy outcome) { }
+        @Override public Duration took() { return null; }
+        @Override public OperationCall.@NonNull StopListening onStop(@NonNull Runnable listener) {
+            return OperationCall.StopListening.NONE;
+        }
+        @Override public boolean stopAsked() { return false; }
+        @Override public void following(int backupId) { }
+    }
+
+    /** @return the fixture's image as an archive carries it, built over {@code image} as it stands here */
+    private static ApplicationReleases.CarriedImage onImage(Row image) {
+        return new ApplicationReleases.CarriedImage(IMAGE, null, RuntimeImages.contextFingerprint(image));
+    }
+
+    /** @return what of the app its page says is not live */
+    private static ApplicationReleases.NotLive notLive(int appId) {
+        Row app = Models.get(InstanceModel.class).findById(appId);
+        return ApplicationReleases.notLive(app, ApplicationReleases.PendingReads.among(List.of(app)),
+            InstanceDevices.madeWithOf(appId));
+    }
+
+    /** @return whether a deploy of the app finds nothing to change */
+    private static boolean servesAsMadeNow(int appId) {
+        Row serving = ApplicationReleases.ownedServing(appId);
+        return Objects.requireNonNull(InstanceBackups.servingSource(Models.get(InstanceModel.class).findById(appId),
+            serving)).madeFrom(serving);
     }
 
     private static Path folderOf(FakeHostVolumes volumes, String server, int appId, String name) {
@@ -1010,7 +1213,8 @@ class ApplicationBackupRecoveryTest {
                         zip.closeEntry();
                     }
                     ArtifactDeploys.restoreSource(appId, jar);
-                    int servingId = ApplicationReleases.restore(appId, IMAGE, ignored -> {}).instanceId();
+                    int servingId = ApplicationReleases.restore(appId, onImage(images.findById(imageId)),
+                        ignored -> {}).instanceId();
                     assertThat(daemon.envOf(FakeDockerDaemon.handleOf(servingId)))
                         .as("step 1: the app runs on its database").containsEntry("DB_NAME", engine.nameOf(ledgerId));
                     Path settings = Files.createDirectories(volumes.directoryOf(here,
@@ -1160,6 +1364,10 @@ class ApplicationBackupRecoveryTest {
                                 .get(InstanceModel.RESTORE_WAITS) == null))
                         .as("step 8: THE ASSERTION, running against the restored database with that night's data")
                         .containsExactly(true, DatabaseInstances.handleOf(backId), List.of("booked that night"), true);
+                    // The night's image was built of a recipe this Hohenheim no longer packages.
+                    assertThat(List.of(notLive(newId), servesAsMadeNow(newId)))
+                        .as("step 8: THE ASSERTION, the newer runtime image waits for its next deploy")
+                        .isEqualTo(List.of(ApplicationReleases.NotLive.NEWER_RUNTIME_IMAGE, false));
                     ApplicationReleases.destroyFor(newId);
                     Files.deleteIfExists(ArtifactDeploys.acceptedArtifact(newId));
                     engine.destroyById(backId, true);
@@ -1685,7 +1893,10 @@ class ApplicationBackupRecoveryTest {
                 // into one roundTrip): the answer is only available once the body ends.
                 return new LoadConnection();
             }
-            if (!text.startsWith("GET /images/") || !text.contains("/get HTTP/") || !hasImage) {
+            if (!text.startsWith("GET /images/") || !text.contains("/get HTTP/")) {
+                return daemon.openStream(request, timeout);
+            }
+            if (!hasImage) {
                 throw new IOException("no exportable image");
             }
             ByteArrayInputStream bytes = new ByteArrayInputStream(response(200,

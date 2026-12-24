@@ -311,10 +311,15 @@ class AppDeploysJourneyTest extends HohenheimTestBase {
             commitOf(keptId, KEPT_SHA);
         }
 
-        // 2c. After a rollback the kept release is the NEWER one, by the releases' own order: the one step goes
+        // 2c. After a rollback the kept release is the NEWER one, told by the rollback itself: the one step goes
         //     forward to it, in the button, the confirm dialog and the band.
         roleOf(liveId, InstanceModel.ROLE_RETIRED);
         roleOf(keptId, InstanceModel.ROLE_SERVING);
+        Row rollback = operation(ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED), keptId, null,
+            Instant.parse("2026-09-01T10:30:00Z"), null);
+        rollback.set(ReleaseOperationModel.KIND, ReleaseOperationModel.KIND_ROLLBACK);
+        rollback.set(ReleaseOperationModel.RETIRED_INSTANCE_ID, liveId);
+        Models.get(ReleaseOperationModel.class).save(rollback);
         try {
             String forward = adminGet(pageUrl()).body();
             assertThat(forward).as("step 2c: the band names the older commit as live")
@@ -337,6 +342,7 @@ class AppDeploysJourneyTest extends HohenheimTestBase {
                 .doesNotContain("Go back to release");
             click("[data-cms-confirm-cancel]");
         } finally {
+            Models.get(ReleaseOperationModel.class).delete(rollback.get(ReleaseOperationModel.ID));
             roleOf(keptId, InstanceModel.ROLE_RETIRED);
             roleOf(liveId, InstanceModel.ROLE_SERVING);
         }

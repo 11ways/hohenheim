@@ -823,7 +823,8 @@ class ApplicationReleaseTest {
                 source.set(ArtifactSourceModel.APPLICATION_ID, restoredId);
                 source.set(ArtifactSourceModel.ARTIFACT_SHA256, "b".repeat(64));
                 Models.get(ArtifactSourceModel.class).save(source);
-                ApplicationReleases.restore(restoredId, FakeDockerDaemon.digestOf("fake/app:v1"), resolved -> { });
+                ApplicationReleases.restore(restoredId, new ApplicationReleases.CarriedImage(
+                    FakeDockerDaemon.digestOf("fake/app:v1"), null, null), resolved -> { });
                 Row restored = latestOp(restoredId);
                 assertThat(restored.get(ReleaseOperationModel.TRIGGER))
                     .as("step 7: a restore is the system's work").isEqualTo(DeployTrigger.SYSTEM.word());

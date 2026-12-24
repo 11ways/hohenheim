@@ -452,19 +452,15 @@ public record BackupManifest(int version,
      * AIDEV-NOTE: {@code artifact} is null, and {@code commit} names the commit the image was built of, only in a
      * move's archive of an app built from its repository: a backup refuses such an app (InstanceBackups.sourceRefusal),
      * and a move carries the serving release's image instead of an uploaded file. Linked servers run one build, so no
-     * format version says it.
+     * format version says it. {@code recipe} is the digest of the recipe the runtime image under it was built from,
+     * null in an archive of before 2026-12-24, which does not tell.
      */
     public record ApplicationEntry(@Nullable Map<String, Object> runtimeImage,
                                    @Nullable PayloadEntry artifact,
                                    @NonNull PayloadEntry image,
                                    @NonNull List<VolumeDeclaration> declarations,
-                                   @Nullable String commit) {
-
-        /** An application run from an uploaded artifact. */
-        public ApplicationEntry(@NonNull Map<String, Object> runtimeImage, @NonNull PayloadEntry artifact,
-                                @NonNull PayloadEntry image, @NonNull List<VolumeDeclaration> declarations) {
-            this(runtimeImage, artifact, image, declarations, null);
-        }
+                                   @Nullable String commit,
+                                   @Nullable String recipe) {
 
         /** @return the payload files it carries: the artifact when it has one, then the image */
         public @NonNull List<PayloadEntry> payloads() {
@@ -734,6 +730,9 @@ public record BackupManifest(int version,
             }
             if (this.application.commit() != null) {
                 app.put("commit", this.application.commit());
+            }
+            if (this.application.recipe() != null) {
+                app.put("recipe", this.application.recipe());
             }
             app.put("image", payloadMap(this.application.image()));
             List<Map<String, Object>> declarations = new ArrayList<>();
@@ -1387,7 +1386,8 @@ public record BackupManifest(int version,
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> runtimeImage = (Map<String, Object>) runtime;
-        return new ApplicationEntry(runtimeImage, artifact, image, List.copyOf(declarations), commit);
+        return new ApplicationEntry(runtimeImage, artifact, image, List.copyOf(declarations), commit,
+            app.get("recipe") == null ? null : requireText(app.get("recipe"), "application.recipe"));
     }
 
     private static void requireSegment(String value, String field) throws IOException {

@@ -675,3 +675,8 @@ table migration:be.elevenways.hohenheim@2026_12_22_000003
   op add_column:networks:vpn_reach_policies|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:networks:vpn_reach_ranges|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:networks:vpn_reaches|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+table migration:be.elevenways.hohenheim@2026_12_24_000001
+  checksum b76ec3fcb2fe9be007a16cd64dd89faaa48074cc9f2eef08f21a27497b5fc9b7
+  class be.elevenways.hohenheim.migration.M031_UploadRefusals
+  name upload_refusals
+  op add_column:artifact_operations:release_operation_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null

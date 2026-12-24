@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.build.BuildArtifacts;
 import be.elevenways.hohenheim.server.build.BuildQuota;
 import be.elevenways.hohenheim.server.build.BuildRequest;
@@ -52,6 +53,7 @@ import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -234,10 +236,31 @@ public final class ApplicationReleases {
         }
     }
 
-    /** {@link #restore(int, String, String, InstanceService.RestoreVolumes)} of an app run from an uploaded artifact. */
-    public static @NonNull Release restore(int applicationId, @NonNull String verifiedImageId,
+    /**
+     * An image an archive carried, imported here, and what its archive says of the runtime image it was built over.
+     *
+     * @param id        its content address
+     * @param reference the reference that runtime image had, null when the archive names none
+     * @param recipe    the digest of that runtime image's recipe, null when the archive does not tell
+     */
+    public record CarriedImage(@NonNull String id, @Nullable String reference, @Nullable String recipe) {
+
+        /** @return the image of an application's archive */
+        public static @NonNull CarriedImage of(@NonNull BackupManifest manifest) {
+            BackupManifest.ApplicationEntry entry = Objects.requireNonNull(manifest.application());
+            Map<String, Object> runtime = entry.runtimeImage();
+            return new CarriedImage(manifest.imageId(),
+                runtime == null ? null : Texts.stringOrNull(runtime.get("docker_image")), entry.recipe());
+        }
+    }
+
+    /**
+     * {@link #restore(int, CarriedImage, String, InstanceService.RestoreVolumes)} of an app run from an uploaded
+     * artifact.
+     */
+    public static @NonNull Release restore(int applicationId, @NonNull CarriedImage carried,
                                            InstanceService.@NonNull RestoreVolumes restoreVolumes) {
-        return restore(applicationId, verifiedImageId, null, restoreVolumes);
+        return restore(applicationId, carried, null, restoreVolumes);
     }
 
     /**
@@ -249,12 +272,12 @@ public final class ApplicationReleases {
      * @param commit the commit the image was built of, for an app built from its repository that a move carried; null
      *               for one laid over an uploaded artifact, whose source facts the restore planted
      */
-    public static @NonNull Release restore(int applicationId, @NonNull String verifiedImageId, @Nullable String commit,
+    public static @NonNull Release restore(int applicationId, @NonNull CarriedImage carried, @Nullable String commit,
                                            InstanceService.@NonNull RestoreVolumes restoreVolumes) {
         try {
             return DeployAttribution.supply(DeployTrigger.SYSTEM, () -> InstanceOperationLock.production().exclusive(
                 applicationId, InstanceOperationLock.Contention.QUEUE,
-                () -> restoreLocked(applicationId, verifiedImageId, commit, restoreVolumes)));
+                () -> restoreLocked(applicationId, carried, commit, restoreVolumes)));
         } finally {
             // A restore makes a NEW app no container can name yet; asked anyway, so every switch door asks.
             AppImageFollowers.converge(applicationId);
@@ -262,13 +285,13 @@ public final class ApplicationReleases {
     }
 
     /** {@link #restore}'s body; the caller holds the application's operation lock. */
-    private static @NonNull Release restoreLocked(int applicationId, @NonNull String verifiedImageId,
+    private static @NonNull Release restoreLocked(int applicationId, @NonNull CarriedImage carried,
                                                   @Nullable String commit,
                                                   InstanceService.@NonNull RestoreVolumes restoreVolumes) {
         if (ownedServing(applicationId) != null) {
             throw new IllegalStateException("Restore requires a new application and an imported image digest");
         }
-        return importedRelease(applicationId, verifiedImageId, commit, restoreVolumes, false);
+        return importedRelease(applicationId, carried, commit, restoreVolumes, false);
     }
 
     /**
@@ -277,23 +300,27 @@ public final class ApplicationReleases {
      * @param preDeploy whether the app's command before each deploy runs: never for a restore's own start, as for
      *                  every first deploy for a person's deploy of a restored app that waited (RestoreWaits)
      */
-    private static @NonNull Release importedRelease(int applicationId, @NonNull String verifiedImageId,
+    private static @NonNull Release importedRelease(int applicationId, @NonNull CarriedImage carried,
                                                     @Nullable String commit,
                                                     InstanceService.@Nullable RestoreVolumes restoreVolumes,
                                                     boolean preDeploy) {
-        if (!ImageIds.isContentAddressed(verifiedImageId)) {
+        if (!ImageIds.isContentAddressed(carried.id())) {
             throw new IllegalStateException("Restore requires a new application and an imported image digest");
         }
         Row application = requireApplication(applicationId);
         // A moved app built from its repository serves the commit its image was built of; its next deploy builds here.
         Map<String, Object> source = resolvedSettings(application, commit == null ? Map.of()
             : Map.of("commit_sha", commit));
-        ReleaseEngine.SourceIdentity identity = ReleaseEngine.sourceIdentity(applicationId, source);
+        ReleaseEngine.SourceIdentity here = ReleaseEngine.sourceIdentity(applicationId, source);
+        // AIDEV-NOTE: what the image was built over, never what this Hohenheim's image is now: recorded as today's, a
+        // backup of before an update ran the old browser for good, as no deploy found anything to change (2026-12-24).
+        ReleaseEngine.SourceIdentity identity = here.with(
+            SourceMarks.imageCarried(source, carried.reference(), carried.recipe()));
         Map<String, Object> imported = new LinkedHashMap<>(source);
         imported.remove("build_context");
         imported.remove(ARTIFACT_PATH);
         imported.remove("tag");
-        imported.put(InstanceKindFields.IMAGE, verifiedImageId);
+        imported.put(InstanceKindFields.IMAGE, carried.id());
         int serverId = HostModel.canonicalHostId(application.get(InstanceModel.HOST_ID));
         try {
             return inScope(applicationId, () -> {
@@ -326,7 +353,7 @@ public final class ApplicationReleases {
         // A restored app that waited for its database (RestoreWaits): its first release runs the program the backup
         // carried, imported at its restore, unless the deploy brings a source of its own (an upload, a checkout); the
         // deploy policy let only a person's deploy here.
-        String held = RestoreWaits.heldImage(application);
+        CarriedImage held = RestoreWaits.heldImage(application);
         if (held != null && overrides.isEmpty() && ownedServing(applicationId) == null) {
             return importedRelease(applicationId, held, null, null, true);
         }
@@ -642,6 +669,12 @@ public final class ApplicationReleases {
         /** A newer version of its runtime image, which Hohenheim brought: nobody changed the app. */
         NEWER_RUNTIME_IMAGE,
 
+        /**
+         * A newer release somebody rolled back, nothing changed since: the older one that serves is what they chose, and
+         * a deploy brings the newer one back ({@link ReleaseEngine.RolledBack}).
+         */
+        ROLLED_BACK,
+
         /** Something somebody changed since: a setting, a variable, a file, a folder, a database, a device. */
         CHANGES
     }
@@ -670,6 +703,9 @@ public final class ApplicationReleases {
      * though the next deploy takes it: said as one, every app on a built-in image read "changes not live yet" after an
      * update of Hohenheim (2026-12-24).
      *
+     * AIDEV-NOTE: a rolled back app is asked first whether anything changed since the roll back: judged by the release
+     * that serves alone it read "changes not live yet" though nobody changed it (an uploaded program's accepted file is
+     * the newer one, Nightstrom, 2026-12-24).
      * @param devicesNow what a container of the application made now is given of its server's devices
      *                   (InstanceDevices.madeWithAmong reads it once for a page of apps)
      */
@@ -677,18 +713,33 @@ public final class ApplicationReleases {
                                            @NonNull Map<String, String> devicesNow) {
         Integer id = application.get(InstanceModel.ID);
         Row serving = reads.serving().get(id);
+        ReleaseEngine.RolledBack rolledBack = reads.rolledBack().get(id);
         if (serving == null) {
             return NotLive.NOTHING;
         }
-        if (!ReleaseInputs.changedInRecords(serving, reads.configFiles().getOrDefault(id, Map.of()),
-                reads.mounts().getOrDefault(id, Map.of()), devicesNow).isEmpty()) {
+        Map<String, String> configFiles = reads.configFiles().getOrDefault(id, Map.of());
+        Map<String, String> mounts = reads.mounts().getOrDefault(id, Map.of());
+        boolean recordsDiffer = !ReleaseInputs.changedInRecords(serving, configFiles, mounts, devicesNow).isEmpty();
+        if (recordsDiffer && rolledBack == null) {
             return NotLive.CHANGES;
         }
         // Read off the stored column: a fingerprint is never a variable, so no read of the release's variables (LE8).
-        if (trimmed(InstanceModel.settingsOf(serving).get("source_fingerprint")).isEmpty()) {
+        boolean unrecorded = trimmed(InstanceModel.settingsOf(serving).get("source_fingerprint")).isEmpty();
+        if (unrecorded && rolledBack == null) {
             return NotLive.NOTHING;
         }
         ReleaseEngine.SourceIdentity now = ReleaseEngine.sourceIdentity(id, configuredSettings(application, serving));
+        if (rolledBack != null && rolledBack.rejects(overCommitOf(application, now, rolledBack.rejected()))
+                && (rolledBack.rejected() == null ? !recordsDiffer : ReleaseInputs.changedSinceRollback(serving,
+                    rolledBack.rejected(), configFiles, mounts, devicesNow).isEmpty())) {
+            return NotLive.ROLLED_BACK;
+        }
+        if (recordsDiffer) {
+            return NotLive.CHANGES;
+        }
+        if (unrecorded) {
+            return NotLive.NOTHING;
+        }
         ReleaseEngine.SourceIdentity made = ReleaseComparison.of(application, serving, now).made();
         if (made == null) {
             return NotLive.CHANGES;
@@ -697,8 +748,24 @@ public final class ApplicationReleases {
     }
 
     /**
+     * @return {@code source} over the commit {@code release} was built of, for an application built from its
+     *         repository: which commit a release checked out is no change of the application's configuration
+     */
+    private static ReleaseEngine.@NonNull SourceIdentity overCommitOf(@NonNull Row application,
+                                                                      ReleaseEngine.@NonNull SourceIdentity source,
+                                                                      @Nullable Row release) {
+        if (release == null || !SiteSources.hasRepository(storedSettings(application))) {
+            return source;
+        }
+        Map<String, Object> settings = new LinkedHashMap<>(source.settings());
+        settings.put("commit_sha", InstanceModel.settingsOf(release).get("commit_sha"));
+        return source.with(settings);
+    }
+
+    /**
      * What {@link #notLive} reads of the records of a page of applications, each in one read whatever their
-     * number: their serving releases, their config files' digests, their folders' mounts and which deploy now.
+     * number: their serving releases, their config files' digests, their folders' mounts, which deploy now and which
+     * were rolled back.
      *
      * AIDEV-NOTE: the source fingerprint (settings, variables, databases) is still resolved per application asked
      * (ReleaseEngine.sourceIdentity): the deploy's own resolution, two reads of its variables and two of its database
@@ -708,16 +775,18 @@ public final class ApplicationReleases {
      * @param configFiles per served application holding any, its config files' digests (ReleaseInputs)
      * @param mounts      per served application, its declared folders' mounts (InstanceVolumes.declaredMountsAmong)
      * @param deploying   the applications with a deploy under way ({@link #deployingAmong})
+     * @param rolledBack  per served application that was rolled back, the release that was rejected
      */
     public record PendingReads(@NonNull Map<Integer, Row> serving,
                                @NonNull Map<Integer, Map<String, String>> configFiles,
                                @NonNull Map<Integer, Map<String, String>> mounts,
-                               @NonNull Set<Integer> deploying) {
+                               @NonNull Set<Integer> deploying,
+                               @NonNull Map<Integer, ReleaseEngine.RolledBack> rolledBack) {
 
         /** @return the reads of these applications: none at all for an empty page */
         public static @NonNull PendingReads among(@NonNull List<Row> applications) {
             if (applications.isEmpty()) {
-                return new PendingReads(Map.of(), Map.of(), Map.of(), Set.of());
+                return new PendingReads(Map.of(), Map.of(), Map.of(), Set.of(), Map.of());
             }
             List<Integer> ids = new ArrayList<>();
             for (Row application : applications) ids.add(application.get(InstanceModel.ID));
@@ -729,10 +798,11 @@ public final class ApplicationReleases {
                 if (serving.containsKey((Integer) application.get(InstanceModel.ID))) served.add(application);
             }
             if (served.isEmpty()) {
-                return new PendingReads(serving, Map.of(), Map.of(), deploying);
+                return new PendingReads(serving, Map.of(), Map.of(), deploying, Map.of());
             }
             return new PendingReads(serving, ReleaseInputs.configFileDigestsAmong(serving.keySet()),
-                InstanceVolumes.declaredMountsAmong(served), deploying);
+                InstanceVolumes.declaredMountsAmong(served), deploying,
+                ReleaseEngine.RolledBack.among(serving.keySet()));
         }
     }
 

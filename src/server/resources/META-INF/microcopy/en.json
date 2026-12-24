@@ -28302,5 +28302,10 @@
   "move_server_source_unaddressed": {"text": "{$address} has an {$type} record, and the {$field} of {$server} is not set (in its host's settings), so a move cannot tell whether that record points at {$server} and has to change. Set it, or delete the record if {$server} has no such address, then move again.", "scope": "instance_migrate"},
   "move_server_source_unknown": {"text": "The public address of the server {$address} left is not set (in its host's settings), so nothing tells whether its record points there, and it was left as it is: point {$address} to {$to} yourself.", "scope": "instance_migrate"},
   "state_commit": {"text": "{$state}: commit {$commit}", "scope": "deployments"},
-  "stopped_commit": {"text": "{$state}. Commit {$commit} comes back when the app is deployed.", "scope": "deployments"}
+  "stopped_commit": {"text": "{$state}. Commit {$commit} comes back when the app is deployed.", "scope": "deployments"},
+  "rolled_back_detail": {"text": "This app was rolled back: version {$running} runs instead of the newer {$newer}. A deploy brings the newer one back.", "scope": "app_health"},
+  "rolled_back_unnamed_detail": {"text": "This app was rolled back: the version from before its last deploy runs. A deploy brings the newer one back.", "scope": "app_health"},
+  "back_up_waits_wind_down": {"text": "Waits until the previous version of {$app} finished its last requests and stopped", "scope": "instance"},
+  "instance_backup_winding_down": {"text": "No backup of {$name} was made: it changed to another version a moment ago and the previous one has not stopped yet. Try again in a few minutes.", "scope": "violations"},
+  "instance_backup_former_runs": {"text": "No backup of {$name} was made: an earlier version of it still runs beside the one that serves, so its files could change under the backup. Stop {$name} and start it again, then back it up.", "scope": "violations"}
 }

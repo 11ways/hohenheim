@@ -39,6 +39,7 @@ import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.server.instance.ReleaseCopies;
 import be.elevenways.hohenheim.server.instance.RestoreWaits;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.instance.WorkloadStop;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.preview.PreviewDeployments;
@@ -132,6 +133,12 @@ public final class ReleaseEngine {
      */
     private static final JobRunnerGroup.Member DRAINS =
         RuntimeJobs.GROUP.member("hh-release-drain", JobRunnerGroup.StopMode.DRAIN);
+
+    /** What a drain may take past its window and its release's own grace: its turn for the claim and the stop's work. */
+    private static final Duration DRAIN_ROOM = Duration.ofSeconds(30);
+
+    /** How often a caller waiting for a drain reads whether it ended. */
+    private static final Duration DRAIN_POLL = Duration.ofMillis(250);
 
     private ReleaseEngine() {
     }
@@ -267,6 +274,11 @@ public final class ReleaseEngine {
         /** @return the reference of its runtime image ("hohenheim/java-25:1"), empty when it runs inside none */
         public @NonNull String runtimeImageReference() {
             return trimmed(this.settings.get(SourceMarks.IMAGE_REFERENCE));
+        }
+
+        /** @return the digest of its runtime image's recipe, null when it runs inside none or it is not known */
+        public @Nullable String runtimeImageRecipe() {
+            return SourceMarks.recipeIn(this.settings);
         }
 
         /** Puts on the settings of a release made of this source what it is recognised by. */
@@ -529,9 +541,87 @@ public final class ReleaseEngine {
         // The rejected release is the one the rollback retired: its files are judged as it was made.
         Integer rejectedId = latest.get(ReleaseOperationModel.RETIRED_INSTANCE_ID);
         Row rejected = rejectedId == null ? null : StoredRows.byId(Models.get(InstanceModel.class), rejectedId);
-        // One that differs by nothing but what Hohenheim moved since (a built-in runtime image's newer version) is the
-        // rejected source still: an update of Hohenheim never puts back what a person rolled back.
-        return source.asMade(trimmed(latest.get(ReleaseOperationModel.OWNER_FINGERPRINT)), rejected) != null;
+        return rejectedBy(latest, rejected, source);
+    }
+
+    /**
+     * Whether {@code source} is the one a rollback rejected.
+     *
+     * AIDEV-NOTE: one that differs by nothing but what Hohenheim moved since (a built-in runtime image's newer version)
+     * is the rejected source still: an update of Hohenheim never puts back what a person rolled back.
+     */
+    private static boolean rejectedBy(@NonNull Row rollback, @Nullable Row rejected, @NonNull SourceIdentity source) {
+        return source.asMade(trimmed(rollback.get(ReleaseOperationModel.OWNER_FINGERPRINT)), rejected) != null;
+    }
+
+    /**
+     * An application that serves an older release because it was rolled back, the newer one not deployed again since.
+     *
+     * AIDEV-NOTE: told by the operations, never by the releases' ids or roles: a rollback makes a NEW release of the
+     * kept one's settings, so the older version serves under the newest id. Each rollback since the last forward
+     * release changes the two over, so only an odd number of them serves the older one; history pruned past that
+     * release does not tell, and claims nothing.
+     *
+     * @param operation the rollback that made what serves
+     * @param rejected  the newer release it retired, trashed or not; null once its record is gone
+     */
+    public record RolledBack(@NonNull Row operation, @Nullable Row rejected) {
+
+        /** @return the application's roll back, null when its newest release serves */
+        public static @Nullable RolledBack of(int applicationId) {
+            return among(List.of(applicationId)).get(applicationId);
+        }
+
+        /** @return those of these applications that are rolled back: one read for a page none of which is, else three */
+        static @NonNull Map<Integer, RolledBack> among(@NonNull Collection<Integer> applicationIds) {
+            Map<Integer, RolledBack> rolledBack = new HashMap<>();
+            if (applicationIds.isEmpty()) {
+                return rolledBack;
+            }
+            ReleaseOperationModel operations = Models.get(ReleaseOperationModel.class);
+            String owner = InstanceModel.MODEL_ID.toString();
+            Map<Integer, Row> newest = new HashMap<>(operations.lastTrafficTakenAmong(owner, applicationIds));
+            newest.values().removeIf(operation -> !isRollback(operation));
+            if (newest.isEmpty()) {
+                return rolledBack;
+            }
+            Map<Integer, Integer> turns = new HashMap<>();
+            Set<Integer> told = new HashSet<>();
+            for (Row operation : operations.trafficTakenAmong(owner, newest.keySet())) {
+                Integer applicationId = operation.get(ReleaseOperationModel.FOR_ID);
+                if (told.contains(applicationId)) {
+                    continue;
+                }
+                if (isRollback(operation)) {
+                    turns.merge(applicationId, 1, Integer::sum);
+                } else {
+                    told.add(applicationId);
+                }
+            }
+            newest.keySet().removeIf(id -> !told.contains(id) || turns.getOrDefault(id, 0) % 2 == 0);
+            Map<Integer, Row> rejected = new HashMap<>();
+            List<Integer> rejectedIds = newest.values().stream()
+                .map(operation -> operation.get(ReleaseOperationModel.RETIRED_INSTANCE_ID))
+                .filter(Objects::nonNull).toList();
+            if (!rejectedIds.isEmpty()) {
+                for (Row release : Models.get(InstanceModel.class).find().withTrashed()
+                        .where(InstanceModel.ID.in(rejectedIds)).all()) {
+                    rejected.put(release.get(InstanceModel.ID), release);
+                }
+            }
+            newest.forEach((id, operation) -> rolledBack.put(id, new RolledBack(operation,
+                rejected.get(operation.get(ReleaseOperationModel.RETIRED_INSTANCE_ID)))));
+            return rolledBack;
+        }
+
+        private static boolean isRollback(@NonNull Row operation) {
+            return ReleaseOperationModel.KIND_ROLLBACK.equals(operation.get(ReleaseOperationModel.KIND));
+        }
+
+        /** @return whether the application's source, {@code now}, is still the one the roll back rejected */
+        boolean rejects(@NonNull SourceIdentity now) {
+            return rejectedBy(this.operation, this.rejected, now);
+        }
     }
 
     // -- the operations -------------------------------------------------------
@@ -1106,15 +1196,8 @@ public final class ReleaseEngine {
     private static void scheduleDrain(int applicationId, int opId, int retiredId,
                                       @NonNull String servingImage,
                                       @Nullable Datasource datasource) {
-        // The APPLICATION's own window when it declares one, read now (never a snapshot on the release), else the
-        // installation's. No lock is held while it elapses.
-        Integer installation = Zenit.SETTINGS_VALUES.getValue(
-            HohenheimSettings.Releases.DRAIN_SECONDS);
-        Row application = Models.get(InstanceModel.class).findById(applicationId);
-        int seconds = ApplicationKind.drainSeconds(
-            application != null ? InstanceModel.settingsOf(application) : Map.of(),
-            installation != null ? installation : 15);
-        long waitMs = seconds * 1000L;
+        // Read now, never a snapshot on the release. No lock is held while it elapses.
+        long waitMs = drainWindow(applicationId).toMillis();
         Runnable drain = () -> ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.RELEASE_DRAIN, () -> {
             // The drain is an operation of the application like any other: it runs holding
             // the application's lock, QUEUED behind whatever is running, and re-reads its
@@ -1163,6 +1246,76 @@ public final class ReleaseEngine {
         return DRAINS.awaitIdle(timeout);
     }
 
+    /** @return the application's own drain window when it declares one, else the installation's */
+    private static @NonNull Duration drainWindow(int applicationId) {
+        Integer installation = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Releases.DRAIN_SECONDS);
+        Row application = Models.get(InstanceModel.class).findById(applicationId);
+        return Duration.ofSeconds(ApplicationKind.drainSeconds(
+            application != null ? InstanceModel.settingsOf(application) : Map.of(),
+            installation != null ? installation : 15));
+    }
+
+    /** @return how long the drain of {@code retired} may take from now: the app's window, then the stop */
+    public static @NonNull Duration drainAtMost(int applicationId, @NonNull Row retired) {
+        return drainWindow(applicationId).plusSeconds(WorkloadStop.of(retired).graceSeconds()).plus(DRAIN_ROOM);
+    }
+
+    /**
+     * The superseded release that still runs because its application's drain window runs out ({@link #drain} stops it),
+     * null when none does: no window is open, or its release was stopped before the switch (an exclusive folder).
+     */
+    public static @Nullable Row windingDown(int applicationId) {
+        for (Row op : drainsOf(applicationId)) {
+            Integer retiredId = op.get(ReleaseOperationModel.RETIRED_INSTANCE_ID);
+            Row retired = retiredId == null ? null : Models.get(InstanceModel.class).findById(retiredId);
+            if (stillDraining(retired)) {
+                return retired;
+            }
+        }
+        return null;
+    }
+
+    /** @return whether a superseded release still runs, so its drain has it to stop */
+    private static boolean stillDraining(@Nullable Row retired) {
+        return retired != null && InstanceModel.ROLE_RETIRED.equals(retired.get(InstanceModel.RUNTIME_ROLE))
+            && InstanceModel.STATUS_RUNNING.equals(retired.get(InstanceModel.STATUS));
+    }
+
+    /** @return the application's operations whose drain window runs out, oldest first */
+    private static @NonNull List<Row> drainsOf(int applicationId) {
+        return Models.get(ReleaseOperationModel.class).find()
+            .where(ReleaseOperationModel.FOR_MODEL.eq(InstanceModel.MODEL_ID.toString()))
+            .where(ReleaseOperationModel.FOR_ID.eq(applicationId))
+            .where(ReleaseOperationModel.STATUS.eq(
+                ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.DRAINING)))
+            .orderBy(ReleaseOperationModel.ID, SortOrder.ASC)
+            .all();
+    }
+
+    /**
+     * Waits until no superseded release of the application runs out its window any more ({@link #windingDown}).
+     *
+     * AIDEV-NOTE: never asked by a thread holding the application's claim: the drain queues for that very claim, so it
+     * would wait for itself.
+     *
+     * @return false when one still did after {@code most}, or the waiting thread was told to stop
+     */
+    public static boolean awaitWindDown(int applicationId, @NonNull Duration most) {
+        Now.Deadline giveUp = Now.deadline(most);
+        while (windingDown(applicationId) != null) {
+            if (giveUp.passed()) {
+                return false;
+            }
+            try {
+                Pace.sleep(DRAIN_POLL);
+            } catch (InterruptedException stopping) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Complete every drain of the application still waiting out its window, now: the
      * superseded release is stopped (and retained), older ones reclaimed, the operation
@@ -1170,13 +1323,7 @@ public final class ReleaseEngine {
      * again, so the NEXT operation's reclaim can never take the release this drain retains.
      */
     private static void completePendingDrains(int applicationId) {
-        for (Row op : Models.get(ReleaseOperationModel.class).find()
-                .where(ReleaseOperationModel.FOR_MODEL.eq(InstanceModel.MODEL_ID.toString()))
-                .where(ReleaseOperationModel.FOR_ID.eq(applicationId))
-                .where(ReleaseOperationModel.STATUS.eq(
-                    ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.DRAINING)))
-                .orderBy(ReleaseOperationModel.ID, SortOrder.ASC)
-                .all()) {
+        for (Row op : drainsOf(applicationId)) {
             segment(op, () -> {
                 Integer retiredId = op.get(ReleaseOperationModel.RETIRED_INSTANCE_ID);
                 drain(applicationId, op, retiredId != null ? retiredId : -1,
@@ -1205,9 +1352,7 @@ public final class ReleaseEngine {
                               @NonNull String servingImage, @NonNull String how) {
         try {
             Row retired = Models.get(InstanceModel.class).findById(retiredId);
-            if (retired != null
-                    && InstanceModel.ROLE_RETIRED.equals(retired.get(InstanceModel.RUNTIME_ROLE))
-                    && InstanceModel.STATUS_RUNNING.equals(retired.get(InstanceModel.STATUS))) {
+            if (stillDraining(retired)) {
                 new InstanceService().stop(retiredId);
                 step(op, how + "; superseded release stopped, retained as the rollback target");
             } else {
@@ -1761,6 +1906,31 @@ public final class ReleaseEngine {
         DeployAttribution.current().stamp(op);
         model.save(op);
         return op;
+    }
+
+    /** @return the id of the application's newest release operation, null before its first */
+    static @Nullable Integer newestOperationId(int applicationId) {
+        List<Row> newest = Models.get(ReleaseOperationModel.class)
+            .findForOwner(InstanceModel.MODEL_ID.toString(), applicationId, 1);
+        return newest.isEmpty() ? null : newest.getFirst().get(ReleaseOperationModel.ID);
+    }
+
+    /**
+     * Records a deploy refused before it made an operation of its own (its admission, a stop the app stays in, the
+     * runtime image its first release stands on) as a failed one, so the app's deploys list it with why.
+     *
+     * @param commit what it was to deploy: an uploaded artifact's digest
+     * @return the operation's id
+     */
+    static int recordRefused(int applicationId, @NonNull String commit, @NonNull RuntimeException refusal) {
+        Row op = newOperation(ReleaseOperationModel.KIND_RELEASE, applicationId, "", "");
+        op.set(ReleaseOperationModel.COMMIT_SHA, commit);
+        return segment(op, () -> {
+            step(op, "refused before a release was made");
+            String reason = HohenheimViolations.reasonOf(refusal);
+            finish(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED), reason, "refused: " + reason);
+            return op.get(ReleaseOperationModel.ID);
+        });
     }
 
     /**

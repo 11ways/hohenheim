@@ -897,6 +897,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             "https://git.example.test/acme/released.git")));
         app.set(InstanceModel.HOST_ID, HostModel.localHostId());
         int[] release = new int[1];
+        int[] retired = new int[1];
         try {
             instances.save(app);
             int id = app.get(InstanceModel.ID);
@@ -1055,7 +1056,49 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
                 .contains("Scheduled backups fail. None was made yet");
             Models.get(RecordScheduleModel.class).delete(nightly);
 
-            // 2e. A saved change the release was not built from is not live yet: the overview says so, Deploy fixes it.
+            // 2d4. (2026-12-24) Rolled back from a newer release, nothing changed since: the page keeps its healthy
+            //      tone and says which version runs, that it was rolled back, and that a deploy brings the newer one.
+            Row older = instances.findById(release[0]);
+            Map<String, Object> olderMade = new LinkedHashMap<>(InstanceModel.settingsOf(older));
+            olderMade.put("commit_sha", "aaaa1111bbbbcccc");
+            older.set(InstanceModel.SETTINGS, olderMade);
+            olderMade.put("source_fingerprint", ApplicationReleases.configuredFingerprint(instances.findById(id), older));
+            older.set(InstanceModel.SETTINGS, new LinkedHashMap<>(olderMade));
+            Row newer = instances.createEmptyRow();
+            newer.set(InstanceModel.NAME, "app-journey-released");
+            newer.set(InstanceModel.KIND, "hohenheim:release");
+            newer.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "commit_sha",
+                "bbbb2222ccccdddd")));
+            newer.set(InstanceModel.HOST_ID, HostModel.localHostId());
+            newer.set(InstanceModel.RUNTIME_ROLE, InstanceModel.ROLE_RETIRED);
+            ApplicationReleases.inScopeUnchecked(id, () -> {
+                instances.save(older);
+                instances.save(newer);
+            });
+            retired[0] = newer.get(InstanceModel.ID);
+            String rejected = ApplicationReleases.configuredFingerprint(instances.findById(id), newer);
+            for (String kind : List.of(ReleaseOperationModel.KIND_RELEASE, ReleaseOperationModel.KIND_ROLLBACK)) {
+                Row operation = Models.get(ReleaseOperationModel.class).createEmptyRow();
+                operation.set(ReleaseOperationModel.KIND, kind);
+                operation.set(ReleaseOperationModel.FOR_MODEL, InstanceModel.MODEL_ID.toString());
+                operation.set(ReleaseOperationModel.FOR_ID, id);
+                operation.set(ReleaseOperationModel.STATUS,
+                    ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED));
+                operation.set(ReleaseOperationModel.OWNER_FINGERPRINT, rejected);
+                if (kind.equals(ReleaseOperationModel.KIND_ROLLBACK)) {
+                    operation.set(ReleaseOperationModel.RETIRED_INSTANCE_ID, retired[0]);
+                }
+                Models.get(ReleaseOperationModel.class).save(operation);
+            }
+            assertThat(headlineOf(id)).as("step 2d4: no change waits").isNotEqualTo("changes_not_live");
+            assertThat(adminGet("/admin/instances/" + id + "/page/overview").body())
+                .as("step 2d4: THE ASSERTION, healthy, and what runs in place of what")
+                .contains("data-cms-health-state=\"ok\"")
+                .contains("This app was rolled back: version aaaa1111 runs instead of the newer bbbb2222. A deploy"
+                    + " brings the newer one back.");
+
+            // 2e. A saved change the release was not built from is not live yet, beside a roll back too: the overview
+            //     says so, Deploy fixes it.
             Row edited = instances.findById(id);
             Map<String, Object> changed = new LinkedHashMap<>(InstanceModel.settingsOf(edited));
             changed.put("health_path", "/healthz");
@@ -1088,6 +1131,14 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
                 // A generated row is the application's to remove: its own scope, as the release engine deletes.
                 ApplicationReleases.inScopeUnchecked(app.get(InstanceModel.ID),
                     () -> HardDeletes.byId(instances, release[0]));
+            }
+            if (retired[0] != 0) {
+                ApplicationReleases.inScopeUnchecked(app.get(InstanceModel.ID),
+                    () -> HardDeletes.byId(instances, retired[0]));
+            }
+            if (app.get(InstanceModel.ID) != null) {
+                HardDeletes.where(Models.get(ReleaseOperationModel.class),
+                    ReleaseOperationModel.FOR_ID.eq(app.get(InstanceModel.ID)));
             }
             if (app.get(InstanceModel.ID) != null) {
                 HardDeletes.byId(instances, app.get(InstanceModel.ID));

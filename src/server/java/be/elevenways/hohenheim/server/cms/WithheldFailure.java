@@ -96,7 +96,7 @@ public final class WithheldFailure {
      * The rule off every panel: the work decides ({@link TenantWrites#actsAsOperator}), as {@link #operatorDetail}
      * does, so declared system work and an operator read the stored text and a tenant's key the tenant-safe sentence.
      */
-    static @NonNull WithheldFailure ofWork(@NonNull AccessContext access) {
+    public static @NonNull WithheldFailure ofWork(@NonNull AccessContext access) {
         boolean withholds = !TenantWrites.actsAsOperator();
         return new WithheldFailure(withholds,
             withholds ? access.text(HohenheimMicrocopy.DELEGATED.of("failure_withheld")) : "", access::text);
@@ -124,7 +124,7 @@ public final class WithheldFailure {
      * @return the reason as {@link #shown(String)} gives it, except that a withholding reader reads the shared words,
      *         in their own words, where the operation stored them
      */
-    @NonNull String shown(@Nullable String reason, @Nullable String sharedWords) {
+    public @NonNull String shown(@Nullable String reason, @Nullable String sharedWords) {
         Microcopy shared = this.delegated ? StoredRefusalWords.read(sharedWords) : null;
         return shared != null ? this.words.apply(shared) : this.shown(reason);
     }

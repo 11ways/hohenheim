@@ -20,6 +20,7 @@ import be.elevenways.zenit.common.orm.field.UuidField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.PrincipalField;
 import be.elevenways.zenit.common.security.PrincipalKinds;
 import be.elevenways.zenit.common.ui.BadgeVariant;
@@ -211,6 +212,18 @@ public class ReleaseOperationModel extends Model {
     public Map<Integer, Row> lastSucceededAmong(String forModel, Collection<Integer> forIds) {
         return OwnedOperations.lastSucceededAmong(this, FOR_MODEL, FOR_ID, FINISHED_AT, STATUS, LIFECYCLE, forModel,
             forIds);
+    }
+
+    /** The newest operation that took traffic of each of several owning records of one model, in one grouped read. */
+    public Map<Integer, Row> lastTrafficTakenAmong(String forModel, Collection<Integer> forIds) {
+        return find().where(FOR_MODEL.eq(forModel)).where(STATUS.in(TRAFFIC_TAKEN_STATUSES))
+            .orderBy(ID, SortOrder.DESC).firstOfEach(FOR_ID, forIds);
+    }
+
+    /** Every operation that took traffic of several owning records of one model, newest first, in one read. */
+    public List<Row> trafficTakenAmong(String forModel, Collection<Integer> forIds) {
+        return find().where(FOR_MODEL.eq(forModel)).where(FOR_ID.in(List.copyOf(forIds)))
+            .where(STATUS.in(TRAFFIC_TAKEN_STATUSES)).orderBy(ID, SortOrder.DESC).all();
     }
 
     /** Every operation of one owning record still claiming to be in flight. */

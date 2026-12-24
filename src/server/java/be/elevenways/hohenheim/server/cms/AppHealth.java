@@ -682,7 +682,8 @@ final class AppHealth {
      * its server given or made to compute after a workload that takes it only at a start or restart started
      * (InstanceDevices.waitingAmong); an application's devices are part of what its release recorded (notLive).
      * A newer version of its runtime image, which an update of Hohenheim brought, is no change of the app and nothing
-     * to attend to: the running verdict keeps its tone and says so where nothing else speaks.
+     * to attend to: the running verdict keeps its tone and says so where nothing else speaks. So does an app somebody
+     * rolled back and did not change since: the older version that serves is what they chose.
      *
      * @param refusal its host's refusal of its next start, which is said before a newer version of its image; null for
      *                none
@@ -705,15 +706,37 @@ final class AppHealth {
             : ApplicationReleases.notLive(instance, facts.pendingReads().get(), facts.devicesMadeWithOf(instance));
         return switch (waits) {
             case NOTHING -> foldersWaitingOr(instance, facts, running);
-            case NEWER_RUNTIME_IMAGE -> {
-                RecordHealth said = foldersWaitingOr(instance, facts, running);
-                yield said.tone() != HealthTone.OK || said.detail() != null || refusal != null ? said
-                    : said.detail(HohenheimMicrocopy.APP_HEALTH.of("runtime_image_newer_detail"));
-            }
+            case NEWER_RUNTIME_IMAGE -> healthyOr(foldersWaitingOr(instance, facts, running), refusal,
+                HohenheimMicrocopy.APP_HEALTH.of("runtime_image_newer_detail"));
+            case ROLLED_BACK -> healthyOr(foldersWaitingOr(instance, facts, running), refusal,
+                rolledBackWords(facts.pendingReads().get(), instance.get(InstanceModel.ID)));
             case CHANGES -> RecordHealth.attention(Headline.CHANGES_NOT_LIVE.copy())
                 .detail(HohenheimMicrocopy.APP_HEALTH.of("changes_not_live_detail"))
                 .fixedBy(InstanceOperations.DEPLOY.id());
         };
+    }
+
+    /** @return the verdict saying {@code detail} too, itself where it, or its host's refusal, already says something */
+    private static @NonNull RecordHealth healthyOr(@NonNull RecordHealth said, @Nullable Microcopy refusal,
+                                                   @NonNull Microcopy detail) {
+        return said.tone() != HealthTone.OK || said.detail() != null || refusal != null ? said : said.detail(detail);
+    }
+
+    /**
+     * @return that the app was rolled back, which version serves and which one a deploy brings back, each by the short
+     *         name the Deploys tab gives it; by "before its last deploy" where the two bear none or the same
+     */
+    private static @NonNull Microcopy rolledBackWords(ApplicationReleases.@NonNull PendingReads reads,
+                                                      @NonNull Integer applicationId) {
+        Row rejected = Objects.requireNonNull(reads.rolledBack().get(applicationId)).rejected();
+        String running = InstanceDeploymentsPage.shortSha(ApplicationReleases.storedCommit(
+            Objects.requireNonNull(reads.serving().get(applicationId))));
+        String newer = rejected == null ? "" : InstanceDeploymentsPage.shortSha(ApplicationReleases.storedCommit(
+            rejected));
+        return running.isEmpty() || newer.isEmpty() || running.equals(newer)
+            ? HohenheimMicrocopy.APP_HEALTH.of("rolled_back_unnamed_detail")
+            : HohenheimMicrocopy.APP_HEALTH.of("rolled_back_detail").withArg("running", running)
+                .withArg("newer", newer);
     }
 
     /**

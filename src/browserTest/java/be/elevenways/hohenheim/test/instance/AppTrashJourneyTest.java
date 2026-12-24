@@ -1,13 +1,20 @@
 package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.model.ArtifactOperationModel;
+import be.elevenways.hohenheim.model.ArtifactSourceModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.OperationStatus;
+import be.elevenways.hohenheim.model.PreviewDeploymentModel;
+import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.cms.SiteWrites;
+import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -16,6 +23,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.HeldReferences;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -40,6 +48,8 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -94,6 +104,86 @@ class AppTrashJourneyTest extends HohenheimHttpTestBase {
         HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.startsWith(PREFIX));
         HardDeletes.where(Models.get(StackServiceModel.class), StackServiceModel.NAME.startsWith(PREFIX));
         HardDeletes.where(Models.get(StackModel.class), StackModel.NAME.startsWith(PREFIX));
+    }
+
+    /** The one reference an app's delete for good leaves to another: a computer's own delete takes its record. */
+    private static final Set<String> OF_A_COMPUTER = Set.of("sandboxes.computer_id");
+
+    /**
+     * An app that got uploaded programs and the address they were sent through are deleted for good: the address takes
+     * its own receipts and nothing the app serves by, the app everything that names it, its programs' files last.
+     */
+    @Test
+    void anAppThatGotUploadedProgramsIsDeletedForGoodWithThemJourney() throws Exception {
+        int ash = app("ash");
+        int address = address("ash-address");
+        int other = address("ash-other");
+        int receipt = receipt(ash, address);
+        int kept = receipt(ash, other);
+        Row source = Models.get(ArtifactSourceModel.class).createEmptyRow();
+        source.set(ArtifactSourceModel.APPLICATION_ID, ash);
+        source.set(ArtifactSourceModel.ARTIFACT_SHA256, "a".repeat(64));
+        Models.get(ArtifactSourceModel.class).save(source);
+        Path program = Files.writeString(Files.createDirectories(ArtifactDeploys.directoryFor(ash).toPath()
+            .resolve("sha256").resolve("a".repeat(64))).resolve("app.jar"), "the accepted program");
+
+        // 1. The address goes for good with its own receipts. The app keeps the program it serves by, its file, and
+        //    the receipt of another address.
+        adminPostForm("/admin/sites/" + address + "/delete", confirmed(""));
+        adminPostForm(CmsRoutes.invoke(HohenheimSlugs.ADMIN, HohenheimSlugs.SITES, SiteWrites.PURGE.id()).toUrl() + "?ids="
+            + address, confirmed(""));
+        assertThat(List.of(StoredRows.byId(Models.get(SiteModel.class), address) == null, receipts(ash),
+                Models.get(ArtifactSourceModel.class).findById(ash) != null, Files.exists(program)))
+            .as("step 1: THE ASSERTION, the address is gone, what the app serves by is not")
+            .isEqualTo(List.of(true, List.of(kept), true, true));
+        assertThat(receipt).as("step 1 anchor: it had a receipt of its own").isNotEqualTo(kept);
+
+        // 2. The app goes for good with everything that names it, a preview left in the trash too: every reference the
+        //    schema holds an app by is asked for, and its programs' files go once its rows did.
+        new InstanceService().destroy(ash);
+        Row preview = Models.get(PreviewDeploymentModel.class).createEmptyRow();
+        preview.set(PreviewDeploymentModel.APPLICATION_ID, ash);
+        preview.set(PreviewDeploymentModel.GIT_REF, "old/branch");
+        preview.set(PreviewDeploymentModel.HOSTNAME, PREFIX + "ash.preview.test");
+        preview.set(PreviewDeploymentModel.STATUS, PreviewDeploymentModel.STATUS_DESTROYED);
+        Models.get(PreviewDeploymentModel.class).save(preview);
+        PreviewDeploymentModel.SOFT_DELETE.trash(preview);
+        assertThat(HeldReferences.forgottenBy(Models.get(InstanceModel.class).getTableName(), ash,
+                () -> adminPostForm(invoke(InstancePurges.PURGE, ash), confirmed(""))))
+            .as("step 2: THE ASSERTION, no reference to an app is forgotten").isSubsetOf(OF_A_COMPUTER);
+        assertThat(List.of(stored(ash) == null, receipts(ash), Files.exists(ArtifactDeploys.directoryFor(ash)
+                .toPath())))
+            .as("step 2: THE ASSERTION, the app, its receipts and its programs are gone")
+            .isEqualTo(List.of(true, List.of(), false));
+        HardDeletes.where(Models.get(SiteModel.class), SiteModel.ID.eq(other));
+    }
+
+    /** @return an address of its own, which serves no app */
+    private static int address(String name) {
+        Row site = Models.get(SiteModel.class).createEmptyRow();
+        site.set(SiteModel.NAME, PREFIX + name);
+        site.set(SiteModel.SLUG, PREFIX + name);
+        site.set(SiteModel.UPSTREAM_KIND, "hohenheim:address");
+        site.set(SiteModel.SETTINGS, Map.of("forward_host", "127.0.0.1", "forward_port", 9090));
+        site.set(SiteModel.ENABLED, false);
+        Models.get(SiteModel.class).save(site);
+        return site.get(SiteModel.ID);
+    }
+
+    /** @return the receipt of a program uploaded to the app through the address */
+    private static int receipt(int appId, int siteId) {
+        Row receipt = Models.get(ArtifactOperationModel.class).createEmptyRow();
+        receipt.set(ArtifactOperationModel.APPLICATION_ID, appId);
+        receipt.set(ArtifactOperationModel.SITE_ID, siteId);
+        receipt.set(ArtifactOperationModel.ARTIFACT_SHA256, "a".repeat(64));
+        receipt.set(ArtifactOperationModel.STATUS, ArtifactOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED));
+        Models.get(ArtifactOperationModel.class).save(receipt);
+        return receipt.get(ArtifactOperationModel.ID);
+    }
+
+    private static List<Integer> receipts(int appId) {
+        return Models.get(ArtifactOperationModel.class).find().where(ArtifactOperationModel.APPLICATION_ID.eq(appId))
+            .all().stream().map(row -> row.get(ArtifactOperationModel.ID)).toList();
     }
 
     @Test

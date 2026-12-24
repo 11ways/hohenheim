@@ -494,17 +494,29 @@ public final class InstanceBackups {
         attempt.run = run;
         InstanceOperationLock claims = this.instances.operations();
         Now.Deadline giveUp = Now.deadline(Duration.ofSeconds(this.contention.waitSeconds()));
+        WindDown windDown = new WindDown(instanceId, owner, run);
         return recorded(instanceId, attempt, () -> {
             while (true) {
+                if (!claims.heldHere(instanceId)) {
+                    windDown.await();
+                }
                 Integer sent = BorgRuns.writing(repository.address(),
                     readers -> run.progress(BorgRuns.waitsFor(readers)), () -> {
                     BorgBackups.settleStuck(repository);
                     BorgBackups.requireAnswers(repository, owner);
                     if (claims.heldHere(instanceId)) {
                         captured(instanceId, owner, repository.storageId(), null, attempt);
-                    } else if (!claims.runIfIdle(instanceId,
-                            () -> capture(instanceId, owner, repository.storageId(), null, attempt))) {
-                        return null;
+                    } else {
+                        boolean[] captured = new boolean[1];
+                        boolean idle = claims.runIfIdle(instanceId, () -> {
+                            if (!windDown.lasts()) {
+                                capture(instanceId, owner, repository.storageId(), null, attempt);
+                                captured[0] = true;
+                            }
+                        });
+                        if (!idle || !captured[0]) {
+                            return null;
+                        }
                     }
                     if (attempt.sent != null) {
                         // Sent inside the claim, its app stopped for its Docker volumes: nothing is left to send.
@@ -521,7 +533,8 @@ public final class InstanceBackups {
                     throw HohenheimViolations.instanceRefusal("instance_operation_in_progress", requireRow(instanceId),
                         null);
                 }
-                // The app is busy (a deploy): waited for with the turn given back, so other apps' backups go on.
+                // The app is busy (a deploy, or its former version winding down): waited for with the turn given
+                // back, so other apps' backups go on.
                 claims.exclusive(instanceId, this.contention, () -> { });
             }
         });
@@ -541,8 +554,82 @@ public final class InstanceBackups {
      */
     private int captured(int instanceId, @NonNull Row owner, @Nullable Integer targetId,
                          @Nullable StorageAdapter target, @NonNull Attempt attempt) {
-        return this.instances.operations().exclusive(instanceId, this.contention,
-            () -> capture(instanceId, owner, targetId, target, attempt));
+        InstanceOperationLock claims = this.instances.operations();
+        if (claims.heldHere(instanceId)) {
+            // Its caller's own operation holds the app, so a drain waits for that one: the capture refuses it in words.
+            return claims.exclusive(instanceId, this.contention,
+                () -> capture(instanceId, owner, targetId, target, attempt));
+        }
+        WindDown windDown = new WindDown(instanceId, owner, attempt.run);
+        while (true) {
+            windDown.await();
+            // A deploy it queued behind leaves a drain of its own: the claim is let go for it, and it is waited for.
+            Integer made = claims.exclusive(instanceId, this.contention,
+                () -> windDown.lasts() ? null : capture(instanceId, owner, targetId, target, attempt));
+            if (made != null) {
+                return made;
+            }
+        }
+    }
+
+    /**
+     * What a backup of an application waits for before it takes the app: the version a deploy or a roll back just
+     * replaced, which runs on until its last requests ended (ReleaseEngine's drain).
+     *
+     * AIDEV-NOTE: waited for holding NOTHING, since the drain queues for the app's own claim. All of one backup's
+     * waits together last no longer than one drain may take, and than its caller waits for an answer
+     * ({@link #contention}): backups of several apps one after another never hold a schedule's worker longer than that
+     * each, however many deploys follow each other meanwhile.
+     */
+    private final class WindDown {
+
+        private final int instanceId;
+        private final @NonNull Row owner;
+        private final @NonNull BackupRun run;
+        private final boolean releases;
+        /** What is left of the time this backup may wait, null before its first wait. */
+        private @Nullable Duration left;
+
+        private WindDown(int instanceId, @NonNull Row owner, @NonNull BackupRun run) {
+            this.instanceId = instanceId;
+            this.owner = owner;
+            this.run = run;
+            this.releases = InstanceKinds.isReleaseManaged(owner.get(InstanceModel.KIND));
+        }
+
+        /** @return whether the app's former version still winds down */
+        private boolean lasts() {
+            return this.releases && ReleaseEngine.windingDown(this.instanceId) != null;
+        }
+
+        /**
+         * Waits until none does, saying so in the run; nothing at all for an app of which none does.
+         *
+         * @throws Violations {@code instance_backup_winding_down} when one still does at the end of that time
+         */
+        private void await() {
+            Row former = this.releases ? ReleaseEngine.windingDown(this.instanceId) : null;
+            if (former == null) {
+                return;
+            }
+            if (this.left == null) {
+                Duration drain = ReleaseEngine.drainAtMost(this.instanceId, former);
+                Duration answer = Duration.ofSeconds(InstanceBackups.this.contention.waitSeconds());
+                this.left = drain.compareTo(answer) < 0 ? drain : answer;
+            }
+            this.run.progress(HohenheimMicrocopy.INSTANCE.of("back_up_waits_wind_down")
+                .withArg("app", InstanceModel.nameOf(this.owner)));
+            Now.Stopwatch waited = Now.stopwatch();
+            if (this.left.isNegative() || !ReleaseEngine.awaitWindDown(this.instanceId, this.left)) {
+                throw windsDown(this.owner);
+            }
+            this.left = this.left.minusNanos(waited.elapsedNanos());
+        }
+    }
+
+    /** The refusal of a backup while the app's former version winds down. */
+    private static @NonNull Violations windsDown(@NonNull Row owner) {
+        return HohenheimViolations.instanceRefusal("instance_backup_winding_down", owner, null);
     }
 
     /** The capture of a backup by the app's kind; the caller holds the app's claim. */
@@ -593,6 +680,10 @@ public final class InstanceBackups {
         // A move carries the serving release's image instead (captureApplication); a backup cannot restore it.
         if (attempt.move == null && sourceUnreproducible(owner)) {
             throw Violations.ofForm(Objects.requireNonNull(backupRefusal(owner)));
+        }
+        // Only the app's own holder gets here while one does (captured): it cannot wait for a drain that waits for it.
+        if (ReleaseEngine.windingDown(instanceId) != null) {
+            throw windsDown(owner);
         }
         Row serving = ApplicationReleases.ownedServing(instanceId);
         if (serving == null) {
@@ -782,6 +873,9 @@ public final class InstanceBackups {
         InstanceSnapshots.requirePresent(live, resolved);
         boolean wasRunning = live.running();
         ReleaseEngine.SourceIdentity served = application ? requireCoherentApplication(owner, resolved) : null;
+        if (application) {
+            requireOneVersionRuns(owner, resolved);
+        }
         // A folder at its size limit cannot take the save its game's pause waits for: refused before anything pauses,
         // stops or is written, its words naming the folder (R10 Q1), never a wait that ran out.
         SnapshotInstant.requireSavable(owner, SnapshotInstant.pauseFor(resolved.handler(), owner, wasRunning,
@@ -2177,7 +2271,8 @@ public final class InstanceBackups {
         // one, is made and waits for a person's deploy (RB2). A move lands with its databases attached (attach).
         Row backupRow = records && backupId != null ? Models.get(InstanceBackupModel.class).findById(backupId) : null;
         RestoreWaits.Waits waits = backupRow == null ? null
-            : RestoreWaits.judge(backupRow, sourceId, newId, application ? manifest.imageId() : null);
+            : RestoreWaits.judge(backupRow, sourceId, newId,
+                application ? ApplicationReleases.CarriedImage.of(manifest) : null);
         boolean holds = waits != null && waits.holds();
         if (holds) {
             // An older backup's folders ride through the program (manifest volumes) and land only through its start.
@@ -2264,7 +2359,8 @@ public final class InstanceBackups {
                     throw new IOException("Restored application volume inventory differs from backup");
                 }
                 if (!holds) {
-                    ApplicationReleases.restore(newId, manifest.imageId(), manifest.application().commit(),
+                    ApplicationReleases.restore(newId, ApplicationReleases.CarriedImage.of(manifest),
+                        manifest.application().commit(),
                         candidate -> {
                             if (!tars.isEmpty()) {
                                 InstanceSnapshots.requireSupport(candidate).restoreVolumes(candidate.spec(), declared,
@@ -4350,6 +4446,21 @@ public final class InstanceBackups {
     }
 
     /**
+     * Refuses while the daemon still runs another version of the app than the one that serves, one its drain could not
+     * stop: its folders could then hold what either of them writes.
+     *
+     * @throws Violations {@code instance_backup_former_runs}
+     */
+    private void requireOneVersionRuns(@NonNull Row owner, @NonNull Resolved serving) {
+        for (Row release : ApplicationReleases.ownedInstances(owner.get(InstanceModel.ID))) {
+            if (!Objects.equals(release.get(InstanceModel.ID), serving.row().get(InstanceModel.ID))
+                    && this.instances.liveStatus(release.get(InstanceModel.ID)).running()) {
+                throw HohenheimViolations.instanceRefusal("instance_backup_former_runs", owner, null);
+            }
+        }
+    }
+
+    /**
      * @return the source an application's backup or move judges its serving release by: its configuration over the
      *         artifact, or for an app built from its repository the commit, that release serves; null while neither
      *         serves it
@@ -4401,13 +4512,6 @@ public final class InstanceBackups {
             throw new IOException("Accepted artifact is not the serving release source;"
                 + " backup refuses a source/runtime mismatch");
         }
-        for (Row release : ApplicationReleases.ownedInstances(appId)) {
-            if (!Objects.equals(release.get(InstanceModel.ID), serving.row().get(InstanceModel.ID))
-                    && this.instances.liveStatus(release.get(InstanceModel.ID)).running()) {
-                throw new IOException("Another application release is still running;"
-                    + " wait for its drain before taking a cold backup");
-            }
-        }
         BackupManifest.PayloadEntry source = null;
         if (accepted != null) {
             if (Files.size(accepted) > InstanceSnapshots.maxArchiveBytes()) {
@@ -4440,7 +4544,7 @@ public final class InstanceBackups {
         }
         return new BackupManifest.ApplicationEntry(runtime, source,
             new BackupManifest.PayloadEntry("runtime-image.tar", BackupArchive.sha256Of(imageTar),
-                Files.size(imageTar)), List.copyOf(declarations), commit);
+                Files.size(imageTar)), List.copyOf(declarations), commit, made.runtimeImageRecipe());
     }
 
 

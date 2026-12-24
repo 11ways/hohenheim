@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.WebhookDeliveryModel;
+import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
@@ -332,18 +333,23 @@ public final class InstancePurges {
         Models.get(InstanceDatabaseModel.class).find().where(InstanceDatabaseModel.INSTANCE_ID.eq(id)).delete();
         Models.get(WebhookDeliveryModel.class).find().where(WebhookDeliveryModel.INSTANCE_ID.eq(id)).delete();
         Models.get(BuildHookModel.class).find().where(BuildHookModel.INSTANCE_ID.eq(id)).delete();
-        Models.get(ArtifactOperationModel.class).find().where(ArtifactOperationModel.INSTANCE_ID.eq(id)).delete();
+        Models.get(ArtifactOperationModel.class).find().where(Criteria.or(
+            ArtifactOperationModel.APPLICATION_ID.eq(id), ArtifactOperationModel.INSTANCE_ID.eq(id))).delete();
         Models.get(ArtifactSourceModel.class).find().where(ArtifactSourceModel.APPLICATION_ID.eq(id)).delete();
         Models.get(GameProxyBackendModel.class).find().where(Criteria.or(
             GameProxyBackendModel.PROXY_INSTANCE_ID.eq(id), GameProxyBackendModel.BACKEND_INSTANCE_ID.eq(id))).delete();
-        PreviewDeploymentModel.SOFT_DELETE.forceDeleteWhere(Models.get(PreviewDeploymentModel.class),
-            PreviewDeploymentModel.INSTANCE_ID.eq(id));
+        // A preview of the app its delete reclaimed is in the trash naming it still.
+        PreviewDeploymentModel.SOFT_DELETE.forceDeleteWhere(Models.get(PreviewDeploymentModel.class), Criteria.or(
+            Criteria.and(PreviewDeploymentModel.APPLICATION_ID.eq(id), PreviewDeploymentModel.SOFT_DELETE.isTrashed()),
+            PreviewDeploymentModel.INSTANCE_ID.eq(id)));
         // What a move away left here forwards no more once it is gone: its kept certificates go with the forward.
         MoveForwards.end(id);
         if (InstanceModel.SOFT_DELETE.forceDeleteWhere(Models.get(InstanceModel.class),
                 Criteria.and(InstanceModel.ID.eq(id), InstanceModel.SOFT_DELETE.isTrashed())) != 1) {
             throw new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "the trashed app " + id + " moved before its purge");
         }
+        // The programs uploaded for it are named by nothing once its rows are gone, and only then.
+        Models.get(InstanceModel.class).getResolvedDatasource().afterCommit(() -> ArtifactDeploys.discard(id));
         return new Purged(removed, databases, backups);
     }
 }

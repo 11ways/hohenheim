@@ -233,13 +233,14 @@ public final class PaasApi {
         });
 
         HohenheimEndpoints.API_V1_SITE_ARTIFACT_OPERATION.setHandler(conduit -> {
-            ArtifactTarget target = artifactTarget(conduit, ApiConduits.requireKey(conduit));
+            AccessContext reader = ApiConduits.requireKey(conduit);
+            ArtifactTarget target = artifactTarget(conduit, reader);
             if (target == null) return null;
             Row site = target.site();
             int applicationId = target.applicationId();
             Integer operationId = conduit.getParameter(HohenheimEndpoints.ARTIFACT_OPERATION_ID);
             Map<String, Object> result = operationId == null ? null
-                : ArtifactDeploys.operation(site.get(SiteModel.ID), applicationId, operationId);
+                : ArtifactDeploys.operation(site.get(SiteModel.ID), applicationId, operationId, reader);
             if (result == null) {
                 conduit.notFound();
                 return null;

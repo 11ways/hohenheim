@@ -184,6 +184,29 @@ public final class ReleaseInputs {
     }
 
     /**
+     * The inputs beside its source somebody changed since an application was rolled back to {@code serving}, over what
+     * its records declare now.
+     *
+     * AIDEV-NOTE: its config files and folders are judged by the release the roll back rejected, the last one made of
+     * the app's records: judged by the older one that serves again, a file changed between the two releases read as a
+     * change nobody made. Its devices are judged by the one that serves, which was given them at the roll back.
+     *
+     * @param rejected the release rolled back from
+     * @return empty when nothing changed since
+     */
+    static @NonNull List<Input> changedSinceRollback(@NonNull Row serving, @NonNull Row rejected,
+                                                     @NonNull Map<String, String> configFiles,
+                                                     @NonNull Map<String, String> mounts,
+                                                     @NonNull Map<String, String> devicesNow) {
+        List<Input> changed = changedInRecords(rejected, configFiles, mounts, devicesNow);
+        changed.remove(DEVICES);
+        if (changedInRecords(serving, configFiles, mounts, devicesNow).contains(DEVICES)) {
+            changed.add(DEVICES);
+        }
+        return changed;
+    }
+
+    /**
      * @return whether a release made with {@code made} is made as one made now with {@code now}: the same device
      *         files, each in the same group where both reads named one; a group a read did not name ("") is not
      *         known, so it tells no change

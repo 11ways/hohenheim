@@ -474,8 +474,7 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
             deployments.add(buildEntry(row, failures));
         }
         deployments.sort(Comparator.comparing((Entry entry) -> entry.deploy().startedAtIso()).reversed());
-        // The engine orders releases by their instance id (newestRetired): after a rollback the kept release is the
-        // newer one, so the one step goes forward to it, never "back".
+        // After a rollback the kept release is the newer one, so the one step goes forward to it, never "back".
         return new Lane(deployments, window, releaseCount + unreleasedCount, inFlight,
             serving == null ? "" : commitOf(serving), kept == null ? "" : commitOf(kept),
             liveSince == null ? "" : liveSince.toString(),
@@ -746,19 +745,23 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
 
         private final @Nullable Row serving;
         private final @Nullable Row kept;
+        /** Whether what serves is an older release than the kept one, read once (ReleaseEngine.RolledBack). */
+        private final boolean rolledBack;
         /** Built on first ask: the diff reads both releases' stored snapshots. */
         private @Nullable Microcopy confirmation;
 
-        private Releases(@Nullable Row serving, @Nullable Row kept) {
-            this.serving = serving;
-            this.kept = kept;
+        private Releases(int applicationId) {
+            this.serving = ApplicationReleases.ownedServing(applicationId);
+            this.kept = ReleaseEngine.newestRetired(applicationId);
+            this.rolledBack = this.serving != null && this.kept != null
+                && ReleaseEngine.RolledBack.of(applicationId) != null;
         }
 
         /** @return the application's releases, read once per request ({@link RouteScope#memo}) */
         static @NonNull Releases of(@NonNull Row application) {
             int applicationId = application.get(InstanceModel.ID);
             return RouteScope.memo(RELEASES, HashMap::new).computeIfAbsent(applicationId,
-                id -> new Releases(ApplicationReleases.ownedServing(id), ReleaseEngine.newestRetired(id)));
+                Releases::new);
         }
 
         @Nullable Row serving() {
@@ -769,10 +772,9 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
             return this.kept;
         }
 
-        /** @return whether the kept release is newer than the live one (a rollback ran), so the step goes forward */
+        /** @return whether the kept release is newer than the live one (the app was rolled back), so the step goes forward */
         boolean keptNewer() {
-            return this.kept != null && this.serving != null
-                && this.kept.get(InstanceModel.ID).intValue() > this.serving.get(InstanceModel.ID).intValue();
+            return this.rolledBack;
         }
 
         /** @return whether the kept release runs the live release's own commit, so there is nothing to step to */
