@@ -78,6 +78,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.RejectedExecutionException;
@@ -151,19 +152,40 @@ public final class ReleaseEngine {
 
     /** The source identity of {@code settings}: what a release made of them now records, and what judges one made. */
     public static @NonNull SourceIdentity sourceIdentity(int applicationId, @NonNull Map<String, Object> settings) {
-        Map<String, String> files = fileSecretDigests(applicationId);
-        return new SourceIdentity(applicationId, settings, files, fingerprint(applicationId, settings, files, false));
+        return identityOf(applicationId, settings, fileSecretDigests(applicationId), attachedDatabases(applicationId));
+    }
+
+    private static @NonNull SourceIdentity identityOf(int applicationId, @NonNull Map<String, Object> settings,
+                                                      @NonNull Map<String, String> files,
+                                                      @NonNull List<AttachedDatabase> databases) {
+        return new SourceIdentity(applicationId, settings, files, databases,
+            fingerprint(applicationId, settings, files, databases, false));
+    }
+
+    /**
+     * One database attached to an application, as its source identity names it.
+     *
+     * @param named      its attachment, its database, its variables' prefix and its database's status
+     * @param databaseId the database attached, null for none
+     * @param writtenAt  when its database's record was last written, null when that record is gone
+     */
+    public record AttachedDatabase(@NonNull String named, @Nullable Integer databaseId, @Nullable String writtenAt) {
     }
 
     /**
      * The application's source as {@link #sourceIdentity} resolved it, and the fingerprint a release made of it records.
      *
-     * @param files the application's file secrets by name, each a digest of its value
+     * @param files     the application's file secrets by name, each a digest of its value
+     * @param databases the databases attached to it, oldest attachment first
      */
     public record SourceIdentity(int applicationId, @NonNull Map<String, Object> settings,
-                                 @NonNull Map<String, String> files, @NonNull String fingerprint) {
+                                 @NonNull Map<String, String> files, @NonNull List<AttachedDatabase> databases,
+                                 @NonNull String fingerprint) {
 
-        /** @return whether {@code release} was made from this source, judged as it was made ({@link #filesAsMade}) */
+        /**
+         * @return whether {@code release} was made from this source, judged as it was made ({@link #filesAsMade}): the
+         *         deploy's question, which a newer version of the runtime image answers with no
+         */
         public boolean madeFrom(@NonNull Row release) {
             return this.recordedAsNow(recordedBy(release), release) != null;
         }
@@ -177,10 +199,88 @@ public final class ReleaseEngine {
             String recorded = recordedBy(release);
             String now = this.recordedAsNow(recorded, release);
             if (now != null && !now.equals(recorded)) {
-                ApplicationReleases.inScopeUnchecked(this.applicationId,
-                    () -> recordFingerprint(release.get(InstanceModel.ID), now));
+                this.recordOn(release, now);
             }
             return now != null;
+        }
+
+        /**
+         * This source as {@code release} was made from it: itself, or with the values Hohenheim moved by itself since
+         * (its runtime image's version, the last write of a database's record) as they were then ({@link SourceMarks}).
+         * The question of whoever pairs what serves with its configuration (a backup, a move, a page): it is no answer
+         * to whether a deploy would change something ({@link #madeFrom}).
+         *
+         * @return null when the release was made from another source: a setting, a variable, a secret file, an attached
+         *         database or its password, or a default of its runtime image differs
+         */
+        public @Nullable SourceIdentity asMade(@NonNull Row release) {
+            return this.asMade(recordedBy(release), release);
+        }
+
+        /**
+         * Records on {@code release}, established to be made from this source (ReleaseComparison), what it is recognised
+         * by from here on, so what Hohenheim moves after this still matches it; the caller holds the application's
+         * operation lock.
+         */
+        public void recordAsMade(@NonNull Row release) {
+            String recorded = recordedBy(release);
+            String now = Objects.requireNonNullElse(this.recordedAsNow(recorded, release), this.fingerprint);
+            if (!now.equals(recorded) || !this.marks().equals(SourceMarks.recordedBy(release))) {
+                this.recordOn(release, now);
+            }
+        }
+
+        /** @return this source with these resolved settings in the place of its own */
+        @NonNull SourceIdentity with(@NonNull Map<String, Object> resolved) {
+            return resolved.equals(this.settings) ? this
+                : identityOf(this.applicationId, resolved, this.files, this.databases);
+        }
+
+        /**
+         * @param recorded the source fingerprint a release recorded; empty matches nothing
+         * @param release  the release that recorded it, which judges its files and knows its marks; null judges both as
+         *                 they are now
+         */
+        @Nullable SourceIdentity asMade(@NonNull String recorded, @Nullable Row release) {
+            if (this.recordedAsNow(recorded, release) != null) {
+                return this;
+            }
+            if (release == null || recorded.isEmpty()) {
+                return null;
+            }
+            Map<String, String> marks = SourceMarks.knownOf(release, this.settings);
+            Map<String, Object> made = SourceMarks.imageAsMarked(this.settings, marks);
+            List<AttachedDatabase> attached = this.databases.stream()
+                .map(database -> SourceMarks.asMarked(database, marks)).toList();
+            if (made.equals(this.settings) && attached.equals(this.databases)) {
+                return null;
+            }
+            SourceIdentity marked = identityOf(this.applicationId, made, this.files, attached);
+            return marked.recordedAsNow(recorded, release) != null ? marked : null;
+        }
+
+        /** @return whether this source runs the version of the runtime image {@code other} runs */
+        public boolean sameImageAs(@NonNull SourceIdentity other) {
+            return SourceMarks.sameImage(this.settings, other.settings);
+        }
+
+        /** @return the reference of its runtime image ("hohenheim/java-25:1"), empty when it runs inside none */
+        public @NonNull String runtimeImageReference() {
+            return trimmed(this.settings.get(SourceMarks.IMAGE_REFERENCE));
+        }
+
+        /** Puts on the settings of a release made of this source what it is recognised by. */
+        void recordIn(@NonNull Map<String, Object> release) {
+            putSource(release, this.fingerprint, this.marks());
+        }
+
+        private void recordOn(@NonNull Row release, @NonNull String now) {
+            ApplicationReleases.inScopeUnchecked(this.applicationId,
+                () -> ReleaseEngine.recordOn(release.get(InstanceModel.ID), now, this.marks()));
+        }
+
+        private @NonNull Map<String, String> marks() {
+            return SourceMarks.of(this.settings, this.databases);
         }
 
         /**
@@ -188,21 +288,14 @@ public final class ReleaseEngine {
          *         the same as {@link #fingerprint} while no allowance is set
          */
         public @NonNull String formerFingerprint() {
-            return ReleaseEngine.fingerprint(this.applicationId, this.settings, this.files, true);
+            return ReleaseEngine.fingerprint(this.applicationId, this.settings, this.files, this.databases, true);
         }
 
         /**
          * @param recorded the source fingerprint a release recorded; empty matches nothing
          * @param release  the release that recorded it, which judges its files; null judges them as they are now
-         */
-        boolean matches(@NonNull String recorded, @Nullable Row release) {
-            return this.recordedAsNow(recorded, release) != null;
-        }
-
-        /**
          * @return the fingerprint a release made now records for the source {@code recorded} names, when that is this
-         *         source in either form ({@link #formerFingerprint}), its files judged as {@link #matches} judges them;
-         *         null when it names another source
+         *         source in either form ({@link #formerFingerprint}); null when it names another source
          */
         private @Nullable String recordedAsNow(@NonNull String recorded, @Nullable Row release) {
             if (recorded.isEmpty()) {
@@ -213,7 +306,7 @@ public final class ReleaseEngine {
                 return now;
             }
             return this.recordedAsNow(recorded, Map.of(),
-                ReleaseEngine.fingerprint(this.applicationId, this.settings, Map.of(), false));
+                ReleaseEngine.fingerprint(this.applicationId, this.settings, Map.of(), this.databases, false));
         }
 
         /** @return {@code current} when {@code recorded} is it, or the former form of the same source and files */
@@ -225,7 +318,7 @@ public final class ReleaseEngine {
             boolean allowanceSet = this.settings.entrySet().stream()
                 .anyMatch(setting -> setting.getValue() != null && ApplicationKind.isOperatorAllowance(setting.getKey()));
             return allowanceSet && recorded.equals(ReleaseEngine.fingerprint(this.applicationId, this.settings, files,
-                true)) ? current : null;
+                this.databases, true)) ? current : null;
         }
 
         private static @NonNull String recordedBy(@NonNull Row release) {
@@ -240,14 +333,14 @@ public final class ReleaseEngine {
      * value was always left out, so an app with no allowance set keeps the fingerprint its releases recorded. A
      * release a build before that recorded with one set holds the former form ({@code withAllowances}): it still
      * matches by it while that allowance stands, and the first backup or reused converge that matches it so records
-     * the new form on it (SourceIdentity.madeFromRecording); a change of the allowance before that refuses its backups
-     * until then or the next deploy. The build the live servers ran on 2026-12-08 (7ac7f702f) declares none of the
-     * allowances, so no live release holds the former form with one set.
+     * the new form on it (SourceIdentity.recordAsMade, madeFromRecording). The build the live servers ran on 2026-12-08
+     * (7ac7f702f) declares none of the allowances, so no live release holds the former form with one set.
      *
      * @param withAllowances whether an allowance set is part of it, as builds before allowances were left out made it
      */
     private static @NonNull String fingerprint(int applicationId, @NonNull Map<String, Object> settings,
-                                               @NonNull Map<String, String> files, boolean withAllowances) {
+                                               @NonNull Map<String, String> files,
+                                               @NonNull List<AttachedDatabase> databases, boolean withAllowances) {
         TreeMap<String, Object> canonical = new TreeMap<>();
         settings.forEach((key, value) -> {
             if (value != null && !VOLATILE_SETTINGS.contains(key)
@@ -257,18 +350,35 @@ public final class ReleaseEngine {
         });
         StringBuilder text = new StringBuilder("application:").append(applicationId);
         appendCanonical(text, canonical);
-        appendDatabaseLinks(text, applicationId);
+        appendDatabases(text, databases);
         appendFileSecrets(text, files);
         return SecureTokens.sha256Hex(text.toString());
     }
 
-    /** Records on a release the source fingerprint it is judged by from now on, its spec as it was. */
-    private static void recordFingerprint(int releaseId, @NonNull String fingerprint) {
+    /**
+     * Records on a release what it is judged by from now on, its spec as it was.
+     *
+     * @param fingerprint its source fingerprint, null to leave the one it recorded
+     */
+    static void recordOn(int releaseId, @Nullable String fingerprint, @NonNull Map<String, String> marks) {
         Row adopting = reload(releaseId);
         Map<String, Object> persisted = new LinkedHashMap<>(InstanceModel.settingsOf(adopting));
-        persisted.put("source_fingerprint", fingerprint);
+        putSource(persisted, fingerprint, marks);
         adopting.set(InstanceModel.SETTINGS, persisted);
         InstanceModel.saveConfiguration(adopting);
+    }
+
+    /** A release's fingerprint and marks, put together: the marks say what that very fingerprint was made with. */
+    private static void putSource(@NonNull Map<String, Object> release, @Nullable String fingerprint,
+                                  @NonNull Map<String, String> marks) {
+        if (fingerprint != null) {
+            release.put("source_fingerprint", fingerprint);
+        }
+        if (marks.isEmpty()) {
+            release.remove(SourceMarks.KEY);
+        } else {
+            release.put(SourceMarks.KEY, marks);
+        }
     }
 
     /**
@@ -300,26 +410,38 @@ public final class ReleaseEngine {
      * as "the release would change" -- the injected environment and the link-network
      * joins only converge through a release, and the fast reuse lane would otherwise
      * skip them forever on an unchanged image.
+     *
+     * AIDEV-NOTE: the record's last write is among it for a deploy, which joins the app to a database made again; it
+     * also moves for what no app is made of (a backup storage, an overdue mark), so whoever asks whether the app
+     * changed asks SourceIdentity.asMade.
      */
-    private static void appendDatabaseLinks(StringBuilder text, int applicationId) {
-        List<Row> links = Models.get(InstanceDatabaseModel.class).findByInstanceId(applicationId);
-        if (links.isEmpty()) {
+    static @NonNull List<AttachedDatabase> attachedDatabases(int applicationId) {
+        List<AttachedDatabase> attached = new ArrayList<>();
+        DatabaseModel databases = Models.get(DatabaseModel.class);
+        for (Row link : Models.get(InstanceDatabaseModel.class).findByInstanceId(applicationId)) {
+            Integer databaseId = link.get(InstanceDatabaseModel.DATABASE_ID);
+            StringBuilder named = new StringBuilder().append(link.get(InstanceDatabaseModel.ID)).append(':')
+                .append(databaseId).append(':')
+                .append(DatabaseEnvInjection.normalizedPrefix(link.get(InstanceDatabaseModel.ENV_PREFIX))).append(':');
+            Row database = databases.find().where(DatabaseModel.ID.eq(databaseId)).first();
+            if (database != null) {
+                named.append((Object) database.get(DatabaseModel.STATUS)).append(':');
+            }
+            attached.add(new AttachedDatabase(named.toString(), databaseId, database == null ? null
+                : String.valueOf(database.get(DatabaseModel.UPDATED_AT))));
+        }
+        return attached;
+    }
+
+    private static void appendDatabases(@NonNull StringBuilder text, @NonNull List<AttachedDatabase> databases) {
+        if (databases.isEmpty()) {
             return;
         }
-        DatabaseModel databases = Models.get(DatabaseModel.class);
         text.append("|dblinks:");
-        for (Row link : links) {
-            text.append(link.get(InstanceDatabaseModel.ID)).append(':')
-                .append(link.get(InstanceDatabaseModel.DATABASE_ID)).append(':')
-                .append(DatabaseEnvInjection.normalizedPrefix(
-                    link.get(InstanceDatabaseModel.ENV_PREFIX)))
-                .append(':');
-            Row database = databases.find()
-                .where(DatabaseModel.ID.eq(link.get(InstanceDatabaseModel.DATABASE_ID)))
-                .first();
-            if (database != null) {
-                text.append(database.get(DatabaseModel.STATUS)).append(':')
-                    .append(database.get(DatabaseModel.UPDATED_AT));
+        for (AttachedDatabase database : databases) {
+            text.append(database.named());
+            if (database.writtenAt() != null) {
+                text.append(database.writtenAt());
             }
             text.append(';');
         }
@@ -407,7 +529,9 @@ public final class ReleaseEngine {
         // The rejected release is the one the rollback retired: its files are judged as it was made.
         Integer rejectedId = latest.get(ReleaseOperationModel.RETIRED_INSTANCE_ID);
         Row rejected = rejectedId == null ? null : StoredRows.byId(Models.get(InstanceModel.class), rejectedId);
-        return source.matches(trimmed(latest.get(ReleaseOperationModel.OWNER_FINGERPRINT)), rejected);
+        // One that differs by nothing but what Hohenheim moved since (a built-in runtime image's newer version) is the
+        // rejected source still: an update of Hohenheim never puts back what a person rolled back.
+        return source.asMade(trimmed(latest.get(ReleaseOperationModel.OWNER_FINGERPRINT)), rejected) != null;
     }
 
     // -- the operations -------------------------------------------------------
@@ -482,11 +606,12 @@ public final class ReleaseEngine {
      * failures retain its immutable spec. Exclusive volumes use stop-before-start, not
      * concurrent writers, and still retain the prior release for rollback.
      */
-    static ApplicationReleases.@NonNull Release release(@NonNull DockerClient docker, int applicationId,
-                                                      @Nullable String applicationName, int serverId,
-                                                      @NonNull Row serving,
-                                                      @NonNull Map<String, Object> sourceSettings,
-                                                      @NonNull String ownerFingerprint) {
+    static ApplicationReleases.@NonNull Release release(@NonNull DockerClient docker, @Nullable String applicationName,
+                                                      int serverId, @NonNull Row serving,
+                                                      @NonNull SourceIdentity source) {
+        int applicationId = source.applicationId();
+        Map<String, Object> sourceSettings = source.settings();
+        String ownerFingerprint = source.fingerprint();
         int servingId = serving.get(InstanceModel.ID);
         InstanceStatus oldLive = new InstanceService().liveStatus(servingId);
         // AIDEV-NOTE: workloadDead() is part of this test, not decoration. A container the
@@ -523,7 +648,7 @@ public final class ReleaseEngine {
                 ApplicationReleases.DesiredSpec spec = ApplicationReleases.desiredSettings(docker,
                     ApplicationReleases.requireApplication(applicationId), sourceSettings);
                 desired = spec.settings();
-                desired.put("source_fingerprint", ownerFingerprint);
+                source.recordIn(desired);
                 stampSpec(op, desired, spec.buildOperationId());
                 if (spec.reusedFrom() != null) {
                     step(op, "nothing built: the image of release " + spec.reusedFrom() + ", built from the same"
@@ -558,7 +683,7 @@ public final class ReleaseEngine {
                 }
                 // The source fingerprint drifted (legacy row, new derivation input) but the
                 // SPEC did not: adopt the fingerprint so the fast lane hits from now on.
-                recordFingerprint(servingId, ownerFingerprint);
+                recordOn(servingId, ownerFingerprint, source.marks());
                 finish(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED), null,
                     "spec unchanged; fingerprint adopted without a deploy");
                 return new ApplicationReleases.Release(servingId, oldLive);
@@ -1827,13 +1952,15 @@ public final class ReleaseEngine {
             HohenheimSettings.positiveOrDefault(HohenheimSettings.Releases.HISTORY_PER_RECORD));
     }
 
-    /** Spec equality ignoring the source fingerprint (an identity, not a spec input). */
+    /** Spec equality ignoring the source fingerprint and its marks (an identity, not a spec input). */
     private static boolean specEquals(@NonNull Map<String, Object> left,
                                       @NonNull Map<String, Object> right) {
         Map<String, Object> a = new LinkedHashMap<>(left);
         Map<String, Object> b = new LinkedHashMap<>(right);
-        a.remove("source_fingerprint");
-        b.remove("source_fingerprint");
+        for (String identity : List.of("source_fingerprint", SourceMarks.KEY)) {
+            a.remove(identity);
+            b.remove(identity);
+        }
         return ApplicationReleases.settingsEqual(a, b);
     }
 

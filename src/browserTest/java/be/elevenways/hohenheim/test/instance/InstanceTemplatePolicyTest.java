@@ -453,8 +453,9 @@ class InstanceTemplatePolicyTest extends HohenheimHttpTestBase {
         }
 
         // 7. A template running a runtime image names it by what it is, its image reference, never this server's
-        //    record id: imported, it runs the image held here under that reference; a document naming one this
-        //    server lacks is refused naming it, nothing created.
+        //    record id: imported, it runs the image held here under that reference, a built-in's also when the document
+        //    was written before an update of Hohenheim moved its tag; a document naming one this server lacks is
+        //    refused naming it, nothing created.
         Row image = Models.get(RuntimeImageModel.class).find().all().stream()
             .filter(row -> row.get(RuntimeImageModel.DOCKER_IMAGE) != null).findFirst()
             .orElseThrow(() -> new AssertionError("step 7: a seeded runtime image"));
@@ -472,6 +473,18 @@ class InstanceTemplatePolicyTest extends HohenheimHttpTestBase {
         assertThat((Integer) Models.get(InstanceTemplateModel.class).findById(carried)
             .get(InstanceTemplateModel.RUNTIME_IMAGE_ID)).as("step 7: it runs the image held here")
             .isEqualTo((Integer) image.get(RuntimeImageModel.ID));
+        Map<String, Object> earlier = new LinkedHashMap<>(namedBody);
+        Map<String, Object> earlierImage = new LinkedHashMap<>(RawValues.map(namedBody.get("runtime_image")));
+        earlierImage.computeIfPresent("docker_image", (key, reference) -> reference + "-earlier");
+        earlier.put("runtime_image", earlierImage);
+        Map<String, Object> written = new LinkedHashMap<>(named);
+        written.put("template", earlier);
+        written.put("checksum", Map.of("algorithm", "sha256", "value", TemplatePortability.checksumOf(earlier)));
+        int moved = new TemplatePortability().importDocument(Json.stringify(written), PREFIX + "earlier-image");
+        assertThat(List.<Object>of(image.get(RuntimeImageModel.BUILTIN), Models.get(InstanceTemplateModel.class)
+                .findById(moved).get(InstanceTemplateModel.RUNTIME_IMAGE_ID)))
+            .as("step 7: THE ASSERTION, an earlier version of a built-in is that built-in")
+            .isEqualTo(List.<Object>of(true, image.get(RuntimeImageModel.ID)));
         Map<String, Object> elsewhere = new LinkedHashMap<>(namedBody);
         elsewhere.put("runtime_image", Map.of("docker_image", "registry.invalid/nowhere:1"));
         Map<String, Object> lacking = new LinkedHashMap<>(named);

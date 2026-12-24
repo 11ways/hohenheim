@@ -256,7 +256,8 @@ public final class TemplatePortability {
     }
 
     /**
-     * @return the id of this server's runtime image the document names by its references, null when it names none
+     * @return the id of this server's runtime image the document names by its references, a built-in's under any of its
+     *         versions (RuntimeImages.isNamedBy); null when it names none
      * @throws Violations {@code template_import_runtime_image_missing} naming the references no image here holds
      */
     private static @Nullable Integer runtimeImageNamed(@Nullable Object named) {
@@ -264,12 +265,15 @@ public final class TemplatePortability {
         String docker = trimmed(reference.get("docker_image"));
         String incus = trimmed(reference.get("incus_image"));
         if (docker.isEmpty() && incus.isEmpty()) return null;
+        Row otherVersion = null;
         for (Row image : Models.get(RuntimeImageModel.class).find().all()) {
-            if (docker.equals(trimmed(image.get(RuntimeImageModel.DOCKER_IMAGE)))
-                    && incus.equals(trimmed(image.get(RuntimeImageModel.INCUS_IMAGE)))) {
+            if (!incus.equals(trimmed(image.get(RuntimeImageModel.INCUS_IMAGE)))) continue;
+            if (docker.equals(trimmed(image.get(RuntimeImageModel.DOCKER_IMAGE)))) {
                 return image.get(RuntimeImageModel.ID);
             }
+            if (RuntimeImages.isNamedBy(image, docker)) otherVersion = image;
         }
+        if (otherVersion != null) return otherVersion.get(RuntimeImageModel.ID);
         throw Violations.ofField("runtime_image", reference, HohenheimMicrocopy.VIOLATIONS.of(
             "template_import_runtime_image_missing").withArg("image", docker.isEmpty() ? incus : docker));
     }

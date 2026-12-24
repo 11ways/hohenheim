@@ -7121,6 +7121,10 @@
     "text": "Backup of {$name} failed. What went wrong: {$reason}",
     "scope": "violations"
   },
+  "instance_backup_release_differs": {
+    "text": "Backup of {$name} refused: its configuration does not match its serving release. What differs since its last deploy: {$differences}. Deploy it, or take the change back, then back it up again.",
+    "scope": "violations"
+  },
   "instance_backup_not_restarted": {
     "text": "The app could not be started again after the capture: {$reason}",
     "scope": "violations"
@@ -17686,6 +17690,10 @@
     "text": "The configuration changed after the running release was built. Deploy to make the change live.",
     "scope": "app_health"
   },
+  "runtime_image_newer_detail": {
+    "text": "A newer version of its runtime image is available. The app gets it at its next deploy.",
+    "scope": "app_health"
+  },
   "credentials_not_live": [
     {
       "text": "Database password not live yet",
@@ -19544,6 +19552,14 @@
   },
   "backups_last_failed": {
     "text": "The last one failed {$ago}",
+    "scope": "instance_overview"
+  },
+  "backups_scheduled_fail": {
+    "text": "Scheduled backups fail. The last one made: {$ago}",
+    "scope": "instance_overview"
+  },
+  "backups_scheduled_fail_none": {
+    "text": "Scheduled backups fail. None was made yet",
     "scope": "instance_overview"
   },
   "https_not_working": [
@@ -27550,6 +27566,14 @@
   "release_input_host_ports": {"text": "host ports", "scope": "deployments"},
   "release_input_network_role": {"text": "network role", "scope": "deployments"},
   "release_input_config_files": {"text": "config files", "scope": "deployments"},
+  "release_differs_setting": {"text": "setting {$setting}", "scope": "deployments"},
+  "release_differs_variable": {"text": "variable {$name}", "scope": "deployments"},
+  "release_differs_file": {"text": "secret file {$name}", "scope": "deployments"},
+  "release_differs_database": {"text": "database {$database} ({$names})", "scope": "deployments"},
+  "release_differs_image": {"text": "runtime image", "scope": "deployments"},
+  "release_differs_source": {"text": "what its image is made from", "scope": "deployments"},
+  "release_unknown_source": {"text": "what its image is made from, which its release keeps no record of beyond a hash", "scope": "deployments"},
+  "release_unknown_image": {"text": "its runtime image, which its release did not record", "scope": "deployments"},
   "deploy_pinned_changed": {"text": "{$name} stays on the release it was rolled back to, which already runs, so it was not restarted; its {$changed} differ from what is declared now and are released by a deploy a person asks for", "scope": "deployments"},
   "schedule_switched_off": {"text": "The system switched off schedule {$schedule} of {$subject}", "scope": "attention_title"},
   "act_open_app_schedules": {"text": "Open the app's schedules", "scope": "attention_action"},

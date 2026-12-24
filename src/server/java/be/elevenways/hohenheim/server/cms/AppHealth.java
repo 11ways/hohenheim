@@ -572,7 +572,7 @@ final class AppHealth {
         RecordHealth health = switch (status) {
             case RUNNING -> nextStartRefused(savedChangeWaitsOr(instance, runtime, delegated, changesNotLiveOr(instance,
                 facts, runningVerdict(facts.sitesByInstance.get(instance.get(InstanceModel.ID)), facts.sites,
-                    () -> facts.deployedAt(instance), delegated, viewer))), refusal);
+                    () -> facts.deployedAt(instance), delegated, viewer), refusal)), refusal);
             // What stopped it, as its recorded cause says (the dashboard item's detail too), the failure's own message
             // as the band's technical line; a tenant reads the sentence without the daemon's own message.
             case ERROR -> {
@@ -674,16 +674,21 @@ final class AppHealth {
      * after it was deployed asks for Restart: it still connects with the old password, which the database refuses.
      *
      * AIDEV-NOTE: ONE notice per workload. An application's database password is part of its release fingerprint
-     * (ApplicationReleases.configPending), so its rotation already reads as changes not live; the attachment's
+     * (ApplicationReleases.notLive), so its rotation already reads as changes not live; the attachment's
      * credential generation (InstanceDatabaseLinks.staleCredentials) is the fact for every workload no release
      * fingerprint covers, and is never asked of an application. A shared folder given, changed or taken away after the
      * workload started (SharedFolders.waits) is no part of any fingerprint: every kind asks Restart for it, which makes
      * the workload anew with the folders as they are, and it speaks only where nothing else did. So does a device of
      * its server given or made to compute after a workload that takes it only at a start or restart started
-     * (InstanceDevices.waitingAmong); an application's devices are part of what its release recorded (configPending).
+     * (InstanceDevices.waitingAmong); an application's devices are part of what its release recorded (notLive).
+     * A newer version of its runtime image, which an update of Hohenheim brought, is no change of the app and nothing
+     * to attend to: the running verdict keeps its tone and says so where nothing else speaks.
+     *
+     * @param refusal its host's refusal of its next start, which is said before a newer version of its image; null for
+     *                none
      */
     private static @NonNull RecordHealth changesNotLiveOr(@NonNull Row instance, @NonNull InstanceFacts facts,
-                                                          @NonNull RecordHealth running) {
+                                                          @NonNull RecordHealth running, @Nullable Microcopy refusal) {
         InstanceKindHandler kind = InstanceKinds.handlerOf(instance);
         if (running.tone() != HealthTone.OK || kind == null) {
             return running;
@@ -696,14 +701,19 @@ final class AppHealth {
                         .withArg("database", facts.staleNamed().apply(database)))
                     .fixedBy(InstanceOperations.RESTART_NOW.id());
         }
-        if (facts.deploying(instance)
-                || !ApplicationReleases.configPending(instance, facts.pendingReads().get(),
-                    facts.devicesMadeWithOf(instance))) {
-            return foldersWaitingOr(instance, facts, running);
-        }
-        return RecordHealth.attention(Headline.CHANGES_NOT_LIVE.copy())
-            .detail(HohenheimMicrocopy.APP_HEALTH.of("changes_not_live_detail"))
-            .fixedBy(InstanceOperations.DEPLOY.id());
+        ApplicationReleases.NotLive waits = facts.deploying(instance) ? ApplicationReleases.NotLive.NOTHING
+            : ApplicationReleases.notLive(instance, facts.pendingReads().get(), facts.devicesMadeWithOf(instance));
+        return switch (waits) {
+            case NOTHING -> foldersWaitingOr(instance, facts, running);
+            case NEWER_RUNTIME_IMAGE -> {
+                RecordHealth said = foldersWaitingOr(instance, facts, running);
+                yield said.tone() != HealthTone.OK || said.detail() != null || refusal != null ? said
+                    : said.detail(HohenheimMicrocopy.APP_HEALTH.of("runtime_image_newer_detail"));
+            }
+            case CHANGES -> RecordHealth.attention(Headline.CHANGES_NOT_LIVE.copy())
+                .detail(HohenheimMicrocopy.APP_HEALTH.of("changes_not_live_detail"))
+                .fixedBy(InstanceOperations.DEPLOY.id());
+        };
     }
 
     /**

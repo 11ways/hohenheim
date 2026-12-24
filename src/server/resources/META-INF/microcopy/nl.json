@@ -7121,6 +7121,10 @@
     "text": "Back-up van {$name} mislukt. Wat er misging: {$reason}",
     "scope": "violations"
   },
+  "instance_backup_release_differs": {
+    "text": "Back-up van {$name} geweigerd: de configuratie komt niet overeen met de draaiende release. Wat verschilt sinds de laatste deploy: {$differences}. Deploy de app, of draai de wijziging terug, en maak dan opnieuw een back-up.",
+    "scope": "violations"
+  },
   "instance_backup_not_restarted": {
     "text": "De app kon na de opname niet opnieuw gestart worden: {$reason}",
     "scope": "violations"
@@ -17686,6 +17690,10 @@
     "text": "De configuratie is gewijzigd nadat de draaiende release werd gebouwd. Deploy om de wijziging live te zetten.",
     "scope": "app_health"
   },
+  "runtime_image_newer_detail": {
+    "text": "Er is een nieuwere versie van zijn runtime-image. De app krijgt die bij zijn volgende deploy.",
+    "scope": "app_health"
+  },
   "credentials_not_live": [
     {
       "text": "Databasewachtwoord nog niet live",
@@ -19544,6 +19552,14 @@
   },
   "backups_last_failed": {
     "text": "De laatste mislukte {$ago}",
+    "scope": "instance_overview"
+  },
+  "backups_scheduled_fail": {
+    "text": "Geplande back-ups mislukken. De laatste die er is: {$ago}",
+    "scope": "instance_overview"
+  },
+  "backups_scheduled_fail_none": {
+    "text": "Geplande back-ups mislukken. Er is er nog geen gemaakt",
     "scope": "instance_overview"
   },
   "https_not_working": [
@@ -27550,6 +27566,14 @@
   "release_input_host_ports": {"text": "hostpoorten", "scope": "deployments"},
   "release_input_network_role": {"text": "netwerkrol", "scope": "deployments"},
   "release_input_config_files": {"text": "configuratiebestanden", "scope": "deployments"},
+  "release_differs_setting": {"text": "instelling {$setting}", "scope": "deployments"},
+  "release_differs_variable": {"text": "variabele {$name}", "scope": "deployments"},
+  "release_differs_file": {"text": "geheim bestand {$name}", "scope": "deployments"},
+  "release_differs_database": {"text": "database {$database} ({$names})", "scope": "deployments"},
+  "release_differs_image": {"text": "runtime-image", "scope": "deployments"},
+  "release_differs_source": {"text": "waarvan zijn image gemaakt is", "scope": "deployments"},
+  "release_unknown_source": {"text": "waarvan zijn image gemaakt is, waarvan de release niet meer dan een hash bewaart", "scope": "deployments"},
+  "release_unknown_image": {"text": "zijn runtime-image, die de release niet vastlegde", "scope": "deployments"},
   "deploy_pinned_changed": {"text": "{$name} blijft op de release waarnaar hij werd teruggedraaid, die al draait, dus hij is niet herstart; zijn {$changed} verschillen van wat nu is opgegeven en worden uitgerold door een uitrol waar iemand om vraagt", "scope": "deployments"},
   "schedule_switched_off": {"text": "Het systeem heeft planning {$schedule} van {$subject} uitgeschakeld", "scope": "attention_title"},
   "act_open_app_schedules": {"text": "Planningen van de app openen", "scope": "attention_action"},

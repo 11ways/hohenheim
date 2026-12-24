@@ -33,11 +33,11 @@ import be.elevenways.hohenheim.server.auth.ReadableRecords;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ArtifactDeploys;
+import be.elevenways.hohenheim.server.application.ReleaseComparison;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.docker.DockerClient;
-import be.elevenways.hohenheim.server.docker.DockerReclaim;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ImageIds;
 import be.elevenways.hohenheim.server.sandbox.Computers;
@@ -781,9 +781,7 @@ public final class InstanceBackups {
         InstanceStatus live = resolved.liveStatus();
         InstanceSnapshots.requirePresent(live, resolved);
         boolean wasRunning = live.running();
-        if (application) {
-            requireCoherentApplication(owner, resolved);
-        }
+        ReleaseEngine.SourceIdentity served = application ? requireCoherentApplication(owner, resolved) : null;
         // A folder at its size limit cannot take the save its game's pause waits for: refused before anything pauses,
         // stops or is written, its words naming the folder (R10 Q1), never a wait that ran out.
         SnapshotInstant.requireSavable(owner, SnapshotInstant.pauseFor(resolved.handler(), owner, wasRunning,
@@ -847,7 +845,7 @@ public final class InstanceBackups {
             try {
                 Files.createDirectories(staging);
                 applicationImage = InstanceSnapshots.requireSupport(resolved).imageIdentity(resolved.spec());
-                applicationEntry = captureApplication(owner, resolved, applicationImage,
+                applicationEntry = captureApplication(owner, resolved, Objects.requireNonNull(served), applicationImage,
                     staging, applicationFiles);
             } catch (IOException | RuntimeException error) {
                 Blast.log("BACKUP: the program of application", instanceId, "could not be captured -",
@@ -4325,15 +4323,30 @@ public final class InstanceBackups {
         return volumes;
     }
 
-    /** A serving image must never be paired with unapplied authored credentials/defaults. */
-    private static void requireCoherentApplication(Row owner, Resolved serving) {
+    /**
+     * A serving image must never be paired with unapplied authored credentials/defaults.
+     *
+     * AIDEV-NOTE: a backup is the image that serves beside the app's settings, variables and attachments as its record
+     * holds them, and a restore as a new app starts the one with the other: a start command, port, limit, password or
+     * file the image never ran with would make an app that does not come up, or one other than the app backed up. So
+     * whatever somebody changed of what reaches the app refuses it, named in the refusal and never by its value. What
+     * Hohenheim moved by itself is none of that, the version of a built-in runtime image first of all (the image that
+     * serves is archived whole), nor is a database's own record: only the variables it gives the app count.
+     *
+     * @return the source the serving release was made from
+     */
+    private static ReleaseEngine.@NonNull SourceIdentity requireCoherentApplication(Row owner, Resolved serving) {
         ReleaseEngine.SourceIdentity desired = servingSource(owner, serving.row());
-        if (desired == null || !desired.madeFromRecording(serving.row())) {
-            throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, new IOException(
-                "Application configuration does not match its serving release. Settle"
-                    + " unapplied settings, secrets or runtime defaults before taking a backup;"
-                    + " refusing to combine a running image with different configuration"));
+        ReleaseComparison compared = desired == null ? new ReleaseComparison(null,
+                List.of(HohenheimMicrocopy.DEPLOYMENTS.of("release_differs_source")))
+            : ReleaseComparison.of(owner, serving.row(), desired);
+        ReleaseEngine.SourceIdentity made = compared.made();
+        if (made == null) {
+            throw Violations.ofForm(HohenheimViolations.instanceRefusalText("instance_backup_release_differs", owner,
+                null).withArg("differences", Microcopy.list(compared.differences())));
         }
+        made.recordAsMade(serving.row());
+        return made;
     }
 
     /**
@@ -4363,9 +4376,12 @@ public final class InstanceBackups {
     /**
      * Captures an application's source and the image its serving release runs: the uploaded artifact it was laid over,
      * or, for an app built from its repository (only a move captures one), the commit that image was built of.
+     *
+     * @param made the source the serving release was made from, which names the runtime image that serves
      */
     private BackupManifest.ApplicationEntry captureApplication(Row owner, Resolved serving,
-            ImageIdentity image, Path staging, Map<String, Path> files) throws IOException {
+            ReleaseEngine.@NonNull SourceIdentity made, ImageIdentity image, Path staging,
+            Map<String, Path> files) throws IOException {
         int appId = owner.get(InstanceModel.ID);
         Path applicationDirectory = Files.createDirectories(staging.resolve("application"));
         Map<String, Object> servingSettings = RawValues.map(serving.row().get(InstanceModel.SETTINGS));
@@ -4418,6 +4434,10 @@ public final class InstanceBackups {
         }
         Map<String, Object> runtime = built && owner.get(InstanceModel.RUNTIME_IMAGE_ID) == null ? null
             : runtimeIdentity(RuntimeImages.requireFor(owner));
+        if (runtime != null) {
+            // The version that serves, never the one the image's row was moved to since.
+            runtime.put("docker_image", made.runtimeImageReference());
+        }
         return new BackupManifest.ApplicationEntry(runtime, source,
             new BackupManifest.PayloadEntry("runtime-image.tar", BackupArchive.sha256Of(imageTar),
                 Files.size(imageTar)), List.copyOf(declarations), commit);
@@ -4473,22 +4493,18 @@ public final class InstanceBackups {
     }
 
     /**
-     * AIDEV-NOTE: a built-in's tag counts the versions of its recipe (RuntimeImageSeeder), so another tag of a
-     * built-in is the same image at another version: an application restored here runs the image its archive carries,
-     * and its next deploy, as a workspace's, takes the version here. Judged by the whole reference, every backup made
-     * before a built-in's new tag could never be restored as a new app (java-25-browsing and java-25-media,
-     * 2026-12-24).
+     * AIDEV-NOTE: an application restored here runs the image its archive carries, and its next deploy, as a
+     * workspace's, takes the version here, so another version of a built-in is the same image (RuntimeImages.isNamedBy).
+     * Judged by the whole reference, every backup made before a built-in's new tag could never be restored as a new app
+     * (java-25-browsing and java-25-media, 2026-12-24).
      *
      * @return whether this controller's image of an archive's runtime image name is another one, or disabled
      */
     private static boolean differs(@NonNull Map<String, Object> identity, @NonNull Row image) {
         Map<String, Object> archived = new LinkedHashMap<>(identity);
         Map<String, Object> here = runtimeIdentity(image);
-        if (Boolean.TRUE.equals(image.get(RuntimeImageModel.BUILTIN))) {
-            for (Map<String, Object> each : List.of(archived, here)) {
-                each.computeIfPresent("docker_image",
-                    (key, reference) -> DockerReclaim.repositoryOf(String.valueOf(reference)));
-            }
+        if (RuntimeImages.isNamedBy(image, archived.get("docker_image"))) {
+            archived.put("docker_image", here.get("docker_image"));
         }
         return !archived.equals(here) || !Boolean.TRUE.equals(image.get(RuntimeImageModel.ENABLED));
     }

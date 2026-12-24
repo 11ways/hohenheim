@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.application.SourceMarks;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.RuntimeImageBuilds;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
@@ -93,6 +94,10 @@ public final class ReleaseKind implements InstanceKindHandler {
      */
     public static final StringField SOURCE_FINGERPRINT = SETTINGS_SCHEMA.addField(
         StringField.builder().name("source_fingerprint").filterable(false).visibleIn(EditView.DETAIL).build());
+
+    /** The values that fingerprint holds which Hohenheim moves by itself, as they were then (SourceMarks). */
+    public static final StringMapField SOURCE_MARKS = SETTINGS_SCHEMA.addField(
+        StringMapField.builder(SourceMarks.KEY).visibleIn(EditView.DETAIL).build());
 
     /**
      * The application's file secrets this release was staged with, by name, each a keyed digest of its value.
@@ -213,7 +218,7 @@ public final class ReleaseKind implements InstanceKindHandler {
             List.of(BUILT_IMAGE_ID.getName(), IMAGE_REF.getName(), SOURCE_FINGERPRINT.getName(),
                 FILE_SECRET_DIGESTS.getName(), RUN_USER.getName(), CONFIG_FILE_DIGESTS.getName(),
                 CERTIFICATE_EXPIRIES.getName(), BUILD_IDENTITY.getName(), DEVICE_FILES.getName(),
-                ARTIFACT_PATH.getName(), RUNTIME_IMAGE_BASE.getName())));
+                ARTIFACT_PATH.getName(), RUNTIME_IMAGE_BASE.getName(), SOURCE_MARKS.getName())));
     }
 
     @Override

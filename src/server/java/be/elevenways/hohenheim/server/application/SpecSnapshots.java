@@ -69,12 +69,15 @@ public final class SpecSnapshots {
     private SpecSnapshots() {
     }
 
-    /** @return the spec's schema-declared keys as DRY text, keys sorted, secret values fingerprinted */
+    /**
+     * @return the spec's schema-declared keys as DRY text, keys sorted, secret values fingerprinted; without the
+     *         source marks, which say when a record was written and name no difference between two releases
+     */
     public static @NonNull String snapshot(@NonNull Map<String, Object> desired) {
         Map<String, Object> redacted = new TreeMap<>();
         desired.forEach((key, value) -> {
             Field<?, ?> field = ReleaseKind.SETTINGS_SCHEMA.getField(key);
-            if (value == null || field == null) {
+            if (value == null || field == null || SourceMarks.KEY.equals(key)) {
                 return;
             }
             if (!field.isSecret()) {

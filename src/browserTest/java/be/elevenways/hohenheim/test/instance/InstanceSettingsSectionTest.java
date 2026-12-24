@@ -260,7 +260,7 @@ class InstanceSettingsSectionTest {
             .as("a release's machine-written handles, the user number its application runs as among them")
             .containsExactly("built_image_id", "image_ref", "source_fingerprint", "file_secret_digests", "run_user",
                 "config_file_digests", "certificate_expiries", "build_identity", "device_files", "artifact_path",
-                "runtime_image_base");
+                "runtime_image_base", "source_marks");
         FormSpec release = FieldFormEntryRegistry.INSTANCE.deriveSpec(ReleaseKind.SETTINGS_SCHEMA);
         assertThat(recorded.stream().filter(name -> release.forView(EditView.CREATE).findEntry(name) != null
                 || release.forView(EditView.EDIT).findEntry(name) != null

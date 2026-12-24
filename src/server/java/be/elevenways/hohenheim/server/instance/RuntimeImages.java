@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.build.BuildRequest;
 import be.elevenways.hohenheim.server.build.SandboxedBuilds;
 import be.elevenways.hohenheim.server.cms.HohenheimSettingsSections;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.DockerReclaim;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
@@ -37,6 +38,8 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+
+import static be.elevenways.hohenheim.RawValues.trimmed;
 
 /**
  * THE runtime image ("yolk") lane: resolve the row a record runs from, and make that image
@@ -121,6 +124,24 @@ public final class RuntimeImages {
         }
 
         return reference.trim();
+    }
+
+    /**
+     * Whether a stored reference names this runtime image's Docker variant.
+     *
+     * AIDEV-NOTE: a built-in's tag counts the versions of its recipe (RuntimeImageSeeder) and moves with Hohenheim, so
+     * a backup or a template written before an update names the same image under an older one. Another tag of an image of
+     * the server's own is another image: its operator chose it.
+     *
+     * @return true for its own reference, and for any other tag of a built-in's
+     */
+    public static boolean isNamedBy(@NonNull Row image, @Nullable Object reference) {
+
+        String named = trimmed(reference);
+        String own = trimmed(image.get(RuntimeImageModel.DOCKER_IMAGE));
+
+        return named.equals(own) || Boolean.TRUE.equals(image.get(RuntimeImageModel.BUILTIN))
+            && !named.isEmpty() && DockerReclaim.repositoryOf(named).equals(DockerReclaim.repositoryOf(own));
     }
 
     /**

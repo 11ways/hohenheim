@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.RuntimeImageBuilds;
+import be.elevenways.hohenheim.server.instance.RuntimeImageSeeder;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.project.Projects;
@@ -45,6 +46,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.orm.seed.Seeds;
 import be.elevenways.zenit.test.support.OutboundFixture;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
@@ -668,7 +670,15 @@ class ApplicationReleaseContractTest {
         Db.run(datasource, () -> {
             int applicationId = application("swap-app");
             try {
-                // 1. Release v1, then v2 through the gate.
+                // 1. Release v1, then v2 through the gate, on a built-in runtime image at the version of the Hohenheim
+                //    of that day.
+                Seeds.run(datasource, new RuntimeImageSeeder());
+                RuntimeImageModel images = Models.get(RuntimeImageModel.class);
+                Integer imageId = images.findByName("java-25").get(RuntimeImageModel.ID);
+                images.find().where(RuntimeImageModel.ID.eq(imageId))
+                    .assign(RuntimeImageModel.DOCKER_IMAGE, "hohenheim/java-25:0").updateAll();
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(applicationId))
+                    .assign(InstanceModel.RUNTIME_IMAGE_ID, imageId).updateAll();
                 converge(applicationId, settingsFor("v1"));
                 int firstId = servingOf(applicationId).get(InstanceModel.ID);
                 converge(applicationId, settingsFor("v2"));
@@ -745,6 +755,14 @@ class ApplicationReleaseContractTest {
                 assertThat(settingsOf(servingOf(applicationId)).get("image"))
                     .as("step 5: and the rollback still stands")
                     .isEqualTo(FakeDockerDaemon.digestOf("fake/app:v1"));
+
+                // 5a. (2026-12-24) An update of Hohenheim moves that image to its newer version: the source the
+                //     operator rejected is the same one, so nothing puts it back on by itself.
+                Seeds.run(datasource, new RuntimeImageSeeder());
+                converge(applicationId, settingsFor("v2"));
+                assertThat(List.of(settingsOf(servingOf(applicationId)).get("image"), opCount(applicationId)))
+                    .as("step 5a: THE ASSERTION, still rolled back, nothing released")
+                    .isEqualTo(List.of(FakeDockerDaemon.digestOf("fake/app:v1"), opsBefore));
 
                 // 6. A SOURCE CHANGE dissolves the pin: the declared spec wins again
                 //    through a fresh gated release.

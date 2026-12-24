@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.server.application.SourceMarks;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -271,6 +272,9 @@ public final class RuntimeImageSeeder implements Seeder {
             Row newest = images.find().withTrashed().noCache().orderBy(RuntimeImageModel.ID, SortOrder.DESC).first();
             Integer last = newest == null ? null : newest.get(RuntimeImageModel.ID);
             id = last == null ? 1 : last + 1;
+        } else {
+            // What the releases of the apps on it were made with, while its row still says it: their backups go on.
+            SourceMarks.recordBeforeMove(held);
         }
         ctx.sync(images, id, row -> columns.forEach((field, value) -> row.set(field.getName(), value)));
     }

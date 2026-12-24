@@ -13,6 +13,7 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleStepModel;
 import be.elevenways.zenit.server.operation.RecordReadLines;
+import be.elevenways.zenit.server.task.record.RecordSchedules;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -168,6 +169,16 @@ public final class BackupSchedules {
             }
         }
         return holding;
+    }
+
+    /**
+     * Whether a schedule that backs the app up fails: its last run with a verdict did not do its work, a refused backup
+     * included, which leaves no backup row of its own. It stands until such a run works again (RecordSchedules.failing).
+     */
+    public static boolean failing(int appId) {
+        List<Row> schedules = of(List.of(appId)).getOrDefault(appId, List.of());
+        return !RecordSchedules.failing(schedules.stream()
+            .map(schedule -> (Integer) schedule.get(RecordScheduleModel.ID)).toList()).isEmpty();
     }
 
     /** The name of an app's read line saying whether its backups come in time. */

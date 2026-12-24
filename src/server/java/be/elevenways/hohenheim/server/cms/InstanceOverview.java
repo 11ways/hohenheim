@@ -4,6 +4,7 @@ import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
+import be.elevenways.hohenheim.server.backup.BackupSchedules;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceQuota;
 import be.elevenways.hohenheim.server.instance.MachineFirmware;
@@ -88,6 +89,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -271,7 +273,8 @@ public final class InstanceOverview {
                 secureBoot.words().resolve(locales, resolver)));
         }
         facts.add(backupFact(instance, () -> Models.get(InstanceBackupModel.class)
-            .newestOf(instance.get(InstanceModel.ID)), locales, resolver));
+            .newestOf(instance.get(InstanceModel.ID)), () -> BackupSchedules.failing(instance.get(InstanceModel.ID)),
+            locales, resolver));
         return facts;
     }
 
@@ -438,7 +441,8 @@ public final class InstanceOverview {
             }
         }
         Row found = newest;
-        facts.add(backupFact(app, () -> found, locales, resolver));
+        // Its schedules are the owner's alone (InstanceBackupsPage), so whether one fails is not told here.
+        facts.add(backupFact(app, () -> found, () -> false, locales, resolver));
         return facts;
     }
 
@@ -461,12 +465,18 @@ public final class InstanceOverview {
     }
 
     /**
-     * The Backups line ("last one 03:00, 212 MB"): its newest backup, failed or made, or that
-     * none is made because it has no backup target, neither its own nor the installation's default.
+     * The Backups line ("last one 03:00, 212 MB"): its newest backup, failed or made, that its scheduled ones fail, or
+     * that none is made because it has no backup target, neither its own nor the installation's default.
      *
-     * @param newestOf the record's newest backup, null for none; asked only for a record with a target
+     * AIDEV-NOTE: a refused backup leaves no backup row and its schedule alerts once, when it starts failing, so the
+     * newest row read as a backup in order while every night's was refused (Herinnerd, 2026-12-24). The line says it
+     * for as long as they fail, with the last one there is.
+     *
+     * @param newestOf       the record's newest backup, null for none; asked only for a record with a target
+     * @param scheduledFails whether a schedule that backs it up fails; asked only for a record with a target
      */
     private static @NonNull WidgetFact backupFact(@NonNull Row instance, @NonNull Supplier<@Nullable Row> newestOf,
+                                                  @NonNull BooleanSupplier scheduledFails,
                                                   @NonNull LocaleChain locales,
                                                   @Nullable MessageResolver resolver) {
         String label = HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups").resolve(locales, resolver);
@@ -475,6 +485,15 @@ public final class InstanceOverview {
                 .resolve(locales, resolver));
         }
         Row newest = newestOf.get();
+        if (scheduledFails.getAsBoolean()) {
+            Integer id = instance.get(InstanceModel.ID);
+            Row complete = Models.get(InstanceBackupModel.class).newestCompleteOfEach(List.of(id)).get(id);
+            Instant last = complete == null ? null : complete.get(InstanceBackupModel.CREATED_AT);
+            Microcopy fails = HohenheimMicrocopy.INSTANCE_OVERVIEW.of(last == null ? "backups_scheduled_fail_none"
+                : "backups_scheduled_fail");
+            return WidgetFact.of(label, (last == null ? fails : fails.withArg("ago",
+                Wording.relative(Reader.of(locales, resolver), last, resolver))).resolve(locales, resolver));
+        }
         Instant at = newest == null ? null : newest.get(InstanceBackupModel.CREATED_AT);
         if (newest == null || at == null) {
             return WidgetFact.of(label, HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups_none_yet")

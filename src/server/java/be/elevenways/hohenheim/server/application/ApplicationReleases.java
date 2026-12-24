@@ -67,7 +67,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Supplier;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -132,7 +131,7 @@ public final class ApplicationReleases {
      * The outcome of one convergence pass: the release instance and its live status.
      *
      * AIDEV-NOTE: "these settings" in the unchanged words is true because the source fingerprint
-     * (ReleaseEngine.sourceFingerprint) hashes the resolved settings, which carry the app's variables and its attached
+     * (ReleaseEngine.sourceIdentity) hashes the resolved settings, which carry the app's variables and its attached
      * databases' injected variables, credentials included (resolvedSettings: InstanceVariables.applyToSettings with
      * DatabaseEnvInjection.envForInstance), and folds each database link's status and last change; a changed one makes
      * a new release, never this answer.
@@ -289,7 +288,7 @@ public final class ApplicationReleases {
         // A moved app built from its repository serves the commit its image was built of; its next deploy builds here.
         Map<String, Object> source = resolvedSettings(application, commit == null ? Map.of()
             : Map.of("commit_sha", commit));
-        String fingerprint = ReleaseEngine.sourceFingerprint(applicationId, source);
+        ReleaseEngine.SourceIdentity identity = ReleaseEngine.sourceIdentity(applicationId, source);
         Map<String, Object> imported = new LinkedHashMap<>(source);
         imported.remove("build_context");
         imported.remove(ARTIFACT_PATH);
@@ -305,9 +304,9 @@ public final class ApplicationReleases {
                         desired.settings().put(key, source.get(key));
                     }
                 }
-                desired.settings().put("source_fingerprint", fingerprint);
+                identity.recordIn(desired.settings());
                 return ReleaseEngine.initialRelease(applicationId, application.get(InstanceModel.NAME),
-                    serverId, desired, fingerprint, restoreVolumes, preDeploy);
+                    serverId, desired, identity.fingerprint(), restoreVolumes, preDeploy);
             });
         } catch (RuntimeException unchecked) {
             throw unchecked;
@@ -403,14 +402,13 @@ public final class ApplicationReleases {
 
                 if (serving == null) {
                     DesiredSpec desired = desiredSettings(docker, application, settings);
-                    desired.settings().put("source_fingerprint", fingerprint);
+                    source.recordIn(desired.settings());
                     return ReleaseEngine.initialRelease(applicationId, applicationName, serverId,
                         desired, fingerprint, null, true);
                 }
 
                 // Changed source over an existing release: the health-gated lane.
-                return ReleaseEngine.release(docker, applicationId, applicationName, serverId,
-                    serving, settings, fingerprint);
+                return ReleaseEngine.release(docker, applicationName, serverId, serving, source);
             });
         } catch (Violations refused) {
             throw refused;
@@ -635,11 +633,24 @@ public final class ApplicationReleases {
             .first();
     }
 
+    /** What of an application its serving release does not run yet. */
+    public enum NotLive {
+
+        /** Nothing: a deploy would make the release that serves. */
+        NOTHING,
+
+        /** A newer version of its runtime image, which Hohenheim brought: nobody changed the app. */
+        NEWER_RUNTIME_IMAGE,
+
+        /** Something somebody changed since: a setting, a variable, a file, a folder, a database, a device. */
+        CHANGES
+    }
+
     /**
      * Whether the application's stored configuration differs from the one its serving release was produced from, so a
      * saved change is not live until the next deploy; false while nothing serves or the release names no fingerprint.
      *
-     * AIDEV-NOTE: the same comparison a deploy makes (ReleaseInputs), read from the records alone: a folder declared,
+     * AIDEV-NOTE: what a deploy compares (ReleaseInputs), read from the records alone: a folder declared,
      * moved or taken away, a config file or a device of its server given, changed or taken back since the release
      * reads as a change not live, as the deploy releases it. How the container was made (shared folders, host ports,
      * network role) is the daemon's to tell and is no part of this read; a shared folder's change has its own notice
@@ -647,43 +658,46 @@ public final class ApplicationReleases {
      */
     public static boolean configPending(@NonNull Row application) {
         int applicationId = application.get(InstanceModel.ID);
-        return configPending(application, () -> InstanceDevices.madeWithOf(applicationId));
+        return notLive(application, PendingReads.among(List.of(application)),
+            InstanceDevices.madeWithOf(applicationId)) == NotLive.CHANGES;
     }
 
     /**
-     * {@link #configPending(Row)} with what a container of the application made now is given of its server's devices
-     * asked of {@code devicesNow}: a page of apps reads them once for all of them (InstanceDevices.madeWithAmong).
-     */
-    public static boolean configPending(@NonNull Row application,
-                                        @NonNull Supplier<Map<String, String>> devicesNow) {
-        return configPending(application, PendingReads.among(List.of(application)), devicesNow.get());
-    }
-
-    /**
-     * {@link #configPending(Row)} over the record reads a page made once for all its applications ({@link
-     * PendingReads#among}).
+     * What of the application is not live yet, over the record reads a page made once for all its applications
+     * ({@link PendingReads#among}); {@link NotLive#NOTHING} while nothing serves or the release names no fingerprint.
+     *
+     * AIDEV-NOTE: what Hohenheim moved by itself since the release (ReleaseComparison) is no change of the owner's,
+     * though the next deploy takes it: said as one, every app on a built-in image read "changes not live yet" after an
+     * update of Hohenheim (2026-12-24).
      *
      * @param devicesNow what a container of the application made now is given of its server's devices
+     *                   (InstanceDevices.madeWithAmong reads it once for a page of apps)
      */
-    public static boolean configPending(@NonNull Row application, @NonNull PendingReads reads,
-                                        @NonNull Map<String, String> devicesNow) {
+    public static @NonNull NotLive notLive(@NonNull Row application, @NonNull PendingReads reads,
+                                           @NonNull Map<String, String> devicesNow) {
         Integer id = application.get(InstanceModel.ID);
         Row serving = reads.serving().get(id);
         if (serving == null) {
-            return false;
+            return NotLive.NOTHING;
         }
         if (!ReleaseInputs.changedInRecords(serving, reads.configFiles().getOrDefault(id, Map.of()),
                 reads.mounts().getOrDefault(id, Map.of()), devicesNow).isEmpty()) {
-            return true;
+            return NotLive.CHANGES;
         }
         // Read off the stored column: a fingerprint is never a variable, so no read of the release's variables (LE8).
-        String built = trimmed(InstanceModel.settingsOf(serving).get("source_fingerprint"));
-        return !built.isEmpty() && !ReleaseEngine.sourceIdentity(id, configuredSettings(application, serving))
-            .madeFrom(serving);
+        if (trimmed(InstanceModel.settingsOf(serving).get("source_fingerprint")).isEmpty()) {
+            return NotLive.NOTHING;
+        }
+        ReleaseEngine.SourceIdentity now = ReleaseEngine.sourceIdentity(id, configuredSettings(application, serving));
+        ReleaseEngine.SourceIdentity made = ReleaseComparison.of(application, serving, now).made();
+        if (made == null) {
+            return NotLive.CHANGES;
+        }
+        return made.sameImageAs(now) ? NotLive.NOTHING : NotLive.NEWER_RUNTIME_IMAGE;
     }
 
     /**
-     * What {@link #configPending} reads of the records of a page of applications, each in one read whatever their
+     * What {@link #notLive} reads of the records of a page of applications, each in one read whatever their
      * number: their serving releases, their config files' digests, their folders' mounts and which deploy now.
      *
      * AIDEV-NOTE: the source fingerprint (settings, variables, databases) is still resolved per application asked
@@ -951,12 +965,12 @@ public final class ApplicationReleases {
         settings.put("crash_policy", application.get(InstanceModel.CRASH_POLICY));
         if (application.get(InstanceModel.RUNTIME_IMAGE_ID) != null) {
             Row image = RuntimeImages.requireFor(application);
-            settings.put("runtime_image_id", image.get(RuntimeImageModel.ID));
+            settings.put(SourceMarks.IMAGE_ID, image.get(RuntimeImageModel.ID));
             settings.put("runtime_image_context", image.get(RuntimeImageModel.BUILD_CONTEXT));
-            settings.put("runtime_image_reference",
+            settings.put(SourceMarks.IMAGE_REFERENCE,
                 RuntimeImages.referenceFor(image, HostModel.RUNTIME_DOCKER));
-            settings.put("runtime_image_content", RuntimeImages.contextFingerprint(image));
-            settings.put("runtime_image_updated_at", String.valueOf(image.get(RuntimeImageModel.UPDATED_AT)));
+            settings.put(SourceMarks.IMAGE_CONTENT, RuntimeImages.contextFingerprint(image));
+            settings.put(SourceMarks.IMAGE_WRITTEN, String.valueOf(image.get(RuntimeImageModel.UPDATED_AT)));
             inherit(settings, "command", image.get(RuntimeImageModel.DEFAULT_COMMAND));
             inherit(settings, "container_port", image.get(RuntimeImageModel.DEFAULT_PORT));
             inherit(settings, "workdir", image.get(RuntimeImageModel.WORKDIR));
@@ -1060,6 +1074,52 @@ public final class ApplicationReleases {
             }
         }
 
+        desired.putAll(carriedSettings(application, settings));
+        // The same for its config files: a file set, changed or taken away since is a changed spec, staged into the new
+        // release (InstanceService.stageConfigFiles); an app without config files converges to an unchanged release.
+        Map<String, String> configFiles = ReleaseInputs.configFileDigests(applicationId);
+        if (!configFiles.isEmpty()) {
+            desired.put(CONFIG_FILE_DIGESTS, configFiles);
+        }
+        // The expiry of each certificate handed to it, by folder: what its reads say the release still runs with after
+        // a renewal nobody released (the digests above make that renewal a change not live).
+        Map<String, String> certificates = CertificateHandOvers.expiriesFor(applicationId);
+        if (!certificates.isEmpty()) {
+            desired.put(CERTIFICATE_EXPIRIES, certificates);
+        }
+        // The device files of its server it is made with, each with its group: what the records say a card given,
+        // taken back or made to compute since differs from (ReleaseInputs.changedInRecords).
+        Map<String, String> devices = InstanceDevices.madeWithOf(applicationId);
+        if (!devices.isEmpty()) {
+            desired.put(DEVICE_FILES, devices);
+        }
+
+        // The APPLICATION's volume directories, mounted into every release it generates.
+        // Resolved here (host directories created, quotas applied, given to its own user when it runs as one) and
+        // stored on the release, so a rollback re-mounts exactly what it stored and runs as the user it stored.
+        Integer runUser = ApplicationKind.runUserOf(application);
+        Map<String, String> mounts = InstanceVolumes.mountsFor(applicationId,
+            HostModel.canonicalNameOf(application.get(InstanceModel.HOST_ID)), runUser);
+        if (!mounts.isEmpty()) {
+            desired.put(VOLUME_MOUNTS, mounts);
+        }
+        // Every key a release stores is one its schema declares, so every snapshot and diff names it (SpecSnapshots).
+        SpecSnapshots.requireDeclared(desired);
+        return new DesiredSpec(desired, buildOperationId, reusedFrom);
+    }
+
+    /**
+     * What a release of these resolved settings carries to its container beside its image, its config files, its folders
+     * and its devices: the start command, port and limits, its environment with its databases' variables, its secret
+     * files and who it runs as.
+     *
+     * AIDEV-NOTE: reads only and makes nothing, so what serves is compared with it too (ReleaseComparison); one method
+     * for both, so a setting a release is given here is one a backup is refused for.
+     */
+    static @NonNull Map<String, Object> carriedSettings(@NonNull Row application,
+                                                        @NonNull Map<String, Object> settings) {
+        int applicationId = application.get(InstanceModel.ID);
+        Map<String, Object> desired = new LinkedHashMap<>();
         // Only the template, never the substituted command: InstanceVariables substitutes secrets into "command", and
         // the release spec is stored verbatim (resolvedSettings always sets the template).
         String command = trimmed(settings.get("command_template"));
@@ -1109,43 +1169,13 @@ public final class ApplicationReleases {
         if (!files.isEmpty()) {
             desired.put(FILE_SECRET_DIGESTS, files);
         }
-        // The same for its config files: a file set, changed or taken away since is a changed spec, staged into the new
-        // release (InstanceService.stageConfigFiles); an app without config files converges to an unchanged release.
-        Map<String, String> configFiles = ReleaseInputs.configFileDigests(applicationId);
-        if (!configFiles.isEmpty()) {
-            desired.put(CONFIG_FILE_DIGESTS, configFiles);
-        }
-        // The expiry of each certificate handed to it, by folder: what its reads say the release still runs with after
-        // a renewal nobody released (the digests above make that renewal a change not live).
-        Map<String, String> certificates = CertificateHandOvers.expiriesFor(applicationId);
-        if (!certificates.isEmpty()) {
-            desired.put(CERTIFICATE_EXPIRIES, certificates);
-        }
-        // The device files of its server it is made with, each with its group: what the records say a card given,
-        // taken back or made to compute since differs from (ReleaseInputs.changedInRecords).
-        Map<String, String> devices = InstanceDevices.madeWithOf(applicationId);
-        if (!devices.isEmpty()) {
-            desired.put(DEVICE_FILES, devices);
-        }
-
-        // The APPLICATION's volume directories, mounted into every release it generates.
-        // Resolved here (host directories created, quotas applied, given to its own user when it runs as one) and
-        // stored on the release, so a rollback re-mounts exactly what it stored and runs as the user it stored.
         Integer runUser = ApplicationKind.runUserOf(application);
-        Map<String, String> mounts = InstanceVolumes.mountsFor(applicationId,
-            HostModel.canonicalNameOf(application.get(InstanceModel.HOST_ID)), runUser);
-        if (!mounts.isEmpty()) {
-            desired.put(VOLUME_MOUNTS, mounts);
-        }
         if (runUser != null) {
             desired.put(RUN_USER, runUser);
         }
-
         ResourceLimits.carry(settings, desired);
         desired.put("crash_policy", settings.getOrDefault("crash_policy", InstanceModel.CRASH_DEFAULT));
-        // Every key a release stores is one its schema declares, so every snapshot and diff names it (SpecSnapshots).
-        SpecSnapshots.requireDeclared(desired);
-        return new DesiredSpec(desired, buildOperationId, reusedFrom);
+        return desired;
     }
 
     /**

@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
@@ -22,12 +23,14 @@ import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.application.SourceMarks;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
 import be.elevenways.hohenheim.server.backup.BackupKeys;
@@ -61,6 +64,8 @@ import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.ReleaseCopies;
 import be.elevenways.hohenheim.server.instance.RestoreWaits;
+import be.elevenways.hohenheim.server.instance.RuntimeImageBuilds;
+import be.elevenways.hohenheim.server.instance.RuntimeImageSeeder;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.WorkspaceUids;
 import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
@@ -84,8 +89,10 @@ import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
@@ -94,6 +101,7 @@ import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.orm.SharedPostgres;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
+import be.elevenways.zenit.server.orm.seed.Seeds;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -944,7 +952,8 @@ class ApplicationBackupRecoveryTest {
 
     /**
      * RB2: the way from a night's dump and backup back to a working app, once the app and its database are gone. Its
-     * database lives in the tests' real PostgreSQL; only the engine's dump program is a fixture's.
+     * database lives in the tests' real PostgreSQL; only the engine's dump program is a fixture's. That night comes
+     * after an update of Hohenheim that brought a newer version of the app's built-in runtime image, the app running on.
      */
     @Test
     void anAppAndItsDatabaseComeBackFromTheirNightsDumpAndBackupJourney(@TempDir Path tmp) throws Exception {
@@ -969,20 +978,18 @@ class ApplicationBackupRecoveryTest {
                 HostFixtures.makeLocalPlaceable(16L * 1024);
                 try {
                     FakeHostVolumes volumes = FakeHostVolumes.install();
-                    // 1. An app made of an uploaded file, a kept folder, its database "ledger" attached, and a variable
-                    //    of its own that reaches that database by its address, as a person set it.
-                    Row image = Models.get(RuntimeImageModel.class).createEmptyRow();
-                    image.set(RuntimeImageModel.NAME, "rb2-runtime");
-                    image.set(RuntimeImageModel.DOCKER_IMAGE, "fake/runtime:1");
-                    image.set(RuntimeImageModel.BUILD_CONTEXT, "images/java-25");
-                    image.set(RuntimeImageModel.DEFAULT_COMMAND, "java -jar app.jar");
-                    image.set(RuntimeImageModel.DEFAULT_PORT, 8080);
-                    Models.get(RuntimeImageModel.class).save(image);
+                    // 1. An app made of an uploaded file on a built-in runtime image, a kept folder, its database
+                    //    "ledger" attached, and a variable of its own that reaches that database by its address, as a
+                    //    person set it.
+                    RuntimeImageModel images = Models.get(RuntimeImageModel.class);
+                    Integer imageId = images.findByName("java-25-browsing").get(RuntimeImageModel.ID);
+                    images.find().where(RuntimeImageModel.ID.eq(imageId))
+                        .assign(RuntimeImageModel.DOCKER_IMAGE, EARLIER_IMAGE).updateAll();
                     Row app = Models.get(InstanceModel.class).createEmptyRow();
                     app.set(InstanceModel.NAME, "rb2-ledger-app");
                     app.set(InstanceModel.KIND, "hohenheim:application");
                     app.set(InstanceModel.HOST_ID, HostModel.localHostId());
-                    app.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
+                    app.set(InstanceModel.RUNTIME_IMAGE_ID, imageId);
                     Models.get(InstanceModel.class).save(app);
                     int appId = app.get(InstanceModel.ID);
                     String here = HostModel.nameOf(HostModel.localHostId());
@@ -1009,13 +1016,71 @@ class ApplicationBackupRecoveryTest {
                     Path settings = Files.createDirectories(volumes.directoryOf(here,
                         InstanceVolumes.hostPathFor(appId, "settings")));
 
-                    // 2. That night: data in both, the app's backup, then the database's dump.
-                    Files.writeString(settings.resolve("conf.txt"), "that night");
-                    engine.note(ledgerId, "booked that night");
+                    // 1a. (2026-12-24) Its release was made by a Hohenheim before this one, which recorded a hash of what
+                    //     it was made of and nothing beside it. Somebody then edits how many dumps of its database are
+                    //     kept, which writes that database's record and reaches no app: it is backed up as it runs.
                     var target = new LocalDiskStorageAdapter(tmp.resolve("target"));
                     InstanceBackups backups = new InstanceBackups();
+                    madeBeforeMarks(appId, servingId, imageId);
+                    stored(DatabaseModel.class, ledgerId, DatabaseModel.DUMPS_KEPT.getName(), 5);
+                    backups.backupNow(appId, null, target);
+
+                    // 1b. The same release, not backed up since: that Hohenheim is updated, and the first start of this
+                    //     one moves the image's row to the version it carries. The app runs on, untouched, and later its
+                    //     database's dump is marked overdue, which writes that database's record too.
+                    madeBeforeMarks(appId, servingId, imageId);
+                    Seeds.run(datasource, new RuntimeImageSeeder());
+                    assertThat(images.findById(imageId).get(RuntimeImageModel.DOCKER_IMAGE))
+                        .as("step 1b anchor: the image's row moved").isNotEqualTo(EARLIER_IMAGE);
+                    Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(ledgerId))
+                        .assign(DatabaseModel.BACKUP_OVERDUE_AT, Now.instant()).updateAll();
+                    Row owner = Models.get(InstanceModel.class).findById(appId);
+                    Row serving = Models.get(InstanceModel.class).findById(servingId);
+                    assertThat(List.of(ApplicationReleases.notLive(owner, ApplicationReleases.PendingReads.among(
+                            List.of(owner)), Map.of()), Objects.requireNonNull(InstanceBackups.servingSource(owner,
+                            serving)).madeFrom(serving)))
+                        .as("step 1b: nobody changed the app, and a deploy would take the newer image")
+                        .isEqualTo(List.of(ApplicationReleases.NotLive.NEWER_RUNTIME_IMAGE, false));
+
+                    // 1c. What somebody did change since still refuses its backup, each change alone, before anything
+                    //     is written: it would pair the image that serves with what that image never ran with. The
+                    //     refusal names it, a value never.
+                    long backedUp = backupCount(appId);
+                    Map<String, String> refusals = new LinkedHashMap<>();
+                    changesSinceItsRelease(appId, ledgerId, link.get(InstanceDatabaseModel.ID), images)
+                        .forEach((what, change) -> {
+                            change.made().run();
+                            refusals.put(what, said(catchThrowable(() -> backups.backupNow(appId, null, target))));
+                            change.takenBack().run();
+                        });
+                    assertThat(refusals.values()).as("step 1c: THE ASSERTION, every real difference refused")
+                        .hasSize(6).allMatch(said -> said.contains("does not match its serving release"));
+                    assertThat(List.of(refusals.get("a variable").contains("variable LEDGER_DSN"),
+                            refusals.get("a limit").contains("setting "),
+                            refusals.get("its start command").contains("setting "),
+                            refusals.get("another runtime image").contains("runtime image"),
+                            refusals.get("its database's password").contains(
+                                "database ledger (DATABASE_URL, DB_PASSWORD, DB_URL)"),
+                            refusals.get("its database's variables").contains("database ledger (OTHER_HOST")))
+                        .as("step 1c: THE ASSERTION, each named: %s", refusals).containsOnly(true);
+                    assertThat(String.join(" ", refusals.values())).as("step 1c: and no value in any")
+                        .doesNotContain("rotated-password-2").doesNotContain(NightlyLedger.PASSWORD)
+                        .doesNotContain("postgres://").doesNotContain("other.jar");
+                    assertThat(backupCount(appId)).as("step 1c: nothing written").isEqualTo(backedUp);
+
+                    // 2. That night: data in both, the app's backup, which names the version of the image that serves,
+                    //    then the database's dump.
+                    Files.writeString(settings.resolve("conf.txt"), "that night");
+                    engine.note(ledgerId, "booked that night");
                     int backupId = backups.backupNow(appId, null, target);
                     Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
+                    BackupArchive.Opened opened = BackupArchive.openVerified(tmp.resolve("target").resolve(String.valueOf(
+                        (Object) backup.get(InstanceBackupModel.REMOTE_KEY))), Files.createDirectories(tmp.resolve(
+                        "opened")), FieldEncryption.requireKeyring());
+                    assertThat(Objects.requireNonNull(Objects.requireNonNull(opened.manifest().application())
+                            .runtimeImage()))
+                        .as("step 2: THE ASSERTION, backed up, naming the image that serves, not the newer one")
+                        .containsEntry("name", "java-25-browsing").containsEntry("docker_image", EARLIER_IMAGE);
                     assertThat(Objects.requireNonNull(InstanceBackupModel.databasesOf(backup)))
                         .as("step 2: THE ASSERTION, the backup names the database the app used, by its address")
                         .containsExactly(new InstanceBackupModel.UsedDatabase(ledgerId, "ledger",
@@ -1105,6 +1170,7 @@ class ApplicationBackupRecoveryTest {
                 }
             });
         } finally {
+            Db.run(datasource, () -> Seeds.run(datasource, new RuntimeImageSeeder()));
             engine.dropAll();
             daemon.close();
             FakeDockerDaemon.restore();
@@ -1112,6 +1178,92 @@ class ApplicationBackupRecoveryTest {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STAGING_PATH, priorStaging);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, priorData);
         }
+    }
+
+    /** The version of java-25-browsing the Hohenheim before the update carried. */
+    private static final String EARLIER_IMAGE = "hohenheim/java-25-browsing:0";
+
+    /** The digest of the recipe that version was built from, which no Hohenheim of today packages. */
+    private static final String EARLIER_RECIPE = "0e".repeat(32);
+
+    /**
+     * Makes the app's release what the Hohenheim before 2026-12-24 left: its fingerprint holds the recipe its runtime
+     * image had then and no marks stand beside it, and the image it stands on is built of that recipe, a later build of
+     * the same image of another.
+     */
+    private static void madeBeforeMarks(int appId, int releaseId, Integer imageId) {
+        String base = "sha256:" + "c".repeat(64);
+        Row owner = Models.get(InstanceModel.class).findById(appId);
+        Row release = Models.get(InstanceModel.class).findById(releaseId);
+        Map<String, Object> source = new LinkedHashMap<>(Objects.requireNonNull(InstanceBackups.servingSource(owner,
+            release), "the source the release serves").settings());
+        source.put("runtime_image_content", EARLIER_RECIPE);
+        Map.of(base, EARLIER_RECIPE, "sha256:" + "d".repeat(64), "1f".repeat(32)).entrySet().stream()
+            .sorted(Map.Entry.comparingByKey()).forEach(built -> {
+                Row build = Models.get(BuildOperationModel.class).createEmptyRow();
+                build.set(BuildOperationModel.FOR_MODEL, RuntimeImageModel.MODEL_ID.toString());
+                build.set(BuildOperationModel.FOR_ID, imageId);
+                build.set(BuildOperationModel.BUILDER_KIND, BuildOperationModel.KIND_DOCKERFILE);
+                build.set(BuildOperationModel.STATUS, BuildOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED));
+                build.set(BuildOperationModel.IMAGE_ID, built.getKey());
+                build.set(BuildOperationModel.SOURCE_REF, built.getValue());
+                Models.get(BuildOperationModel.class).save(build);
+            });
+        String fingerprint = ReleaseEngine.sourceFingerprint(appId, source);
+        ApplicationReleases.inScopeUnchecked(appId, () -> {
+            Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(release));
+            settings.put("source_fingerprint", fingerprint);
+            settings.put(RuntimeImageBuilds.RELEASE_BASE, base);
+            settings.remove(SourceMarks.KEY);
+            release.set(InstanceModel.SETTINGS, settings);
+            InstanceModel.saveConfiguration(release);
+        });
+    }
+
+    /** A change somebody makes to an app after its release, and how it is taken back. */
+    private record Changed(Runnable made, Runnable takenBack) {
+    }
+
+    /** @return what a backup beside the image that serves would hold and that image never ran with, by name */
+    private static Map<String, Changed> changesSinceItsRelease(int appId, int databaseId, Integer linkId,
+                                                               RuntimeImageModel images) {
+        Row app = Models.get(InstanceModel.class).findById(appId);
+        Object imageId = app.get(InstanceModel.RUNTIME_IMAGE_ID);
+        String variable = new InstanceVariables().heldValue(appId, "LEDGER_DSN");
+        Map<String, Changed> changes = new LinkedHashMap<>();
+        changes.put("a variable", new Changed(() -> variable(appId, "postgres://elsewhere"),
+            () -> variable(appId, variable)));
+        changes.put("a limit", new Changed(() -> settings(appId, Map.of("memory_limit_mb", 768)),
+            () -> settings(appId, InstanceModel.settingsOf(app))));
+        changes.put("its start command", new Changed(() -> settings(appId, Map.of("command", "java -jar other.jar")),
+            () -> settings(appId, InstanceModel.settingsOf(app))));
+        changes.put("another runtime image", new Changed(
+            () -> stored(InstanceModel.class, appId, InstanceModel.RUNTIME_IMAGE_ID.getName(),
+                images.findByName("java-25-media").get(RuntimeImageModel.ID)),
+            () -> stored(InstanceModel.class, appId, InstanceModel.RUNTIME_IMAGE_ID.getName(), imageId)));
+        changes.put("its database's password", new Changed(
+            () -> stored(DatabaseModel.class, databaseId, DatabaseModel.DB_PASSWORD.getName(), "rotated-password-2"),
+            () -> stored(DatabaseModel.class, databaseId, DatabaseModel.DB_PASSWORD.getName(),
+                NightlyLedger.PASSWORD)));
+        changes.put("its database's variables", new Changed(
+            () -> stored(InstanceDatabaseModel.class, linkId, InstanceDatabaseModel.ENV_PREFIX.getName(), "OTHER"),
+            () -> stored(InstanceDatabaseModel.class, linkId, InstanceDatabaseModel.ENV_PREFIX.getName(), "DB")));
+        return changes;
+    }
+
+    private static void variable(int appId, String value) {
+        new InstanceVariables().setValue(appId, null, "LEDGER_DSN", InstanceVariableModel.KIND_SECRET, value);
+    }
+
+    private static void settings(int appId, Map<String, Object> settings) {
+        stored(InstanceModel.class, appId, InstanceModel.SETTINGS.getName(), new LinkedHashMap<>(settings));
+    }
+
+    /** Saves one column of a record, as somebody's edit of it does. */
+    private static <M extends Model> void stored(Class<M> model, Integer id, String column, Object value) {
+        Row row = Models.get(model).findById(id);
+        row.set(column, value);
+        Models.get(model).save(row);
     }
 
     /**

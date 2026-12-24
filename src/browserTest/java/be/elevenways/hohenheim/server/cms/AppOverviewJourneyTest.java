@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
+import be.elevenways.hohenheim.server.instance.RuntimeImageSeeder;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.test.FixtureRows;
 import be.elevenways.hohenheim.test.FreePorts;
@@ -23,6 +24,7 @@ import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.BackupLaneFixture;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.DateStyle;
@@ -41,6 +43,11 @@ import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.task.record.RecordScheduleModel;
+import be.elevenways.zenit.common.task.record.StepFailurePolicy;
+import be.elevenways.zenit.server.orm.seed.Seeds;
+import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
+import be.elevenways.zenit.server.task.record.RecordSchedules;
 import be.elevenways.zenit.widget.common.WidgetInstance;
 import be.elevenways.zenit.widget.common.data.UsageData;
 import be.elevenways.zenit.test.support.DatasourceProbe;
@@ -48,6 +55,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -1000,6 +1008,52 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             ApplicationReleases.inScopeUnchecked(id, () -> instances.save(serving));
             assertThat(headlineOf(id)).as("step 2d: a release built from the saved configuration is up to date")
                 .isNotEqualTo("changes_not_live");
+
+            // 2d2. (2026-12-24) An update of Hohenheim that brings a newer version of its built-in runtime image moves
+            //      that image's row: nobody changed the app, so its page says the image waits, in its healthy tone,
+            //      never that changes are not live.
+            RuntimeImageModel images = Models.get(RuntimeImageModel.class);
+            Integer imageId = images.findByName("java-25").get(RuntimeImageModel.ID);
+            images.find().where(RuntimeImageModel.ID.eq(imageId))
+                .assign(RuntimeImageModel.DOCKER_IMAGE, "hohenheim/java-25:0").updateAll();
+            Row onImage = instances.findById(id);
+            onImage.set(InstanceModel.RUNTIME_IMAGE_ID, imageId);
+            instances.save(onImage);
+            Row madeOnIt = instances.findById(release[0]);
+            Map<String, Object> recorded = new LinkedHashMap<>(InstanceModel.settingsOf(madeOnIt));
+            recorded.put("source_fingerprint", ApplicationReleases.configuredFingerprint(instances.findById(id), madeOnIt));
+            madeOnIt.set(InstanceModel.SETTINGS, recorded);
+            ApplicationReleases.inScopeUnchecked(id, () -> instances.save(madeOnIt));
+            Seeds.run(images.getResolvedDatasource(), new RuntimeImageSeeder());
+            assertThat(images.findById(imageId).get(RuntimeImageModel.DOCKER_IMAGE)).as("step 2d2 anchor: it moved")
+                .isNotEqualTo("hohenheim/java-25:0");
+            assertThat(headlineOf(id)).as("step 2d2: THE ASSERTION, no change of the owner's waits")
+                .isNotEqualTo("changes_not_live");
+            assertThat(adminGet("/admin/instances/" + id + "/page/overview").body())
+                .as("step 2d2: THE ASSERTION, healthy, and what the next deploy brings")
+                .contains("data-cms-health-state=\"ok\"")
+                .contains("A newer version of its runtime image is available. The app gets it at its next deploy.");
+
+            // 2d3. (2026-12-24) Its scheduled backup is refused (its image cannot be made again from a backup): that
+            //      leaves no backup of its own to show, and its schedule alerts once. The page says it as long as it
+            //      is so.
+            Row storage = Models.get(BackupTargetModel.class).createEmptyRow();
+            storage.set(BackupTargetModel.NAME, "app-journey-storage");
+            storage.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
+            storage.set(BackupTargetModel.SETTINGS, Map.of(LocalFolderStorageKind.FOLDER.getName(),
+                Files.createTempDirectory("app-journey-storage").toString()));
+            Models.get(BackupTargetModel.class).save(storage);
+            instances.find().where(InstanceModel.ID.eq(id))
+                .assign(InstanceModel.BACKUP_TARGET_ID, storage.get(BackupTargetModel.ID)).updateAll();
+            int nightly = BackupLaneFixture.schedule(id, "app-journey nightly", StepFailurePolicy.ABORT, false);
+            assertThat(adminGet("/admin/instances/" + id + "/page/overview").body())
+                .as("step 2d3 anchor: nothing failed yet").contains("None made yet")
+                .doesNotContain("Scheduled backups fail");
+            new RecordSchedules(APP.database()).runNow(nightly);
+            assertThat(adminGet("/admin/instances/" + id + "/page/overview").body())
+                .as("step 2d3: THE ASSERTION, the page says its scheduled backups fail")
+                .contains("Scheduled backups fail. None was made yet");
+            Models.get(RecordScheduleModel.class).delete(nightly);
 
             // 2e. A saved change the release was not built from is not live yet: the overview says so, Deploy fixes it.
             Row edited = instances.findById(id);

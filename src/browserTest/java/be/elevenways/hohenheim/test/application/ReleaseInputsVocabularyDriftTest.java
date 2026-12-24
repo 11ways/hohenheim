@@ -49,6 +49,7 @@ class ReleaseInputsVocabularyDriftTest {
         entry("form_section.release_limits_description", ReleaseInputs.SETTINGS.key()),
         entry("help.application_shm_size", ReleaseInputs.SETTINGS.key()),
         entry("help.application_process_limit", ReleaseInputs.SETTINGS.key()),
+        entry("app_health.runtime_image_newer_detail", ReleaseInputs.SETTINGS.key()),
         entry("hohenheim.mcp_tool_app_application_set", ReleaseInputs.SETTINGS.key()),
         entry("hohenheim.mcp_tool_app_static_site_set", ReleaseInputs.SETTINGS.key()),
         entry("environment_variable.delete_confirm", ReleaseInputs.VARIABLES.key()),
