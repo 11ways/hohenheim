@@ -73,14 +73,16 @@
 # cms.plumage.js +27208, cms.app.js +15453, cms.hohenheim.js +10603, cms.zenitauth.js +6181; cms.zenitcms.js -3691.
 # 2026-12-23 raised (media): zenit-media's cut-outs say where their subject is, a type the media field reads back
 # (cms.zenitmedia.js raw 32951 -> 35018, gzip 11588 -> 12347).
-cms.js.raw=2831752 measured=2696906
-cms.js.gzip=962636 measured=916796
-cms.app.js.raw=2031451 measured=1934715
-cms.app.js.gzip=632343 measured=602231
+# 2026-12-24: cms.zenitmedia.js raw 35018 -> 37564: zenit-media's MediaFocus and MediaRegionBox (a stored picture says
+# where to look on it) with their serializers. Nothing of hohenheim's own code grew.
+cms.js.raw=2832529 measured=2697646
+cms.js.gzip=962822 measured=916973
+cms.app.js.raw=2033172 measured=1936354
+cms.app.js.gzip=632654 measured=602527
 cms.hohenheim.js.raw=1256058 measured=1196245
 cms.hohenheim.js.gzip=338419 measured=322303
-cms.plumage.js.raw=2370316 measured=2257443
-cms.plumage.js.gzip=634846 measured=604615
+cms.plumage.js.raw=2370492 measured=2257611
+cms.plumage.js.gzip=634922 measured=604687
 cms.plumage-calendar.js.raw=199833 measured=190317
 cms.plumage-calendar.js.gzip=60404 measured=57527
 cms.plumage-chart.js.raw=123947 measured=118044
@@ -95,12 +97,12 @@ cms.zenitauth.js.raw=446633 measured=425364
 cms.zenitauth.js.gzip=126052 measured=120049
 cms.zenitcms.js.raw=1240858 measured=1181769
 cms.zenitcms.js.gzip=331121 measured=315353
-cms.zenitforms.js.raw=658628 measured=627264
-cms.zenitforms.js.gzip=183173 measured=174450
+cms.zenitforms.js.raw=658716 measured=627348
+cms.zenitforms.js.gzip=183234 measured=174508
 cms.zenitkvm.js.raw=9656 measured=9196
 cms.zenitkvm.js.gzip=4091 measured=3896
-cms.zenitmedia.js.raw=36769 measured=35018
-cms.zenitmedia.js.gzip=12965 measured=12347
+cms.zenitmedia.js.raw=39443 measured=37564
+cms.zenitmedia.js.gzip=13666 measured=13015
 cms.zenitnotifications.js.raw=119040 measured=113371
 cms.zenitnotifications.js.gzip=35422 measured=33735
 cms.zenitwidget.js.raw=154239 measured=146894
