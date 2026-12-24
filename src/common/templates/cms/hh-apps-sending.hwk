@@ -1,4 +1,4 @@
-{% scope "traffic_screen" %}
+{% default t(scope: "traffic_screen") %}
 {% tag HhAppsSending {
     /* The live "Apps sending" picture (AppsSending.watch over AppsSendingDriver): the viewer's apps on the left,
        where they sent data on the right, each flow a band as wide as what the app sent a second to that place over

@@ -3,7 +3,7 @@
     reaches the workload's own primary process, this starts a new program, and the two
     answer to different capabilities. The form is the exec operation's PAGE form, posted
     through the hosting panel's one invoke route. -#}
-{% scope "instance_exec" %}
+{% default t(scope: "instance_exec") %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -13,11 +13,11 @@
 {% declare document: PageFormState = null %}
 {% declare head: RecordHeadState = null %}
 {% declare consoleModes: List<ConsoleModeView> %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
     <section class="cms-resource-list-page cms-record-tab-page">
-        {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+        {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
         {% render "hohenheim:cms/console-modes" var:modes=consoleModes %}
 

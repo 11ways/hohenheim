@@ -3,5 +3,5 @@
     Presentation only: the column's value, its filter and its sort stay the stored state. -#}
 {% declare value: EnumBadgeState %}
 {% if InstallState.notable(value.key) %}
-{% render "zenitcms:cell/enum-badge" var:value=value %}
+{% render "zenitcms:cell/enum-badge" var:value %}
 {% /if %}

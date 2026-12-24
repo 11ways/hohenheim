@@ -1,6 +1,6 @@
 {#- The screen mode of a VM's console: its live screen over zenit-kvm, fed by the VM's SPICE
     server, with input going back. VM kinds only (the mode hides on containers). -#}
-{% scope "instance_framebuffer" %}
+{% default t(scope: "instance_framebuffer") %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -8,11 +8,11 @@
 {% declare screenUrl: String %}
 {% declare head: RecordHeadState = null %}
 {% declare consoleModes: List<ConsoleModeView> %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
     <section class="cms-resource-list-page cms-record-tab-page">
-        {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+        {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
         {% render "hohenheim:cms/console-modes" var:modes=consoleModes %}
 

@@ -1,4 +1,4 @@
-{% scope "traffic_screen" %}
+{% default t(scope: "traffic_screen") %}
 {% tag HhSpanChoice {
     /* The span a screen of kept figures shows (SpanChoice): the period switch, the span in words and its Previous and
        Next, every one a link, so the address always says what the screen shows. The span and its steps hold one line

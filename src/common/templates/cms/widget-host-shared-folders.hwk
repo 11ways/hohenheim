@@ -6,7 +6,7 @@
    does not serve them as set (screen 8); on the server Hohenheim runs on, its SFTP switch under it, in the same
    shape (FO183 v5 screen 1). Each switch's carrier form is hidden, so it takes no place (and no gap) in the
    section's column: the switches stand one large step under the table and apart, as the board draws them. #}
-{% scope "shared_folder" %}
+{% default t(scope: "shared_folder") %}
 {% declare widget: WidgetInstance %}
 {% declare data: ServerSharedFoldersView = null %}
 

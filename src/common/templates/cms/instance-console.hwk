@@ -1,6 +1,6 @@
 {#- Console tab on an instance: the live console (hohenheim:cms/live-console, drawn the same on a game server's Play
     tab), then the console episodes the app's runtime kept. -#}
-{% scope "instance_console" %}
+{% default t(scope: "instance_console") %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -11,15 +11,15 @@
 {% declare selectedLogAtIso: String = "" %}
 {% declare head: RecordHeadState = null %}
 {% declare consoleModes: List<ConsoleModeView> %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
     <section class="cms-resource-list-page cms-record-tab-page">
-        {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+        {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
         {% render "hohenheim:cms/console-modes" var:modes=consoleModes %}
 
-        {% render "hohenheim:cms/live-console" var:console=console %}
+        {% render "hohenheim:cms/live-console" var:console %}
 
         <pl-card>
             <pl-card-header>

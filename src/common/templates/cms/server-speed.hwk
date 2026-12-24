@@ -5,11 +5,11 @@
 {% declare head: RecordHeadState = null %}
 {% declare part: Live<SpeedCard> %}
 {% declare chosen: String = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page" data-hh-speed>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
-    <hh-server-speed part={% part{:} %} chosen={% chosen %}></hh-server-speed>
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
+    <hh-server-speed {% part{:}, chosen %}></hh-server-speed>
 </section>
 {% /block %}

@@ -6,7 +6,7 @@
     beside it; its cards stand beside the console once a package declares them, in the order a manager left them,
     with a quiet link under them into arranging mode (zenit-widget's: the bar under the tabs, the cards in its
     arranging element, the console and the strip as they are); until then that place draws nothing. -#}
-{% scope "instance_play" %}
+{% default t(scope: "instance_play") %}
 {% declare title: String %}
 {% declare instanceId: Integer %}
 {% declare head: RecordHeadState = null %}
@@ -17,12 +17,12 @@
 {% declare quickCommands: GameCommandsView = null %}
 {% declare arrange: WidgetArrangeView = null %}
 {% declare arrangeUrl: String = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <pl-page-fill>
     <section class="hh-play" data-hh-play>
-        {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+        {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
         {% if arrange != null %}{% render "zenitwidget:widget-arrange-bar" var:view=arrange %}{% /if %}
         <div class="hh-play-body">
             <div class="hh-play-main">
@@ -47,7 +47,7 @@
                 </pl-card>
                 {% /if %}
                 {% if console != null %}
-                {% render "hohenheim:cms/live-console" var:console=console var:fill=true %}
+                {% render "hohenheim:cms/live-console" var:console var:fill=true %}
                 {% /if %}
                 {% if quickCommands != null %}
                 <div class="hh-game-commands" data-game-commands>

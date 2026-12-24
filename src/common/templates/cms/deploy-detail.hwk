@@ -19,7 +19,7 @@
         {#- pl-log-view, never a hand-rolled <pre>: it is the follow-tail pane, it
             names its own scroll region for assistive technology, and it bounds its
             own height. -#}
-        <pl-log-view class="hh-deploy-log" text={% text %} label={% label %}></pl-log-view>
+        <pl-log-view class="hh-deploy-log" {% text, label %}></pl-log-view>
     </pl-collapsible-content>
 </pl-collapsible>
 {% /snippet %}

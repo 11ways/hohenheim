@@ -2,7 +2,7 @@
     person types it on the other server), through plumage's one-time reveal in its plain look (the card names it, so
     no alert around it; the code with Copy, a reload shows nothing), then until when it is valid and, while anything
     here has a code, that its things get new codes when this server joins (board FO119 screen 12). -#}
-{% scope "linked_server" %}
+{% default t(scope: "linked_server") %}
 {% declare widget: WidgetInstance %}
 {% declare data: JoinCodeShown = null %}
 {% if data != null %}

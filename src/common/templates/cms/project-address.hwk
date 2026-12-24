@@ -10,7 +10,7 @@
 {% declare add: PageFormState = null %}
 {% declare look: PageFormState = null %}
 {% declare formSave: RecordFormSaveState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 {#- AIDEV-NOTE: a rendered template sees this page's variables of its own names, so the add form is handed no
@@ -19,15 +19,15 @@
 {% if add != null %}{% render "zenitcms:form/page-action" var:page=add var:inline=true var:lead=null var:formSave=null %}{% /if %}
 {% /snippet %}
 <section class="cms-resource-list-page cms-record-tab-page" state:hawkeye.form.unsaved={% false %} state:hawkeye.form.changed={% [] %}>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head var:formSave=formSave %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head var:formSave %}{% /if %}
     <div data-project-addresses state:hawkeye.form.unsaved={% false %} state:hawkeye.form.changed={% [] %}>
         {% each sections as section key section.resourceSlug %}
-        {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug var:card=true
+        {% render "zenitcms:child-list-section" var:section var:panelSlug var:card=true
            var:lead=addressesLead var:foot=addField %}
         {% /each %}
     </div>
     {% if look != null %}
-    {% render "zenitcms:form/page-action" var:page=look var:formSave=formSave var:lead=null %}
+    {% render "zenitcms:form/page-action" var:page=look var:formSave var:lead=null %}
     {% /if %}
 </section>
 {% /block %}

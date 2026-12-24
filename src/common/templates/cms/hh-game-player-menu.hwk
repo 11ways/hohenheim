@@ -1,4 +1,4 @@
-{% scope "instance_play" %}
+{% default t(scope: "instance_play") %}
 {% tag HhGamePlayerMenu {
     /* One player's actions of a game package, on a Play card and on a Players tab row alike: each action a form
        posting the placed game action with the player filled in; a destructive one confirmed first by the CMS's own

@@ -1,7 +1,7 @@
 {# A server's networks of its own on its overview (board FO154 screen 1): each with its apps, its way out, whether it
    is reachable over the VPN and its addresses, Make a network beside the heading, and the line saying what an app on
    none of them is; its local network first, saying whether Hohenheim answers names there (board FO162). #}
-{% scope "own_network" %}
+{% default t(scope: "own_network") %}
 {% declare widget: WidgetInstance %}
 {% declare data: ServerNetworksView = null %}
 

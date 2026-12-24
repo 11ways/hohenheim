@@ -1,4 +1,4 @@
-{% scope "backup_target" %}
+{% default t(scope: "backup_target") %}
 {% tag HhBorgKey {
     /* A Borg repository's passphrase and key behind one press (board FO144 3b, 3c): while nobody has been shown the
        passphrase, the warning that says so; the press fetches both, each through core's reveal route, which asks its

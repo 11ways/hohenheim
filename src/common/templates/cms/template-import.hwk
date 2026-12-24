@@ -1,11 +1,11 @@
 {#- Paste-import of an exported template document. The imported template ALWAYS
     lands unapproved; approval is a separate operator act on the catalog list. -#}
-{% scope "template_import" %}
+{% default t(scope: "template_import") %}
 {% declare title: String %}
 {% declare catalogApps: List<String> = null %}
 {% declare catalogRevision: String = "" %}
 {% declare templatesTarget: RouteTarget %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-form-page">

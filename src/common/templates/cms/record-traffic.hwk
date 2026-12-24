@@ -3,11 +3,11 @@
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: TrafficView %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
-    <hh-traffic view={% view %}></hh-traffic>
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
+    <hh-traffic {% view %}></hh-traffic>
 </section>
 {% /block %}

@@ -1,4 +1,4 @@
-{% scope "outside_check" %}
+{% default t(scope: "outside_check") %}
 {% tag HhUptime {
     /* An address's Uptime tab (AddressUptimePage, UptimeView), from the top: who asks it since when, the last hour as
        one row of marks per asking server with its first and last minute under it, the figures as plain figures (board

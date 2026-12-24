@@ -3,7 +3,7 @@
     Its sections stand in plumage's page frame (pl-page), which spaces them; the shell does not frame a module page.
     Before a choice the stepper reads only the steps every flow shares (PutOnline.sharedSteps): how what is put
     online is reached, and so whether HTTPS or Ports follows, is not known yet. -#}
-{% scope "put_online" %}
+{% default t(scope: "put_online") %}
 {% declare title: String %}
 {% declare lead: Microcopy = null %}
 {% declare document: PageFormState = null %}
@@ -18,11 +18,11 @@
 {% declare placeParam: String = "" %}
 {% declare place: String = "" %}
 {% declare cancelTarget: RouteTarget %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <pl-page data-hh-put-online>
-{% render "zenitcms:page-header" var:title=title var:lead=lead %}
+{% render "zenitcms:page-header" var:title var:lead %}
 {% if document != null %}
 {#- The chosen thing's card, drawn by the wizard under its step indicator, as on the board. -#}
 {% snippet whatCard() %}

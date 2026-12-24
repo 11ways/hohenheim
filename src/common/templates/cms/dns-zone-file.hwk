@@ -1,6 +1,6 @@
 {#- Zone-file tab on a DNS zone: master-file export text plus paste-to-import.
     Import REPLACES all operator-managed records; ACME-managed rows survive. -#}
-{% scope "dns_zone" %}
+{% default t(scope: "dns_zone") %}
 {% declare title: String %}
 {% declare zoneId: Integer %}
 {% declare origin: String %}
@@ -11,11 +11,11 @@
 {% declare writable: Boolean = true %}
 {% declare primaryPeer: String = "" %}
 {% declare head: RecordHeadState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
 
     {% if dsRecord != "" %}

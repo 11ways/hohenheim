@@ -1,4 +1,4 @@
-{% scope "instance_framebuffer" %}
+{% default t(scope: "instance_framebuffer") %}
 {% tag HhVmScreen {
     /* A VM's live screen with its control buttons: every viewer the gate admits may drive it, one at a time, so a
        watcher asks for control and the one holding it can give it back. Which button shows follows the role the
@@ -32,7 +32,7 @@
     }
 
     template {
-        <kvm-screen :ref={% screenEl %} endpoint={% endpoint %} label={% label %} remoteResize={% true %}></kvm-screen>
+        <kvm-screen :ref={% screenEl %} {% endpoint, label %} remoteResize={% true %}></kvm-screen>
         <div class="hh-vm-screen-controls">
             <pl-button class="hh-vm-screen-take" variant="outline"
                        event:click={% Kvm.control(screenEl, true) %}>{{ t("take_control") }}</pl-button>

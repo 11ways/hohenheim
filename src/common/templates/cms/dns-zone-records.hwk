@@ -5,7 +5,7 @@
     the private names' label says where they live in a card with its form's Change; a
     private zone leads with what it is and lists the same page of rows as name, address and
     what made each (a network, the VPN). -#}
-{% scope "dns_zone" %}
+{% default t(scope: "dns_zone") %}
 {% declare title: String %}
 {% declare zoneId: Integer %}
 {% declare origin: String %}
@@ -28,11 +28,11 @@
 {% declare livingHere: PrivateNamesView = null %}
 {% declare privateZone: Boolean = false %}
 {% declare privateNames: List<PrivateNamesView.Name> = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     {% if disclosedTokens %}
     <pl-one-time-secret heading={% t("dyndns_disclosure_title", scope: "dns_record") %} warning={% t("dyndns_disclosure_warning", scope: "dns_record") %} value={% disclosedTokens %}></pl-one-time-secret>
     {% /if %}
@@ -104,7 +104,7 @@
         </pl-table-body>
     </pl-table>
     </pl-scroll-area>
-    <pl-pager pager={% pager %} label={% t("pagination", scope: "cms") %}></pl-pager>
+    <pl-pager {% pager %} label={% t("pagination", scope: "cms") %}></pl-pager>
     {% elseif table.rows %}
     {#- AIDEV-NOTE: the shared row partial renders its overflow/context menu items as
         native submit buttons associated by form= -- the dropdown content is PORTALLED
@@ -116,18 +116,18 @@
         to the rows, which require it. -#}
     <form id="dns-records-list-form" method="post" action={% listUrl %}>
         {% csrf() %}
-        <cms-list-table table={% table %} listKey={% "cms-child:" + resourceSlug %} hasRowActions={% hasRowActions %}>
+        <cms-list-table {% table %} listKey={% "cms-child:" + resourceSlug %} {% hasRowActions %}>
             {% each table.rows as row %}
-            {% render "zenitcms:pages/resource-list-row" var:row=row var:table=table
-                var:hasBulkActions=false var:hasRowActions=hasRowActions
-                var:panelSlug=panelSlug var:resourceSlug=resourceSlug
+            {% render "zenitcms:pages/resource-list-row" var:row var:table
+                var:hasBulkActions=false var:hasRowActions
+                var:panelSlug var:resourceSlug
                 var:formId="dns-records-list-form" %}
             {% /each %}
         </cms-list-table>
     </form>
     {#- The resource's own page window (DnsZoneRecordsPage reads the zone through
         listPage), footered like the generated list; one page renders nothing. -#}
-    <pl-pager pager={% pager %} label={% t("pagination", scope: "cms") %}></pl-pager>
+    <pl-pager {% pager %} label={% t("pagination", scope: "cms") %}></pl-pager>
     {% elseif searchActive %}
     <pl-empty-state icon="list-ul" data-cms-empty-state="filtered">
         <pl-empty-state-title>{{ t("empty", scope: "cms", target: "filtered_title") }}</pl-empty-state-title>

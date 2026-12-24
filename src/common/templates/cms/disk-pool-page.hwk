@@ -3,15 +3,15 @@
     this drive again"; its health and the one honest sentence on the quiet page; its room, folders, users and last
     checks; what else is true of its files; then its drives and how they are checked. A pool of a kind this build does
     not know is its one line. Every word is the server's (DiskPoolPageView). -#}
-{% scope "disk_pool" %}
+{% default t(scope: "disk_pool") %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: DiskPoolPageView %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-pool-page>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     {% if view.unknown != null %}
     <p data-hh-pool-unknown>{{ view.unknown }}</p>
     {% /if %}

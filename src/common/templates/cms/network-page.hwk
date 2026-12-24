@@ -3,15 +3,15 @@
     each one's Remove under the Add an app dialog, the names added to it by hand under the Add a name dialog with where
     any other name is asked (board FO162 screen 2), then what goes in and out: whether it is reachable over the VPN and what its
     apps reach over it, with why any of that has no route. -#}
-{% scope "own_network" %}
+{% default t(scope: "own_network") %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: NetworkPageView %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-network-page>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     <pl-property-list variant="grid" data-hh-network-facts>
         <pl-property label={% t("net_way_out") %} data-hh-network-way-out>{{ view.wayOut }}</pl-property>
         <pl-property label={% t("net_subnet") %} data-hh-network-addresses><span class="font-mono">{{ view.addresses }}</span></pl-property>

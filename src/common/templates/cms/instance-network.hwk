@@ -5,7 +5,7 @@
     counted totals, so the page is the same at every load.
     For an administrator, the certificates handed to the app (board FO154 screen 7): one line each with its Take back,
     and the Hand it a certificate dialog in the heading (CertificateHandOvers). -#}
-{% scope "app_network" %}
+{% default t(scope: "app_network") %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: AppNetworkView %}
@@ -13,11 +13,11 @@
 {% declare connections: AppConnectionsView %}
 {% declare handOver: InvokeActionState = null %}
 {% declare certificates: List<HandedCertificateView> %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-app-network>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
     {#- The connections (board FO154 screen 4): each line with the press ending it (Leave a network, Remove a link)
         where its kind names the row ending it, then how the app leaves, then who may reach it as a table: who, which
@@ -141,7 +141,7 @@
     </pl-card>
 
     {% if view.periodsComplete %}
-    {% render "hohenheim:cms/instance-network-destinations" var:destinations=destinations %}
+    {% render "hohenheim:cms/instance-network-destinations" var:destinations %}
     {% /if %}
 
     <pl-card data-hh-app-network-sites>

@@ -1,14 +1,14 @@
 {#- The names a master remembers of one kind of a linked server, a page at a time: code and name, from the master's own
     record, so it reads the same while that server is silent. Never a record's document. -#}
-{% scope "linked_server" %}
+{% default t(scope: "linked_server") %}
 {% declare title: String %}
 {% declare page: RememberedNames %}
 {% declare head: RecordHeadState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     <pl-card data-hh-remembered-names>
         <pl-card-header>
             <pl-card-title>{{ page.heading }}</pl-card-title>

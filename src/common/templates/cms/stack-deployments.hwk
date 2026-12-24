@@ -1,16 +1,16 @@
 {#- Deployments tab on a stack: deploy history with captured logs. Deploy,
     stop and rollback are the stack's row actions (record toolbar). -#}
-{% scope "stack_deployments" %}
+{% default t(scope: "stack_deployments") %}
 {% declare title: String %}
 {% declare stackName: String %}
 {% declare deployments: List %}
 {% declare head: RecordHeadState = null %}
 {% declare timeWording: RelativeTimeWording %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
     {% if deployments %}
     <pl-table striped={% true %}>

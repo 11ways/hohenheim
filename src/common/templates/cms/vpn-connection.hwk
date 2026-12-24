@@ -12,11 +12,11 @@
 {% declare panelUrl: String = "" %}
 {#- True on the Settings cluster's landing, headed by its cluster (CmsClusterDecorator): the page header draws no h1. -#}
 {% declare headedByCluster: Boolean = false %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-form-page" data-hh-vpn>
-    {% render "zenitcms:page-header" var:title=title var:lead=pageLead %}
+    {% render "zenitcms:page-header" var:title var:lead=pageLead %}
     {% if refusal != null %}
     <pl-alert variant="warning" data-hh-vpn-refused><pl-alert-title>{{ refusal }}</pl-alert-title><pl-alert-description>{{ refusalText }}</pl-alert-description></pl-alert>
     {% /if %}

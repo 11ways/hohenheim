@@ -1,4 +1,4 @@
-{% scope "spamservice_reputation" %}
+{% default t(scope: "spamservice_reputation") %}
 {% declare title: String %}
 {% declare pageTarget: RouteTarget %}
 {% declare ip: String = "" %}
@@ -12,7 +12,7 @@
 {% declare positiveWeight: Integer %}
 {% declare probeWeight: Integer %}
 {% declare net: Long %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 {% setTitle(title) %}

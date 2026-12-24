@@ -6,11 +6,11 @@
 {% declare state: Live<ScreenGlassState> %}
 {% declare drawn: String %}
 {% declare here: String %}
-{% extend "plumage:standalone-frame" var:title=title %}
+{% extend "plumage:standalone-frame" var:title %}
 
 {% block "main" %}
 <main data-hh-screen="video">
-    <hh-screen-glass state={% state %} drawn={% drawn %} here={% here %} credential={% credential %}>
+    <hh-screen-glass {% state, drawn, here, credential %}>
         <pl-kiosk always={% true %} tone="dark">
             <pl-video data-hh-screen-picture src={% address %} loop={% true %} muted={% true %} autoplay={% true %}
                       controls={% false %}></pl-video>

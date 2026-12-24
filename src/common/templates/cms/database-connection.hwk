@@ -4,7 +4,7 @@
     instances using the database, the live container host and port). The reveal's server gate decides who reads the
     password; this only draws the control. Its facts are a property list, so a long value (where it runs, a revealed
     password) wraps under its label on a phone instead of widening the page. -#}
-{% scope "database_tab" %}
+{% default t(scope: "database_tab") %}
 {% declare engine: EnumBadgeState = null %}
 {% declare status: EnumBadgeState %}
 {% declare runsOn: Microcopy = null %}

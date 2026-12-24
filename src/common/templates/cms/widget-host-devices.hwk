@@ -3,7 +3,7 @@
    screen 6); a device the server keeps and no app holds recedes; a held device the server no longer lists says so,
    with since when on the line under it; the one sentence saying it cannot keep a card apart where it cannot; the
    parts every machine is built from behind one quiet link. #}
-{% scope "server_overview" %}
+{% default t(scope: "server_overview") %}
 {% declare widget: WidgetInstance %}
 {% declare data: DevicesView = null %}
 

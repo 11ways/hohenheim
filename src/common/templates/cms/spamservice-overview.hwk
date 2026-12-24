@@ -1,4 +1,4 @@
-{% scope "spamservice" %}
+{% default t(scope: "spamservice") %}
 {% declare title: String %}
 {% declare connected: Boolean = false %}
 {% declare ready: Boolean = false %}
@@ -14,12 +14,12 @@
 {% declare openLabel: String = "" %}
 {#- True on the Access cluster's landing, headed by its cluster (CmsClusterDecorator): the page header draws no h1. -#}
 {% declare headedByCluster: Boolean = false %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 {% setTitle(title) %}
 <section class="cms-resource-list-page">
-    {% render "zenitcms:page-header" var:title=title %}
+    {% render "zenitcms:page-header" var:title %}
     {% if statement != "" %}
     <pl-alert variant="destructive" data-hh-spam-not-answering>
         <pl-alert-title>{{ t("not_answering_title") }}</pl-alert-title>

@@ -6,14 +6,14 @@
 {% declare lead: Microcopy %}
 {#- True on the Activity cluster's landing, headed by its cluster (CmsClusterDecorator): the page header draws no h1. -#}
 {% declare headedByCluster: Boolean = false %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% snippet markAll() %}<znt-inbox-mark-all target={% page.markAllTarget %}></znt-inbox-mark-all>{% /snippet %}
 
 {% block "main" %}
 <section class="cms-resource-form-page" data-admin-inbox>
-    {% render "zenitcms:page-header" var:title=title var:lead=lead var:actions=markAll %}
+    {% render "zenitcms:page-header" var:title var:lead var:actions=markAll %}
 
-    <znt-inbox-page page={% page %}></znt-inbox-page>
+    <znt-inbox-page {% page %}></znt-inbox-page>
 </section>
 {% /block %}

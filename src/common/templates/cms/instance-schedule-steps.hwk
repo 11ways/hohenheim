@@ -1,18 +1,18 @@
 {#- Steps tab on a schedule: the framework's child list section over the ordered chain, then its recent runs with
     per-step verdicts. -#}
-{% scope "instance_schedule" %}
+{% default t(scope: "instance_schedule") %}
 {% declare title: String %}
 {% declare sections: List<ChildListSectionState> %}
 {% declare panelSlug: String %}
 {% declare runs: List<ScheduleRunView> %}
 {% declare head: RecordHeadState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     {% each sections as section key section.resourceSlug %}
-    {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug %}
+    {% render "zenitcms:child-list-section" var:section var:panelSlug %}
     {% /each %}
 
     <section>

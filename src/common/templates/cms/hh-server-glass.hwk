@@ -1,4 +1,4 @@
-{% scope "server_overview" %}
+{% default t(scope: "server_overview") %}
 {% tag HhServerGlass {
     /* The server itself on its own screen (ServerGlassView, board FO163 screen 1), read from across a room: its name
        and the office's clock large at the top, what needs attention said first in one sentence (a red mark on the

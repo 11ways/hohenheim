@@ -1,5 +1,5 @@
 {#- Dev sessions tab on a dev-namespace site: whose it is, the live tunnel registrations, and once a token made for the viewer. -#}
-{% scope "dev_sessions" %}
+{% default t(scope: "dev_sessions") %}
 {% declare title: String %}
 {% declare siteName: String %}
 {#- The people holding the namespace's manage grant, empty for nobody's (the operator's, registered with its token). -#}
@@ -8,11 +8,11 @@
 {% declare head: RecordHeadState = null %}
 {#- A registration token Hohenheim made for this viewer's account, shown once; empty when none waits. -#}
 {% declare disclosedToken: String = "" %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     {% if disclosedToken %}
     <pl-one-time-secret heading={% t("registration_token_disclosure_title", scope: "site") %} warning={% t("registration_token_disclosure_warning", scope: "site") %} value={% disclosedToken %}></pl-one-time-secret>
     {% /if %}

@@ -5,11 +5,11 @@
 {% declare head: RecordHeadState = null %}
 {% declare timeWording: RelativeTimeWording %}
 {% declare part: Live<InstanceDeploys> %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
-    <hh-instance-deploys part={% part{:} %} wording={% timeWording %}></hh-instance-deploys>
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
+    <hh-instance-deploys {% part{:} %} wording={% timeWording %}></hh-instance-deploys>
 </section>
 {% /block %}

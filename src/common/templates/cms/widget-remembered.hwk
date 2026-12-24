@@ -1,6 +1,6 @@
 {#- What a master remembers of a linked server, inside the card under that server's facts: each kind it keeps a
     record of with how many, the kind opening the names it remembers. Never a record's document. -#}
-{% scope "linked_server" %}
+{% default t(scope: "linked_server") %}
 {% declare widget: WidgetInstance %}
 {% declare data: List<RememberedKind> = null %}
 {% if data %}

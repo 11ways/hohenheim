@@ -2,15 +2,15 @@
     and what it does with its drives; for a pool of drives as they are, the drives as last read with Read the drives,
     each ticked or refused in its words, the pool of the drives ticked, the folders found, what else is true of their
     files, then the name and Make. Every word is the server's (MakePoolView). -#}
-{% scope "disk_pool" %}
+{% default t(scope: "disk_pool") %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: MakePoolView %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-make-pool-page>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     {% if view.kinds != null %}
     <form method="get" action={% view.kinds.action %} class="hh-make-pool" data-hh-pool-kinds>
         <pl-choice-group name="kind" value={% view.kinds.chosen %}>

@@ -8,7 +8,7 @@
 
     fill: the console takes the height its page leaves it, the terminal growing and the command line held under it
     (the Play tab, whose page is a fill); without it the card stands in the page's flow under its own heading. -#}
-{% scope "instance_console" %}
+{% default t(scope: "instance_console") %}
 {% declare console: LiveConsoleView %}
 {% declare fill: Boolean = false %}
 {% if console.running or console.lastLines != "" %}

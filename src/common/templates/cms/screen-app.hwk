@@ -7,13 +7,13 @@
 {% declare state: Live<ScreenGlassState> %}
 {% declare drawn: String %}
 {% declare here: String %}
-{% extend "plumage:standalone-frame" var:title=title %}
+{% extend "plumage:standalone-frame" var:title %}
 
 {% block "main" %}
 <main data-hh-screen="app">
-    <hh-screen-glass state={% state %} drawn={% drawn %} here={% here %} credential={% credential %}>
+    <hh-screen-glass {% state, drawn, here, credential %}>
         <pl-kiosk always={% true %} tone="dark">
-            <kvm-screen data-hh-screen-picture endpoint={% endpoint %} label={% label %} remoteResize={% false %}></kvm-screen>
+            <kvm-screen data-hh-screen-picture {% endpoint, label %} remoteResize={% false %}></kvm-screen>
         </pl-kiosk>
     </hh-screen-glass>
 </main>

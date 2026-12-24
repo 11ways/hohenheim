@@ -7,12 +7,12 @@
 {% declare state: Live<ScreenGlassState> %}
 {% declare drawn: String %}
 {% declare here: String %}
-{% extend "plumage:standalone-frame" var:title=title %}
+{% extend "plumage:standalone-frame" var:title %}
 
 {% block "main" %}
 <main data-hh-screen="traffic">
-    <hh-screen-glass state={% state %} drawn={% drawn %} here={% here %} credential={% credential %}>
-        <hh-traffic-activity tv view={% view %} apps={% apps %} credential={% credential %}></hh-traffic-activity>
+    <hh-screen-glass {% state, drawn, here, credential %}>
+        <hh-traffic-activity tv {% view, apps, credential %}></hh-traffic-activity>
     </hh-screen-glass>
 </main>
 {% /block %}

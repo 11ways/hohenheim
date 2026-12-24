@@ -2,11 +2,11 @@
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: UptimeView %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
-    <hh-uptime view={% view %}></hh-uptime>
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
+    <hh-uptime {% view %}></hh-uptime>
 </section>
 {% /block %}

@@ -9,13 +9,13 @@
 {% declare state: Live<ScreenGlassState> %}
 {% declare drawn: String %}
 {% declare here: String %}
-{% extend "plumage:standalone-frame" var:title=title %}
+{% extend "plumage:standalone-frame" var:title %}
 
 {% block "main" %}
 <main data-hh-screen="itself" attr:data-theme={% theme %} attr:data-mode={% mode %}>
-    <hh-screen-glass state={% state %} drawn={% drawn %} here={% here %} credential={% credential %}>
+    <hh-screen-glass {% state, drawn, here, credential %}>
         <pl-kiosk always={% true %}>
-            <hh-server-glass view={% view %} state={% state %} credential={% credential %}></hh-server-glass>
+            <hh-server-glass {% view, state, credential %}></hh-server-glass>
         </pl-kiosk>
     </hh-screen-glass>
 </main>

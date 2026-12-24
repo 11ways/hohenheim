@@ -1,4 +1,4 @@
-{% scope "usage" %}
+{% default t(scope: "usage") %}
 {% tag HhUsage {
     /* What a server or an app is doing (UsageView, board FO158): one span choice for the whole part, then Processor,
        Memory and Network, each naming what it is NOW in its heading over its graph of the span, then a server's

@@ -45,7 +45,7 @@
                         <pl-avatar size="xs" name={% player %}></pl-avatar>
                         <span class="hh-game-player-name">{{ player }}</span>
                         {% if card{:}.menu != null %}
-                        <hh-game-player-menu player={% player %} menu={% card{:}.menu %}></hh-game-player-menu>
+                        <hh-game-player-menu {% player %} menu={% card{:}.menu %}></hh-game-player-menu>
                         {% /if %}
                     </li>
                     {% /each %}

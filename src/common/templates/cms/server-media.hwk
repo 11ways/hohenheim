@@ -3,7 +3,7 @@
     delete forms. The media and the fetches are ONE live region (hh-install-media): it
     re-reads itself whenever a fetch row changes, so a download's progress and its ending
     appear without the operator asking and without a navigation touching the forms. -#}
-{% scope "server_media" %}
+{% default t(scope: "server_media") %}
 {% declare title: String %}
 {% declare serverName: String %}
 {% declare part: Live<InstallMediaView> %}
@@ -12,13 +12,13 @@
 {% declare uploadUrl: String %}
 {% declare maxIsoBytes: Long %}
 {% declare head: RecordHeadState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-form-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
-    <hh-install-media part={% part %} deleteTarget={% deleteTarget %}></hh-install-media>
+    <hh-install-media {% part, deleteTarget %}></hh-install-media>
 
     {#- The UPLOAD lane: the file IS the request body (use:CmsUpload.to), so this form
         posts no multipart part -- an ISO cannot survive being buffered twice in heap.

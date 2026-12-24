@@ -3,7 +3,7 @@
    reason only on a drive that is not fine, whose line stands under its row, as the line of a drive out of use does
    under its receding row (FO187 screen 8); every drive's row opens to its self-tests and, for whoever manages the
    server, "Take out of use" with its dialog, "Put back in use", or why it cannot be taken out of use (screen 7). #}
-{% scope "server_overview" %}
+{% default t(scope: "server_overview") %}
 {% declare widget: WidgetInstance %}
 {% declare data: DrivesView = null %}
 

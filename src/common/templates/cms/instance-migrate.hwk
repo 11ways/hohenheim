@@ -4,7 +4,7 @@
     per server that can take it now, FO119 screen 9). What a move would lose stands first: an app
     holding devices of its server is refused before any destination (FO157 screen 5). On an address
     of its own (hostMove false) only the card "to another server" is drawn, its note the address's. -#}
-{% scope "instance_migrate" %}
+{% default t(scope: "instance_migrate") %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -24,11 +24,11 @@
 {% declare devicesTarget: RouteTarget = null %}
 {% declare hostMove: Boolean = true %}
 {% declare serversNote: Microcopy %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page hh-instance-migrate">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
     {% if devicesTitle != null %}
     {#- A device of its server stays with its server (board FO157 screen 5): the refusal leads the page, where the

@@ -2,15 +2,15 @@
     now and what follows, its brightness with the hours of another one (or the one line saying it cannot be dimmed),
     today in two strips, the rows of what it shows with Change and Remove, and "Add something to show"; where it cannot
     be chosen (no display, a helper older than its arms), why, in place of the actions. -#}
-{% scope "server_overview" %}
+{% default t(scope: "server_overview") %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare card: ServerScreenCard %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-server-screen>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     <section data-hh-server-screen-card>
         <pl-section-header>
             <h2>{{ card.title }}</h2>

@@ -8,7 +8,7 @@
    their row while Hohenheim holds them, and a drive out of use recedes with its line under it (screens 6 and 8). A
    machine that runs its own fans shows its temperatures and the one line under them; one whose processor offers no
    boost to set, why; a card a choice names that is gone, that it is set on no other card. #}
-{% scope "server_overview" %}
+{% default t(scope: "server_overview") %}
 {% declare widget: WidgetInstance %}
 {% declare data: CoolingView = null %}
 

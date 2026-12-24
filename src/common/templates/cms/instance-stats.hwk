@@ -1,17 +1,17 @@
 {#- Stats tab on an instance: the part a server's page draws (hh-usage), read from the apps' kept figures and kept
     live by the instance-stats channel, then the disk sweeper's stored observation. No script tag anywhere. -#}
-{% scope "instance_stats" %}
+{% default t(scope: "instance_stats") %}
 {% declare title: String %}
 {% declare view: UsageView %}
 {% declare disk: InstanceDiskView %}
 {% declare head: RecordHeadState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
-    <hh-usage view={% view %} data-hh-app-usage></hh-usage>
+    <hh-usage {% view %} data-hh-app-usage></hh-usage>
 
     <pl-card>
         <pl-card-header>

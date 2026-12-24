@@ -3,7 +3,7 @@
     then the list's line. While the list is read, one line says since when and how far; when its read failed, the
     alert says why and Read the list again reads it anew. Nothing here changes the backup: both restores are the
     backup's placed operations, each under the dialog that names its entry. -#}
-{% scope "instance_files" %}
+{% default t(scope: "instance_files") %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: BackupFilesView %}
@@ -12,11 +12,11 @@
 {% declare returnUrl: String = "" %}
 {#- ReturnTarget.PARAM, supplied by the page: ReturnTarget lives in zenit's SERVER source set. -#}
 {% declare returnParam: String %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-backup-files>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     {#- Under the app's Backups tab: which backup, and that nothing here changes (board FO144 4d). -#}
     {% if trail != null %}
     <div class="hh-backup-files-trail" data-hh-backup-files-trail>

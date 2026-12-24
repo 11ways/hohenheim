@@ -6,15 +6,15 @@
     it takes its access, or for a folder on another machine whose files they are and where a computer opens it. A
     person it is shared with reads only how he opens it; a file password just made is shown once in a dialog over the
     page. -#}
-{% scope "shared_folder" %}
+{% default t(scope: "shared_folder") %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: SharedFolderPageView %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-shared-folder-page>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     {% if view.away != null %}
     <pl-alert variant="warning" data-hh-shared-folder-away><pl-alert-title>{{ view.away }}</pl-alert-title>{% if view.awayDetail != null %}<pl-alert-description>{{ view.awayDetail }}</pl-alert-description>{% /if %}</pl-alert>
     {% /if %}

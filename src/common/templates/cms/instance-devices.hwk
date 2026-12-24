@@ -5,7 +5,7 @@
     not data, and the install-media section (operator only): what is in the drive with its detach, or the ISO pick of
     the record's host with its attach on one line, and the
     host's media as a quiet link. -#}
-{% scope "instance_device" %}
+{% default t(scope: "instance_device") %}
 {% declare title: String %}
 {% declare instanceId: Integer %}
 {% declare instanceName: String %}
@@ -26,11 +26,11 @@
 {% declare mediaHostLabel: String = "" %}
 {% declare canEdit: Boolean = true %}
 {% declare head: RecordHeadState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     {% if goneTitle != null %}
     <pl-alert variant="warning" data-devices-gone="1">
         <pl-alert-title>{{ goneTitle }}</pl-alert-title>

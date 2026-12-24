@@ -1,7 +1,7 @@
 {#- Shell tab on an instance: an interactive pseudo-terminal inside the workload,
     running as the workload's own uid (root only for whoever may exec there). Unlike
     the console tab this terminal is WRITABLE -- a PTY echoes, so keystrokes ride the socket. -#}
-{% scope "instance_shell" %}
+{% default t(scope: "instance_shell") %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -16,11 +16,11 @@
 {% declare shellWsUrl: String %}
 {% declare head: RecordHeadState = null %}
 {% declare consoleModes: List<ConsoleModeView> %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
     <section class="cms-resource-list-page cms-record-tab-page">
-        {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+        {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
         {% render "hohenheim:cms/console-modes" var:modes=consoleModes %}
 

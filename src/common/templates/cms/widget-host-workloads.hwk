@@ -2,7 +2,7 @@
    and delete -- by kind, with what each uses now beside what it reserved, and what they reserved
    together under the heading (board FO158 screen 1: a heading, its line and a card table, as Drives and Devices);
    a host running nothing says so there, once. #}
-{% scope "usage" %}
+{% default t(scope: "usage") %}
 {% declare widget: WidgetInstance %}
 {% declare data: HostAppsView = null %}
 

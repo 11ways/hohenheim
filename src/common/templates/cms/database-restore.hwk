@@ -1,6 +1,6 @@
 {#- Restore tab on a managed database: its connection card, then the dump upload posting to the host-declared restore
     endpoint, offered only while the database serves; otherwise the card says why there is nothing to restore into. -#}
-{% scope "database_tab" %}
+{% default t(scope: "database_tab") %}
 {% declare title: String %}
 {% declare name: String %}
 {% declare engine: EnumBadgeState = null %}
@@ -16,14 +16,14 @@
 {% declare restoreRefusal: Microcopy = null %}
 {% declare usedBy: List = null %}
 {% declare head: RecordHeadState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-form-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
-    {% render "hohenheim:cms/database-connection" var:engine=engine var:status=status var:runsOn=runsOn var:dbName=dbName
-        var:dbUser=dbUser var:passwordSecret=passwordSecret var:usedBy=usedBy %}
+    {% render "hohenheim:cms/database-connection" var:engine var:status var:runsOn var:dbName
+        var:dbUser var:passwordSecret var:usedBy %}
 
     <pl-card data-hh-database-restore>
         <pl-card-header>

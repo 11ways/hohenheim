@@ -6,13 +6,13 @@
 {% declare document: PageFormState = null %}
 {% declare formSave: RecordFormSaveState = null %}
 {% declare head: RecordHeadState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
     <section class="cms-resource-list-page" state:hawkeye.form.unsaved={% false %} state:hawkeye.form.changed={% [] %}>
-        {% if head != null %}{% render "zenitcms:record-head" var:head=head var:formSave=formSave %}{% /if %}
+        {% if head != null %}{% render "zenitcms:record-head" var:head var:formSave %}{% /if %}
         {% if document != null %}
-            {% render "zenitcms:form/page-action" var:page=document var:formSave=formSave %}
+            {% render "zenitcms:form/page-action" var:page=document var:formSave %}
         {% /if %}
     </section>
 {% /block %}

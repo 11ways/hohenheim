@@ -1,4 +1,4 @@
-{% scope "access_log" %}
+{% default t(scope: "access_log") %}
 {% tag HhAccessLog {
     /* A site's Access log tab (SiteAccessLogPage): the filter row, the switch that follows new lines, the download
        of the filtered lines, then one page of lines in nine columns, newest first, with what the read could say of

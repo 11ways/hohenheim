@@ -1,7 +1,7 @@
 {# A Borg repository's page (board FO144 3a): the Repository and Holds cards side by side, what uses it, and to an
    administrator the Repository key panel, whose press shows the passphrase and the key (3b) and which says while
    nobody has been shown the passphrase yet (3c). Who added it stands beside the title (the form's lead). #}
-{% scope "backup_target" %}
+{% default t(scope: "backup_target") %}
 {% declare widget: WidgetInstance %}
 {% declare data: BorgStorageView = null %}
 

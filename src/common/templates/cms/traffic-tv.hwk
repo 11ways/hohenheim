@@ -5,10 +5,10 @@
 {% declare view: ActivityView %}
 {% declare apps: Live<AppsSendingView> %}
 {% declare credential: String %}
-{% extend "plumage:standalone-frame" var:title=title %}
+{% extend "plumage:standalone-frame" var:title %}
 
 {% block "main" %}
 <main data-hh-traffic-tv>
-    <hh-traffic-activity tv view={% view %} apps={% apps %} credential={% credential %}></hh-traffic-activity>
+    <hh-traffic-activity tv {% view, apps, credential %}></hh-traffic-activity>
 </main>
 {% /block %}

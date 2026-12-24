@@ -2,17 +2,17 @@
     variable of its own with the presses changing and removing it, each opening its dialog, and the names its settings
     hold, set and changed there. A secret's value is never in this page. `deploys`: a change waits for the app's next
     deploy, else for its next start. -#}
-{% scope "instance_variable" %}
+{% default t(scope: "instance_variable") %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare deploys: Boolean %}
 {% declare lines: List<InstanceVariableLine> %}
 {% declare set: InvokeActionState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-app-variables>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     <pl-card>
         <pl-card-header>
             <pl-card-title>{{ t("plural") }}</pl-card-title>

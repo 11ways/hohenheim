@@ -1,6 +1,6 @@
 {#- Backups tab on an instance: the framework's child list sections (its backups, snapshots and their schedules), then,
     after the backups, the databases attached to it with their last backup, each leading to its database. -#}
-{% scope "instance_backup" %}
+{% default t(scope: "instance_backup") %}
 {% declare title: String %}
 {% declare head: RecordHeadState %}
 {% declare sections: List<ChildListSectionState> %}
@@ -14,7 +14,7 @@
 {% declare noTarget: Boolean = false %}
 {#- While the backups go to a Borg repository, the words around its list (board FO144 4a, 4c); null otherwise. -#}
 {% declare borg: BorgBackupsLead = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 {#- The Borg list's own line, inside its card under the rows (board FO144 4a). -#}
@@ -22,7 +22,7 @@
 <p class="hh-borg-backups-muted" data-hh-borg-list-footer>{{ borg.footer }}</p>
 {% /snippet %}
 <section class="cms-child-list-page">
-    {% render "zenitcms:record-head" var:head=head %}
+    {% render "zenitcms:record-head" var:head %}
 
     {% if noTarget %}
     <pl-alert variant="warning" data-hh-no-backup-target>
@@ -42,7 +42,7 @@
         {% if borg.stops != null %}<pl-page-header-lead data-hh-borg-stops>{{ borg.stops }}</pl-page-header-lead>{% /if %}
         {% if section.hasHeaderActions %}
         <pl-page-header-actions data-hh-borg-backups-actions>
-            {% render "zenitcms:child-list-section-actions" var:section=section %}
+            {% render "zenitcms:child-list-section-actions" var:section %}
         </pl-page-header-actions>
         {% /if %}
     </pl-page-header>
@@ -53,12 +53,12 @@
     </pl-alert>
     {% /if %}
     {% if borg.footer != null %}
-    {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug var:card=true var:headless=true var:foot=borgFoot %}
+    {% render "zenitcms:child-list-section" var:section var:panelSlug var:card=true var:headless=true var:foot=borgFoot %}
     {% else %}
-    {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug var:card=true var:headless=true %}
+    {% render "zenitcms:child-list-section" var:section var:panelSlug var:card=true var:headless=true %}
     {% /if %}
     {% else %}
-    {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug var:card=true var:lead=leads[section.resourceSlug] %}
+    {% render "zenitcms:child-list-section" var:section var:panelSlug var:card=true var:lead=leads[section.resourceSlug] %}
     {% /if %}
     {% if section.resourceSlug == databasesAfter and databases %}
     <section class="cms-child-list-section" data-hh-attached-database-backups>

@@ -1,7 +1,7 @@
 {#- Create an instance from a template: without a selected template, the chooser of the templates the viewer may
     create from; with one, its fixed summary and the wizard document (details, then the template's variables) the
     framework draws for the PAGE action, submitted once through the hosting panel's invoke route. -#}
-{% scope "instance_from_template" %}
+{% default t(scope: "instance_from_template") %}
 {% declare title: String %}
 {% declare document: PageFormState = null %}
 {% declare templateName: String = "" %}
@@ -10,7 +10,7 @@
 {% declare hasInstall: Boolean = false %}
 {% declare choices: List = null %}
 {% declare cancelTarget: RouteTarget %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-form-page">

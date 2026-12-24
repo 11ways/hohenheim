@@ -6,14 +6,14 @@
 {% declare tabs: List<NavTab> %}
 {% declare view: TrafficView %}
 {% declare downloadUrl: String %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% snippet download() %}<pl-button href={% downloadUrl %} variant="outline" download data-hh-traffic-download>{{ t("traffic_download", scope: "traffic_screen") }}</pl-button>{% /snippet %}
 
 {% block "main" %}
 <section class="cms-resource-list-page" data-hh-traffic-report>
-    {% render "zenitcms:page-header" var:title=title var:lead=lead var:actions=download %}
-    <hh-traffic-tabs tabs={% tabs %}></hh-traffic-tabs>
-    <hh-traffic view={% view %}></hh-traffic>
+    {% render "zenitcms:page-header" var:title var:lead var:actions=download %}
+    <hh-traffic-tabs {% tabs %}></hh-traffic-tabs>
+    <hh-traffic {% view %}></hh-traffic>
 </section>
 {% /block %}

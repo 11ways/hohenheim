@@ -4,12 +4,12 @@
 {% declare head: RecordHeadState = null %}
 {% declare filters: AccessLogFilters %}
 {% declare part: Live<AccessLogView> %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
-    <hh-access-log part={% part{:} %} filters={% filters %} when={% filters.when %} from={% filters.from %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
+    <hh-access-log {% part{:}, filters %} when={% filters.when %} from={% filters.from %}
                    to={% filters.to %}></hh-access-log>
 </section>
 {% /block %}

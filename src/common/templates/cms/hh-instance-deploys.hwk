@@ -1,4 +1,4 @@
-{% scope "deployments" %}
+{% default t(scope: "deployments") %}
 {% tag HhInstanceDeploys {
     /* A record's Deploys tab as its live part (InstanceDeploymentsPage.PART): for an application the live release
        and the one kept for rollback first, then the history with each release's log, the previews, and where the
@@ -29,7 +29,7 @@
         <pl-alert class="cms-record-health" variant={% band.tone %} data-hh-live-release>
             <pl-alert-title>{{ band.title }}</pl-alert-title>
             <pl-alert-description>
-                {% if band.liveSinceIso != "" %}<span>{{ t("live_since") }} <pl-relative-time datetime={% band.liveSinceIso %} wording={% wording %} title={% band.liveSinceIso %}></pl-relative-time>.</span>{% /if %}
+                {% if band.liveSinceIso != "" %}<span>{{ t("live_since") }} <pl-relative-time datetime={% band.liveSinceIso %} {% wording %} title={% band.liveSinceIso %}></pl-relative-time>.</span>{% /if %}
                 {% if !band.keepsReleases %}{{ t("live_workspace_no_rollback") }}{% elseif band.keptSameCommit %}{{ t("live_kept_same_commit", commit: band.keptCommit) }}{% elseif band.keptNewer %}{{ t("live_kept_newer", commit: band.keptCommit) }}{% elseif band.keptCommit != "" %}{{ t("live_kept", commit: band.keptCommit) }}{% else %}{{ t("live_nothing_kept") }}{% /if %}
             </pl-alert-description>
             {% if band.rollbackForm != null %}
@@ -80,7 +80,7 @@
                             </pl-table-cell>
                             <pl-table-cell class="hh-deploys-when">
                                 {% if deploy.startedAtIso != "" %}
-                                <pl-relative-time datetime={% deploy.startedAtIso %} wording={% wording %} title={% deploy.startedAtIso %} units="one"></pl-relative-time>
+                                <pl-relative-time datetime={% deploy.startedAtIso %} {% wording %} title={% deploy.startedAtIso %} units="one"></pl-relative-time>
                                 {% /if %}
                             </pl-table-cell>
                             <pl-table-cell class="hh-deploys-when">{{ deploy.duration }}</pl-table-cell>
@@ -95,7 +95,7 @@
                         {% else %}
                         {#- A release row's own log is its release steps; the build that made its image rides beside it. -#}
                         {% let logLabel = deploy.release ? t("release_log") : t("build_log") %}
-                        {% render "hohenheim:cms/deploy-detail" var:detail=deploy.detail var:logLabel=logLabel var:buildLogLabel=t("build_log") %}
+                        {% render "hohenheim:cms/deploy-detail" var:detail=deploy.detail var:logLabel var:buildLogLabel=t("build_log") %}
                         {% /if %}
                         {% /each %}
                     </pl-table-body>
@@ -135,7 +135,7 @@
                             <pl-table-cell><pl-badge variant={% preview.statusVariant %} colorSet={% preview.statusColorSet %}>{{ preview.statusLabel }}</pl-badge></pl-table-cell>
                             <pl-table-cell>
                                 {% if preview.running %}<a href={% preview.liveUrl %} target="_blank" rel="noopener">{{ preview.hostname }}</a>{% else %}{{ preview.hostname }}{% /if %}
-                                {% if preview.expiresIso != "" %}<div class="hh-deploys-sub">{{ t("preview_expires") }} <pl-relative-time datetime={% preview.expiresIso %} wording={% wording %} title={% preview.expiresIso %}></pl-relative-time></div>{% /if %}
+                                {% if preview.expiresIso != "" %}<div class="hh-deploys-sub">{{ t("preview_expires") }} <pl-relative-time datetime={% preview.expiresIso %} {% wording %} title={% preview.expiresIso %}></pl-relative-time></div>{% /if %}
                             </pl-table-cell>
                             <pl-table-cell class="hh-deploys-actions">
                                 <pl-button variant={% "ghost" %} href={% preview.openUrl %}>{{ t("preview_details") }}</pl-button>
@@ -169,7 +169,7 @@
                 <p data-hh-poll>{{ t("poll_every", minutes: source.pollMinutes) }}</p>
                 {% if source.pollCheckedIso != "" %}
                 <p class="hh-deploys-sub" data-hh-poll-check data-hh-poll-failed={% source.pollFailed %}>
-                    {{ t("poll_last") }} <pl-relative-time datetime={% source.pollCheckedIso %} wording={% wording %} title={% source.pollCheckedIso %}></pl-relative-time>: {{ source.pollFinding }}
+                    {{ t("poll_last") }} <pl-relative-time datetime={% source.pollCheckedIso %} {% wording %} title={% source.pollCheckedIso %}></pl-relative-time>: {{ source.pollFinding }}
                 </p>
                 {% /if %}
                 {% /if %}
@@ -200,7 +200,7 @@
                         <pl-icon name={% push.acted ? "circle-check" : "ban" %}></pl-icon>
                         <span>{{ push.outcome }}</span>
                         {% if push.event != "" %}<span class="hh-deploys-event">{{ push.event }}</span>{% /if %}
-                        {% if push.receivedIso != "" %}<pl-relative-time datetime={% push.receivedIso %} wording={% wording %} title={% push.receivedIso %}></pl-relative-time>{% /if %}
+                        {% if push.receivedIso != "" %}<pl-relative-time datetime={% push.receivedIso %} {% wording %} title={% push.receivedIso %}></pl-relative-time>{% /if %}
                     </li>
                     {% /each %}
                 </ul>

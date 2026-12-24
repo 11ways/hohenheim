@@ -1,4 +1,4 @@
-{% scope "spamservice" %}
+{% default t(scope: "spamservice") %}
 {% tag HhSpamChoice {
     /* The spam service this Hohenheim uses (board FO138 frames 1a to 1c): the one choice of two, then what belongs to
        the choice picked (its own app as a link, or the address and the key), the line saying what a Save does to the

@@ -2,15 +2,15 @@
     own address, the way out), the apps on it with where each asks for names and its Set it to, then the names: the
     switch with where other names are asked and its Change, and the names that answer differently here under the Add
     a name dialog, each added one with its Remove. -#}
-{% scope "local_network" %}
+{% default t(scope: "local_network") %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: LocalNetworkPageView %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-local-network-page>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     {% if view.unread != null %}
     <pl-alert variant="warning" data-hh-local-network-unread>
         <pl-alert-description>{{ view.unread }}</pl-alert-description>

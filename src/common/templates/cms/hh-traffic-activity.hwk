@@ -1,4 +1,4 @@
-{% scope "traffic_screen" %}
+{% default t(scope: "traffic_screen") %}
 {% tag HhTrafficActivity {
     /* The live Activity picture (TrafficActivity.watch over ActivityDriver): requests flying as dots from their
        visitors to their sites, coloured by status class, a site row glowing as one arrives with its path beside it,
@@ -246,8 +246,7 @@
                 </pl-card-content>
             </pl-card>
             {% if apps != null %}
-            <hh-apps-sending part={% apps %} paused={% paused{:} %} tv={% tv %}
-                             credential={% credential %}></hh-apps-sending>
+            <hh-apps-sending part={% apps %} {% paused{:}, tv, credential %}></hh-apps-sending>
             {% /if %}
             </div>
             <pl-live-region :ref={% regionEl %} data-hh-activity-spoken></pl-live-region>

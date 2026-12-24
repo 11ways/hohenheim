@@ -3,7 +3,7 @@
     are the rule resource's OWN row actions ("Add inside" on a group among them), banded as a cms list row bands them:
     Edit and the one inline button, then the row's menu (the list's own cms-group-row-menu), so each arrives with its
     dialog, confirmation and permission gate attached. -#}
-{% scope "access_rule" %}
+{% default t(scope: "access_rule") %}
 {% declare title: String %}
 {% declare satisfy: String = "any" %}
 {% declare rules: List<AccessRuleView> %}
@@ -11,11 +11,11 @@
 {% declare head: RecordHeadState = null %}
 {% declare guards: List<GuardedPlace> = null %}
 {% declare shared: Boolean = false %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page hh-access-rules">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
 
     {#- Where the list is used, in one sentence: each place leads to its app when the reader may open it. -#}
     <p class="text-muted" data-access-list-guards>{% if guards %}{{ t("guards", scope: "access_list") }} {% each guards as index, place %}{{ List.joiner(index, guards.size()) }}<span data-access-list-use>{% if place.target != null %}<a use:Zenit.route={% place.target %}>{{ place.label }}</a>{% else %}{{ place.label }}{% /if %}{% if place.note != null %} {{ place.note }}{% /if %}</span>{% /each %}.{% else %}{{ t("guards_nothing", scope: "access_list") }}{% /if %}{% if shared %} <span data-access-list-shared>{{ t("shared_note", scope: "access_list") }}</span>{% /if %}</p>

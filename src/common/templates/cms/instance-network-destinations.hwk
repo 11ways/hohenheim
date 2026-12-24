@@ -1,7 +1,7 @@
 {#- The Network tab's "Where it sends data" card (AppDestinationsCard): each destination of the app's outgoing
     connections over the span, the most sent first, with every one not listed on one last line. Internal traffic (its
     database link, its own containers) is a line of its own that says so. -#}
-{% scope "app_network" %}
+{% default t(scope: "app_network") %}
 {% declare destinations: AppDestinationsView %}
 <pl-card data-hh-app-network-destinations>
     <pl-card-header>

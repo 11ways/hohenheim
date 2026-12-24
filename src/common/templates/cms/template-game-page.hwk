@@ -1,16 +1,16 @@
 {#- A template's Game page tab (TemplateGamePage): its game package read to an operator, the facts, asks, actions and
     cards as tables and the document itself; its export is the template's own action in the head. A package building
     on another says on what, and marks each entry it adds or changes in quiet words after its name. -#}
-{% scope "instance_template" %}
+{% default t(scope: "instance_template") %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare page: GamePageView = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 {% snippet mark(words: Microcopy) %} <span class="hh-game-page-mark" data-game-page-mark>{{ words }}</span>{% /snippet %}
 <section class="cms-resource-list-page cms-record-tab-page" data-game-page>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     {% if page != null %}
     <div class="hh-game-page-lead">
         <p data-game-page-lead>{{ page.lead }}</p>

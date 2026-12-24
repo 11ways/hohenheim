@@ -1,6 +1,6 @@
 {#- Provisioning tab on an instance: template, install state and config files (its variables are the Variables
     tab's). -#}
-{% scope "template_contents" %}
+{% default t(scope: "template_contents") %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare templateName: String = "" %}
@@ -12,11 +12,11 @@
 {% declare addFileTarget: RouteTarget = null %}
 {% declare canAddFile: Boolean = false %}
 {% declare head: RecordHeadState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     <div class="hh-tab-tools">
         {% if canAddFile %}
         <pl-button variant="secondary" use:Zenit.route={% addFileTarget %} id="add-file-link">{{ t("add_file") }}</pl-button>

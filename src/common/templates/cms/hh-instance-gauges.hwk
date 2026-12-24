@@ -1,4 +1,4 @@
-{% scope "instance_overview" %}
+{% default t(scope: "instance_overview") %}
 {% tag HhInstanceGauges {
     /* The overview's live memory and CPU gauges for one running instance. Viewing them is a viewer of the live stats
        hub: the element opens the instance-stats channel in @mount and its link closes with the element (the

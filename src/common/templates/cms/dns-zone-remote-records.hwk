@@ -1,7 +1,7 @@
 {#- Records tab on a SECONDARY zone: the owner's live records read through the
     peer API, with edits forwarded to the owning instance. Falls back to the
     read-only replica when the owner is unreachable. -#}
-{% scope "dns_zone" %}
+{% default t(scope: "dns_zone") %}
 {% declare title: String %}
 {% declare zoneId: Integer %}
 {% declare origin: String %}
@@ -20,11 +20,11 @@
 {% declare editPort: Double = null %}
 {% declare recordTypes: List %}
 {% declare head: RecordHeadState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     <div class="hh-tab-tools">
         {% if editable %}
         <pl-button variant="primary" use:Zenit.route={% addRecordTarget %} id="add-remote-record-link">{{ t("add_record") }}</pl-button>

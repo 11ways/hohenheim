@@ -2,7 +2,7 @@
     every site's requests and, under it, where the apps send data (hh-traffic-activity), then the TV page card: the
     links made, who made each and when, End link on each, and the form that makes one, whose address is shown here
     once. -#}
-{% scope "traffic_screen" %}
+{% default t(scope: "traffic_screen") %}
 {% declare title: String %}
 {#- Named apart from the page-action form's own `lead` (a snippet), which a rendered form would otherwise read. -#}
 {% declare pageLead: Microcopy %}
@@ -10,13 +10,13 @@
 {% declare view: ActivityView %}
 {% declare apps: Live<AppsSendingView> %}
 {% declare tv: TvLinksCard %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page" data-hh-traffic-activity>
-    {% render "zenitcms:page-header" var:title=title var:lead=pageLead %}
-    <hh-traffic-tabs tabs={% tabs %}></hh-traffic-tabs>
-    <hh-traffic-activity view={% view %} apps={% apps %}></hh-traffic-activity>
+    {% render "zenitcms:page-header" var:title var:lead=pageLead %}
+    <hh-traffic-tabs {% tabs %}></hh-traffic-tabs>
+    <hh-traffic-activity {% view, apps %}></hh-traffic-activity>
     <pl-card id="tv-page" data-hh-tv-links>
         <pl-card-header>
             <pl-card-title>{{ t("tv_card") }}</pl-card-title>

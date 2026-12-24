@@ -1,6 +1,6 @@
 {#- Services tab on a stack: live container states, config files, and links
     into the (nav-hidden) service and file resource forms. -#}
-{% scope "stack_services" %}
+{% default t(scope: "stack_services") %}
 {% declare title: String %}
 {% declare stackId: Integer %}
 {% declare stackName: String %}
@@ -9,11 +9,11 @@
 {% declare failureReason: String = "" %}
 {% declare deploymentsTarget: RouteTarget = null %}
 {% declare head: RecordHeadState = null %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page">
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     <div class="hh-tab-tools">
         <pl-button variant="primary" use:Zenit.route={% addServiceTarget %} id="add-service-link">{{ t("add_service") }}</pl-button>
     </div>

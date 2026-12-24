@@ -1,16 +1,16 @@
 {#- A protected path's Signed link tab (ProtectedPathSignedLinkPage): the secrets in force with Replace the secret and
     End now, how a link is made with a worked example signed with the current secret, and Make a link; a new secret
     and a made link are shown here once, to the viewer they were made for. -#}
-{% scope "protected_path" %}
+{% default t(scope: "protected_path") %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare card: SignedLinkCard %}
 {% declare oldDays: Long %}
-{% extend "zenitcms:shell" var:title=title %}
+{% extend "zenitcms:shell" var:title %}
 
 {% block "main" %}
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-signed-link>
-    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     <pl-card data-hh-signed-link-secrets>
         <pl-card-header>
             <pl-card-title>{{ t("signed_link_secret_card") }}</pl-card-title>
