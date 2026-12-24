@@ -260,7 +260,8 @@ public class SiteModel extends Model {
     }
 
     /**
-     * Remove the domain, protected-path, redirect and outage rows of every site a pending delete will remove.
+     * Remove the domain, protected-path, redirect and outage rows and the upload receipts of every site a pending
+     * delete will remove.
      *
      * A remove hook fires ONCE for the whole delete with a criteria-only context whose row
      * is null, so the doomed ids come from the context's own capture of the pending delete
@@ -284,6 +285,9 @@ public class SiteModel extends Model {
                 .where(SiteRedirectModel.SITE_ID.in(doomed)).delete();
             Models.get(SiteOutageModel.class).find()
                 .where(SiteOutageModel.SITE_ID.in(doomed)).delete();
+            // A receipt alone: what the app serves by (its accepted program, its releases, its files) names no site.
+            Models.get(ArtifactOperationModel.class).find()
+                .where(ArtifactOperationModel.SITE_ID.in(doomed)).delete();
             // AIDEV-NOTE: database attachments used to cascade here too. They no longer
             // belong to a site at all -- the APPLICATION owns them (instance_databases), and
             // it outlives every site that exposed it, so deleting a site must not touch

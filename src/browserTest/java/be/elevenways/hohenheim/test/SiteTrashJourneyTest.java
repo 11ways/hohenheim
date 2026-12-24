@@ -92,7 +92,9 @@ class SiteTrashJourneyTest extends HohenheimHttpTestBase {
         // 3. Trashed again and deleted for good: the row is gone and the purge moves no quota.
         delete(oak);
         long beforePurge = Quotas.usedOf(SITE_BUCKET);
-        adminPostForm(siteInvoke(SiteWrites.PURGE, oak), confirmed(""));
+        assertThat(HeldReferences.forgottenBy(Models.get(SiteModel.class).getTableName(), oak,
+                () -> adminPostForm(siteInvoke(SiteWrites.PURGE, oak), confirmed(""))))
+            .as("step 3: THE ASSERTION, every reference the schema holds a site by is asked for").isEmpty();
         assertThat(stored(oak)).as("step 3: the permanent delete removed the row").isNull();
         assertThat(Quotas.usedOf(SITE_BUCKET)).as("step 3: a purge of a trashed site releases nothing twice")
             .isEqualTo(beforePurge);
