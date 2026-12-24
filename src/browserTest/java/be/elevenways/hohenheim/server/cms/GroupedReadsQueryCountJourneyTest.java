@@ -1500,7 +1500,11 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
         for (Row workload : workloads) {
             https.add(Objects.requireNonNull(listed.of(workload).cells().https(), "a served app has an HTTPS cell"));
         }
-        Pattern candidates = Pattern.compile("\\bcertificates\\b[\\s\\S]*\\bprovider\"? IS NULL");
+        // The covering certificates' read (CertificateCoverage.candidates) is the one asking both who issues a
+        // certificate and who holds its key.
+        Pattern candidates = Pattern.compile(
+            "\\bcertificates\\b[\\s\\S]*\\bWHERE\\b[\\s\\S]*\\bprovider\\b[\\s\\S]*\\bkey_holder\\b",
+            Pattern.CASE_INSENSITIVE);
         int candidateReads = (int) listed.all().stream().filter(sql -> candidates.matcher(sql).find()).count();
         return new Apps(https, listed.statements(), candidateReads);
     }
