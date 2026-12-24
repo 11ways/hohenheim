@@ -48,8 +48,8 @@ public final class InboxRecordReaders implements WatchInterest.Provider {
     }
 
     @Override
-    public @NonNull Set<String> watchable(@NonNull AccessContext access, @NonNull Collection<String> recordIds) {
-        return Set.of();
+    public @NonNull Map<AccessContext, Set<String>> watchableBy(@NonNull Map<AccessContext, Set<String>> asked) {
+        return Map.of();
     }
 
     @Override
