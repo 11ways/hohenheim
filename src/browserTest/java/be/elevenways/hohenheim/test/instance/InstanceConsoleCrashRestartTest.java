@@ -6,15 +6,19 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.WorkloadErrors;
+import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.test.ApiSupport;
@@ -236,6 +240,80 @@ class InstanceConsoleCrashRestartTest {
                 .as("step 4: the inbox says it is down and its restart was refused")
                 .contains("crash-start-failed").contains("is down and was not started again")
                 .contains("its automatic restart was refused");
+        });
+    }
+
+    /**
+     * A database server that ran on while Hohenheim was replaced is watched again by the new process's first sweep, so
+     * its death is seen when it comes and its crash policy starts it at once, within the crash loop's limits; what
+     * nobody asked to be watched stays unwatched.
+     *
+     * AIDEV-NOTE: found on Robbedoes 2026-12-24: only a start opened the watch, so a MongoDB server the kernel killed
+     * was found by the next sweep, 52 seconds later, with five apps waiting for it.
+     */
+    @Test
+    void aCrashAfterHohenheimWasReplacedIsSeenWhenItComes() {
+        Db.run(datasource, () -> {
+            // 1. A database server runs, watched since its start, beside an app whose policy starts nothing again.
+            //    Hohenheim is replaced: both run on, and every watch ended with the old process.
+            Row engine = Models.get(DatabaseEngineModel.class).createEmptyRow();
+            engine.set(DatabaseEngineModel.NAME, "replaced-engine");
+            engine.set(DatabaseEngineModel.ENGINE, DatabaseModel.ENGINE_MONGO);
+            engine.set(DatabaseEngineModel.HOST_ID, hostId);
+            engine.set(DatabaseEngineModel.ROOT_USER, "root");
+            engine.set(DatabaseEngineModel.ROOT_PASSWORD, "engine-root-pw");
+            engine.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+            Models.get(DatabaseEngineModel.class).save(engine);
+            int server = instanceRecord("replaced-engine");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(server))
+                .assign(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART).updateAll();
+            int plain = instanceRecord("replaced-plain");
+            new InstanceService().deploy(server);
+            new InstanceService().deploy(plain);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(server))
+                .assign(InstanceModel.GENERATED_BY, DatabaseEngines.SOURCE)
+                .assign(InstanceModel.GENERATED_FOR_MODEL, DatabaseEngineModel.MODEL_ID.toString())
+                .assign(InstanceModel.GENERATED_FOR_ID, (Integer) engine.get(DatabaseEngineModel.ID)).updateAll();
+            String handle = FakeNativeDaemons.handleOf(server);
+            FakeNativeDaemons.FakeWorkload workload = FakeNativeDaemons.daemonOf(hostId).get(handle);
+            FakeNativeDaemons.ScriptedStream old = FakeNativeDaemons.CONSOLE_STREAMS.get(handle);
+            assertThat(old).as("step 1: watched since its start").isNotNull();
+            InstanceConsoles.closeAll();
+            assertThat(InstanceConsoles.peek(server)).as("step 1: the watch ended with the old process").isNull();
+
+            // 2. The new process's first sweep finds it running and watches it again, once; the other stays unwatched.
+            InstanceStatusReconciler sweep = new InstanceStatusReconciler();
+            assertThat(List.of(sweep.reconcile(server).verdict(), sweep.reconcile(plain).verdict()))
+                .as("step 2: both run on").containsOnly(InstanceStatusReconciler.Verdict.CONFIRMED);
+            FakeNativeDaemons.ScriptedStream watching = FakeNativeDaemons.CONSOLE_STREAMS.get(handle);
+            assertThat(watching).as("step 2: THE ASSERTION, watched again").isNotSameAs(old);
+            sweep.reconcile(server);
+            assertThat(FakeNativeDaemons.CONSOLE_STREAMS.get(handle)).as("step 2: by one watch").isSameAs(watching);
+            assertThat(InstanceConsoles.peek(plain)).as("step 2: nothing asked to watch the other").isNull();
+
+            // 3. The kernel kills it. Its console ends a moment before its daemon says it exited, and no sweep comes:
+            //    it is started again all the same. Red before: down until the next sweep.
+            int starts = deploys(server).size();
+            workload.lateExitReads = 1;
+            workload.running = false;
+            watching.endFromDaemon();
+            Poll.until("step 3: THE ASSERTION, started again with no sweep", WAIT, () -> workload.running
+                && deploys(server).size() == starts + 1 && InstanceModel.STATUS_RUNNING.equals(statusOf(server)));
+            assertThat(workload.lateExitReads).as("step 3: the late exit was asked for again").isNegative();
+
+            // 4. The limits of a crash loop stand: a second death starts it once more, the third leaves it down.
+            for (int death = 2; death <= 3; death++) {
+                boolean back = death == 2;
+                FakeNativeDaemons.ScriptedStream current = FakeNativeDaemons.CONSOLE_STREAMS.get(handle);
+                workload.running = false;
+                current.endFromDaemon();
+                Poll.until("step 4: death " + death + " is judged", WAIT, () -> workload.running == back
+                    && statusOf(server).equals(back ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_ERROR)
+                    && (InstanceConsoles.peek(server) != null) == back);
+            }
+            assertThat(InstanceModel.stoppageCauseOf(Models.get(InstanceModel.class).findById(server)))
+                .as("step 4: suspended as a crash loop").isEqualTo(HohenheimActivityAction.WORKLOAD_CRASH_LOOPED);
+            assertThat(deploys(server)).as("step 4: two starts of its own in all").hasSize(starts + 2);
         });
     }
 

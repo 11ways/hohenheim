@@ -1784,15 +1784,21 @@ public final class InstanceService {
 
     /** An automatic decision needs attribution as well as a matching handle. */
     @NonNull InstanceStatus observedStatus(int instanceId, boolean probe) {
-        if (releaseManaged(instanceId)) {
-            Row serving = ApplicationReleases.ownedServing(instanceId);
-            if (serving == null) {
-                return new InstanceStatus(ContainerState.ABSENT, null);
-            }
-            instanceId = serving.get(InstanceModel.ID);
+        Resolved workload = observedWorkload(instanceId);
+        return workload == null ? new InstanceStatus(ContainerState.ABSENT, null)
+            : workload.runtime().observedStatus(workload.spec(), probe);
+    }
+
+    /**
+     * @return the workload an automatic decision about the record observes: its own, or an application's serving
+     *         release's; null for an application nothing serves
+     */
+    @Nullable Resolved observedWorkload(int instanceId) {
+        if (!releaseManaged(instanceId)) {
+            return resolve(instanceId);
         }
-        Resolved resolved = resolve(instanceId);
-        return resolved.runtime().observedStatus(resolved.spec(), probe);
+        Row serving = ApplicationReleases.ownedServing(instanceId);
+        return serving == null ? null : resolve(serving.get(InstanceModel.ID));
     }
 
     /** {@link InstanceReadiness#answersReady} of the record's workload, {@code live} its status as observed just now. */

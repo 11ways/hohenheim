@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
@@ -31,6 +32,7 @@ import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
@@ -84,6 +86,9 @@ public final class InstanceConsoles {
 
     /** How often an awaited readiness line's watch looks whether its console ended and must attach again. */
     private static final long READINESS_REATTACH_MS = 2_000;
+
+    /** How long after a stream's end a workload its daemon still says runs is asked for its exit once more. */
+    private static final long END_ASKED_AGAIN_MS = 1_000;
 
     /** Two automatic retries, then wait for an operator. */
     private static final int FLAP_THRESHOLD = 3;
@@ -210,8 +215,7 @@ public final class InstanceConsoles {
         // workload stamped `starting` forever while its port probe had already passed.
         String readiness = InstanceReadiness.awaitedLine(row);
         String stopCommand = WorkloadStop.of(row).command();
-        boolean restartPolicy = InstanceModel.CRASH_RESTART
-            .equals(row.get(InstanceModel.CRASH_POLICY));
+        boolean restartPolicy = restartsOnCrash(row);
         // A start with install media in a drive watches for the disc's boot prompt (BootPrompt), wherever it can.
         BootPrompt bootPrompt = resolved.runtime() instanceof ConsoleStreamSupport
             ? BootPrompt.awaitedBy(instanceId) : null;
@@ -248,6 +252,45 @@ public final class InstanceConsoles {
             leases, Db.currentOrDefault(), generation);
         return new Watch(session, readiness, stopCommand, support, resolved,
             resolved.serverId(), leases, Db.currentOrDefault(), row.get(InstanceModel.NAME), bootPrompt, generation);
+    }
+
+    /** @return whether the record's crash policy starts it again, so its exit is to be seen when it comes */
+    private static boolean restartsOnCrash(@NonNull Row app) {
+        return InstanceModel.CRASH_RESTART.equals(app.get(InstanceModel.CRASH_POLICY));
+    }
+
+    /**
+     * Opens the supervising console of a workload that runs and that nobody watches any more: the one its start would
+     * hold from {@link #prepare} on, for its crash policy or its stop command. A console that cannot be opened is
+     * logged and asked for again by the next sweep.
+     *
+     * AIDEV-NOTE: found on Robbedoes 2026-12-24: only a start opened it, and every stop of Hohenheim closes them all
+     * ({@link #closeAll}), so after Hohenheim was replaced no app and no database server that ran on was watched: a
+     * killed MongoDB server was found by the next sweep, 52 seconds later, with five apps waiting, and a stop sent no
+     * stop command. The status sweep, which each start of Hohenheim asks for at once, calls this under the record's
+     * claim for every workload whose record reads running once its daemon agreed; a stream that was lost
+     * (DAEMON_LOST) comes back the same way.
+     *
+     * @param workload the record as resolved for the observation that found it running
+     */
+    static void watchAgain(InstanceService.@NonNull Resolved workload, @NonNull HostLeases leases) {
+        Row row = workload.row();
+        int instanceId = row.get(InstanceModel.ID);
+        InstanceConsoleSession watching = SESSIONS.get(key(instanceId));
+        if (watching != null && !watching.isEnded()
+                || !(workload.runtime() instanceof ConsoleStreamSupport support) || support.consoleExclusive()) {
+            return;
+        }
+        String stopCommand = WorkloadStop.of(row).command();
+        if (stopCommand == null && !restartsOnCrash(row)) {
+            return;
+        }
+        try {
+            open(support, workload, instanceId, stopCommand, leases, Db.currentOrDefault(), generation(instanceId));
+        } catch (RuntimeException unopened) {
+            Blast.log("CONSOLE: instance", instanceId, "runs unwatched, its console could not be opened:",
+                unopened.getMessage());
+        }
     }
 
     /**
@@ -1198,6 +1241,23 @@ public final class InstanceConsoles {
                 detail.isEmpty() ? "" : "(" + detail + ")");
             return;
         }
+        judgeEnd(session, instanceId, serverId, name, support, leases, datasource, stopObserved, false);
+    }
+
+    /**
+     * Asks the daemon for the exit a stream's end announced, and runs the exit policy on it.
+     *
+     * AIDEV-NOTE: a stream ends with its workload's output, which can be a moment before its daemon records the exit
+     * (a kill for memory on a loaded server): such an end was once taken for a hiccup and the death left to the next
+     * sweep. So a workload said to run is asked for once more, and only then left to a reconciler's turn, which
+     * watches it again when it does run ({@link #watchAgain}).
+     *
+     * @param again whether this is the second asking
+     */
+    private static void judgeEnd(@NonNull InstanceConsoleSession session, int instanceId, int serverId,
+                                 @NonNull String name, @NonNull ConsoleStreamSupport support,
+                                 @NonNull HostLeases leases, @Nullable Datasource datasource, boolean stopObserved,
+                                 boolean again) {
         HandlerSupport.inScope(datasource, () -> {
             Integer exitCode;
             try {
@@ -1207,28 +1267,38 @@ public final class InstanceConsoles {
                     + " could not confirm the exit:", e.getMessage());
                 return;
             }
-            if (exitCode == null) {
-                // Stream ended while the workload still runs (daemon-side hiccup):
-                // nothing to stamp; a viewer or the next deploy re-attaches.
-                Blast.log("CONSOLE: stream of instance", instanceId,
-                    "ended while the container still runs; not treating it as an exit");
+            if (exitCode == null && !again) {
+                try {
+                    PUMPS.get().schedule(() -> ExecutionIdentity.runDetachedAsSystem(
+                        HohenheimSystemPurposes.INSTANCE_CONSOLE, () -> judgeEnd(session, instanceId, serverId, name,
+                            support, leases, datasource, stopObserved, true)), END_ASKED_AGAIN_MS);
+                } catch (IllegalStateException stopped) {
+                    // The runtime stopped: the next start's sweep judges the workload.
+                }
                 return;
             }
-            boolean[] observeLater = {false};
-            try {
-                // The whole exit policy runs under the record's claim and only for the current generation: an exit
-                // observed by a console a redeploy already replaced must not stamp, release the replacement's
-                // observed port claims or restart it.
-                InstanceOperationLock.of(leases).exclusive(instanceId, InstanceOperationLock.Contention.QUEUE, () -> {
-                    observeLater[0] = applyExitPolicy(session, instanceId, serverId, name, leases, stopObserved,
-                        exitCode);
-                });
-            } catch (Violations refused) {
-                Blast.log("CONSOLE: exit policy of instance", instanceId, "refused:", refused.getMessage());
+            boolean[] observeLater = {exitCode == null};
+            if (exitCode == null) {
+                Blast.log("CONSOLE: stream of instance", instanceId,
+                    "ended while the container still runs; not treating it as an exit");
+            } else {
+                try {
+                    // The whole exit policy runs under the record's claim and only for the current generation: an exit
+                    // observed by a console a redeploy already replaced must not stamp, release the replacement's
+                    // observed port claims or restart it.
+                    InstanceOperationLock.of(leases).exclusive(instanceId, InstanceOperationLock.Contention.QUEUE,
+                        () -> {
+                            observeLater[0] = applyExitPolicy(session, instanceId, serverId, name, leases,
+                                stopObserved, exitCode);
+                        });
+                } catch (Violations refused) {
+                    Blast.log("CONSOLE: exit policy of instance", instanceId, "refused:", refused.getMessage());
+                }
             }
             if (observeLater[0]) {
                 // Queued once the claim is released: the reconciler's turn observes again under its own claim and
-                // brings the workload back if its daemon then says it is down, so the restart is never lost.
+                // brings the workload back if its daemon then says it is down, so the restart is never lost, or
+                // watches it again if it runs.
                 HandlerSupport.inBackground(() -> new InstanceStatusReconciler(new InstanceService(leases, () -> {}))
                     .takeTurn(instanceId, null));
             }
@@ -1259,7 +1329,7 @@ public final class InstanceConsoles {
                 InstanceModel.STATUS_STOPPED, "observed stop, exit " + exitCode, null, null);
             return false;
         }
-        boolean restart = InstanceModel.CRASH_RESTART.equals(row.get(InstanceModel.CRASH_POLICY))
+        boolean restart = restartsOnCrash(row)
             && InstanceModel.roleRestartsOnCrash(row.get(InstanceModel.RUNTIME_ROLE));
         if (!restart) {
             if (!stampIfAnyRunning(leases, serverId, name, instanceId,

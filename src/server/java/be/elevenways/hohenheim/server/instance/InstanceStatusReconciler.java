@@ -53,7 +53,8 @@ import java.util.function.Consumer;
  * with crash policy {@code none} has no watch. Its status column is therefore whatever the last
  * operation stamped, forever, and the list pill and the Overview badge both render it.
  * A workspace whose start command died a minute after a successful build showed green
- * until someone pressed Deploy again.
+ * until someone pressed Deploy again. A watch ends with the process that opened it, so a sweep also gives a
+ * workload it finds running the watch its start had ({@code InstanceConsoles.watchAgain}).
  *
  * It asks the DRIVER SEAM ({@code InstanceRuntime.status}), never a kind-specific probe,
  * so every kind on both runtimes is covered by construction and a new kind inherits it.
@@ -391,9 +392,12 @@ public final class InstanceStatusReconciler {
             InstanceConsoles.sampleRecovery(instanceId, null);
             return new Outcome(instanceId, Verdict.COULD_NOT_ASK, stored, null);
         }
+        InstanceService.Resolved workload;
         InstanceStatus live;
         try {
-            live = this.instances.observedStatus(instanceId, !failed);
+            workload = this.instances.observedWorkload(instanceId);
+            live = workload == null ? new InstanceStatus(ContainerState.ABSENT, null)
+                : workload.runtime().observedStatus(workload.spec(), !failed);
         } catch (RuntimeException couldNotAsk) {
             // An unresolvable record or an unaddressable host: a NAMED refusal, and it
             // says nothing whatsoever about whether the workload is running.
@@ -446,7 +450,7 @@ public final class InstanceStatusReconciler {
             settled = InstanceModel.STATUS_RUNNING;
         }
         if (starting) {
-            return settleStart(fresh, serverId, live, ready);
+            return settleStart(fresh, serverId, live, ready, workload);
         }
         InstanceConsoles.sampleRecovery(instanceId, live);
         boolean changed = !settled.equals(stored);
@@ -506,6 +510,7 @@ public final class InstanceStatusReconciler {
             // an older version than its app serves follows now (a switch's own attempt was refused or never queued).
             // The row is in hand; an error observation never reaches this branch.
             if (InstanceModel.STATUS_RUNNING.equals(stored)) {
+                watchAgain(instanceId, workload);
                 AppImageFollowers.followFromSweep(fresh);
                 SavedChanges.swept(fresh, live);
             }
@@ -531,6 +536,7 @@ public final class InstanceStatusReconciler {
             Blast.log("INSTANCE RECONCILE:", fresh.get(InstanceModel.NAME), "runs, though its automatic restart was"
                 + " refused; it reads running again");
             ApplicationUpstreams.invalidateForInstance(instanceId);
+            watchAgain(instanceId, workload);
             return new Outcome(instanceId, Verdict.CORRECTED, stored, state);
         }
         ApplicationUpstreams.invalidateForInstance(instanceId);
@@ -550,7 +556,8 @@ public final class InstanceStatusReconciler {
      * container. A guest that says nothing of being ready stays `starting`, observed: it is never read as failed, and
      * every later sweep asks it again.
      */
-    private @NonNull Outcome settleStart(@NonNull Row app, int serverId, @NonNull InstanceStatus live, boolean ready) {
+    private @NonNull Outcome settleStart(@NonNull Row app, int serverId, @NonNull InstanceStatus live, boolean ready,
+                                         InstanceService.@Nullable Resolved workload) {
         int instanceId = app.get(InstanceModel.ID);
         InstanceConsoles.sampleRecovery(instanceId, live);
         this.instances.leases().requireFence(serverId);
@@ -562,8 +569,16 @@ public final class InstanceStatusReconciler {
             Blast.log("INSTANCE RECONCILE:", app.get(InstanceModel.NAME), "starting -> running - nobody watched its"
                 + " start any more, and it answers that it is ready");
         }
+        watchAgain(instanceId, workload);
         return new Outcome(instanceId, ready ? Verdict.READY : Verdict.UNCONFIRMED, InstanceModel.STATUS_STARTING,
             live.state());
+    }
+
+    /** Watches a running workload of the record itself again; an application's is its release's, judged by itself. */
+    private void watchAgain(int instanceId, InstanceService.@Nullable Resolved workload) {
+        if (workload != null && Integer.valueOf(instanceId).equals(workload.row().get(InstanceModel.ID))) {
+            InstanceConsoles.watchAgain(workload, this.instances.leases());
+        }
     }
 
     /**

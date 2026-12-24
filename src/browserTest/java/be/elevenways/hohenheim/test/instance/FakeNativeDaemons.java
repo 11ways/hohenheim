@@ -267,6 +267,8 @@ public final class FakeNativeDaemons {
         boolean statusUnavailable;
         /** How many coming status reads go unanswered (UNREACHABLE) before the daemon answers again. */
         int unansweredStatusReads;
+        /** How many coming exit reads still answer that it runs, once it ended: a daemon recording an exit late. */
+        int lateExitReads;
         boolean claimUnavailable;
         boolean probeUnavailable;
         int probes;
@@ -2179,7 +2181,8 @@ public final class FakeNativeDaemons {
 
         @Override
         public @Nullable Integer exitCode(@NonNull String handle) throws IOException {
-            return require(handle).running ? null : 0;
+            FakeWorkload workload = require(handle);
+            return workload.running || workload.lateExitReads-- > 0 ? null : 0;
         }
 
         private @NonNull FakeWorkload requireRunning(@NonNull String handle)
