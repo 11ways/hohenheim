@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.test.FixtureRows;
 import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
@@ -184,7 +185,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
 
             // 5. The same workload running on that host (it started before the host stopped taking apps) reads as
             //    running, on its page and in the list: the host's refusal of its NEXT start is the band's detail.
-            status(instance.get(InstanceModel.ID), InstanceModel.STATUS_RUNNING);
+            FixtureRows.stampStatus(instance.get(InstanceModel.ID), InstanceModel.STATUS_RUNNING);
             String running = adminGet("/admin/instances/" + instance.get(InstanceModel.ID) + "/page/overview").body();
             assertThat(running).as("step 5: a running workload keeps its running verdict")
                 .contains("data-cms-record-health=\"ok\"").doesNotContain("Cannot start yet")
@@ -245,7 +246,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             // 1. Just created on a host that takes it: nothing went wrong, so no attention verdict; it is not deployed
             //    yet, and Deploy is its fix. Restart, which needs something to stop, stays in sight, dead.
             HostFixtures.admitLocal();
-            status(id, InstanceModel.STATUS_CREATED);
+            FixtureRows.stampStatus(id, InstanceModel.STATUS_CREATED);
             String created = adminGet("/admin/instances/" + id + "/page/overview").body();
             assertThat(created).as("step 1: a never-deployed workload is no attention verdict")
                 .doesNotContain("data-cms-record-health=\"attention\"")
@@ -277,7 +278,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
 
             // 2. Once it ran and was stopped, it reads as stopped (a deliberate stop is no problem); Restart stays in
             //    sight, dead, Start bringing it up.
-            status(id, InstanceModel.STATUS_STOPPED);
+            FixtureRows.stampStatus(id, InstanceModel.STATUS_STOPPED);
             String stopped = adminGet("/admin/instances/" + id + "/page/overview").body();
             assertThat(stopped).as("step 2: a stopped workload is no attention verdict")
                 .doesNotContain("data-cms-record-health=\"attention\"")
@@ -625,7 +626,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
         try {
             // 1. A running workload Hohenheim started names that start under Started.
             HostFixtures.makeLocalPlaceable(16L * 1024);
-            status(id, InstanceModel.STATUS_RUNNING);
+            FixtureRows.stampStatus(id, InstanceModel.STATUS_RUNNING);
             started(id);
             assertThat(adminGet("/admin/instances/" + id + "/page/overview").body())
                 .as("step 1: its last start is named").containsPattern(STARTED_FACT);
@@ -642,7 +643,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
                 .as("step 2: the band reads a failed start in words, the failure's text after them")
                 .contains("It never got to run.", "Technically: image app-journey:missing was not found");
             // A record left claiming running beside that failed start still names no start.
-            status(id, InstanceModel.STATUS_RUNNING);
+            FixtureRows.stampStatus(id, InstanceModel.STATUS_RUNNING);
             assertThat(adminGet("/admin/instances/" + id + "/page/overview").body())
                 .as("step 2: no start is named after a failed one, even for a stale running claim")
                 .doesNotContainPattern(STARTED_FACT);
@@ -904,7 +905,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
                 instances.save(row);
                 release[0] = row.get(InstanceModel.ID);
             });
-            status(release[0], InstanceModel.STATUS_RUNNING);
+            FixtureRows.stampStatus(release[0], InstanceModel.STATUS_RUNNING);
             assertThat(headlineOf(id)).as("step 2: the running release is the app's state")
                 .isNotEqualTo("not_running");
             assertThat(AppHealth.instanceServes(instances.findById(id))).as("step 2: and it serves").isTrue();
@@ -973,12 +974,12 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
                 .doesNotContain("Edit instance");
 
             // 2g. While its release is held by a backup, Stop waits for it in those words, never "not running".
-            status(release[0], InstanceModel.STATUS_CAPTURING);
+            FixtureRows.stampStatus(release[0], InstanceModel.STATUS_CAPTURING);
             assertThat(deadBecause(InstanceOperations.STOP_NOW, id)).as("step 2g: the backup holds it")
                 .isEqualTo("instance_busy");
 
             // 3. The release stopped: so is the app, and nothing is left to stop.
-            status(release[0], InstanceModel.STATUS_STOPPED);
+            FixtureRows.stampStatus(release[0], InstanceModel.STATUS_STOPPED);
             assertThat(deadBecause(InstanceOperations.STOP_NOW, id)).as("step 3: a stopped app's Stop is dead")
                 .isEqualTo("power_not_running");
             assertThat(headlineOf(id)).as("step 3: a stopped release is a stopped app").isEqualTo("stopped");
@@ -1033,11 +1034,6 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
         run.set(OperationRunModel.PROGRESS, 0.0);
         run.set(OperationRunModel.STARTED_AT, Now.instant());
         return runs.save(run);
-    }
-
-    private static void status(int instanceId, String status) {
-        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
-            .assign(InstanceModel.STATUS, status).bypassBehaviours().updateAll();
     }
 
     /** The Details card's Started fact, drawn only while a start is known: a pattern over the page. */

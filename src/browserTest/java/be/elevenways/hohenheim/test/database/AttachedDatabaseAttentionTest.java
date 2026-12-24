@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.database;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.test.FixtureRows;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.AttentionSeverity;
@@ -115,7 +116,7 @@ class AttachedDatabaseAttentionTest {
                 // 3. Stored STOPPED engine: "not running", a warning linked to the
                 //    consumer's Databases tab, caused by the database; the database's own
                 //    item is the root, titled by it and saying the one app it holds back.
-                engineStatus(engineId, InstanceModel.STATUS_STOPPED);
+                FixtureRows.stampStatus(engineId, InstanceModel.STATUS_STOPPED);
                 AttentionItem stopped = itemFor(PREFIX + "web");
                 assertThat(stopped).as("step 3: a stopped engine raises an item").isNotNull();
                 assertThat(stopped.severity()).as("step 3: as a warning").isEqualTo(AttentionSeverity.WARNING);
@@ -135,7 +136,7 @@ class AttachedDatabaseAttentionTest {
                     .isEqualTo(1);
 
                 // 4. Stored ERROR engine (crash detection stamped it): its own sentence.
-                engineStatus(engineId, InstanceModel.STATUS_ERROR);
+                FixtureRows.stampStatus(engineId, InstanceModel.STATUS_ERROR);
                 assertThat(itemFor(PREFIX + "web").detail().key())
                     .as("step 4: a failed engine says so, not merely 'not running'")
                     .isEqualTo("database_self_error");
@@ -144,7 +145,7 @@ class AttachedDatabaseAttentionTest {
 
                 // 5. Stored RUNNING engine on a host whose last probe FAILED: the status is
                 //    unverified, and the item says the host could not be reached.
-                engineStatus(engineId, InstanceModel.STATUS_RUNNING);
+                FixtureRows.stampStatus(engineId, InstanceModel.STATUS_RUNNING);
                 hostErrorKind(hostId, "unreachable");
                 assertThat(itemFor(PREFIX + "web").detail().key())
                     .as("step 5: an unanswering host is its own problem, never 'stopped'")
@@ -286,14 +287,6 @@ class AttachedDatabaseAttentionTest {
         link.set(InstanceDatabaseModel.DATABASE_ID, databaseId);
         link.set(InstanceDatabaseModel.ENV_PREFIX, "DB");
         links.save(link);
-    }
-
-    /** What the status reconciler would have stamped, written the way it writes (hook-free). */
-    private static void engineStatus(int engineId, String status) {
-        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(engineId))
-            .assign(InstanceModel.STATUS, status)
-            .bypassBehaviours()
-            .updateAll();
     }
 
     /** What the status reconciler stamps when it observes (or stops observing) an OOM kill. */

@@ -66,6 +66,12 @@ public final class FixtureRows {
         return id;
     }
 
+    /** Stamps an app's status as the engine and the status reconciler write it: no hook run, no container touched. */
+    public static void stampStatus(int appId, String status) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+            .assign(InstanceModel.STATUS, status).bypassBehaviours().updateAll();
+    }
+
     /** @return the id of an enabled static site whose name is its slug, serving from a folder of that name */
     public static int site(String name) {
         Row row = Models.get(SiteModel.class).createEmptyRow();

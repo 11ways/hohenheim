@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.FixtureRows;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
@@ -189,8 +190,8 @@ class ApplicationReleaseContractTest {
                 int retired = ownedRelease(applicationId, "stopped-in-error-old", InstanceModel.ROLE_RETIRED, "v0");
                 String handle = FakeDockerDaemon.handleOf(serving);
                 daemon.removeOutside(handle);
-                stored(serving, InstanceModel.STATUS_ERROR);
-                stored(retired, InstanceModel.STATUS_ERROR);
+                FixtureRows.stampStatus(serving, InstanceModel.STATUS_ERROR);
+                FixtureRows.stampStatus(retired, InstanceModel.STATUS_ERROR);
 
                 // 2. A daemon that does not answer never says that nothing runs: refused in words, the error stays.
                 daemon.unreachable(handle);
@@ -214,7 +215,7 @@ class ApplicationReleaseContractTest {
 
                 // 4. A record in error over a container that runs is stopped for real.
                 ApplicationReleases.converge(applicationId, Map.of());
-                stored(serving, InstanceModel.STATUS_ERROR);
+                FixtureRows.stampStatus(serving, InstanceModel.STATUS_ERROR);
                 assertThat(daemon.isRunning(handle)).as("step 4: it runs").isTrue();
                 instances.stop(applicationId);
                 assertThat(List.of(daemon.isRunning(handle), InstanceService.poweredStatus(applicationId)))
@@ -224,12 +225,6 @@ class ApplicationReleaseContractTest {
                 ApplicationReleases.destroyFor(applicationId);
             }
         });
-    }
-
-    /** Stores a status as the engine's own stamp leaves it, no container touched. */
-    private static void stored(int instanceId, String status) {
-        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
-            .assign(InstanceModel.STATUS, status).bypassBehaviours().updateAll();
     }
 
     @Test
