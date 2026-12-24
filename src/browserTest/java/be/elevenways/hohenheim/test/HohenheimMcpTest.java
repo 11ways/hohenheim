@@ -130,7 +130,10 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
     /** A run's code, as a background tool's answer names it. */
     private static final Pattern RUN_CODE = Pattern.compile("RUN\\d+");
 
-    /** The Hohenheim operations and sources kept from assistants, sorted; a later landing removes lines, never adds. */
+    /**
+     * The Hohenheim operations and sources kept from assistants, sorted; a later landing removes lines, and adds one
+     * only for a twin whose act a tool already does by its other operation.
+     */
     private static final String[] KEPT = {
         "hohenheim:access_rule_add", "hohenheim:access_rule_add_inside", "hohenheim:access_rule_toggle",
         "hohenheim:acknowledge_posture", "hohenheim:allow_listed_reach", "hohenheim:allow_reach",
@@ -149,7 +152,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "hohenheim:put_online", "hohenheim:put_service_online", "hohenheim:put_stream_online",
         "hohenheim:put_volume_file", "hohenheim:put_workload_online", "hohenheim:put_workload_service_online",
         "hohenheim:redeclare_volume", "hohenheim:remove_reach", "hohenheim:repin_host_key",
-        "hohenheim:repin_incus_cert", "hohenheim:route_notification_events", "hohenheim:save_instance_startup",
+        "hohenheim:repin_incus_cert", "hohenheim:restart_instance_now", "hohenheim:route_notification_events",
+        "hohenheim:save_instance_startup",
         "hohenheim:scan_host_key", "hohenheim:scan_incus_cert", "hohenheim:set_server_screen",
         "hohenheim:site_deploy_from_repository", "hohenheim:spamservice_key_create",
         "hohenheim:spamservice_key_enable", "hohenheim:spamservice_key_revoke", "hohenheim:stop_forcing_https",
