@@ -1451,7 +1451,12 @@ public final class InstanceService {
     private void stopNow(int instanceId) {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.POWER);
         if (releaseManaged(instanceId)) {
-            ApplicationReleases.stopFor(instanceId);
+            // The app's own history says it, as any app's does: its release's is read on no page of it, so nobody
+            // could tell who stopped it, or since when.
+            if (ApplicationReleases.stopFor(instanceId)) {
+                History.event(Models.get(InstanceModel.class), instanceId,
+                    Change.fact(HohenheimActivityAction.STOPPED));
+            }
             return;
         }
         Resolved resolved = resolve(instanceId);

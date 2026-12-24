@@ -445,10 +445,13 @@ public final class ApplicationReleases {
      * AIDEV-NOTE: a serving release in error with nothing running is the app's state too: skipped, Stop answered
      * "stopped" over an app that stayed in error and kept asking for attention. A retired or in-flight release is not.
      *
+     * @return whether the serving release was ended by this stop, so the app itself stopped now
      * @throws DomainRefusal a release's refusal of its stop
      * @throws Violations    a release's refusal of its stop, in its words
      */
-    public static void stopFor(int applicationId) {
+    public static boolean stopFor(int applicationId) {
+        // Kept past a later release's failure: the app stopped with its serving one.
+        boolean[] ended = {false};
         try {
             inScope(applicationId, () -> {
                 InstanceService instances = new InstanceService();
@@ -456,13 +459,15 @@ public final class ApplicationReleases {
                 Integer servingId = serving == null ? null : serving.get(InstanceModel.ID);
                 for (Row instance : ownedInstances(applicationId)) {
                     int releaseId = instance.get(InstanceModel.ID);
+                    boolean serves = Integer.valueOf(releaseId).equals(servingId);
                     if (InstanceModel.STATUS_RUNNING.equals(instance.get(InstanceModel.STATUS))
                             || InstanceModel.STATUS_STARTING.equals(instance.get(InstanceModel.STATUS))
                             || instances.liveStatus(releaseId).running()) {
                         instances.stop(releaseId);
-                    } else if (InstanceModel.STATUS_ERROR.equals(instance.get(InstanceModel.STATUS))
-                            && Integer.valueOf(releaseId).equals(servingId)) {
+                        ended[0] |= serves;
+                    } else if (serves && InstanceModel.STATUS_ERROR.equals(instance.get(InstanceModel.STATUS))) {
                         instances.settleStopped(releaseId);
+                        ended[0] = true;
                     }
                 }
                 return null;
@@ -475,6 +480,7 @@ public final class ApplicationReleases {
         } finally {
             ApplicationUpstreams.invalidate(applicationId);
         }
+        return ended[0];
     }
 
     /**

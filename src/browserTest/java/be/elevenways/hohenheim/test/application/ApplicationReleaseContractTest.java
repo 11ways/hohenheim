@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.application;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.*;
@@ -23,6 +24,7 @@ import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.FixtureRows;
+import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
@@ -221,6 +223,12 @@ class ApplicationReleaseContractTest {
                 assertThat(List.of(daemon.isRunning(handle), InstanceService.poweredStatus(applicationId)))
                     .as("step 4: its container stopped, and it reads so")
                     .containsExactly(false, InstanceModel.STATUS_STOPPED);
+
+                // 5. The app's own history names both stops, never the refused one or one that found nothing to end.
+                instances.stop(applicationId);
+                assertThat(RecordedChanges.withFact(Models.get(InstanceModel.class), applicationId,
+                        HohenheimActivityAction.STOPPED))
+                    .as("step 5: THE ASSERTION, a Stop is written on the app, once each").hasSize(2);
             } finally {
                 ApplicationReleases.destroyFor(applicationId);
             }

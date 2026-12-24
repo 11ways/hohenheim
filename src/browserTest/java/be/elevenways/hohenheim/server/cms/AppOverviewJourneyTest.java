@@ -964,7 +964,6 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
                     DatasourceProbe probe = DatasourceProbe.on(
                         (SqlDatasource) Models.get(InstanceModel.class).getResolvedDatasource());
                     int asked = probe.statementsOf(() -> page.request().get(reread)).executed().size();
-                    System.out.println(step + ": " + reads.size() + " re-read(s), one asks " + asked + " statements");
                     assertThat(asked).as(step + ": what one re-read asks the database").isLessThan(150);
                 } finally {
                     HardDeletes.row(Models.get(OperationRunModel.class), run);
