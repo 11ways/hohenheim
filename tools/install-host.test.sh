@@ -9,7 +9,11 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$HERE/install-host.sh"
-WORK="$(mktemp -d)"
+# The installer judges a pool's place by its filesystem and refuses a plain directory on btrfs, so with a temp folder
+# there the test ended halfway, in silence. The memory filesystem takes any directory.
+PLACE="${TMPDIR:-/tmp}"
+[ "$(findmnt -no FSTYPE -T "$PLACE" 2>/dev/null)" != btrfs ] || PLACE=/dev/shm
+WORK="$(mktemp -d -p "$PLACE")"
 trap 'rm -rf "$WORK"' EXIT
 
 JAR="$WORK/hohenheim-server.jar"

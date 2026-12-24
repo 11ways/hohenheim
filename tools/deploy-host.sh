@@ -742,6 +742,7 @@ else
 fi
 $SUDO mv -T '$JAR_STAGED' '$REMOTE_JAR'
 phase=done
+$SUDO rm -f '${REMOTE_JAR%.jar}.jsa' || true
 echo '$STAMP' | $SUDO tee -a '$PREFLIGHT_DIR/rollbacks' > /dev/null || true
 echo '@@jar'
 $SUDO stat -c '%n %s %U:%G %a' '$REMOTE_JAR' || true
@@ -1041,6 +1042,8 @@ step "6. Swap the jar and restart $SERVICE"
 # without preventing the explicit start; health is judged by the caller. The
 # window ignores HUP, INT, TERM and PIPE and writes its report to a file it prints
 # at the end, so a dropped connection never leaves the service stopped.
+# The class-data archive beside the jar was written for the jar before it: Java refuses it and writes no other while
+# it lies there, so it goes with the old jar and the second restart's stop writes the new one's (install-host.sh).
 SWAP_BEGUN="yes"
 SWAP="$(remote "set -e
 log=\$(mktemp)
@@ -1053,6 +1056,7 @@ $SUDO systemctl stop '$SERVICE'
 $SUDO sqlite3 '$DB_PATH' \".backup '$PREFLIGHT_DIR/hohenheim.db.at-swap'\"
 $SUDO mv '$PREFIX/hohenheim-server.jar.new' '$REMOTE_JAR'
 set +e
+$SUDO rm -f '${REMOTE_JAR%.jar}.jsa'
 echo '@@stat'
 $SUDO stat -c '%s %U:%G %a' '$REMOTE_JAR'
 echo '@@sha'

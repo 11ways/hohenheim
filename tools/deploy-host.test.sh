@@ -340,6 +340,8 @@ expect "step 8 names what the boot applied" "$OUT" "applied: 009 Shared database
 expect "step 8 points at the pin lane" "$OUT" "--migration-checksums"
 expect "step 10 restarts a second time" "$OUT" "10. Second restart (mandatory)"
 expect "step 11 holds the host to the jar it deployed" "$OUT" "runs this lane's build, no restart pending"
+expect "the old jar's class-data archive goes with it, once the new jar is in place" "$(tr '\n' ' ' < "$SWAP_SCRIPT")" \
+    "'/opt/hohenheim/hohenheim-server.jar' set +e sudo -n rm -f '/opt/hohenheim/hohenheim-server.jsa'"
 expect "a green lane says what it leaves on the host and why" "$OUT" \
     "left on the host: /root/hohenheim-preflight-"
 expect "prints a runbook skeleton" "$OUT" "## Deploy"
@@ -698,6 +700,8 @@ expect "an asked rollback makes no claim about the newer jar's data" "$OUT" "dat
 expect "rollback keeps a newer helper" "$OUT" "the privileged helper is left as it is"
 expect "rollback never asks or levels the helper" "$(cat "$SSH_LOG")" "helper-" no
 expect "rollback did the swap" "$(cat "$SSH_LOG")" "rollback-swap"
+expect "and the newer jar's class-data archive goes" "$(cat "$REMOTE_SCRIPTS")" \
+    "rm -f '/opt/hohenheim/hohenheim-server.jsa'"
 expect "rollback stages the settings the older jar read" "$(cat "$REMOTE_SCRIPTS")" \
     "cp -a '/root/hohenheim-preflight-20260902-wave4/settings' '/opt/hohenheim/settings.rollingback-"
 expect "rollback keeps the newer settings aside" "$(cat "$REMOTE_SCRIPTS")" \
@@ -838,13 +842,14 @@ mv -T /opt/hohenheim/settings.rollingback-S /opt/hohenheim/settings|\
 mv -T /opt/hohenheim/hohenheim.db /opt/hohenheim/hohenheim.db.rolled-back-S|\
 mv -T /opt/hohenheim/hohenheim.db-wal /opt/hohenheim/hohenheim.db.rolled-back-S-wal|\
 mv -T /opt/hohenheim/hohenheim.db.restoring-S /opt/hohenheim/hohenheim.db|\
-mv -T /opt/hohenheim/hohenheim-server.jar.rollingback-S /opt/hohenheim/hohenheim-server.jar|service start|@@start 0|"
+mv -T /opt/hohenheim/hohenheim-server.jar.rollingback-S /opt/hohenheim/hohenheim-server.jar|\
+rm -f /opt/hohenheim/hohenheim-server.jsa|service start|@@start 0|"
 expect "the copy is checked read-only" "$(cat "$ROLLBACK_SCRIPT")" \
     "sqlite3 'file:/opt/hohenheim/hohenheim.db.restoring-"
 expect "the swap moment is reported" "$OUT" "@@swapped-at 2026-12-06 04:05:12"
 expect "the rollback records itself" "$OUT" "tee -a /root/test/rollbacks"
 OUT="$(HUP=yes AT_SWAP=yes BAD=no run_rollback)" || no "a rollback hung up on in its window goes on"
-expect "a hang-up in the window does not stop it" "$(order "$OUT")" "/opt/hohenheim/hohenheim-server.jar|service start|@@start 0|"
+expect "a hang-up in the window does not stop it" "$(order "$OUT")" "rm -f /opt/hohenheim/hohenheim-server.jsa|service start|@@start 0|"
 if OUT="$(AT_SWAP=yes BAD=yes run_rollback)"; then
     no "a damaged copy fails the rollback script"
 else

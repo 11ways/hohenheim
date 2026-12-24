@@ -10195,6 +10195,8 @@ if [ -f "$JAR_TARGET" ] \
     skip "$JAR_TARGET is already this build"
 else
     run install -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0644 "$JAR_PATH" "$JAR_TARGET"
+    # Made for the jar before it; see the unit's class-data archive below.
+    run rm -f "$CDS_ARCHIVE"
     CHANGED_JAR="yes"
 fi
 
@@ -10254,9 +10256,11 @@ fi
 # The class-data archive is the opposite case, so it rides ExecStart: the JVM writes it
 # when the service stops and maps it on the next boot, skipping the parse and
 # verification of every class the boot loads (median of 3 boots on one pinned core
-# under these limits: 8.81 s -> 6.85 s to a healthy /api/health). A changed jar or JDK
-# invalidates it and the JVM simply regenerates it at the following stop, so a deploy
-# needs no step. An offline command must not share it: its class path differs, and it
+# under these limits: 8.81 s -> 6.85 s to a healthy /api/health). A changed jar or JDK makes it stale, and the JVM
+# writes a new one only where none lies: with the stale one in place every boot refused it and started slower than
+# with none, for weeks (hht2, 2026-12-24: 22.5 s stale, 18.9 s none, 12.9 s fresh). So whatever replaces the jar drops
+# the archive with it (here, and tools/deploy-host.sh at its swap and its rollback), and the next stop writes the new
+# jar's. An offline command must not share it: its class path differs, and it
 # would rewrite it.
 UNIT_BODY="[Unit]
 Description=Hohenheim controller
