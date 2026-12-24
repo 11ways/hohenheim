@@ -585,7 +585,9 @@ public final class ForkedHohenheim implements AutoCloseable {
                     yield "stack " + stack.get(StackModel.ID);
                 }
                 // "keep-release ID": the app keeps an earlier release to roll back to, generated as the engine does.
-                case "keep-release" -> {
+                // "serve-release ID": a release of the app runs and serves it, generated the same way.
+                case "keep-release", "serve-release" -> {
+                    boolean serves = "serve-release".equals(words[0]);
                     int applicationId = Integer.parseInt(words[1]);
                     Map<String, Object> spec = new LinkedHashMap<>();
                     spec.put(ReleaseKind.IMAGE.getName(), "registry.test/kept:stable");
@@ -595,14 +597,20 @@ public final class ForkedHohenheim implements AutoCloseable {
                         GeneratedRows.as(new GeneratedRows.Attribution(ApplicationReleases.SOURCE,
                             InstanceModel.MODEL_ID.toString(), applicationId), () -> {
                             Row release = Models.get(InstanceModel.class).createEmptyRow();
-                            release.set(InstanceModel.NAME, "kept-" + applicationId);
+                            release.set(InstanceModel.NAME, (serves ? "serving-" : "kept-") + applicationId);
                             release.set(InstanceModel.KIND, ReleaseKind.ID.toString());
                             release.set(InstanceModel.SETTINGS, spec);
-                            release.set(InstanceModel.RUNTIME_ROLE, InstanceModel.ROLE_RETIRED);
+                            release.set(InstanceModel.RUNTIME_ROLE, serves ? InstanceModel.ROLE_SERVING
+                                : InstanceModel.ROLE_RETIRED);
                             Models.get(InstanceModel.class).save(release);
+                            if (serves) {
+                                Models.get(InstanceModel.class).find()
+                                    .where(InstanceModel.ID.eq(release.get(InstanceModel.ID)))
+                                    .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+                            }
                         });
                     } catch (Exception failed) {
-                        throw new IllegalStateException("the kept release was not stored", failed);
+                        throw new IllegalStateException("the release was not stored", failed);
                     }
                     yield "ok";
                 }

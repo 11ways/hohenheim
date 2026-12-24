@@ -3,13 +3,17 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimStatsFunctions;
+import be.elevenways.hohenheim.host.ServerGlassView;
+import be.elevenways.hohenheim.host.WorkloadView;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -44,6 +48,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -205,6 +210,39 @@ class ServerPageJourneyTest extends HohenheimHttpTestBase {
             lists.get(0).requireFlat(lists.get(1), "step 3: and its Apps list");
             assertThat(HostOverviewState.workloadsOf(HohenheimSlugs.ADMIN, server, 4)).as("step 3: five apps listed")
                 .hasSize(5);
+
+            // 3b. An application made of releases reads as the release serving it, its own record never running: on the
+            //     Apps list its badge says Running, and the glass names the app once, never its release beside it.
+            int served = onServer(application(cleanUp, "page-served-" + tag), server);
+            InstanceModel instances = Models.get(InstanceModel.class);
+            int[] release = new int[1];
+            ApplicationReleases.inScopeUnchecked(served, () -> {
+                Row serving = instances.createEmptyRow();
+                serving.set(InstanceModel.NAME, "page-release-" + tag);
+                serving.set(InstanceModel.KIND, "hohenheim:release");
+                serving.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine")));
+                serving.set(InstanceModel.HOST_ID, server);
+                serving.set(InstanceModel.RUNTIME_ROLE, InstanceModel.ROLE_SERVING);
+                instances.save(serving);
+                release[0] = serving.get(InstanceModel.ID);
+            });
+            try {
+                instances.find().where(InstanceModel.ID.eq(release[0]))
+                    .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).bypassBehaviours().updateAll();
+                WorkloadView listed = HostOverviewState.workloadsOf(HohenheimSlugs.ADMIN, server, 4).stream()
+                    .filter(app -> ("page-served-" + tag).equals(app.name())).findFirst().orElseThrow();
+                assertThat(Objects.requireNonNull(listed.status()).key()).as("step 3b: the app's badge")
+                    .isEqualTo(InstanceModel.STATUS_RUNNING);
+                List<ServerGlassView.App> glass = ServerGlass.of(Objects.requireNonNull(
+                    Models.get(HostModel.class).findById(server)), operator).apps();
+                assertThat(glass).as("step 3b: the glass names the app once").extracting(ServerGlassView.App::name)
+                    .containsOnlyOnce("page-served-" + tag).doesNotContain("page-release-" + tag);
+                assertThat(glass).as("step 3b: and never says it was not started")
+                    .filteredOn(app -> ("page-served-" + tag).equals(app.name())).singleElement()
+                    .satisfies(app -> assertThat(app.state()).isNotEqualTo("not started yet"));
+            } finally {
+                ApplicationReleases.inScopeUnchecked(served, () -> HardDeletes.byId(instances, release[0]));
+            }
 
             // 4. A stopped app supplied no samples. The bars still sum to the server's readings, without
             //    claiming that everything outside the measured apps belongs to the server itself.

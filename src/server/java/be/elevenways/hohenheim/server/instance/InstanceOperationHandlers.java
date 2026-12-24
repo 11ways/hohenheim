@@ -55,8 +55,10 @@ import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.PlacementSurface;
 import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
@@ -72,6 +74,7 @@ import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.Applicability;
 import be.elevenways.zenit.server.operation.Availability;
+import be.elevenways.zenit.server.operation.CarriedOperations;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.OperationPipeline;
@@ -89,6 +92,7 @@ import be.elevenways.zenit.server.operation.InputScope;
 import be.elevenways.zenit.server.operation.OperationResumer;
 import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.peer.PeerCalls;
 import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
 
 import java.time.Duration;
@@ -743,6 +747,22 @@ public final class InstanceOperationHandlers {
                                   @Nullable Row instance) {
         return instance != null
             && !(OperationPipeline.offer(operation, access, instance) instanceof OperationPipeline.Offer.Hidden);
+    }
+
+    /**
+     * Whether a silent linked server's app offered {@code operation} to the caller as that server last told it: what
+     * the app's page has, never what may be done now ({@link #offered}, which hides every operation while it is silent
+     * and decides alone once it answers).
+     *
+     * @return false for this server's own app, and for one whose server answers
+     */
+    public static boolean offeredBeforeSilence(@NonNull Operation<Row, ?, ?> operation, @NonNull AccessContext access,
+                                               @NonNull Row instance) {
+        return instance instanceof HeldRow held && !PeerCalls.answers(held.peer())
+            && operation.has(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            && operation.gate().admits(access)
+            && !(CarriedOperations.toldOffers(operation, List.of(held)).getFirst()
+                instanceof OperationPipeline.Offer.Hidden);
     }
 
     /** {@link #offered(Operation, AccessContext, Row)} for a socket: its principal on the instance its route names. */

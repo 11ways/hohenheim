@@ -5,7 +5,6 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.runtime.WorkloadLane;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -63,7 +62,7 @@ public final class InstanceStatsPage implements RecordTab.Rendered<Row> {
         Conduit conduit = request.conduit();
         TrafficScreens.declareOn(conduit);
         HeldRow held = instance instanceof HeldRow kept ? kept : null;
-        Row runtime = held != null ? instance : ApplicationReleases.runtimeRowOf(instance);
+        Row runtime = AppRuntimes.of(instance);
         String key = held != null ? held.listKey() : String.valueOf((Object) instance.get(InstanceModel.ID));
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", instance.get(InstanceModel.NAME));

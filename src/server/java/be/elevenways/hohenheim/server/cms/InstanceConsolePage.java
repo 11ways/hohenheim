@@ -3,7 +3,6 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
-import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.ConsoleEpisodes;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.HohenheimIds;
@@ -85,10 +84,18 @@ public final class InstanceConsolePage implements ConsoleModes.Mode {
         return InstanceOperationHandlers.offered(InstanceOperations.CONSOLE_COMMAND, accessContext, record);
     }
 
-    /** The tab is in the strip while any console mode is offered; zenit-cms 404s it otherwise. */
+    /**
+     * The tab is in the strip while any console mode is offered; zenit-cms 404s it otherwise.
+     *
+     * AIDEV-NOTE: whether a linked server's app HAS a console is what that server told, silent now or not: a silent
+     * server's offers are all hidden, so asking those alone answered "Page not found" where the tab gate says that
+     * the server does not answer (RecordTabGate.Verdict.Silent), which also keeps the tab out of the strip meanwhile.
+     */
     @Override
     public boolean visibleFor(@NonNull Row record, @NonNull AccessContext accessContext) {
-        return this.modes.anyOffered(record, accessContext);
+        return this.modes.anyOffered(record, accessContext)
+            || InstanceOperationHandlers.offeredBeforeSilence(InstanceOperations.CONSOLE_COMMAND, accessContext,
+                record);
     }
 
     /** A linked server's app opens it too, where the console operation is offered as that server tells. */
@@ -130,8 +137,8 @@ public final class InstanceConsolePage implements ConsoleModes.Mode {
         // A linked server's app is its kept record: its status as that server keeps it, its template the one this
         // server keeps of that server's, its console that server's (the channel opens it by the app's key here).
         KeptRow held = instance instanceof KeptRow kept ? kept : null;
-        // An application runs nothing itself: its console and status are its serving release's.
-        Row runtime = held != null ? instance : ApplicationReleases.runtimeRowOf(instance);
+        // An application runs nothing itself: its console and status are its serving release's, wherever it lives.
+        Row runtime = AppRuntimes.of(instance);
         String status = runtime.get(InstanceModel.STATUS);
         boolean running = InstanceModel.STATUS_RUNNING.equals(status) || InstanceModel.STATUS_STARTING.equals(status);
         String stopCommand = (held == null ? WorkloadStop.of(instance)

@@ -522,13 +522,15 @@ public final class InstanceOverview {
      *
      * AIDEV-NOTE: whether its driver reads live stats depends on its host there, which this server does not hold (the
      * kept host id names another record here), so it is not judged here: that server's handler refuses a link of an
-     * app without the lane, and the gauges keep waiting. Whether it runs is the kept record's state.
+     * app without the lane, and the gauges keep waiting. Whether it runs is its kept runtime row's state.
      *
+     * @param runtime the kept row that runs: an application's serving release, else the app itself
      * @return the gauge widgets, memory first
      */
-    static @NonNull List<WidgetInstance> heldGauges(@NonNull KeptRow app, @NonNull LocaleChain locales,
-                                                   @Nullable MessageResolver resolver) {
-        return liveGauges(app, app.listKey(), List.of(), false, false, locales, resolver);
+    private static @NonNull List<WidgetInstance> heldGauges(@NonNull KeptRow app, @NonNull Row runtime,
+                                                           @NonNull LocaleChain locales,
+                                                           @Nullable MessageResolver resolver) {
+        return liveGauges(runtime, app.listKey(), List.of(), false, false, locales, resolver);
     }
 
     /**
@@ -541,8 +543,9 @@ public final class InstanceOverview {
     static @NonNull List<WidgetInstance> heldResourceGauges(@NonNull KeptRow app, @NonNull List<? extends Row> volumes,
                                                            @NonNull LocaleChain locales,
                                                            @Nullable MessageResolver resolver) {
-        List<WidgetInstance> gauges = new ArrayList<>(heldGauges(app, locales, resolver));
-        gauges.add(AppOverview.gauge(HohenheimMicrocopy.INSTANCE_OVERVIEW.of("disk"), diskUsage(app, locales,
+        Row runtime = AppRuntimes.of(app);
+        List<WidgetInstance> gauges = new ArrayList<>(heldGauges(app, runtime, locales, resolver));
+        gauges.add(AppOverview.gauge(HohenheimMicrocopy.INSTANCE_OVERVIEW.of("disk"), diskUsage(runtime, locales,
             resolver)));
         gauges.addAll(volumeGauges(volumes));
         return gauges;

@@ -870,6 +870,39 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             assertThat(readsAt.get(4)).as("step 2b: the same reads for four rows as for two")
                 .isEqualTo(readsAt.get(2));
 
+            // 2b2. Stop, Restart and the console line of the Instances list ask what runs of each application's serving
+            //      release: one read of the instances for the three verbs together, for two rows as for four, and none
+            //      of them reads as not running.
+            for (int size : List.of(2, 4)) {
+                List<Row> page = released.subList(0, size);
+                inRequest(request -> {
+                    DatasourceProbe verbProbe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
+                    List<String> dead = new ArrayList<>();
+                    int reads;
+                    try (DatasourceProbe.Armed ignored = verbProbe.recordStatements();
+                         DatasourceProbe.Armed onlyThis = verbProbe.measuringOnlyThisThread()) {
+                        verbProbe.reset();
+                        for (Operation<Row, ?, ?> verb : List.of(InstanceOperations.STOP,
+                                InstanceOperations.RESTART_NOW, InstanceOperations.CONSOLE_COMMAND)) {
+                            PanelAction<Row> action = InstanceActions.placedOperator().stream()
+                                .filter(placed -> placed.id().equals(verb.id())).findFirst().orElseThrow();
+                            Predicate<Row> hidden = action.hiddenOn(page, request.access());
+                            Function<Row, @Nullable Microcopy> reasons = action.disabledOn(page, request.access());
+                            for (Row app : page) {
+                                Microcopy reason = reasons.apply(app);
+                                if (hidden.test(app) || reason != null && "power_not_running".equals(reason.key())) {
+                                    dead.add(verb.id() + " of " + app.get(InstanceModel.NAME));
+                                }
+                            }
+                        }
+                        reads = tableCounts(verbProbe.preparedStatements(), "instances").get("instances");
+                    }
+                    assertThat(dead).as("step 2b2: each verb of " + size + " live applications has what runs").isEmpty();
+                    assertThat(reads).as("step 2b2: THE ASSERTION, the releases read once for the page of " + size)
+                        .isLessThanOrEqualTo(1);
+                });
+            }
+
             // 2c. (LE8) THE ASSERTION: the whole Apps list, traced per table to the Hohenheim frames that asked. Four
             //     more apps of the same shape read every table as often as four did, but the two the source check
             //     resolves per application as a deploy does (ApplicationReleases.PendingReads): its variables and its

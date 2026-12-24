@@ -1330,6 +1330,21 @@ class LinkedServersJourneyTest {
             assertThat(asAdministrator(releasingPage).body()).as("step 11b: no Move host offered")
                 .doesNotContain(InstanceOperations.MIGRATE.id().getPath());
 
+            //      Nothing serves it: its Stop and Restart are dead, saying so. Once a release of it runs on Kuifje they
+            //      are live, and its console and gauges are that release's, read from the releases the master keeps of
+            //      Kuifje. Red before: the app's own kept record, which never runs, answered for all of them.
+            assertThat(asAdministrator(releasingPage).body()).as("step 11b: Stop and Restart in sight, dead")
+                .contains("stop_instance").contains("restart_instance").contains("It is not running");
+            assertThat(kuifje.ask("serve-release " + releasing)).isEqualTo("ok");
+            settle(kuifje);
+            awaitSyncs();
+            assertThat(asAdministrator(releasingPage).body()).as("step 11b: THE ASSERTION, live once a release runs")
+                .contains("stop_instance").contains("restart_instance").doesNotContain("It is not running")
+                .contains("hh-instance-gauges");
+            assertThat(asAdministrator("/admin/" + HohenheimSlugs.INSTANCES + "/" + peer + "-" + releasing + "/page/"
+                + HohenheimSlugs.Tab.CONSOLE).body()).as("step 11b: its console is the running release's")
+                .contains("<pl-terminal");
+
             // 11c. Kuifje's stack opens on the master's Stacks page, the page a stack of the master opens, its overview
             //      drawn from what Kuifje told. Kuifje tells that Deploy applies to it and Stop and Roll back do not (it
             //      runs nothing and has no deployment to go back to); its Services tab, which shows what runs on
@@ -2087,9 +2102,31 @@ class LinkedServersJourneyTest {
 
             // 12. Kuifje does not answer: its app's page says so once, since when, offers Try again (the Servers list's
             //     re-check of Kuifje's link) and none of Kuifje's verbs, and shows what the master remembers of it.
+            List<String> offeredTabs = pagesLinked(asAdministrator(appPage).body(), appBase);
+            assertThat(offeredTabs).as("step 12: the tabs its page offers while Kuifje answers").contains(
+                HohenheimSlugs.Tab.CONSOLE, HohenheimSlugs.Tab.STATS, HohenheimSlugs.Tab.BACKUPS,
+                HohenheimSlugs.Tab.MIGRATE);
             relay.retarget(closedPort());
             LinkedServers.sweep();
             awaitSyncs();
+            //     A tab offered a moment ago says Kuifje does not answer, by its own address; one never offered for
+            //     Kuifje's app stays not found. Red before: the Console tab was not found too, as every offer of a
+            //     silent server's app is hidden and the tab asked those alone whether it is there.
+            for (String tab : offeredTabs) {
+                HttpResponse<String> silentTab = asAdministrator(appBase + "/page/" + tab);
+                if (RecordOverview.SLUG.equals(tab)) {
+                    assertThat(silentTab.statusCode()).as("step 12: its overview still opens").isEqualTo(200);
+                    continue;
+                }
+                assertThat(silentTab.statusCode()).as("step 12: THE ASSERTION, %s is not available now, never not"
+                    + " found", tab).isEqualTo(503);
+                assertThat(silentTab.body()).as("step 12: %s names who does not answer", tab)
+                    .contains("Kuifje does not answer now");
+            }
+            for (String never : List.of(HohenheimSlugs.Tab.FILES, HohenheimSlugs.Tab.SHELL)) {
+                assertThat(asAdministrator(appBase + "/page/" + never).statusCode())
+                    .as("step 12: %s was never offered for it", never).isEqualTo(404);
+            }
             //     A live view of Kuifje's app opened now is refused before anything is sent, in those words too.
             int silentSent = relay.accepted();
             DomainRefusal silentGauges = assertThrows(DomainRefusal.class, () -> RelayedChannels.handler(

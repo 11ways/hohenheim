@@ -777,6 +777,27 @@ public final class ApplicationReleases {
         return workload;
     }
 
+    /**
+     * {@link #ownedServing} among one application's releases already in hand: a linked server's, which are no rows of
+     * this server's table.
+     *
+     * @return the newest serving release, null when none serves
+     */
+    public static @Nullable Row servingAmong(@NonNull Collection<? extends Row> releases) {
+        Row serving = null;
+        int newest = 0;
+        for (Row release : releases) {
+            int id = release.get(InstanceModel.ID);
+            if (InstanceModel.MODEL_ID.toString().equals(release.get(InstanceModel.GENERATED_FOR_MODEL))
+                    && InstanceModel.ROLE_SERVING.equals(release.get(InstanceModel.RUNTIME_ROLE))
+                    && (serving == null || id > newest)) {
+                serving = release;
+                newest = id;
+            }
+        }
+        return serving;
+    }
+
     /** Every application's serving releases. */
     private static @NonNull QueryBuilder<Row> servingReleases() {
         return Models.get(InstanceModel.class).find()

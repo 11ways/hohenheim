@@ -4,7 +4,6 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimStatsFunctions;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.HostDisk;
@@ -154,7 +153,7 @@ final class UsageScreens {
                                   TrafficScreens.@NonNull Asked asked) {
         // An application runs nothing itself: its samples and limits are its serving release's container's. A linked
         // server's app is its kept record: its kept figures are that server's, never read here.
-        Row runtime = held ? app : ApplicationReleases.runtimeRowOf(app);
+        Row runtime = AppRuntimes.of(app);
         UsageReads.Read read = held ? null : invoke(UsageReads.READ_APP, viewer, app,
             new UsageReads.AppReadInput(asked.window().storageKey(), asked.until()));
         ResourceLimits limits = ResourceLimits.fromSettings(InstanceResize.settingsOf(runtime));

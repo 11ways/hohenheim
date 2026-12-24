@@ -31,6 +31,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.text.InOrder;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.history.HistoryVisibility;
@@ -888,6 +889,9 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             int id = app.get(InstanceModel.ID);
             // 1. Nothing serves yet and nothing ever did: it is not deployed yet.
             assertThat(headlineOf(id)).as("step 1: no release ever, so it is not deployed yet").isEqualTo("not_deployed");
+            assertThat(List.of(deadBecause(InstanceOperations.STOP, id),
+                    deadBecause(InstanceOperations.RESTART_NOW, id)))
+                .as("step 1: nothing serves it, so Stop and Restart are dead").containsOnly("power_not_running");
 
             // 2. Its serving release runs: the app is live, and its overview says so.
             ApplicationReleases.inScopeUnchecked(id, () -> {
@@ -908,6 +912,18 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             assertThat(live).as("step 2: the overview's band reads healthy, its resources running")
                 .contains("data-cms-health-state=\"ok\"")
                 .doesNotContain("It is not running, so it uses none.");
+
+            // 2a. Its Stop and Restart are live, as its release runs. Red before: both read the application's own record,
+            //     which stays "created", and were dead with "It is not running" on every live application.
+            assertThat(live).as("step 2a: both stand on its page, neither says it does not run")
+                .contains("/invoke/hohenheim.stop_instance").contains("/invoke/hohenheim.restart_instance")
+                .doesNotContain("It is not running");
+            assertThat(deadBecause(InstanceOperations.STOP, id)).as("step 2a: THE ASSERTION, Stop is live").isEmpty();
+            assertThat(deadBecause(InstanceOperations.RESTART_NOW, id)).as("step 2a: and Restart has what to restart")
+                .isNotEqualTo("power_not_running");
+            assertThat(adminGet("/admin/instances?filter.status=running").body())
+                .as("step 2a: so does its row in the list").contains("app-journey-released")
+                .doesNotContain("It is not running");
 
             // 2b. The Instances list draws and filters the release's status: the app is among the running ones, read
             //     as Running there, and no longer among the never-started.
@@ -955,8 +971,15 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             assertThat(adminGet("/admin/instances/" + id).body()).as("step 2f: the form tab names the app")
                 .doesNotContain("Edit instance");
 
-            // 3. The release stopped: so is the app.
+            // 2g. While its release is held by a backup, Stop waits for it in those words, never "not running".
+            status(release[0], InstanceModel.STATUS_CAPTURING);
+            assertThat(deadBecause(InstanceOperations.STOP, id)).as("step 2g: the backup holds it")
+                .isEqualTo("instance_busy");
+
+            // 3. The release stopped: so is the app, and nothing is left to stop.
             status(release[0], InstanceModel.STATUS_STOPPED);
+            assertThat(deadBecause(InstanceOperations.STOP, id)).as("step 3: a stopped app's Stop is dead")
+                .isEqualTo("power_not_running");
             assertThat(headlineOf(id)).as("step 3: a stopped release is a stopped app").isEqualTo("stopped");
             assertThat(adminGet("/admin/instances?filter.status=stopped").body())
                 .as("step 3: Status 'Stopped' now keeps it").contains("app-journey-released");
@@ -971,6 +994,14 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             }
             localBefore.restore();
         }
+    }
+
+    /** @return the key of the words the operator's verb is dead with on this app, empty while it is live */
+    private static String deadBecause(Operation<Row, ?, ?> verb, int instanceId) {
+        Microcopy reason = InstanceActions.placedOperator().stream()
+            .filter(action -> action.id().equals(verb.id())).findFirst().orElseThrow()
+            .disabledFor(Models.get(InstanceModel.class).findById(instanceId), TenantConduits.operator());
+        return reason == null ? "" : reason.key();
     }
 
     private static String headlineOf(int instanceId) {

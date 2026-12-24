@@ -14,6 +14,7 @@ import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.server.peer.KeptRecords;
 import be.elevenways.zenit.server.peer.KeptRow;
 import java.util.Objects;
+import java.util.function.Function;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
@@ -149,8 +150,10 @@ final class InstanceActions {
             .inlineInRow(false)
             .inDestructiveTail(false)
             .hiddenWhen(InstanceActions::powerless)
-            .disabledWhen((row, access) -> firstOf(busy(row),
-                runs(row) ? null : HohenheimMicrocopy.INSTANCE.of("power_not_running")))
+            .disabledWhenAmong((rows, access) -> {
+                Function<Row, Row> runtimes = AppRuntimes.among(rows);
+                return row -> firstOf(busy(row, runtimes.apply(row)), notRunning(runtimes.apply(row)));
+            })
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("stop"),
                 HohenheimMicrocopy.INSTANCE.of("stop_confirm"), ActionStyle.DESTRUCTIVE))
             .build();
@@ -171,8 +174,13 @@ final class InstanceActions {
             .inlineInRow(false)
             .hiddenWhen(InstanceActions::powerless)
             // A host refusing the record says so before "not running": Start would not bring it up there either.
-            .disabledWhen((row, access) -> firstOf(busy(row), OwnedInstances.placementReasonOf(row, delegated, access),
-                runs(row) ? null : HohenheimMicrocopy.INSTANCE.of("power_not_running")))
+            .disabledWhenAmong((rows, access) -> {
+                Function<Row, Row> runtimes = AppRuntimes.among(rows);
+                OwnedInstances.Placements placements = OwnedInstances.Placements.of(rows);
+                return row -> firstOf(busy(row, runtimes.apply(row)),
+                    OwnedInstances.placementReasonOf(row, delegated, access, placements),
+                    notRunning(runtimes.apply(row)));
+            })
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("restart"),
                 HohenheimMicrocopy.INSTANCE.of("restart_confirm"), ActionStyle.DEFAULT))
             .build();
@@ -183,10 +191,15 @@ final class InstanceActions {
         return !InstanceKinds.isUserDeployable(row.get(InstanceModel.KIND)) || InstanceModel.isTerminating(row);
     }
 
-    /** @return whether something runs that Stop and Restart take down ({@link InstanceStatus#stoppable}) */
-    private static boolean runs(@NonNull Row row) {
-        return InstanceStatus.forToken(row.get(InstanceModel.STATUS)) instanceof InstanceStatus status
-            && status.stoppable();
+    /**
+     * AIDEV-NOTE: asked of the app's runtime row ({@link AppRuntimes}), never of its own: an application's own record
+     * stays "created" beside the release serving its visitors, so Stop and Restart were dead on every live one.
+     *
+     * @return why Stop and Restart have nothing to take down ({@link InstanceStatus#stoppable}), null while they do
+     */
+    private static @Nullable Microcopy notRunning(@NonNull Row runtime) {
+        return InstanceStatus.forToken(runtime.get(InstanceModel.STATUS)) instanceof InstanceStatus status
+            && status.stoppable() ? null : HohenheimMicrocopy.INSTANCE.of("power_not_running");
     }
 
     /**
@@ -194,9 +207,14 @@ final class InstanceActions {
      *         a move), its stored status named; null while none does
      */
     private static @Nullable Microcopy busy(@NonNull Row row) {
-        return InstanceModel.isOperable(row) ? null
-            : HohenheimViolations.instanceRefusalText("instance_busy", row, null)
-                .withArg("status", String.valueOf((Object) row.get(InstanceModel.STATUS)));
+        return busy(row, row);
+    }
+
+    /** {@link #busy(Row)} of an app whose runtime row may be the one held, in words naming the app. */
+    private static @Nullable Microcopy busy(@NonNull Row row, @NonNull Row runtime) {
+        Row held = !InstanceModel.isOperable(row) ? row : !InstanceModel.isOperable(runtime) ? runtime : null;
+        return held == null ? null : HohenheimViolations.instanceRefusalText("instance_busy", row, null)
+            .withArg("status", String.valueOf((Object) held.get(InstanceModel.STATUS)));
     }
 
     /** @return the first reason of these that holds, null when none does */
@@ -458,7 +476,10 @@ final class InstanceActions {
                     .withArg("name", request.subject().get(InstanceModel.NAME))))
             .inlineOnRecord(false)
             .inlineInRow(false)
-            .hiddenWhen(row -> !InstanceModel.STATUS_RUNNING.equals(row.get(InstanceModel.STATUS)))
+            .hiddenWhenAmong((rows, access) -> {
+                Function<Row, Row> runtimes = AppRuntimes.among(rows);
+                return row -> !InstanceModel.STATUS_RUNNING.equals(runtimes.apply(row).get(InstanceModel.STATUS));
+            })
             .confirmation(ConfirmationSpec.of(InstanceOperations.CONSOLE_COMMAND.label(),
                 HohenheimMicrocopy.INSTANCE_CONSOLE.of("send"),
                 HohenheimMicrocopy.INSTANCE.of("console_command_confirm"), ActionStyle.DEFAULT))

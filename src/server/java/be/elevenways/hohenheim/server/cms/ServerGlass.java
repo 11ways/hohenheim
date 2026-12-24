@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.ServerScreens;
@@ -38,8 +39,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 /**
  * The picture of a server's machine itself on its own screen (board FO163 screen 1), built from the reads its pages
@@ -67,9 +71,13 @@ final class ServerGlass {
     private ServerGlass() {
     }
 
-    /** One app as the glass says it: its words, its mark, whether it counts as running and needs attention. */
-    private record Shown(@NonNull Row app, @NonNull Microcopy state, @NonNull StatusDotStatus dot, boolean running,
-                         boolean starting, boolean trouble) {
+    /**
+     * One app as the glass says it: its words, its mark, whether it counts as running and needs attention.
+     *
+     * @param runtime the row whose status speaks for it: an application's serving release, else the app itself
+     */
+    private record Shown(@NonNull Row app, @NonNull Row runtime, @NonNull Microcopy state,
+                         @NonNull StatusDotStatus dot, boolean running, boolean starting, boolean trouble) {
     }
 
     /**
@@ -90,8 +98,18 @@ final class ServerGlass {
         List<Integer> serverIds = new ArrayList<>();
         for (Row record : machine.records()) {
             serverIds.add(record.get(HostModel.ID));
-            for (Row app : HostOverviewState.Placed.on(record.get(HostModel.ID)).instances()) {
-                apps.add(shown(app, record, justStarted ? upSince : null, words));
+            List<Row> placed = HostOverviewState.Placed.on(record.get(HostModel.ID)).instances();
+            Set<Integer> placedIds = new HashSet<>();
+            for (Row app : placed) {
+                placedIds.add(app.get(InstanceModel.ID));
+            }
+            Function<Row, Row> runtimes = AppRuntimes.among(placed);
+            for (Row app : placed) {
+                // A release beside its application is that one app: said once, by the application's name.
+                int owner = ApplicationReleases.linkOwnerOf(app);
+                if (owner == (int) app.get(InstanceModel.ID) || !placedIds.contains(owner)) {
+                    apps.add(shown(app, runtimes.apply(app), record, justStarted ? upSince : null, words));
+                }
             }
         }
         apps.sort(Comparator.comparing((Shown shown) -> !shown.trouble())
@@ -104,7 +122,7 @@ final class ServerGlass {
         List<Microcopy> attention = new ArrayList<>();
         for (Shown shown : apps) {
             if (shown.trouble()) {
-                attention.add(stopped(shown.app(), "glass_trouble_"));
+                attention.add(stopped(shown.app(), shown.runtime(), "glass_trouble_"));
             }
         }
         for (UsageView.Disk disk : disks) {
@@ -165,43 +183,47 @@ final class ServerGlass {
     }
 
     /**
+     * @param runtime the row whose status speaks for the app ({@link AppRuntimes})
      * @param server  the server's record; one Hohenheim cannot ask leaves its apps' state not known
      * @param upSince when the server started, while it just did: an app not seen running since then is starting, and
      *                one stopped does not start by itself; null otherwise
      * @return the app as the glass says it, by its stored status's member (an unknown token: its state is not known)
      */
-    private static @NonNull Shown shown(@NonNull Row app, @NonNull Row server, @Nullable Instant upSince,
-                                        @NonNull Reader words) {
-        InstanceStatus status = InstanceStatus.forToken(app.get(InstanceModel.STATUS));
+    private static @NonNull Shown shown(@NonNull Row app, @NonNull Row runtime, @NonNull Row server,
+                                        @Nullable Instant upSince, @NonNull Reader words) {
+        InstanceStatus status = InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
         if (status == null || (status == InstanceStatus.RUNNING || status == InstanceStatus.STARTING)
-                && StatusDoubt.serverUnread(app, server)) {
-            return new Shown(app, glass("glass_app_unknown"), StatusDotStatus.OFFLINE, false, false, false);
+                && StatusDoubt.serverUnread(runtime, server)) {
+            return new Shown(app, runtime, glass("glass_app_unknown"), StatusDotStatus.OFFLINE, false, false, false);
         }
-        Shown starting = new Shown(app, glass("glass_app_starting"), StatusDotStatus.OFFLINE, false, true, false);
+        Shown starting = new Shown(app, runtime, glass("glass_app_starting"), StatusDotStatus.OFFLINE, false, true,
+            false);
         return switch (status) {
             case RUNNING -> {
-                Instant observed = app.get(InstanceModel.STATUS_OBSERVED_AT);
-                Instant since = app.get(InstanceModel.STARTED_AT);
+                Instant observed = runtime.get(InstanceModel.STATUS_OBSERVED_AT);
+                Instant since = runtime.get(InstanceModel.STARTED_AT);
                 boolean seen = upSince == null || observed != null && observed.isAfter(upSince)
                     || since != null && since.isAfter(upSince);
-                yield !seen ? starting : new Shown(app, since == null ? glass("glass_app_running")
+                yield !seen ? starting : new Shown(app, runtime, since == null ? glass("glass_app_running")
                     : glass("glass_app_since").withArg("today",
                         sameDay(words, since, Now.instant()) ? "yes" : "no")
                     .withArg("at", since), StatusDotStatus.ONLINE, true, false, false);
             }
             case STARTING -> starting;
-            case CREATED -> new Shown(app, glass("glass_app_created"), StatusDotStatus.OFFLINE, false, false, false);
-            case STOPPED -> new Shown(app, glass(upSince == null ? "glass_app_stopped" : "glass_app_stays_stopped"),
-                StatusDotStatus.OFFLINE, false, false, false);
-            case ERROR -> new Shown(app, stopped(app, "glass_app_"), StatusDotStatus.DESTRUCTIVE,
-                InstanceStatusReconciler.runningAfterError(app), false, true);
-            case CAPTURING -> new Shown(app, glass("glass_app_capturing"), StatusDotStatus.ONLINE, true, false,
+            case CREATED -> new Shown(app, runtime, glass("glass_app_created"), StatusDotStatus.OFFLINE, false, false,
                 false);
-            case RESTORING -> new Shown(app, glass("glass_app_restoring"), StatusDotStatus.OFFLINE, false, false,
+            case STOPPED -> new Shown(app, runtime, glass(upSince == null ? "glass_app_stopped"
+                : "glass_app_stays_stopped"), StatusDotStatus.OFFLINE, false, false, false);
+            case ERROR -> new Shown(app, runtime, stopped(app, runtime, "glass_app_"), StatusDotStatus.DESTRUCTIVE,
+                InstanceStatusReconciler.runningAfterError(runtime), false, true);
+            case CAPTURING -> new Shown(app, runtime, glass("glass_app_capturing"), StatusDotStatus.ONLINE, true, false,
                 false);
-            case MIGRATING -> new Shown(app, glass("glass_app_moving"), StatusDotStatus.OFFLINE, false, false, false);
-            case DESTROYING -> new Shown(app, glass("glass_app_removing"), StatusDotStatus.OFFLINE, false, false,
+            case RESTORING -> new Shown(app, runtime, glass("glass_app_restoring"), StatusDotStatus.OFFLINE, false,
+                false, false);
+            case MIGRATING -> new Shown(app, runtime, glass("glass_app_moving"), StatusDotStatus.OFFLINE, false, false,
                 false);
+            case DESTROYING -> new Shown(app, runtime, glass("glass_app_removing"), StatusDotStatus.OFFLINE, false,
+                false, false);
         };
     }
 
@@ -210,16 +232,16 @@ final class ServerGlass {
      *               ({@code glass_trouble_})
      * @return what stopped an app in ERROR, by its stored stoppage (WorkloadErrors), at the moment it was stamped
      */
-    private static @NonNull Microcopy stopped(@NonNull Row app, @NonNull String prefix) {
-        if (InstanceStatusReconciler.runningAfterError(app)) {
+    private static @NonNull Microcopy stopped(@NonNull Row app, @NonNull Row runtime, @NonNull String prefix) {
+        if (InstanceStatusReconciler.runningAfterError(runtime)) {
             return glass(prefix + "running_after_error").withArg("app", app.get(InstanceModel.NAME));
         }
-        String kind = switch (WorkloadErrors.stoppageOf(app)) {
+        String kind = switch (WorkloadErrors.stoppageOf(runtime)) {
             case AFTER_ERROR -> "stopped_itself";
             case START_FAILED -> "not_started";
             case DEPLOY_FAILED -> "deploy_failed";
         };
-        Instant at = app.get(InstanceModel.STOPPAGE_AT);
+        Instant at = runtime.get(InstanceModel.STOPPAGE_AT);
         return glass(prefix + kind).withArg("app", String.valueOf((Object) app.get(InstanceModel.NAME)))
             .withArg("known", at == null ? "no" : "yes").withArg("at", at);
     }

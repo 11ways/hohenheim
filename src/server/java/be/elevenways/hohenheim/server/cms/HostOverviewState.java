@@ -715,12 +715,14 @@ public final class HostOverviewState {
         Map<Integer, UsageReads.AppNow> used = UsageReads.lastMinute(appIds);
         Map<String, Row> owned = placed.owned();
         List<WorkloadView> workloads = new ArrayList<>();
+        // An application's badge is its serving release's status: its own record never runs.
+        Function<Row, Row> runtimes = AppRuntimes.among(placed.instances());
         for (Row instance : placed.instances()) {
             UsageReads.AppNow last = used.get(ApplicationReleases.linkOwnerOf(instance));
             workloads.add(new WorkloadView(
                 String.valueOf((Object) instance.get(InstanceModel.NAME)),
                 WorkloadTier.INSTANCE, AppDirectory.kindOf(instance),
-                EnumBadgeState.ofNullable(InstanceModel.STATUS, instance.get(InstanceModel.STATUS)),
+                EnumBadgeState.ofNullable(InstanceModel.STATUS, runtimes.apply(instance).get(InstanceModel.STATUS)),
                 bookedBytes(instance.get(InstanceModel.CAPACITY_MB)),
                 // A release row is not served by the instance list; the route sends it to
                 // its application's Deploys tab instead of a 404.
