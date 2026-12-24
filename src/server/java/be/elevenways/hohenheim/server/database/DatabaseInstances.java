@@ -525,15 +525,26 @@ public final class DatabaseInstances {
 
     /** Live state of the instance serving a database; never throws (see {@link ContainerState}). */
     public static ManagedDatabase.@NonNull LiveStatus liveStatus(int databaseId) {
-        return liveStatus(owned(databaseId));
+        return liveStatusOf(owned(databaseId));
     }
 
     /** {@link #liveStatus(int)} for a host record. */
     public static ManagedDatabase.@NonNull LiveStatus liveStatus(@NonNull EngineHost host) {
-        return liveStatus(ownedBy(host));
+        return liveStatusOf(ownedBy(host));
     }
 
-    private static ManagedDatabase.@NonNull LiveStatus liveStatus(@Nullable Row instance) {
+    /**
+     * @param instance the instance serving a database ({@link #owned(int)}), null for none
+     * @return whether it is meant to run: its record claims a workload, so one found down went down by itself, as a
+     *         server the kernel killed does. False for one somebody stopped (the only thing that writes a server
+     *         stopped), one never started and one being removed.
+     */
+    static boolean meantToRun(@Nullable Row instance) {
+        return instance != null && InstanceModel.SERVABLE_STATUSES.contains(instance.get(InstanceModel.STATUS));
+    }
+
+    /** {@link #liveStatus(int)} for the instance serving it, null for none. */
+    static ManagedDatabase.@NonNull LiveStatus liveStatusOf(@Nullable Row instance) {
         if (instance == null) {
             return new ManagedDatabase.LiveStatus(ContainerState.ABSENT, null);
         }
@@ -976,6 +987,21 @@ public final class DatabaseInstances {
             throw new IOException("Instance " + instanceId + " runs no engine of a managed database");
         }
         awaitServing(host, instanceId);
+    }
+
+    /** @return whether the engine this instance runs answers its readiness probe now: one look, never a wait */
+    static boolean answers(@NonNull Row instance) {
+        EngineHost host = engineHostOf(instance);
+        String handle = handleOf(instance);
+        if (host == null || handle == null) {
+            return false;
+        }
+        try {
+            return ManagedDatabase.answersReady(new HostService().clientFor(HostModel.nameOf(host.serverId())), handle,
+                host.engine(), host.rootUser(), host.rootPassword(), host.initDatabase());
+        } catch (IOException | RuntimeException unanswered) {
+            return false;
+        }
     }
 
     /** @return the engine host owning this instance (a dedicated database or a shared engine), null for none */

@@ -79,9 +79,12 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.InetAddress;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -418,13 +421,15 @@ class AlertsTest {
         // The MCP reader is also the sole inbox recipient throughout the journey.
         AccessContext operator = TenantConduits.operator();
         Integer previous = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.MAX_DUMP_MB);
+        Duration clock = Now.offset();
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, 1);
         try (DumpTargetFixture target = DumpTargetFixture.install("cap-alert-target")) {
             Row shop = DumpTargetFixture.databaseRow("shop", DatabaseModel.ENGINE_POSTGRES);
             // The service's own dump of a backup, over a daemon whose dump is half a megabyte past the setting, or
-            // refused by the engine when a refusal is staged.
+            // refused by the engine as often as a refusal is staged. The server of "offline" stays silent for as long
+            // as a pass waits for it, which a look at it takes from the clock.
             ScriptedDumpDocker docker = new ScriptedDumpDocker(new byte[(int) (ByteUnit.MEGABYTE.factor() * 3 / 2)]);
-            AtomicReference<IOException> refusal = new AtomicReference<>();
+            Queue<IOException> refusals = new ConcurrentLinkedQueue<>();
             DatabaseService service = new DatabaseService() {
                 @Override
                 public List<Summary> summaries() {
@@ -435,11 +440,20 @@ class AlertsTest {
                 }
 
                 @Override
+                public Look look(String name, LookRound round) {
+                    if (name.equals("shop")) {
+                        return Look.SERVES;
+                    }
+                    Now.setOffset(Now.offset().plusMinutes(2));
+                    return Look.DOWN;
+                }
+
+                @Override
                 public Path backupToFile(Row database, Path directory, String baseName,
                                          InstanceOperationLock.@NonNull Contention contention,
                                          @NonNull DumpForm form) throws IOException {
                     String name = database.get(DatabaseModel.NAME);
-                    IOException refused = refusal.getAndSet(null);
+                    IOException refused = refusals.poll();
                     if (refused != null) {
                         throw refused;
                     }
@@ -452,7 +466,7 @@ class AlertsTest {
 
             // 1. THE ASSERTION: the 1.5 MB dump is stored past the 1 MB setting, and nobody is alerted. Red before:
             //    refused at the cap ("exceeds the configured cap"), the database left with no backup.
-            assertThat(DatabaseBackups.backUpOrAlert(service, "shop", InstanceOperationLock.Contention.QUEUE))
+            assertThat(DatabaseBackups.attempt(service, "shop", InstanceOperationLock.Contention.QUEUE))
                 .as("step 1: THE ASSERTION, the nightly dump past the setting is stored").isNull();
             assertThat(DatabaseBackups.newestOf(List.of((Integer) shop.get(DatabaseModel.ID)))
                     .get((Integer) shop.get(DatabaseModel.ID)))
@@ -462,13 +476,15 @@ class AlertsTest {
             // 2. The next night's dump fails: the administrator reads why in words, the server log too, and a credential
             //    the client quoted is redacted from all of them.
             String marker = "synthetic-redis-credential";
-            refusal.set(new IOException("redis-cli: Could not connect to Redis at redis://user:" + marker + "@fixture"));
+            IOException refusal = new IOException("redis-cli: Could not connect to Redis at redis://user:" + marker
+                + "@fixture");
+            refusals.add(refusal);
             List<String> logged = new CopyOnWriteArrayList<>();
             BlastLog.LogSink previousSink = BlastLog.getLogSink();
             String shopFailure;
             LogLines.captureInto(logged);
             try {
-                shopFailure = DatabaseBackups.backUpOrAlert(service, "shop", InstanceOperationLock.Contention.QUEUE);
+                shopFailure = DatabaseBackups.attempt(service, "shop", InstanceOperationLock.Contention.QUEUE).told();
             } finally {
                 BlastLog.setLogSink(previousSink);
             }
@@ -513,22 +529,25 @@ class AlertsTest {
                 .containsExactlyInAnyOrder(shopAlert, offlineAlert);
 
             // 5. If neither eligible database can be backed up the task still fails.
-            refusal.set(new IOException("redis-cli: Could not connect to Redis at redis://user:" + marker + "@fixture"));
+            //    Its second try is refused as its first was, and each is alerted once, for how it ended.
+            refusals.addAll(List.of(refusal, refusal));
             BackupDatabases.Outcome failed = BackupDatabases.backupAll(service);
             assertThat(failed.backedUp()).isZero();
-            assertThat(failed.failures()).containsExactly(unreachable, shopFailure);
+            assertThat(failed.failures()).containsExactly(shopFailure, unreachable);
+            assertThat(refusals).as("step 5: it was tried twice").isEmpty();
             BackupDatabases allFailed = new BackupDatabases();
             assertThatThrownBy(() -> failed.reportTo(new DefaultTaskContext(allFailed)))
                 .isInstanceOfSatisfying(Violations.class, violations ->
                     assertThat(operator.text(violations.all().getFirst().message()))
                         .contains("Databases backed up: 0. Failed: 2.", unreachable, shopFailure));
-            assertThat(allFailed.getReports()).containsExactly(unreachable, shopFailure);
+            assertThat(allFailed.getReports()).containsExactly(shopFailure, unreachable);
             assertThat(Models.get(NotificationInboxModel.class).find().all())
                 .as("step 5: each eligible database alerted once more")
                 .allSatisfy(item -> assertThat((Integer) item.get(NotificationInboxModel.REPEATS)).isEqualTo(2))
                 .extracting(item -> (String) item.get(NotificationInboxModel.BODY))
                 .containsExactlyInAnyOrder(shopAlert, offlineAlert);
         } finally {
+            Now.setOffset(clock);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, previous);
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("shop"));
         }
@@ -537,7 +556,7 @@ class AlertsTest {
     private static DatabaseService.Summary engine(String name, ContainerState state, boolean ephemeral) {
         boolean running = state == ContainerState.RUNNING;
         return new DatabaseService.Summary(name, DatabaseModel.ENGINE_POSTGRES, "", "appdb", "appuser",
-            ephemeral, "local", DatabaseModel.STATUS_ACTIVE, running, state, null,
+            ephemeral, "local", DatabaseModel.STATUS_ACTIVE, running, state, state != ContainerState.STOPPED, null,
             running ? WorkloadLiveness.SERVING : WorkloadLiveness.UNKNOWN, DatabaseModel.PLACEMENT_DEDICATED, null);
     }
 

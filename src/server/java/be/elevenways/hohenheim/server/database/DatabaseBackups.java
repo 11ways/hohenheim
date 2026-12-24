@@ -219,18 +219,18 @@ public final class DatabaseBackups {
         if (own != null) {
             Row row = Models.get(BackupTargetModel.class).findById(own);
             if (row == null) {
-                throw new BackupStorages.Failure(HohenheimMicrocopy.DATABASE.of("back_up_own_target_missing"));
+                throw BackupStorages.Failure.notSet(HohenheimMicrocopy.DATABASE.of("back_up_own_target_missing"));
             }
             return new Destination(own, String.valueOf((Object) row.get(BackupTargetModel.NAME)), row);
         }
         String name = configuredTargetName();
         if (name == null) {
-            throw new BackupStorages.Failure(HohenheimMicrocopy.VIOLATIONS.of("database_backup_target_required")
+            throw BackupStorages.Failure.notSet(HohenheimMicrocopy.VIOLATIONS.of("database_backup_target_required")
                 .withArg("setting", HohenheimSettings.Database.BACKUP_TARGET.getPath()));
         }
         Row row = targetRow(name);
         if (row == null) {
-            throw new BackupStorages.Failure(HohenheimMicrocopy.DATABASE.of("back_up_target_missing")
+            throw BackupStorages.Failure.notSet(HohenheimMicrocopy.DATABASE.of("back_up_target_missing")
                 .withArg("target", name));
         }
         return new Destination(row.get(BackupTargetModel.ID), name, row);
@@ -570,30 +570,83 @@ public final class DatabaseBackups {
     }
 
     /**
-     * {@link #backUp}, where a failure is logged and raised as the {@code BACKUP_FAILED} alert instead of thrown: one
-     * database's failure never costs another its backup.
+     * A database an unattended backup has no dump of yet. Its failure is logged and nobody is told: whoever asked
+     * tries it once more or says how it ended ({@link #told}).
+     *
+     * @param name   the database's name
+     * @param reason why, redacted, as an administrator reads it
+     * @param line   the failure in one line that names the database
+     * @param again  whether a second try can end otherwise ({@link #mayChange})
+     */
+    public record Missed(@NonNull String name, @NonNull Microcopy reason, @NonNull String line, boolean again) {
+
+        /**
+         * Raises the {@code BACKUP_FAILED} alert: this is how the database's backup ended.
+         *
+         * @return {@link #line}
+         */
+        public @NonNull String told() {
+            sendAlert(this.name, this.reason);
+            return this.line;
+        }
+    }
+
+    /**
+     * {@link #backUp}, where a failure is logged and answered instead of thrown: one database's failure never costs
+     * another its backup.
      *
      * AIDEV-NOTE: the catch is Exception, not IOException. The 2026-08-31 incident was an OutOfMemoryError from the
      * then-buffered dump aborting the whole nightly loop; the dump now streams (ManagedDatabase.backupToFile), so no
      * Error is expected here, and an Error that still occurs fails its caller loudly.
      *
-     * @return null when the dump was stored, else the failure in one line
+     * @return null when the dump was stored
      */
-    public static @Nullable String backUpOrAlert(@NonNull DatabaseService service, @NonNull String name,
-                                                 InstanceOperationLock.@NonNull Contention contention) {
+    public static @Nullable Missed attempt(@NonNull DatabaseService service, @NonNull String name,
+                                           InstanceOperationLock.@NonNull Contention contention) {
         try {
             backUp(service, name, contention);
             return null;
         } catch (Exception e) {
-            return name + ": " + HohenheimViolations.textOf(alert(name, e));
+            Microcopy reason = logged(name, e);
+            return new Missed(name, reason, name + ": " + HohenheimViolations.textOf(reason), mayChange(e));
         }
     }
 
     /** An unanswered engine probe is a failed nightly backup, even though no dump could start. */
-    public static @NonNull String unreachable(@NonNull String name) {
-        Microcopy reason = HohenheimMicrocopy.ATTENTION_TITLE.of("database_unreachable").withArg("name", name);
-        sendAlert(name, reason);
-        return HohenheimViolations.textOf(reason);
+    public static @NonNull Missed unreachable(@NonNull String name) {
+        return notServed(name, "database_unreachable");
+    }
+
+    /** An engine that is meant to run and does not is a failed nightly backup too, never a database left out. */
+    public static @NonNull Missed notRunning(@NonNull String name) {
+        return notServed(name, "database_not_running");
+    }
+
+    private static @NonNull Missed notServed(@NonNull String name, @NonNull String title) {
+        Microcopy reason = HohenheimMicrocopy.ATTENTION_TITLE.of(title).withArg("name", name);
+        String line = HohenheimViolations.textOf(reason);
+        Blast.log("BACKUP: database", name, "failed:", line);
+        return new Missed(name, reason, line, true);
+    }
+
+    /**
+     * Whether trying a dump again can end otherwise, by the type of its failure alone, never by its words: something
+     * outside Hohenheim failed or did not answer (the engine, its daemon, the storage), or other work held the
+     * database. What stays as it is until somebody acts is not: a dump too large, a storage nobody set, a refusal.
+     */
+    private static boolean mayChange(@NonNull Exception failure) {
+        if (DumpOverCap.wordsOf(failure) != null) {
+            return false;
+        }
+        return switch (failure) {
+            case BackupStorages.Failure storage -> !storage.lasting();
+            case IOException outside -> true;
+            case UncheckedIOException outside -> true;
+            case DomainRefusal refused -> refused.reason().retriable();
+            case Violations refused -> refused.getCause() instanceof ManagedDatabase.DumpEnded
+                || InstanceOperationLock.refusedAsBusy(refused);
+            default -> false;
+        };
     }
 
     private static @NonNull Microcopy checkBackup() {
@@ -675,11 +728,11 @@ public final class DatabaseBackups {
         return checkBackup();
     }
 
-    private static @NonNull Microcopy alert(@NonNull String name, @NonNull Exception failure) {
+    /** Logs a failed backup. @return its {@link #cause} */
+    private static @NonNull Microcopy logged(@NonNull String name, @NonNull Exception failure) {
         Row database = Models.get(DatabaseModel.class).findByName(name);
         Microcopy cause = cause(database == null ? null : database.get(DatabaseModel.ID), failure);
         Blast.log("BACKUP: database", name, "failed:", HohenheimViolations.textOf(cause));
-        sendAlert(name, cause);
         return cause;
     }
 
@@ -707,7 +760,8 @@ public final class DatabaseBackups {
             if (failed instanceof DomainRefusal || failed instanceof Violations) {
                 throw (RuntimeException) failed;
             }
-            Microcopy cause = alert(name, failed);
+            Microcopy cause = logged(name, failed);
+            sendAlert(name, cause);
             // The run's starter may be a tenant: an operator reads the cause, a tenant the safe words.
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_back_up_failed")
                 .withArg("name", name).withArg("reason", TenantWrites.actsAsOperator() ? cause : problem(failed)));

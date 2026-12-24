@@ -2764,6 +2764,23 @@ public class ManagedDatabase {
     /** The bound on one readiness probe: an engine client that cannot answer in this long is "not ready yet". */
     private static final long READY_PROBE_TIMEOUT_MS = 15_000;
 
+    /**
+     * One look at an engine that runs, never a wait: whether it answers its readiness probe now.
+     *
+     * @throws IOException when its container took no probe
+     */
+    static boolean answersReady(DockerClient docker, String handle, Engine engine, String user, String password,
+                                String database) throws IOException {
+        return saysReady(engine, docker.exec(handle, engine.readyCommand(user, password, database),
+            engine.readyEnv(password), READY_PROBE_TIMEOUT_MS));
+    }
+
+    /** @return whether what a readiness probe answered says its engine serves */
+    private static boolean saysReady(Engine engine, DockerClient.ExecResult probe) {
+        String anchor = engine.readyStdoutContains();
+        return probe.exitCode() == 0 && (anchor == null || probe.stdout().contains(anchor));
+    }
+
     /** How many of its last log lines a container that exited during the wait is failed with. */
     private static final int EXIT_LINES = 5;
 
@@ -2792,7 +2809,6 @@ public class ManagedDatabase {
         long deadline = Now.millis() + timeoutMillis;
         List<String> command = engine.readyCommand(user, password, database);
         List<String> env = engine.readyEnv(password);
-        String anchor = engine.readyStdoutContains();
         String lastOutput = null;
         IOException last = null;
         while (Now.millis() < deadline) {
@@ -2800,8 +2816,7 @@ public class ManagedDatabase {
                 long probeBound = Math.max(1, Math.min(READY_PROBE_TIMEOUT_MS, deadline - Now.millis()));
                 DockerClient.ExecResult probe = docker.exec(handle, command, env, probeBound);
                 lastOutput = probe.stdout();
-                if (probe.exitCode() == 0
-                        && (anchor == null || probe.stdout().contains(anchor))) {
+                if (saysReady(engine, probe)) {
                     return;   // engine reports ready
                 }
             } catch (IOException e) {

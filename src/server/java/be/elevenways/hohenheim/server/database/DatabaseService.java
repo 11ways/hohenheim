@@ -69,6 +69,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1377,11 +1378,13 @@ public class DatabaseService extends DatasourceScoped {
      *  {@code status} is the provisioning lifecycle (provisioning/active/failed/destroy_failed);
      *  {@code containerState} is the daemon's answer (running/stopped/absent/unreachable --
      *  absent and unreachable are DISTINCT identities, see ContainerState);
+     *  {@code meantToRun} is whether its engine's own record claims it up, so one found down
+     *  went down by itself and nobody stopped it;
      *  {@code liveness} is whether the ENGINE inside a running container is still alive;
      *  {@code placement} and {@code engineName} say WHOSE container that is. */
     public record Summary(String name, String engine, String image, String database, String user,
                           boolean ephemeral, String server, String status, boolean running,
-                          ContainerState containerState, Integer port,
+                          ContainerState containerState, boolean meantToRun, Integer port,
                           WorkloadLiveness liveness, String placement, String engineName) {
 
         /** The container runs but the kernel killed the engine inside it. */
@@ -1441,12 +1444,68 @@ public class DatabaseService extends DatasourceScoped {
             engineNameOf(row));
     }
 
+    /** What one look says of a database whose dump is owed ({@link #look}). */
+    public enum Look {
+
+        /** Its engine runs and answers. */
+        SERVES,
+
+        /** Its engine does not run, does not answer yet, or its server cannot be asked. */
+        DOWN,
+
+        /** Its record is gone. */
+        GONE
+    }
+
+    /**
+     * What one round of looks found down: a server that does not answer and an engine that does not serve are asked
+     * once in it, however many of its databases are owed a dump (each such answer can take a timeout).
+     */
+    public static final class LookRound {
+        private final Set<Integer> servers = new HashSet<>();
+        private final Set<Integer> engines = new HashSet<>();
+    }
+
+    /**
+     * One look at whether a database's engine serves now: its container runs and the engine in it answers its
+     * readiness probe. Never waits for an engine to come up.
+     */
+    public @NonNull Look look(@NonNull String name, @NonNull LookRound round) {
+        return query(() -> {
+            Row row = model().findByName(name);
+            if (row == null) {
+                return Look.GONE;
+            }
+            Row instance = DatabaseInstances.owned(row.get(DatabaseModel.ID));
+            if (instance == null) {
+                return Look.DOWN;
+            }
+            int serverId = HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID));
+            Integer engineId = instance.get(InstanceModel.ID);
+            if (round.servers.contains(serverId) || round.engines.contains(engineId)) {
+                return Look.DOWN;
+            }
+            ManagedDatabase.LiveStatus live = DatabaseInstances.liveStatusOf(instance);
+            if (live.running() && DatabaseInstances.answers(instance)) {
+                return Look.SERVES;
+            }
+            round.engines.add(engineId);
+            if (live.state() == ContainerState.UNREACHABLE) {
+                round.servers.add(serverId);
+            }
+            return Look.DOWN;
+        });
+    }
+
     /** All databases with live status (running + published port), best-effort per record. */
     public List<Summary> summaries() {
         List<Summary> result = new ArrayList<>();
-        for (Row row : query(() -> model().find().all())) {
+        List<Row> rows = query(() -> model().find().all());
+        Map<Integer, Row> serving = query(() -> DatabaseInstances.ownedAmong(rows));
+        for (Row row : rows) {
             ManagedDatabase.Engine engine = engineOf(row);
-            ManagedDatabase.LiveStatus live = liveStatus(row);
+            Row instance = serving.get(row.get(DatabaseModel.ID));
+            ManagedDatabase.LiveStatus live = query(() -> DatabaseInstances.liveStatusOf(instance));
             String image = row.get(DatabaseModel.IMAGE);
             result.add(new Summary(
                 row.get(DatabaseModel.NAME),
@@ -1459,6 +1518,7 @@ public class DatabaseService extends DatasourceScoped {
                 statusOf(row),
                 live.running(),
                 live.state(),
+                DatabaseInstances.meantToRun(instance),
                 live.port(),
                 live.liveness(),
                 placementOf(row),

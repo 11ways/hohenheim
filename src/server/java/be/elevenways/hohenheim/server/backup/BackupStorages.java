@@ -64,14 +64,30 @@ public final class BackupStorages {
     /** A storage refusal carrying only its public category, never an adapter exception or endpoint. */
     public static final class Failure extends IOException {
         private final transient Microcopy words;
+        private final boolean lasting;
 
         public Failure(@NonNull Microcopy words) {
+            this(words, false);
+        }
+
+        private Failure(@NonNull Microcopy words, boolean lasting) {
             super(HohenheimViolations.textOf(words));
             this.words = words;
+            this.lasting = lasting;
+        }
+
+        /** @return the refusal of work whose storage nobody set, or whose set one is gone */
+        public static @NonNull Failure notSet(@NonNull Microcopy words) {
+            return new Failure(words, true);
         }
 
         public @NonNull Microcopy words() {
             return words;
+        }
+
+        /** @return whether it stays so until somebody changes what is set, so asking again answers the same */
+        public boolean lasting() {
+            return lasting;
         }
     }
 

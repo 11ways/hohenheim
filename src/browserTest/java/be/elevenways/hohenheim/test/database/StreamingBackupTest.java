@@ -191,14 +191,13 @@ class StreamingBackupTest {
                 .as("step 2: the healthy database was still backed up")
                 .hasSize(1);
 
-            // 3. One success and one named failure make a PARTIAL batch. Only public guidance reaches the report.
+            // 3. One success and one named failure make a PARTIAL batch. The report is an administrator's: it names the
+            //    failure's own cause, as the alert and the ledger do.
             assertThat(captured[0].backedUp())
                 .as("step 3: exactly the healthy database counted").isEqualTo(1);
             assertThat(captured[0].failures())
-                .as("step 3: the failure names the database without exposing the exception")
-                .singleElement().asString()
-                .doesNotContain("boom", "IOException")
-                .isEqualTo("broken: Check that the database is running and the backup target has room and accepts writes.");
+                .as("step 3: the failure names the database and why, and is not tried again")
+                .containsExactly("broken: boom: not an IOException");
         } finally {
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("broken"));
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("healthy"));
@@ -364,7 +363,7 @@ class StreamingBackupTest {
         // A DEDICATED summary: placement dedicated, no engine name -- the shape every
         // record had before shared engines, which is what this fixture stands for.
         return new DatabaseService.Summary(name, "postgres", "postgres:17-alpine", "appdb",
-            "appuser", false, "local", "active", true, ContainerState.RUNNING, 5432,
+            "appuser", false, "local", "active", true, ContainerState.RUNNING, true, 5432,
             WorkloadLiveness.SERVING, DatabaseModel.PLACEMENT_DEDICATED, null);
     }
 

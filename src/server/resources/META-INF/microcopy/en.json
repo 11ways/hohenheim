@@ -1883,6 +1883,7 @@
   "last_run_unknown": {"text": "The last run has no confirmed outcome.", "scope": "attention_detail"},
   "last_run_partial": {"text": "Some work was left incomplete.", "scope": "attention_detail"},
   "backup_batch": {"text": "Databases backed up: {$done}. Failed: {$failed}. {$reasons}", "scope": "hohenheim"},
+  "backup_second_try": {"text": "{$name}: backed up at the second try. The first failed: {$reason}", "scope": "hohenheim"},
   "task_failed": {
     "text": "{$task} failed",
     "scope": "attention_title"

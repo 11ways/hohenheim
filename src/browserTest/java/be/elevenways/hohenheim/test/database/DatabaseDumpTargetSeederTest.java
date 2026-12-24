@@ -44,6 +44,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -172,7 +173,10 @@ class DatabaseDumpTargetSeederTest {
 
             // 2. The nightly dump fails naming the setting, and the administrator is alerted BACKUP_FAILED.
             DatabaseService service = DumpTargetFixture.scriptedDumps(new AtomicInteger());
-            assertThat(DatabaseBackups.backUpOrAlert(service, "blockedshop", InstanceOperationLock.Contention.QUEUE))
+            DatabaseBackups.Missed missed = Objects.requireNonNull(DatabaseBackups.attempt(service, "blockedshop",
+                InstanceOperationLock.Contention.QUEUE), "step 2: the dump fails");
+            assertThat(missed.again()).as("step 2: nothing a second try changes").isFalse();
+            assertThat(missed.told())
                 .as("step 2: the dump fails")
                 .contains(HohenheimSettings.Database.BACKUP_TARGET.getPath());
             assertThat(Models.get(DeliveryModel.class).find()

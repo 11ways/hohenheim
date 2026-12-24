@@ -1883,6 +1883,7 @@
   "last_run_unknown": {"text": "Het resultaat van de laatste uitvoering is niet bevestigd.", "scope": "attention_detail"},
   "last_run_partial": {"text": "Een deel van het werk is niet voltooid.", "scope": "attention_detail"},
   "backup_batch": {"text": "Databases met een reservekopie: {$done}. Mislukt: {$failed}. {$reasons}", "scope": "hohenheim"},
+  "backup_second_try": {"text": "{$name}: reservekopie gemaakt bij de tweede poging. De eerste mislukte: {$reason}", "scope": "hohenheim"},
   "task_failed": {
     "text": "{$task} is mislukt",
     "scope": "attention_title"

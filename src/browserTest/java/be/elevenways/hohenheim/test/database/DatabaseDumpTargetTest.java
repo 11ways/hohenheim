@@ -282,7 +282,8 @@ class DatabaseDumpTargetTest {
                     .isEqualTo("database_backup_check");
 
                 // 4. A failed dump leaves a FAILED row with its reason and no artifact, and lists nothing.
-                assertThat(DatabaseBackups.backUpOrAlert(service, "brokendump", InstanceOperationLock.Contention.QUEUE))
+                assertThat(DatabaseBackups.attempt(service, "brokendump", InstanceOperationLock.Contention.QUEUE)
+                        .told())
                     .as("step 4: the failure is named")
                     .contains("pg_dump exited 1");
                 Row failed = Models.get(DatabaseDumpModel.class).find()

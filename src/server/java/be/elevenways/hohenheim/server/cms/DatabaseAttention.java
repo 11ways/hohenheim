@@ -118,7 +118,8 @@ public final class DatabaseAttention {
      * an install without a mail or chat transport the alert reached nobody, and invulassistent's dump failed every
      * night from 2026-09-09 on Robbedoes unseen. Every database is judged in a fixed number of reads, never one per
      * database. A database that does not serve (stopped, failed) is left to its own item ({@link #failedDatabases}):
-     * the nightly backup skips it, so "stale" would be a second alarm with nothing to act on.
+     * the nightly backup skips one somebody stopped and says itself that one that is down had no backup, so "stale"
+     * would be a second alarm with nothing to act on.
      */
     public static void databaseBackups(List<AttentionItem> items) {
         List<Row> covered = nightlyCovered();
