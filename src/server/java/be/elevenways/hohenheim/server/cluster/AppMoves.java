@@ -41,7 +41,6 @@ import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.protoblast.common.time.Retry;
 import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.protoblast.diagnostic.FileTrees;
-import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -735,7 +734,7 @@ public final class AppMoves {
                 plan.put(MovedSites.SHARERS, this.sharers.stream().map(MovedSharers::codeOf).toList());
                 checked.add(along);
             }
-            this.call.reportStepDone(CmsMicrocopy.sentences(checked));
+            this.call.reportStepDone(Microcopy.sentences(checked));
             return plan;
         }
 
@@ -770,7 +769,7 @@ public final class AppMoves {
             if (along != null) {
                 checked.add(along);
             }
-            this.call.reportStepDone(CmsMicrocopy.sentences(checked));
+            this.call.reportStepDone(Microcopy.sentences(checked));
             return plan;
         }
 
@@ -817,7 +816,7 @@ public final class AppMoves {
                 ordered.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_target_unaddressed_warning")
                     .withArg("server", target));
             }
-            this.call.reportStepDone(CmsMicrocopy.sentences(ordered));
+            this.call.reportStepDone(Microcopy.sentences(ordered));
 
             // An app's archive is staged here; an address's is sent from its storages, nothing of it staged here.
             Path folder;
@@ -932,7 +931,7 @@ public final class AppMoves {
                 if (stops.isEmpty()) {
                     this.call.reportStepSkipped();
                 } else {
-                    this.call.reportStepDone(CmsMicrocopy.sentences(stops));
+                    this.call.reportStepDone(Microcopy.sentences(stops));
                 }
                 Path archive = staging.resolve("archive.hib");
                 OutgoingArchive outgoing;
@@ -991,7 +990,7 @@ public final class AppMoves {
                 switch (takeBack(name)) {
                     case WHOLE -> throw said;
                     // Here and stopped is known: the move's words, then that it is here stopped, its start a person's.
-                    case STOPPED_HERE -> throw settledRefusal(CmsMicrocopy.sentences(List.of(
+                    case STOPPED_HERE -> throw settledRefusal(Microcopy.sentences(List.of(
                         said instanceof DomainRefusal refusal ? refusal.shown()
                             : ((Violations) said).all().get(0).message(),
                         HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_stopped_here").withArg("name", name))));
@@ -1561,7 +1560,7 @@ public final class AppMoves {
                 this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_repointed")
                     .withArg("count", repointed).withArg("of", hostnames.size()));
             }
-            this.call.reportOutcome(CmsMicrocopy.sentences(outcome));
+            this.call.reportOutcome(Microcopy.sentences(outcome));
         }
 
         /** @return the bytes of the databases the move loads beside its archive, none for an address */

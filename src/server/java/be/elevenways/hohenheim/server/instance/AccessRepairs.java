@@ -9,7 +9,6 @@ import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
-import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -254,7 +253,7 @@ public final class AccessRepairs {
         } while (tally.cursor() != null && Now.instant().isBefore(until));
         Microcopy said = said(folder, tally, true);
         Microcopy held = close ? held(folder, despite, "sf_close_held_preview") : null;
-        return held == null ? said : CmsMicrocopy.sentences(List.of(said, held));
+        return held == null ? said : Microcopy.sentences(List.of(said, held));
     }
 
     /**
@@ -340,7 +339,7 @@ public final class AccessRepairs {
                 progress.walked(tally);
                 if (tally.cursor() == null) {
                     Microcopy done = said(folder, tally, false);
-                    return resumed ? CmsMicrocopy.sentences(List.of(words("sf_repair_went_on")
+                    return resumed ? Microcopy.sentences(List.of(words("sf_repair_went_on")
                         .withArg("at", tally.started()), done)) : done;
                 }
             }
@@ -524,7 +523,7 @@ public final class AccessRepairs {
         Kept kept = keptOf(folder);
         Microcopy keeps;
         if (Boolean.FALSE.equals(folder.get(SharedFolderModel.KEEPS_ACCESS))) {
-            return CmsMicrocopy.sentences(List.of(inherits, words("sf_kept_off")));
+            return Microcopy.sentences(List.of(inherits, words("sf_kept_off")));
         } else if (kept != null && kept.said() != null) {
             keeps = words("sf_kept_refused").withArg("reason", kept.said());
         } else if (kept != null && kept.rightAt() != null) {
@@ -533,7 +532,7 @@ public final class AccessRepairs {
             keeps = words("sf_kept_never");
         }
         // What turns up open to anyone is closed by the keeping only of a folder whose last repair closed so.
-        return CmsMicrocopy.sentences(repaired != null && repaired.closes()
+        return Microcopy.sentences(repaired != null && repaired.closes()
             ? List.of(inherits, keeps, words("sf_kept_closes")) : List.of(inherits, keeps));
     }
 
@@ -614,7 +613,7 @@ public final class AccessRepairs {
         if (preview) {
             said.add(words("sf_repair_nothing_changed"));
         }
-        return CmsMicrocopy.sentences(said);
+        return Microcopy.sentences(said);
     }
 
     /** @return "videos in tardis", or "tardis" for the whole folder */

@@ -26,7 +26,6 @@ import be.elevenways.protoblast.common.typed.Tree;
 import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.zenit.ai.server.mcp.host.McpCarriedCalls;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
-import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
@@ -553,7 +552,7 @@ final class AppMoveOrders {
         if (!lines.isEmpty()) {
             Alerts.trySend(NotificationEvents.APP_MOVE_ADDRESSES, Alerts.about(model, code),
                 HohenheimMicrocopy.ALERT.of("app_move_addresses_subject").withArg("code", code)
-                    .withArg("server", target.name()), CmsMicrocopy.sentences(lines));
+                    .withArg("server", target.name()), Microcopy.sentences(lines));
         }
         return report;
     }

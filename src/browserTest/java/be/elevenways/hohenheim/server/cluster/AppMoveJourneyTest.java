@@ -74,7 +74,6 @@ import be.elevenways.zenit.ai.server.mcp.host.McpScopes;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
-import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.render.action.PageFormState;
@@ -3813,7 +3812,7 @@ class AppMoveJourneyTest {
                     Microcopy failed = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
                         .withArg("reason", "the daemon refused the start");
                     expected = MovingApps.english(failure == Failure.START_FAILS ? failed
-                        : CmsMicrocopy.sentences(List.of(failed, HohenheimMicrocopy.INSTANCE_MIGRATE
+                        : Microcopy.sentences(List.of(failed, HohenheimMicrocopy.INSTANCE_MIGRATE
                             .of("move_server_stopped_here").withArg("name", name))));
                 }
                 case CODE_HELD, CODE_HELD_TRASHED -> {

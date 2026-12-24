@@ -12,7 +12,6 @@ import be.elevenways.hohenheim.server.spamservice.SpamserviceApp;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
-import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
@@ -209,7 +208,7 @@ public final class SpamserviceUseOperations {
             throw Violations.ofField(USE.getName(), input.use(), HohenheimMicrocopy.SPAMSERVICE.of("use_required"));
         }
         SpamserviceConnection.get().reconnect();
-        return CmsMicrocopy.sentences(answer);
+        return Microcopy.sentences(answer);
     }
 
     /** The lines on the other one: its own app keeps running, and the address and key of one at an address went. */
@@ -243,7 +242,7 @@ public final class SpamserviceUseOperations {
             Microcopy accepted = asked.kind() == SpamserviceConnection.Answer.Kind.REFUSES_KEY
                 ? SpamservicePartWords.lastAccepted(snapshot) : null;
             throw Violations.ofForm(accepted == null ? words
-                : CmsMicrocopy.sentences(List.of(words, accepted)));
+                : Microcopy.sentences(List.of(words, accepted)));
         }
         return words;
     }

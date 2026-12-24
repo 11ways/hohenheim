@@ -44,7 +44,6 @@ import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.value.Percent;
-import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StoredEnum;
@@ -2121,7 +2120,7 @@ public final class DiskPools {
         for (Violation violation : violations.all()) {
             said.add(violation.message());
         }
-        return CmsMicrocopy.sentences(said);
+        return Microcopy.sentences(said);
     }
 
     /** @return clauses said as sentences, each closed with its stop, one after another */
@@ -2130,7 +2129,7 @@ public final class DiskPools {
         for (Microcopy clause : clauses) {
             said.add(words("pool_sentence").withArg("words", clause));
         }
-        return CmsMicrocopy.sentences(said);
+        return Microcopy.sentences(said);
     }
 
     /** @return why a plan's waiting space waits, or that nothing does */

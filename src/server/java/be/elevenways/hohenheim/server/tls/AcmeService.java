@@ -6,7 +6,6 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Backoff;
@@ -1456,7 +1455,7 @@ public class AcmeService {
         String names = certRow.get(CertificateModel.DOMAIN_NAMES_TEXT);
         if (expiresOn != null && names != null && !names.isBlank()) {
             // Which names keep the certificate they have, and until when: a moved app's copy among them.
-            body = CmsMicrocopy.sentences(List.of(body, HohenheimMicrocopy.ALERT.of("cert_renewal_failed_kept")
+            body = Microcopy.sentences(List.of(body, HohenheimMicrocopy.ALERT.of("cert_renewal_failed_kept")
                 .withArg("names", names.replace(",", ", ")).withArg("until", expiresOn)));
         }
         Alerts.trySend(NotificationEvents.CERT_RENEWAL_FAILED,

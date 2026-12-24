@@ -89,7 +89,6 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
-import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.edit.EditContext;
@@ -6204,6 +6203,6 @@ public final class InstanceBackups {
         said.add(HohenheimMicrocopy.INSTANCE.of("back_up_run_code").withArg("backup", Objects.requireNonNullElse(
             RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf((Object) backup.get(
                 InstanceBackupModel.ID))), String.valueOf((Object) backup.get(InstanceBackupModel.ID)))));
-        return CmsMicrocopy.sentences(said);
+        return Microcopy.sentences(said);
     }
 }

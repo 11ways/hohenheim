@@ -11,7 +11,6 @@ import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
 import be.elevenways.hohenheim.server.runtime.HostProcesses;
 import be.elevenways.hohenheim.server.runtime.ProgramIdentitySupport;
 import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -262,7 +261,7 @@ public final class FolderReach {
         said.add(HohenheimMicrocopy.SHARED_FOLDER.of(key).withArg("apps",
             holding.stream().map(Reach::app).collect(Collectors.joining(", "))));
         holding.forEach(reach -> said.add(words(reach, groups, takesGroupsByName)));
-        return CmsMicrocopy.sentences(said);
+        return Microcopy.sentences(said);
     }
 
     /**
