@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.ArtifactOperationModel;
 import be.elevenways.hohenheim.model.ArtifactSourceModel;
 import be.elevenways.hohenheim.model.BuildHookModel;
+import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.GeneratedRowsHoldNoData;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
@@ -16,7 +17,9 @@ import be.elevenways.hohenheim.model.InstanceLogModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
+import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.model.WebhookDeliveryModel;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.cluster.MoveForwards;
@@ -25,6 +28,7 @@ import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.SubjectArity;
@@ -33,6 +37,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
@@ -54,9 +59,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The Trash's verbs of an app: its restore, and its permanent delete, where its snapshots and folders with the data in
- * them are deleted, its record and every row naming it go, and its backups stay, each until its own delete (Jelle's
- * ruling 2026-12-03: "And yes, backups should stay").
+ * The Trash's verbs of an app and the releases its deploys made: its restore, and its permanent delete, where its
+ * snapshots and folders with the data in them are deleted, its record and every row naming it go, and its backups stay,
+ * each until its own delete (Jelle's ruling 2026-12-03: "And yes, backups should stay").
  *
  * AIDEV-NOTE: a backup row outlives the app it was taken of, so its {@code instance_id} is set to null as the app's
  * row goes (the column is nullable for exactly this); an operator still reads, restores into a new app and deletes it
@@ -68,6 +73,10 @@ import java.util.Set;
  * its database attachments, schedules and game addresses; its sites stay disabled): said in its answer, never left to
  * be found out. Only an app a person made comes back on its own: a generated row (a database's engine, a stack's
  * service) comes back with its owner or not at all.
+ *
+ * AIDEV-NOTE: an app's releases, and its previews', go with it: they are rows in the trash its delete put there, each
+ * holding a copy of its variables, and nothing is left to give them back to. An app purged before 2026-12-24 left
+ * them; the Docker reconcile's sweep takes those ({@link #purgeLeftReleases}).
  *
  * AIDEV-NOTE: the delete for good takes every trashed row, generated ones too, but a generated row only where its owner
  * leaves it ({@link #keptByOwner}): an owner that is gone; a live owner holding another live row of its own, so this
@@ -229,8 +238,8 @@ public final class InstancePurges {
 
     /**
      * Deletes for good the trashed record of a move's landing that was taken back here, as the trash's delete for good
-     * does, with the trashed rows generated for it (its releases): an arrival that never landed is no app anyone put
-     * in the trash, and nothing of it stays.
+     * does, its releases with it: an arrival that never landed is no app anyone put in the trash, and nothing of it
+     * stays.
      *
      * @return whether its record was in the trash and is gone; false for a record not (yet) in the trash
      * @throws RuntimeException when something of it would not go; the record stays in the trash then
@@ -241,15 +250,84 @@ public final class InstancePurges {
         if (app == null || !InstanceModel.SOFT_DELETE.isTrashed(app)) {
             return false;
         }
-        for (Row generated : Models.get(InstanceModel.class).find().withTrashed().noCache()
-                .where(InstanceModel.GENERATED_FOR_MODEL.eq(InstanceModel.MODEL_ID.toString()))
-                .where(InstanceModel.GENERATED_FOR_ID.eq(instanceId)).all()) {
-            if (InstanceModel.SOFT_DELETE.isTrashed(generated)) {
-                removeForGood(generated);
-            }
-        }
         removeForGood(app);
         return true;
+    }
+
+    /**
+     * Deletes for good what an app's delete for good left before it took its releases with it: every release in the
+     * trash whose app or preview is gone, and what such an owner's deploys and builds said. One that would not go is
+     * logged and asked for again by the next sweep.
+     *
+     * AIDEV-NOTE: found on nightstrom 2026-12-24: the purge answered "its record and its variables", while each
+     * release stayed in the trash as a row of its own with its own copy of those variables. The operations are read
+     * before the owners, so a deploy of an app made meanwhile is never read as one whose app is gone.
+     *
+     * @return how many releases went
+     */
+    public static int purgeLeftReleases() {
+        int gone = 0;
+        for (Identifier owner : List.of(InstanceModel.MODEL_ID, PreviewDeploymentModel.MODEL_ID)) {
+            String model = owner.toString();
+            List<Row> releases = Models.get(InstanceModel.class).find().onlyTrashed()
+                .where(InstanceModel.GENERATED_FOR_MODEL.eq(model)).only(InstanceModel.GENERATED_FOR_ID).all();
+            Set<Integer> named = new HashSet<>();
+            releases.forEach(release -> named.add(release.get(InstanceModel.GENERATED_FOR_ID)));
+            Set<Integer> deployed = new HashSet<>();
+            Models.get(ReleaseOperationModel.class).find().where(ReleaseOperationModel.FOR_MODEL.eq(model))
+                .only(ReleaseOperationModel.FOR_ID).all()
+                .forEach(operation -> deployed.add(operation.get(ReleaseOperationModel.FOR_ID)));
+            Models.get(BuildOperationModel.class).find().where(BuildOperationModel.FOR_MODEL.eq(model))
+                .only(BuildOperationModel.FOR_ID).all()
+                .forEach(build -> deployed.add(build.get(BuildOperationModel.FOR_ID)));
+            named.addAll(deployed);
+            named.remove(null);
+            Model owners = Models.get(owner);
+            Set<Integer> left = new HashSet<>(named);
+            left.removeAll(KeyedRows.byAsked(owners.find().withTrashed().noCache().only(), owners.getPrimaryKeyField(),
+                named).keySet());
+            for (Row release : releases) {
+                if (left.contains((Integer) release.get(InstanceModel.GENERATED_FOR_ID))
+                        && purgeLeft(release.get(InstanceModel.ID))) {
+                    gone++;
+                }
+            }
+            deployed.retainAll(left);
+            forgetDeploys(owner, deployed);
+        }
+        return gone;
+    }
+
+    /** @return whether the release in the trash is gone for good, by the steps and in one transaction as any purge */
+    private static boolean purgeLeft(int releaseId) {
+        try {
+            return Models.get(InstanceModel.class).getResolvedDatasource().inTransaction(
+                () -> purgeTakenBack(releaseId));
+        } catch (RuntimeException kept) {
+            Blast.log("INSTANCE: release", releaseId, "of an app that is gone stays in the trash -",
+                HohenheimViolations.reasonOf(kept));
+            return false;
+        }
+    }
+
+    /** What the deploys and the builds of owners that are gone for good said goes: nothing else ever prunes it. */
+    private static void forgetDeploys(@NonNull Identifier owner, @NonNull Collection<Integer> ids) {
+        Models.get(ReleaseOperationModel.class).forgetOwners(owner.toString(), ids);
+        Models.get(BuildOperationModel.class).forgetOwners(owner.toString(), ids);
+    }
+
+    /**
+     * @param previews the ids of the app's previews in the trash
+     * @return the rows in the trash that the app's deploys and its previews' generated
+     */
+    private static @NonNull List<Row> releasesOf(int appId, @NonNull List<Integer> previews) {
+        List<Row> releases = new ArrayList<>(ApplicationReleases.destroyedInstances(appId));
+        if (!previews.isEmpty()) {
+            releases.addAll(Models.get(InstanceModel.class).find().onlyTrashed().noCache()
+                .where(InstanceModel.GENERATED_FOR_MODEL.eq(PreviewDeploymentModel.MODEL_ID.toString()))
+                .where(InstanceModel.GENERATED_FOR_ID.in(previews)).all());
+        }
+        return releases;
     }
 
     /** What a delete for good removed, for its caller to say: the folders, the databases and the backups it kept. */
@@ -311,18 +389,30 @@ public final class InstancePurges {
         // The databases a move to another server left with it go first: a delete for good removes them with it.
         List<String> databases;
         try {
-            databases = CarriedDatabases.purgeLeftBehind(app);
+            databases = new ArrayList<>(CarriedDatabases.purgeLeftBehind(app));
         } catch (IOException kept) {
             throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_databases_not_purged")
                 .withArg("reason", HohenheimViolations.reasonOf(kept)));
         }
-        List<String> backups = InstanceOperationHandlers.backupKeys(id);
+        List<String> backups = new ArrayList<>(InstanceOperationHandlers.backupKeys(id));
+        // Its releases and its previews', in the trash since its delete, each hold a copy of its variables: they go
+        // before the app they were made for, as their own delete for good would take them.
+        List<Integer> previews = Models.get(PreviewDeploymentModel.class).find().onlyTrashed().noCache()
+            .where(PreviewDeploymentModel.APPLICATION_ID.eq(id)).all().stream()
+            .map(preview -> (Integer) preview.get(PreviewDeploymentModel.ID)).toList();
+        List<String> removed = new ArrayList<>();
+        for (Row release : releasesOf(id, previews)) {
+            Purged gone = removeForGood(release);
+            removed.addAll(gone.folders());
+            databases.addAll(gone.databases());
+            backups.addAll(gone.backups());
+        }
         InstanceSnapshots snapshots = new InstanceSnapshots();
         for (Row snapshot : Models.get(InstanceSnapshotModel.class).find()
                 .where(InstanceSnapshotModel.INSTANCE_ID.eq(id)).all()) {
             snapshots.delete(snapshot.get(InstanceSnapshotModel.ID));
         }
-        List<String> removed = InstanceService.removeEverythingKept(app);
+        removed.addAll(InstanceService.removeEverythingKept(app));
         // Its backups stay, each until its own delete: they keep their rows and name no app any more.
         Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(id))
             .assign(InstanceBackupModel.INSTANCE_ID, null).updateAll();
@@ -342,6 +432,8 @@ public final class InstancePurges {
         PreviewDeploymentModel.SOFT_DELETE.forceDeleteWhere(Models.get(PreviewDeploymentModel.class), Criteria.or(
             Criteria.and(PreviewDeploymentModel.APPLICATION_ID.eq(id), PreviewDeploymentModel.SOFT_DELETE.isTrashed()),
             PreviewDeploymentModel.INSTANCE_ID.eq(id)));
+        forgetDeploys(InstanceModel.MODEL_ID, List.of(id));
+        forgetDeploys(PreviewDeploymentModel.MODEL_ID, previews);
         // What a move away left here forwards no more once it is gone: its kept certificates go with the forward.
         MoveForwards.end(id);
         if (InstanceModel.SOFT_DELETE.forceDeleteWhere(Models.get(InstanceModel.class),

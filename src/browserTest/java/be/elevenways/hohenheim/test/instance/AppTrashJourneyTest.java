@@ -3,30 +3,38 @@ package be.elevenways.hohenheim.test.instance;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.ArtifactOperationModel;
 import be.elevenways.hohenheim.model.ArtifactSourceModel;
+import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
+import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ArtifactDeploys;
+import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.stack.StackInstances;
+import be.elevenways.hohenheim.server.task.ReconcileDockerResources;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HeldReferences;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
@@ -41,6 +49,8 @@ import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.task.DefaultTaskContext;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -50,6 +60,7 @@ import java.net.URI;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -60,6 +71,7 @@ import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -141,13 +153,7 @@ class AppTrashJourneyTest extends HohenheimHttpTestBase {
         // 2. The app goes for good with everything that names it, a preview left in the trash too: every reference the
         //    schema holds an app by is asked for, and its programs' files go once its rows did.
         new InstanceService().destroy(ash);
-        Row preview = Models.get(PreviewDeploymentModel.class).createEmptyRow();
-        preview.set(PreviewDeploymentModel.APPLICATION_ID, ash);
-        preview.set(PreviewDeploymentModel.GIT_REF, "old/branch");
-        preview.set(PreviewDeploymentModel.HOSTNAME, PREFIX + "ash.preview.test");
-        preview.set(PreviewDeploymentModel.STATUS, PreviewDeploymentModel.STATUS_DESTROYED);
-        Models.get(PreviewDeploymentModel.class).save(preview);
-        PreviewDeploymentModel.SOFT_DELETE.trash(preview);
+        previewOf(ash);
         assertThat(HeldReferences.forgottenBy(Models.get(InstanceModel.class).getTableName(), ash,
                 () -> adminPostForm(invoke(InstancePurges.PURGE, ash), confirmed(""))))
             .as("step 2: THE ASSERTION, no reference to an app is forgotten").isSubsetOf(OF_A_COMPUTER);
@@ -184,6 +190,125 @@ class AppTrashJourneyTest extends HohenheimHttpTestBase {
     private static List<Integer> receipts(int appId) {
         return Models.get(ArtifactOperationModel.class).find().where(ArtifactOperationModel.APPLICATION_ID.eq(appId))
             .all().stream().map(row -> row.get(ArtifactOperationModel.ID)).toList();
+    }
+
+    /**
+     * An app deleted for good takes what its deploys made with it: its releases and its preview's, each a row of its
+     * own in the trash with a copy of its variables, and what its deploys and builds said. What such a delete left
+     * before is taken by the next Docker reconcile, and nothing of an app that is still there.
+     *
+     * AIDEV-NOTE: found on nightstrom 2026-12-24: six such releases of two deleted apps stood in the trash, while each
+     * delete had answered that its record and its variables were gone.
+     */
+    @Test
+    void anAppDeletedForGoodTakesItsReleasesWithIt() throws Exception {
+        HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+        try (FakeApps apps = FakeApps.install((SqlDatasource) Datasources.getDefault())) {
+            // 1. An app deployed three times with a variable, built once and with a preview is deleted: what its
+            //    deploys made is in the trash with it. Another app, deployed as often, stays.
+            int gone = FakeApps.application(PREFIX + "deployed", "v1");
+            new InstanceVariables().setValue(gone, null, "API_TOKEN", InstanceVariableModel.KIND_SECRET,
+                "deployed-secret");
+            int stays = FakeApps.application(PREFIX + "stays", "v1");
+            for (int app : List.of(gone, stays)) {
+                for (String version : List.of("v1", "v2", "v3")) {
+                    FakeApps.setSettings(app, version);
+                    new InstanceService().deploy(app);
+                    assertThat(ReleaseEngine.awaitDrainsIdle(Duration.ofSeconds(20)))
+                        .as("step 1: the release before it let go").isTrue();
+                }
+                buildOf(InstanceModel.MODEL_ID, app);
+            }
+            int preview = previewOf(gone);
+            int previewed = generatedFor("preview", PreviewDeploymentModel.MODEL_ID, preview, "deployed-preview");
+            OwnedInstances.inScopeUnchecked("preview", PreviewDeploymentModel.MODEL_ID, preview,
+                () -> new InstanceService().destroy(previewed));
+            buildOf(PreviewDeploymentModel.MODEL_ID, preview);
+            new InstanceService().destroy(gone);
+            List<Integer> releases = releasesOf(gone);
+            assertThat(releases).as("step 1: its releases are in the trash").hasSizeGreaterThanOrEqualTo(2)
+                .allMatch(AppTrashJourneyTest::trashed);
+            List<Integer> kept = releasesOf(stays);
+            assertThat(kept).as("step 1 anchor: the other app has one in the trash too")
+                .anyMatch(AppTrashJourneyTest::trashed);
+            List<Long> keptSaid = said(InstanceModel.MODEL_ID, stays);
+
+            // 2. Deleted for good: nothing it was deployed as is left, and the other app keeps all of its own. Red
+            //    before: every release stayed in the trash, and every deploy and build with them.
+            adminPostForm(invoke(InstancePurges.PURGE, gone), confirmed(""));
+            assertThat(stored(gone)).as("step 2 anchor: it is gone").isNull();
+            assertThat(List.of(releasesOf(gone), stored(previewed) == null, said(InstanceModel.MODEL_ID, gone),
+                    said(PreviewDeploymentModel.MODEL_ID, preview)))
+                .as("step 2: THE ASSERTION, its releases, its preview's and what they said are gone")
+                .isEqualTo(List.of(List.of(), true, List.of(0L, 0L), List.of(0L, 0L)));
+            assertThat(Models.get(InstanceVariableModel.class).find().where(InstanceVariableModel.INSTANCE_ID.in(
+                    Stream.concat(Stream.of(gone), releases.stream()).toList())).count())
+                .as("step 2: no copy of its variables is left").isZero();
+            assertThat(List.of(releasesOf(stays), said(InstanceModel.MODEL_ID, stays)))
+                .as("step 2: the other app keeps its own").isEqualTo(List.of(kept, keptSaid));
+
+            // 3. What a delete for good left before it took them: the next Docker reconcile takes it, and nothing of
+            //    the app that is there, nor an engine of a database that is gone, which is no app's.
+            int left = generatedFor(ApplicationReleases.SOURCE, InstanceModel.MODEL_ID, GONE_APP, "left-release");
+            ApplicationReleases.inScopeUnchecked(GONE_APP, () -> new InstanceService().destroy(left));
+            buildOf(InstanceModel.MODEL_ID, GONE_APP);
+            int engine = generated(GONE_DATABASE, "left-engine");
+            OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID, GONE_DATABASE,
+                () -> new InstanceService().destroy(engine));
+            ReconcileDockerResources reconcile = new ReconcileDockerResources();
+            reconcile.executor(new DefaultTaskContext(reconcile));
+            assertThat(List.of(stored(left) == null, said(InstanceModel.MODEL_ID, GONE_APP)))
+                .as("step 3: THE ASSERTION, the release and the build of an app that is gone are gone")
+                .isEqualTo(List.of(true, List.of(0L, 0L)));
+            assertThat(List.of(releasesOf(stays), said(InstanceModel.MODEL_ID, stays), trashed(engine)))
+                .as("step 3: nothing else went").isEqualTo(List.of(kept, keptSaid, true));
+            new InstanceService().destroy(stays);
+            adminPostForm(invoke(InstancePurges.PURGE, stays), confirmed(""));
+        } finally {
+            local.restore();
+        }
+    }
+
+    /** An app id no record holds: the owner of a release a delete for good left. */
+    private static final int GONE_APP = Integer.MAX_VALUE;
+
+    /** @return the ids of every release the app's deploys made, in the trash or not */
+    private static List<Integer> releasesOf(int appId) {
+        return Models.get(InstanceModel.class).find().withTrashed().noCache()
+            .where(InstanceModel.GENERATED_FOR_MODEL.eq(InstanceModel.MODEL_ID.toString()))
+            .where(InstanceModel.GENERATED_FOR_ID.eq(appId)).orderBy(InstanceModel.ID, SortOrder.ASC).all().stream()
+            .map(row -> (Integer) row.get(InstanceModel.ID)).toList();
+    }
+
+    /** @return how many deploys and how many builds of the owner are kept */
+    private static List<Long> said(Identifier ownerModel, int ownerId) {
+        return List.of(Models.get(ReleaseOperationModel.class).find()
+                .where(ReleaseOperationModel.FOR_MODEL.eq(ownerModel.toString()))
+                .where(ReleaseOperationModel.FOR_ID.eq(ownerId)).count(),
+            Models.get(BuildOperationModel.class).find()
+                .where(BuildOperationModel.FOR_MODEL.eq(ownerModel.toString()))
+                .where(BuildOperationModel.FOR_ID.eq(ownerId)).count());
+    }
+
+    /** A finished build of the owner. */
+    private static void buildOf(Identifier ownerModel, int ownerId) {
+        Row build = Models.get(BuildOperationModel.class).createEmptyRow();
+        build.set(BuildOperationModel.FOR_MODEL, ownerModel.toString());
+        build.set(BuildOperationModel.FOR_ID, ownerId);
+        build.set(BuildOperationModel.STATUS, BuildOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED));
+        Models.get(BuildOperationModel.class).save(build);
+    }
+
+    /** @return a preview of the app in the trash, as its reclaim leaves it */
+    private static int previewOf(int appId) {
+        Row preview = Models.get(PreviewDeploymentModel.class).createEmptyRow();
+        preview.set(PreviewDeploymentModel.APPLICATION_ID, appId);
+        preview.set(PreviewDeploymentModel.GIT_REF, "old/branch");
+        preview.set(PreviewDeploymentModel.HOSTNAME, PREFIX + appId + ".preview.test");
+        preview.set(PreviewDeploymentModel.STATUS, PreviewDeploymentModel.STATUS_DESTROYED);
+        Models.get(PreviewDeploymentModel.class).save(preview);
+        PreviewDeploymentModel.SOFT_DELETE.trash(preview);
+        return preview.get(PreviewDeploymentModel.ID);
     }
 
     @Test

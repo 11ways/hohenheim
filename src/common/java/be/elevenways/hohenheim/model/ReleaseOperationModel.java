@@ -246,6 +246,11 @@ public class ReleaseOperationModel extends Model {
         Retention.keepNewest(this, this.history(forModel, forId), ID, keep);
     }
 
+    /** Deletes every operation of owning records gone for good, whose history no next one prunes any more. */
+    public void forgetOwners(String forModel, Collection<Integer> forIds) {
+        OwnedOperations.forget(this, FOR_MODEL, FOR_ID, forModel, forIds);
+    }
+
     /** @return the trigger column, one value per {@link DeployTrigger} member */
     private static @NonNull EnumField triggerField() {
         EnumField.Builder builder = EnumField.builder("deploy_trigger");

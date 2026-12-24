@@ -251,6 +251,11 @@ public class BuildOperationModel extends Model {
         Retention.keepNewest(this, this.history(forModel, forId), ID, keep > 0 ? keep : 50);
     }
 
+    /** Deletes every build of owning records gone for good, whose history no next one prunes any more. */
+    public void forgetOwners(String forModel, Collection<Integer> forIds) {
+        OwnedOperations.forget(this, FOR_MODEL, FOR_ID, forModel, forIds);
+    }
+
     /** The newest SUCCEEDED build of one owning record, or null. */
     public Row latestSuccess(String forModel, int forId) {
         return OwnedOperations.latestSuccess(this.history(forModel, forId), STATUS, LIFECYCLE);

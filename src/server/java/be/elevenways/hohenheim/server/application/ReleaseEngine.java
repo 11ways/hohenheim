@@ -944,7 +944,7 @@ public final class ReleaseEngine {
      * Drop every kept release on these hosts whose container the daemon no longer has: one removed outside Hohenheim
      * can never be rolled back to, so it reads dropped instead of failing a roll back at its start.
      *
-     * AIDEV-NOTE: the hourly Docker reconcile's one act on records (found 2026-11-25 on Robbedoes, a kept release
+     * AIDEV-NOTE: the hourly Docker reconcile's one act on live records (found 2026-11-25 on Robbedoes, a kept release
      * removed by hand at Docker level stayed listed as kept). Only a container the daemon OBSERVED absent counts, as an
      * unreachable daemon proves nothing, and it is asked again under the application's lock; an application busy
      * with another operation is left for the next sweep.

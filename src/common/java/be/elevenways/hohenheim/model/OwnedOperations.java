@@ -12,6 +12,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -34,6 +35,14 @@ final class OwnedOperations {
             .where(forModelField.eq(forModel))
             .where(forIdField.eq(forId))
             .orderBy(idField, SortOrder.DESC);
+    }
+
+    /** Deletes every operation of owning records that are gone for good. */
+    static void forget(@NonNull Model model, @NonNull StringField forModelField, @NonNull IntegerField forIdField,
+                       @NonNull String forModel, @NonNull Collection<Integer> forIds) {
+        if (!forIds.isEmpty()) {
+            model.find().where(forModelField.eq(forModel)).where(forIdField.in(List.copyOf(forIds))).delete();
+        }
     }
 
     /** @return the newest operation of {@code history} that succeeded, or null */

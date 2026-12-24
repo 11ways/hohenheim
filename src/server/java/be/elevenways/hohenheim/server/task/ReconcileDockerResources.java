@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.docker.DockerReconciler;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
@@ -21,7 +22,8 @@ import java.util.Map;
  * Attributes every Docker container, volume and network on every inventoried server
  * to its owning record and persists the findings (report-only; the dashboard reads
  * the stored result -- per-render daemon probing is refused by design), then drops a
- * release kept for roll back whose container a swept daemon no longer has.
+ * release kept for roll back whose container a swept daemon no longer has, and deletes
+ * for good the releases in the trash whose app is gone for good.
  */
 public class ReconcileDockerResources extends ScheduledTask {
 
@@ -80,9 +82,13 @@ public class ReconcileDockerResources extends ScheduledTask {
             if (dropped > 0) {
                 Blast.log("DOCKER RECONCILE:", dropped, "kept release(s) without a container dropped");
             }
+            int left = InstancePurges.purgeLeftReleases();
+            if (left > 0) {
+                Blast.log("DOCKER RECONCILE:", left, "release(s) of apps that are gone deleted from the trash");
+            }
         } catch (RuntimeException unread) {
             // The findings above are stored either way; the next sweep looks again.
-            Blast.log("DOCKER RECONCILE: kept releases not checked -", unread.getMessage());
+            Blast.log("DOCKER RECONCILE: releases not checked -", unread.getMessage());
         }
         if (!sweep.unrecorded().isEmpty()) {
             // Not the servers' failure: the run failed here, and its history is where that is said.
