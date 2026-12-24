@@ -1,6 +1,7 @@
 {#- An app's addresses, each with whether HTTPS works for it (never whether it is "forced": a forced name without a
-    working certificate is the one red state). The framework card around it (AppOverview) carries the title and the
-    Add address link. -#}
+    working certificate is the one red state). The badge is headed HTTPS, as the Addresses tab's column is: alone, its
+    "Works" beside the name of a stopped app read as the app's. The framework card around it (AppOverview) carries the
+    title and the Add address link. -#}
 {% declare widget: WidgetInstance %}
 {% declare data: List<AppAddress> = null %}
 {% if data != null and data %}
@@ -10,7 +11,10 @@
         <span slot="leading" class="hh-app-card-glyph"><pl-icon name="globe" size="sm"></pl-icon></span>
         <pl-list-item-title>{% if address.url != null %}<a href={% address.url %} data-row-link>{{ address.hostname }}</a>{% else %}{{ address.hostname }}{% /if %}</pl-list-item-title>
         {% if address.note != "" %}<pl-list-item-meta>{{ address.note }}</pl-list-item-meta>{% /if %}
-        <pl-list-item-trailing><pl-badge tone="quiet" variant={% address.variant %}>{{ address.state }}</pl-badge></pl-list-item-trailing>
+        <pl-list-item-trailing>
+            <span class="text-xs text-muted">{{ t("https_column", scope: "site_domains") }}</span>
+            <pl-badge tone="quiet" variant={% address.variant %}>{{ address.state }}</pl-badge>
+        </pl-list-item-trailing>
     </pl-list-item>
     {% /each %}
 </pl-list>

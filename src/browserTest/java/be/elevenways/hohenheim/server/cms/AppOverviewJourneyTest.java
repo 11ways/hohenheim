@@ -84,8 +84,9 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
                 .contains("data-cms-record-health=\"ok\"");
             assertThat(page).as("step 1: which says the address visitors reach, over plain HTTP without a certificate")
                 .contains("Live at http://healthy.app-journey.test");
-            assertThat(page).as("step 1: the Addresses card lists the name")
-                .contains("data-app-address=\"healthy.app-journey.test\"");
+            assertThat(page).as("step 1: the Addresses card lists the name, its badge headed by what it speaks of")
+                .containsPattern("data-app-address=\"healthy\\.app-journey\\.test\"(?s).{0,2500}?"
+                    + "<pl-list-item-trailing>\\s*<span[^>]*>[^H]*HTTPS(?s).{0,300}?<pl-badge");
             assertThat(adminGet("/admin/sites/" + healthy.get(SiteModel.ID)).body())
                 .as("step 1: the record page's lead line says what the site serves")
                 .contains("data-cms-record-lead");
