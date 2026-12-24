@@ -5,6 +5,7 @@
     the private names' label says where they live in a card with its form's Change; a
     private zone leads with what it is and lists the same page of rows as name, address and
     what made each (a network, the VPN). -#}
+{% scope "dns_zone" %}
 {% declare title: String %}
 {% declare zoneId: Integer %}
 {% declare origin: String %}
@@ -38,16 +39,16 @@
     {% if livingHere != null %}
     <pl-card data-hh-private-names>
         <pl-card-header>
-            <pl-card-title>{{ t("private_names_title", scope: "dns_zone") }}</pl-card-title>
+            <pl-card-title>{{ t("private_names_title") }}</pl-card-title>
             {% if livingHere.changeHref != null %}
             <pl-card-header-actions>
-                <a href={% livingHere.changeHref %} data-hh-private-names-change>{{ t("private_names_change", scope: "dns_zone") }}</a>
+                <a href={% livingHere.changeHref %} data-hh-private-names-change>{{ t("private_names_change") }}</a>
             </pl-card-header-actions>
             {% /if %}
         </pl-card-header>
         <pl-card-content>
             <p data-hh-private-names-line>{{ livingHere.lives }}</p>
-            <p class="text-muted">{{ t("private_names_lead", scope: "dns_zone") }}</p>
+            <p class="text-muted">{{ t("private_names_lead") }}</p>
             {% each livingHere.notes as note %}
             <p class="text-muted" data-hh-private-names-note>{{ note }}</p>
             {% /each %}
@@ -55,7 +56,7 @@
     </pl-card>
     {% /if %}
     {% if privateZone %}
-    <p class="text-muted" data-hh-private-zone-lead>{{ t("private_zone_lead", scope: "dns_zone") }}</p>
+    <p class="text-muted" data-hh-private-zone-lead>{{ t("private_zone_lead") }}</p>
     {% /if %}
     <div class="hh-tab-tools">
         {% if searchEnabled %}
@@ -76,7 +77,7 @@
                        createUrl={% quickAdd.quickAddCreateUrl %}></cms-quick-add>
         {% /if %}
         {% if addRecordTarget %}
-        <pl-button variant="primary" use:Zenit.route={% addRecordTarget %} id="add-record-link">{{ t("add_record", scope: "dns_zone") }}</pl-button>
+        <pl-button variant="primary" use:Zenit.route={% addRecordTarget %} id="add-record-link">{{ t("add_record") }}</pl-button>
         {% /if %}
     </div>
 
@@ -88,9 +89,9 @@
     <pl-scroll-area class="cms-table-scroll" compactOnOverflow={% true %} shareOnOverflow={% true %}>
     <pl-table textSize="small" density="snug" data-hh-private-zone-names>
         <pl-table-header><pl-table-row>
-            <pl-table-head columnWidth="fill">{{ t("private_zone_name", scope: "dns_zone") }}</pl-table-head>
-            <pl-table-head columnWidth="fit">{{ t("private_zone_address", scope: "dns_zone") }}</pl-table-head>
-            <pl-table-head columnWidth="fit">{{ t("private_zone_belongs_to", scope: "dns_zone") }}</pl-table-head>
+            <pl-table-head columnWidth="fill">{{ t("private_zone_name") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("private_zone_address") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("private_zone_belongs_to") }}</pl-table-head>
         </pl-table-row></pl-table-header>
         <pl-table-body>
             {% each privateNames as named %}
@@ -137,8 +138,8 @@
     </pl-empty-state>
     {% else %}
     <pl-empty-state icon="list-ul" data-cms-empty-state="empty">
-        <pl-empty-state-title>{{ t("records_empty", scope: "dns_zone") }}</pl-empty-state-title>
-        <pl-empty-state-description>{{ t("records_empty_description", scope: "dns_zone") }}</pl-empty-state-description>
+        <pl-empty-state-title>{{ t("records_empty") }}</pl-empty-state-title>
+        <pl-empty-state-description>{{ t("records_empty_description") }}</pl-empty-state-description>
     </pl-empty-state>
     {% /if %}
     </div>
@@ -146,7 +147,7 @@
     {#- The DNS role is off on this node, so there is no record resource to read the
         zone's records through. Saying so is the honest empty state. -#}
     <pl-empty-state icon="list-ul" data-cms-empty-state="unavailable">
-        <pl-empty-state-title>{{ t("records_unavailable", scope: "dns_zone") }}</pl-empty-state-title>
+        <pl-empty-state-title>{{ t("records_unavailable") }}</pl-empty-state-title>
     </pl-empty-state>
     {% /if %}
 </section>

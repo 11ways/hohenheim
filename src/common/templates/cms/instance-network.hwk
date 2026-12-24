@@ -5,6 +5,7 @@
     counted totals, so the page is the same at every load.
     For an administrator, the certificates handed to the app (board FO154 screen 7): one line each with its Take back,
     and the Hand it a certificate dialog in the heading (CertificateHandOvers). -#}
+{% scope "app_network" %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: AppNetworkView %}
@@ -104,7 +105,7 @@
         </pl-card-content>
     </pl-card>
 
-    <pl-nav orientation="horizontal" variant="segmented" label={% t("app_network_spans", scope: "app_network") %}>
+    <pl-nav orientation="horizontal" variant="segmented" label={% t("app_network_spans") %}>
         {% each view.spans as span key span.key %}
         <pl-nav-item attr:data-hh-app-network-span={% span.key %} href={% span.href %} active={% span.current %}>{{ span.label }}</pl-nav-item>
         {% /each %}
@@ -112,28 +113,28 @@
     <p class="text-muted" data-hh-app-network-range>{{ view.range }}</p>
 
     <pl-grid size="sm" balanced>
-        <pl-stat-card variant="figure" label={% t("app_network_received", scope: "app_network") %} value={% view.received %}
+        <pl-stat-card variant="figure" label={% t("app_network_received") %} value={% view.received %}
                       data-hh-app-network-figure="received"></pl-stat-card>
-        <pl-stat-card variant="figure" label={% t("app_network_sent", scope: "app_network") %} value={% view.sent %}
+        <pl-stat-card variant="figure" label={% t("app_network_sent") %} value={% view.sent %}
                       data-hh-app-network-figure="sent"></pl-stat-card>
-        <pl-stat-card variant="figure" label={% t("app_network_to_visitors", scope: "app_network") %} value={% view.toVisitors %}
-                      description={% t("app_network_to_visitors_description", scope: "app_network") %}
+        <pl-stat-card variant="figure" label={% t("app_network_to_visitors") %} value={% view.toVisitors %}
+                      description={% t("app_network_to_visitors_description") %}
                       data-hh-app-network-figure="to_visitors"></pl-stat-card>
     </pl-grid>
 
     <pl-card data-hh-app-network-chart>
         <pl-card-header>
-            <pl-card-title>{{ t("app_network_chart_title", scope: "app_network") }}</pl-card-title>
+            <pl-card-title>{{ t("app_network_chart_title") }}</pl-card-title>
             <pl-card-description>{{ view.chartLead }}</pl-card-description>
         </pl-card-header>
         <pl-card-content>
             {% if view.warning != null %}{{ view.warning }}{% /if %}
             {% if view.counted %}
-            <pl-chart type="line" valueKind="bytes" legend series={% view.chart %} ariaLabel={% t("app_network_chart_title", scope: "app_network") %}></pl-chart>
+            <pl-chart type="line" valueKind="bytes" legend series={% view.chart %} ariaLabel={% t("app_network_chart_title") %}></pl-chart>
             {% elseif view.warning == null %}
             <pl-empty-state icon="network-wired" plain data-hh-app-network-empty>
-                <pl-empty-state-title>{{ t("app_network_nothing_counted", scope: "app_network") }}</pl-empty-state-title>
-                <pl-empty-state-description>{{ t("app_network_nothing_counted_hint", scope: "app_network") }}</pl-empty-state-description>
+                <pl-empty-state-title>{{ t("app_network_nothing_counted") }}</pl-empty-state-title>
+                <pl-empty-state-description>{{ t("app_network_nothing_counted_hint") }}</pl-empty-state-description>
             </pl-empty-state>
             {% /if %}
         </pl-card-content>
@@ -145,16 +146,16 @@
 
     <pl-card data-hh-app-network-sites>
         <pl-card-header>
-            <pl-card-title>{{ t("app_network_sites_title", scope: "app_network") }}</pl-card-title>
-            <pl-card-description>{{ t("app_network_sites_description", scope: "app_network") }}</pl-card-description>
+            <pl-card-title>{{ t("app_network_sites_title") }}</pl-card-title>
+            <pl-card-description>{{ t("app_network_sites_description") }}</pl-card-description>
         </pl-card-header>
         <pl-card-content>
             {% if view.sites %}
             <pl-table textSize="small" density="snug">
                 <pl-table-header><pl-table-row>
-                    <pl-table-head columnWidth="fill">{{ t("app_network_column_site", scope: "app_network") }}</pl-table-head>
-                    <pl-table-head columnWidth="fit" data-alignment="right">{{ t("app_network_column_requests", scope: "app_network") }}</pl-table-head>
-                    <pl-table-head columnWidth="fit" data-alignment="right">{{ t("app_network_column_sent", scope: "app_network") }}</pl-table-head>
+                    <pl-table-head columnWidth="fill">{{ t("app_network_column_site") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" data-alignment="right">{{ t("app_network_column_requests") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" data-alignment="right">{{ t("app_network_column_sent") }}</pl-table-head>
                 </pl-table-row></pl-table-header>
                 <pl-table-body>
                     {% each view.sites as site key site.key %}
@@ -170,7 +171,7 @@
             {{ view.sitesWarning }}
             {% else %}
             <pl-empty-state icon="globe" plain data-hh-app-network-no-sites>
-                <pl-empty-state-title>{{ t("app_network_no_sites", scope: "app_network") }}</pl-empty-state-title>
+                <pl-empty-state-title>{{ t("app_network_no_sites") }}</pl-empty-state-title>
             </pl-empty-state>
             {% /if %}
         </pl-card-content>
@@ -179,7 +180,7 @@
     {% if handOver != null || certificates %}
     <section data-hh-app-certificates>
         <pl-section-header>
-            <h2>{{ t("certificates_handed_title", scope: "app_network") }}</h2>
+            <h2>{{ t("certificates_handed_title") }}</h2>
             {% if handOver != null %}
             <pl-section-header-actions data-hh-app-certificate-hand-over>
                 {% render "zenitcms:action/invoke" var:action=handOver %}
@@ -194,7 +195,7 @@
         <pl-list variant="card">
             {% each certificates as index, handed %}
             <pl-list-item leading="none" data-hh-app-certificate={% index %}>
-                <pl-list-item-title variant="sentence">{{ t("certificate_handed_for", scope: "app_network") }} {% if handed.target != null %}<a use:Zenit.route={% handed.target %}>{{ handed.name }}</a>{% else %}{{ handed.name }}{% /if %}, {{ t("certificate_handed_files_in", scope: "app_network") }} <span class="font-mono">{{ handed.folder }}</span>. {{ handed.renewal }}</pl-list-item-title>
+                <pl-list-item-title variant="sentence">{{ t("certificate_handed_for") }} {% if handed.target != null %}<a use:Zenit.route={% handed.target %}>{{ handed.name }}</a>{% else %}{{ handed.name }}{% /if %}, {{ t("certificate_handed_files_in") }} <span class="font-mono">{{ handed.folder }}</span>. {{ handed.renewal }}</pl-list-item-title>
                 {% if handed.ordering != null || handed.failure != null %}
                 <pl-list-item-meta>{% if handed.ordering != null %}<span data-hh-app-certificate-ordering>{{ handed.ordering }}</span>{% /if %}{% if handed.failure != null %} <pl-badge variant="warning" data-hh-app-certificate-failure>{{ handed.failure }}</pl-badge>{% /if %}</pl-list-item-meta>
                 {% /if %}
@@ -205,7 +206,7 @@
             {% /each %}
         </pl-list>
         {% else %}
-        <p class="text-muted" data-hh-app-certificates-none>{{ t("certificates_handed_none", scope: "app_network") }}</p>
+        <p class="text-muted" data-hh-app-certificates-none>{{ t("certificates_handed_none") }}</p>
         {% /if %}
     </section>
     {% /if %}

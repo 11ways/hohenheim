@@ -1,5 +1,6 @@
 {#- Backups tab on an instance: the framework's child list sections (its backups, snapshots and their schedules), then,
     after the backups, the databases attached to it with their last backup, each leading to its database. -#}
+{% scope "instance_backup" %}
 {% declare title: String %}
 {% declare head: RecordHeadState %}
 {% declare sections: List<ChildListSectionState> %}
@@ -25,9 +26,9 @@
 
     {% if noTarget %}
     <pl-alert variant="warning" data-hh-no-backup-target>
-        <pl-alert-title>{{ t("no_target_title", scope: "instance_backup") }}</pl-alert-title>
+        <pl-alert-title>{{ t("no_target_title") }}</pl-alert-title>
         {#- The backups card's own header link ("Choose a backup target") is the way there: it is said once. -#}
-        <pl-alert-description>{{ t("no_target_body", scope: "instance_backup") }}</pl-alert-description>
+        <pl-alert-description>{{ t("no_target_body") }}</pl-alert-description>
     </pl-alert>
     {% /if %}
 
@@ -48,7 +49,7 @@
     {% if borg.silent != null %}
     <pl-alert variant="destructive" data-hh-borg-silent>
         <pl-alert-title>{{ borg.silent }}</pl-alert-title>
-        <pl-alert-description>{{ borg.silentBody }}{% if borg.retry != null %} {{ borg.retry }}{% /if %}{% if borg.storageHref != "" %} {{ t("borg_silent_test", scope: "instance_backup") }} <a href={% borg.storageHref %}>{{ t("borg_storage_page", scope: "instance_backup") }}</a>{{ borg.silentAfter }}{% /if %}</pl-alert-description>
+        <pl-alert-description>{{ borg.silentBody }}{% if borg.retry != null %} {{ borg.retry }}{% /if %}{% if borg.storageHref != "" %} {{ t("borg_silent_test") }} <a href={% borg.storageHref %}>{{ t("borg_storage_page") }}</a>{{ borg.silentAfter }}{% /if %}</pl-alert-description>
     </pl-alert>
     {% /if %}
     {% if borg.footer != null %}
@@ -62,14 +63,14 @@
     {% if section.resourceSlug == databasesAfter and databases %}
     <section class="cms-child-list-section" data-hh-attached-database-backups>
         <pl-page-header class="cms-child-list-section-header">
-            <h2>{{ t("databases_heading", scope: "instance_backup") }}</h2>
-            <pl-page-header-lead>{{ t("databases_lead", scope: "instance_backup") }}</pl-page-header-lead>
+            <h2>{{ t("databases_heading") }}</h2>
+            <pl-page-header-lead>{{ t("databases_lead") }}</pl-page-header-lead>
         </pl-page-header>
         <pl-scroll-area class="cms-table-scroll">
         <pl-table class="cms-resource-list-table">
             <pl-table-header><pl-table-row>
                 <pl-table-head>{{ t("database", scope: "hohenheim_field") }}</pl-table-head>
-                <pl-table-head>{{ t("last_backup", scope: "instance_backup") }}</pl-table-head>
+                <pl-table-head>{{ t("last_backup") }}</pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
                 {% each databases as database key database.name %}

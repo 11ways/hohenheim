@@ -1,5 +1,6 @@
 {#- Paste-import of an exported template document. The imported template ALWAYS
     lands unapproved; approval is a separate operator act on the catalog list. -#}
+{% scope "template_import" %}
 {% declare title: String %}
 {% declare catalogApps: List<String> = null %}
 {% declare catalogRevision: String = "" %}
@@ -10,20 +11,20 @@
 <section class="cms-resource-form-page">
     <header class="cms-resource-list-header"><h1>{{ title }}</h1></header>
 
-    <pl-alert variant="warning">{{ t("approval_note", scope: "template_import") }}</pl-alert>
+    <pl-alert variant="warning">{{ t("approval_note") }}</pl-alert>
 
     <pl-card>
         <pl-card-header>
-            <pl-card-title headingLevel="2">{{ t("catalog_title", scope: "template_import") }}</pl-card-title>
+            <pl-card-title headingLevel="2">{{ t("catalog_title") }}</pl-card-title>
         </pl-card-header>
         <pl-card-content>
-        <p>{{ t("catalog_help", scope: "template_import") }} <code>{{ catalogRevision }}</code></p>
+        <p>{{ t("catalog_help") }} <code>{{ catalogRevision }}</code></p>
         <ul class="cms-catalog-apps">
             {% each catalogApps as appKey %}
                 <li>
                     <form use:Zenit.form={% Zenit.Endpoints.hohenheim.instance_templates_import %}>
                         <input type="hidden" name="catalog_app" value={% appKey %}>
-                        <pl-button variant="secondary" size="sm" type="submit">{{ t("catalog_import_action", scope: "template_import", app: appKey) }}</pl-button>
+                        <pl-button variant="secondary" size="sm" type="submit">{{ t("catalog_import_action", app: appKey) }}</pl-button>
                     </form>
                 </li>
             {% /each %}
@@ -34,18 +35,18 @@
     <form use:Zenit.form={% Zenit.Endpoints.hohenheim.instance_templates_import %}>
         <pl-card><pl-card-content><zf-form-scope><div class="zf-entries">
             <pl-field>
-                <pl-label target="source">{{ t("source", scope: "template_import") }}</pl-label>
-                <pl-input inputId="source" type="text" name="source" placeholder={% t("source_placeholder", scope: "template_import") %}></pl-input>
-                <pl-field-description>{{ t("source_help", scope: "template_import") }}</pl-field-description>
+                <pl-label target="source">{{ t("source") }}</pl-label>
+                <pl-input inputId="source" type="text" name="source" placeholder={% t("source_placeholder") %}></pl-input>
+                <pl-field-description>{{ t("source_help") }}</pl-field-description>
             </pl-field>
             <pl-field>
-                <pl-label target="document">{{ t("document", scope: "template_import") }}</pl-label>
+                <pl-label target="document">{{ t("document") }}</pl-label>
                 <pl-textarea inputId="document" name="document" rows={% 16 %}></pl-textarea>
-                <pl-field-description>{{ t("document_help", scope: "template_import") }}</pl-field-description>
+                <pl-field-description>{{ t("document_help") }}</pl-field-description>
             </pl-field>
         </div></zf-form-scope></pl-card-content></pl-card>
         <div class="cms-form-actions">
-            <pl-button variant="primary" type="submit">{{ t("import_action", scope: "template_import") }}</pl-button>
+            <pl-button variant="primary" type="submit">{{ t("import_action") }}</pl-button>
             <a use:Zenit.route={% templatesTarget %}>{{ t("cancel", scope: "instance_from_template") }}</a>
         </div>
     </form>

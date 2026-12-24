@@ -5,6 +5,7 @@
     not data, and the install-media section (operator only): what is in the drive with its detach, or the ISO pick of
     the record's host with its attach on one line, and the
     host's media as a quiet link. -#}
+{% scope "instance_device" %}
 {% declare title: String %}
 {% declare instanceId: Integer %}
 {% declare instanceName: String %}
@@ -48,7 +49,7 @@
         it never reads as part of the install-media section beside it. -#}
     <section id="devices" class="mb-xl">
         <pl-section-header>
-            <h2>{{ t("plural", scope: "instance_device") }}</h2>
+            <h2>{{ t("plural") }}</h2>
             {% if add != null %}
             <pl-section-header-actions data-device-add="1">
                 {% render "zenitcms:action/invoke" var:action=add %}
@@ -65,8 +66,8 @@
     <pl-scroll-area class="cms-table-scroll">
     <pl-table variant="card" class="hh-devices-list">
         <pl-table-header><pl-table-row>
-            <pl-table-head columnWidth="fit">{{ t("column_device", scope: "instance_device") }}</pl-table-head>
-            <pl-table-head columnWidth="fill">{{ t("column_what", scope: "instance_device") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("column_device") }}</pl-table-head>
+            <pl-table-head columnWidth="fill">{{ t("column_what") }}</pl-table-head>
             <pl-table-head columnWidth="fit"></pl-table-head>
             <pl-table-head columnWidth="fit"></pl-table-head>
         </pl-table-row></pl-table-header>
@@ -74,7 +75,7 @@
             {% each devices as index, device %}
             <pl-table-row data-device={% index %}>
                 <pl-table-cell nowrap={% true %}>{{ device.kind }}</pl-table-cell>
-                <pl-table-cell nowrap={% true %}>{% if device.model != null %}{{ t("of_server", scope: "instance_device", model: device.model) }} {% if device.serverTarget != null %}<a use:Zenit.route={% device.serverTarget %}>{{ device.server }}</a>{% else %}{{ device.server }}{% /if %}{{ device.rest }}{% elseif device.nameTarget != null %}<a use:Zenit.route={% device.nameTarget %}>{{ device.name }}</a>{{ device.rest }}{% else %}{{ device.name }}{{ device.rest }}{% /if %}</pl-table-cell>
+                <pl-table-cell nowrap={% true %}>{% if device.model != null %}{{ t("of_server", model: device.model) }} {% if device.serverTarget != null %}<a use:Zenit.route={% device.serverTarget %}>{{ device.server }}</a>{% else %}{{ device.server }}{% /if %}{{ device.rest }}{% elseif device.nameTarget != null %}<a use:Zenit.route={% device.nameTarget %}>{{ device.name }}</a>{{ device.rest }}{% else %}{{ device.name }}{{ device.rest }}{% /if %}</pl-table-cell>
                 <pl-table-cell nowrap={% true %} data-device-state="1">{% if device.badge != null %}<pl-badge variant="warning">{{ device.badge }}</pl-badge>{% elseif device.state != null %}<span class="text-muted">{{ device.state }}</span>{% /if %}</pl-table-cell>
                 <pl-table-cell nowrap={% true %}>{% if device.takeBack != null %}{% render "zenitcms:action/invoke-button" var:action=device.takeBack var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-device-actions-form" %}{% /if %}</pl-table-cell>
             </pl-table-row>
@@ -85,8 +86,8 @@
     {% if notData != null %}<p class="text-muted" data-devices-not-data="1">{{ notData }}</p>{% /if %}
     {% else %}
     <pl-empty-state icon="hard-drive">
-        <pl-empty-state-title>{{ t("empty", scope: "instance_device") }}</pl-empty-state-title>
-        <pl-empty-state-description>{{ t("empty_description", scope: "instance_device") }}</pl-empty-state-description>
+        <pl-empty-state-title>{{ t("empty") }}</pl-empty-state-title>
+        <pl-empty-state-description>{{ t("empty_description") }}</pl-empty-state-description>
     </pl-empty-state>
     {% /if %}
     </section>
@@ -94,7 +95,7 @@
     {% if mediaSection %}
     <section id="attach-media" class="mb-xl">
         <pl-section-header>
-            <h2>{{ t("install_media", scope: "instance_device") }}</h2>
+            <h2>{{ t("install_media") }}</h2>
             <pl-section-header-actions>
                 {% if mediaHostTarget %}<pl-button variant="text" use:Zenit.route={% mediaHostTarget %} id="media-host-link">{{ mediaHostLabel }}</pl-button>{% /if %}
                 {% if detachMediaForm != null %}<div id="detach-media">{% render "zenitcms:form/page-action" var:page=detachMediaForm %}</div>{% /if %}

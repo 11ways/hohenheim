@@ -1,5 +1,6 @@
 {#- Services tab on a stack: live container states, config files, and links
     into the (nav-hidden) service and file resource forms. -#}
+{% scope "stack_services" %}
 {% declare title: String %}
 {% declare stackId: Integer %}
 {% declare stackName: String %}
@@ -14,15 +15,15 @@
 <section class="cms-resource-list-page">
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     <div class="hh-tab-tools">
-        <pl-button variant="primary" use:Zenit.route={% addServiceTarget %} id="add-service-link">{{ t("add_service", scope: "stack_services") }}</pl-button>
+        <pl-button variant="primary" use:Zenit.route={% addServiceTarget %} id="add-service-link">{{ t("add_service") }}</pl-button>
     </div>
 
     {% if failureReason != "" %}
     <pl-alert variant="destructive" data-stack-failure>
-        <pl-alert-title>{{ t("last_deploy_failed", scope: "stack_services") }}</pl-alert-title>
+        <pl-alert-title>{{ t("last_deploy_failed") }}</pl-alert-title>
         <pl-alert-description>
             {{ failureReason }}
-            <a use:Zenit.route={% deploymentsTarget %} data-stack-failure-log>{{ t("view_deployments", scope: "stack_services") }}</a>
+            <a use:Zenit.route={% deploymentsTarget %} data-stack-failure-log>{{ t("view_deployments") }}</a>
         </pl-alert-description>
     </pl-alert>
     {% /if %}
@@ -30,11 +31,11 @@
     {% if services %}
     <pl-table striped={% true %}>
         <pl-table-header><pl-table-row>
-            <pl-table-head>{{ t("service", scope: "stack_services") }}</pl-table-head>
-            <pl-table-head>{{ t("image", scope: "stack_services") }}</pl-table-head>
-            <pl-table-head>{{ t("state", scope: "stack_services") }}</pl-table-head>
-            <pl-table-head>{{ t("ports", scope: "stack_services") }}</pl-table-head>
-            <pl-table-head>{{ t("files", scope: "stack_services") }}</pl-table-head>
+            <pl-table-head>{{ t("service") }}</pl-table-head>
+            <pl-table-head>{{ t("image") }}</pl-table-head>
+            <pl-table-head>{{ t("state") }}</pl-table-head>
+            <pl-table-head>{{ t("ports") }}</pl-table-head>
+            <pl-table-head>{{ t("files") }}</pl-table-head>
         </pl-table-row></pl-table-header>
         <pl-table-body>
             {% each services as index, service %}
@@ -42,7 +43,7 @@
                 <pl-table-cell>
                     <a use:Zenit.route={% service.get("editTarget") %}>{{ service.get("name") }}</a>
                     {% if service.get("enabled") == false %}
-                    <pl-badge variant={% "secondary" %}>{{ t("disabled", scope: "stack_services") }}</pl-badge>
+                    <pl-badge variant={% "secondary" %}>{{ t("disabled") }}</pl-badge>
                     {% /if %}
                 </pl-table-cell>
                 <pl-table-cell><code>{{ service.get("image") }}</code></pl-table-cell>
@@ -54,7 +55,7 @@
                     {% each service.get("files") as fileIndex, file %}
                     <a use:Zenit.route={% file.get("editTarget") %}><code>{{ file.get("path") }}</code></a>
                     {% /each %}
-                    <pl-button variant="ghost" size="sm" use:Zenit.route={% service.get("addFileTarget") %}>{{ t("add_file", scope: "stack_services") }}</pl-button>
+                    <pl-button variant="ghost" size="sm" use:Zenit.route={% service.get("addFileTarget") %}>{{ t("add_file") }}</pl-button>
                 </pl-table-cell>
             </pl-table-row>
             {% /each %}
@@ -62,9 +63,9 @@
     </pl-table>
     {% else %}
     <pl-empty-state icon="cubes">
-        <pl-empty-state-title>{{ t("empty", scope: "stack_services") }}</pl-empty-state-title>
-        <pl-empty-state-description>{{ t("empty_description", scope: "stack_services") }}</pl-empty-state-description>
-        <pl-button variant="primary" use:Zenit.route={% addServiceTarget %} id="add-first-service-link">{{ t("add_service", scope: "stack_services") }}</pl-button>
+        <pl-empty-state-title>{{ t("empty") }}</pl-empty-state-title>
+        <pl-empty-state-description>{{ t("empty_description") }}</pl-empty-state-description>
+        <pl-button variant="primary" use:Zenit.route={% addServiceTarget %} id="add-first-service-link">{{ t("add_service") }}</pl-button>
     </pl-empty-state>
     {% /if %}
 </section>

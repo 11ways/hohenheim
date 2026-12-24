@@ -1,16 +1,17 @@
 {# A server's networks of its own on its overview (board FO154 screen 1): each with its apps, its way out, whether it
    is reachable over the VPN and its addresses, Make a network beside the heading, and the line saying what an app on
    none of them is; its local network first, saying whether Hohenheim answers names there (board FO162). #}
+{% scope "own_network" %}
 {% declare widget: WidgetInstance %}
 {% declare data: ServerNetworksView = null %}
 
 {% if data %}
 <pl-card class="widget hh-overview-card" data-hh-server-networks>
     <pl-card-header toolbar={% data.make != "" %}>
-        <pl-card-title>{{ t("net_plural", scope: "own_network") }}</pl-card-title>
+        <pl-card-title>{{ t("net_plural") }}</pl-card-title>
         {% if data.make != "" %}
         <pl-card-header-actions>
-            <pl-button variant="secondary" size="sm" href={% data.make %} data-hh-network-make>{{ t("net_create_title", scope: "own_network") }}</pl-button>
+            <pl-button variant="secondary" size="sm" href={% data.make %} data-hh-network-make>{{ t("net_create_title") }}</pl-button>
         </pl-card-header-actions>
         {% /if %}
     </pl-card-header>
@@ -18,11 +19,11 @@
         {% if data.networks or data.local != null %}
         <pl-table>
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("net_network", scope: "own_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("net_column_apps", scope: "own_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("net_way_out", scope: "own_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" nowrap={% true %} data-hh-server-networks-vpn-head>{{ t("net_vpn", scope: "own_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("net_subnet", scope: "own_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("net_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("net_column_apps") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("net_way_out") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %} data-hh-server-networks-vpn-head>{{ t("net_vpn") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("net_subnet") }}</pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
                 {% if data.local != null %}

@@ -3,6 +3,7 @@
     delete forms. The media and the fetches are ONE live region (hh-install-media): it
     re-reads itself whenever a fetch row changes, so a download's progress and its ending
     appear without the operator asking and without a navigation touching the forms. -#}
+{% scope "server_media" %}
 {% declare title: String %}
 {% declare serverName: String %}
 {% declare part: Live<InstallMediaView> %}
@@ -24,8 +25,8 @@
         The name field rides the query string, which the directive appends. -#}
     <pl-card>
         <pl-card-header>
-            <pl-card-title>{{ t("upload_title", scope: "server_media") }}</pl-card-title>
-            <pl-card-description>{{ t("upload_description", scope: "server_media", size: maxIsoBytes) }}</pl-card-description>
+            <pl-card-title>{{ t("upload_title") }}</pl-card-title>
+            <pl-card-description>{{ t("upload_description", size: maxIsoBytes) }}</pl-card-description>
         </pl-card-header>
         <pl-card-content>
             <form id="media-upload-form" use:CmsUpload.to={% uploadUrl %}>
@@ -34,11 +35,11 @@
                     <pl-input inputId="media-upload-name" name="name" required></pl-input>
                 </pl-field>
                 <pl-field>
-                    <pl-label target="media-upload-file">{{ t("upload_file", scope: "server_media") }}</pl-label>
+                    <pl-label target="media-upload-file">{{ t("upload_file") }}</pl-label>
                     <input id="media-upload-file" type="file" name="file" accept=".iso" required>
                 </pl-field>
                 <div class="cms-form-actions">
-                    <pl-button variant={% "primary" %} type={% "submit" %}>{{ t("upload", scope: "server_media") }}</pl-button>
+                    <pl-button variant={% "primary" %} type={% "submit" %}>{{ t("upload") }}</pl-button>
                     <span data-cms-upload-progress class="hh-upload-progress"></span>
                 </div>
             </form>
@@ -47,8 +48,8 @@
 
     <pl-card>
         <pl-card-header>
-            <pl-card-title>{{ t("fetch_title", scope: "server_media") }}</pl-card-title>
-            <pl-card-description>{{ t("fetch_description", scope: "server_media") }}</pl-card-description>
+            <pl-card-title>{{ t("fetch_title") }}</pl-card-title>
+            <pl-card-description>{{ t("fetch_description") }}</pl-card-description>
         </pl-card-header>
         <pl-card-content>
             <form use:Zenit.form={% fetchTarget %} id="media-fetch-form">
@@ -57,11 +58,11 @@
                     <pl-input inputId="media-name" name="name" required></pl-input>
                 </pl-field>
                 <pl-field>
-                    <pl-label target="media-url">{{ t("url", scope: "server_media") }}</pl-label>
+                    <pl-label target="media-url">{{ t("url") }}</pl-label>
                     <pl-input inputId="media-url" name="url" type="url" required></pl-input>
                 </pl-field>
                 <div class="cms-form-actions">
-                    <pl-button variant={% "primary" %} type={% "submit" %}>{{ t("fetch", scope: "server_media") }}</pl-button>
+                    <pl-button variant={% "primary" %} type={% "submit" %}>{{ t("fetch") }}</pl-button>
                 </div>
             </form>
         </pl-card-content>

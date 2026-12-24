@@ -3,6 +3,7 @@
     Its sections stand in plumage's page frame (pl-page), which spaces them; the shell does not frame a module page.
     Before a choice the stepper reads only the steps every flow shares (PutOnline.sharedSteps): how what is put
     online is reached, and so whether HTTPS or Ports follows, is not known yet. -#}
+{% scope "put_online" %}
 {% declare title: String %}
 {% declare lead: Microcopy = null %}
 {% declare document: PageFormState = null %}
@@ -37,7 +38,7 @@
             {% if whatDescription != "" %}<span>{{ whatDescription }}</span>{% /if %}
             {% if versions != null && versions.size() > 0 %}
             <span data-hh-put-online-versions>
-                {{ t("versions", scope: "put_online") }}
+                {{ t("versions") }}
                 {% each versions as index, version %}<a use:Zenit.route={% version.get("target") %}>{{ version.get("name") }}</a>{% if index < versions.size() - 1 %}, {% /if %}{% /each %}
             </span>
             {% /if %}
@@ -57,7 +58,7 @@
 <form method="get" action={% chooseAction %} data-hh-put-online-chooser>
     {% if place != "" %}<input type="hidden" name={% placeParam %} value={% place %}>{% /if %}
     <pl-field required={% true %}>
-        <pl-label>{{ t("what_question", scope: "put_online") }}</pl-label>
+        <pl-label>{{ t("what_question") }}</pl-label>
         <pl-choice-group name="choice" required={% true %}>
             {% each groups as group %}
             <pl-choice-section attr:id={% group.get("anchor") %} label={% group.get("heading") %} data-hh-put-online-group={% group.get("token") %}>
@@ -72,9 +73,9 @@
     <pl-form-actions>
         <pl-button slot="affirmative" type="submit" variant="primary" data-hh-put-online-continue>
             <pl-icon name="arrow-right"></pl-icon>
-            {{ t("continue", scope: "put_online") }}
+            {{ t("continue") }}
         </pl-button>
-        <pl-button variant="ghost" use:Zenit.route={% cancelTarget %}>{{ t("cancel", scope: "put_online") }}</pl-button>
+        <pl-button variant="ghost" use:Zenit.route={% cancelTarget %}>{{ t("cancel") }}</pl-button>
     </pl-form-actions>
 </form>
 {% /if %}

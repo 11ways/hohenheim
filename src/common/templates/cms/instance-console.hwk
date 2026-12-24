@@ -1,5 +1,6 @@
 {#- Console tab on an instance: the live console (hohenheim:cms/live-console, drawn the same on a game server's Play
     tab), then the console episodes the app's runtime kept. -#}
+{% scope "instance_console" %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -22,18 +23,18 @@
 
         <pl-card>
             <pl-card-header>
-                <pl-card-title>{{ t("stored_logs", scope: "instance_console") }}</pl-card-title>
-                <pl-card-description>{{ t("stored_logs_description", scope: "instance_console") }}</pl-card-description>
+                <pl-card-title>{{ t("stored_logs") }}</pl-card-title>
+                <pl-card-description>{{ t("stored_logs_description") }}</pl-card-description>
             </pl-card-header>
             <pl-card-content>
                 {% if storedLogsUnreadable %}
-                <p data-console-episodes-unreadable>{{ t("logs_unreadable", scope: "instance_console") }}</p>
+                <p data-console-episodes-unreadable>{{ t("logs_unreadable") }}</p>
                 {% elseif storedLogs %}
                 <pl-table>
                     <pl-table-header><pl-table-row>
-                        <pl-table-head>{{ t("captured", scope: "instance_console") }}</pl-table-head>
-                        <pl-table-head>{{ t("lines", scope: "instance_console") }}</pl-table-head>
-                        <pl-table-head>{{ t("workload", scope: "instance_console") }}</pl-table-head>
+                        <pl-table-head>{{ t("captured") }}</pl-table-head>
+                        <pl-table-head>{{ t("lines") }}</pl-table-head>
+                        <pl-table-head>{{ t("workload") }}</pl-table-head>
                     </pl-table-row></pl-table-header>
                     <pl-table-body>
                         {% each storedLogs as index, log %}
@@ -46,7 +47,7 @@
                     </pl-table-body>
                 </pl-table>
                 {% else %}
-                <p>{{ t("no_logs", scope: "instance_console") }}</p>
+                <p>{{ t("no_logs") }}</p>
                 {% /if %}
             </pl-card-content>
         </pl-card>
@@ -54,7 +55,7 @@
         {% if selectedLogText != "" %}
         <pl-card>
             <pl-card-header>
-                <pl-card-title>{{ t("stored_log", scope: "instance_console", title: Dates.absoluteText(selectedLogAtIso)) }}</pl-card-title>
+                <pl-card-title>{{ t("stored_log", title: Dates.absoluteText(selectedLogAtIso)) }}</pl-card-title>
             </pl-card-header>
             <pl-card-content>
                 {#- Redacted at ingest, but still the workload's stdout VERBATIM, and a
@@ -63,7 +64,7 @@
                     as HTML. pl-log-view carries it as its plain `text` property and owns the
                     mono frame, the bounded height and the named scroll region. -#}
                 <pl-log-view text={% selectedLogText %}
-                             label={% t("stored_log", scope: "instance_console", title: Dates.absoluteText(selectedLogAtIso)) %}></pl-log-view>
+                             label={% t("stored_log", title: Dates.absoluteText(selectedLogAtIso)) %}></pl-log-view>
             </pl-card-content>
         </pl-card>
         {% /if %}

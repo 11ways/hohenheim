@@ -3,6 +3,7 @@
     reaches the workload's own primary process, this starts a new program, and the two
     answer to different capabilities. The form is the exec operation's PAGE form, posted
     through the hosting panel's one invoke route. -#}
+{% scope "instance_exec" %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -27,16 +28,16 @@
                         {% render "zenitcms:form/page-action" var:page=document %}
                     {% /if %}
                     {% if execExit != "" %}
-                        <p class="instance-exec-exit">{{ t("exit_code", scope: "instance_exec", code: execExit) }}</p>
+                        <p class="instance-exec-exit">{{ t("exit_code", code: execExit) }}</p>
                         <pl-log-view class="instance-exec-output" text={% execOutput %}
-                                     label={% t("title", scope: "instance_exec") %}></pl-log-view>
+                                     label={% t("title") %}></pl-log-view>
                     {% /if %}
                 </pl-card-content>
             </pl-card>
         {% else %}
             <pl-empty-state icon="code">
-                <pl-empty-state-title>{{ t("not_running", scope: "instance_exec") }}</pl-empty-state-title>
-                <pl-empty-state-description>{{ t("not_running_description", scope: "instance_exec") }}</pl-empty-state-description>
+                <pl-empty-state-title>{{ t("not_running") }}</pl-empty-state-title>
+                <pl-empty-state-description>{{ t("not_running_description") }}</pl-empty-state-description>
             </pl-empty-state>
         {% /if %}
     </section>

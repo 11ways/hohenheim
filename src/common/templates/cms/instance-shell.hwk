@@ -1,6 +1,7 @@
 {#- Shell tab on an instance: an interactive pseudo-terminal inside the workload,
     running as the workload's own uid (root only for whoever may exec there). Unlike
     the console tab this terminal is WRITABLE -- a PTY echoes, so keystrokes ride the socket. -#}
+{% scope "instance_shell" %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -25,8 +26,8 @@
 
         {% if unsupportedRuntime %}
             <pl-empty-state icon="terminal" attr:data-shell-unsupported={% true %}>
-                <pl-empty-state-title>{{ t("unsupported_runtime", scope: "instance_shell") }}</pl-empty-state-title>
-                <pl-empty-state-description>{{ t("unsupported_runtime_description", scope: "instance_shell") }}</pl-empty-state-description>
+                <pl-empty-state-title>{{ t("unsupported_runtime") }}</pl-empty-state-title>
+                <pl-empty-state-description>{{ t("unsupported_runtime_description") }}</pl-empty-state-description>
             </pl-empty-state>
         {% elseif runsAsRoot %}
             <pl-empty-state icon="shield-halved" attr:data-shell-runs-as-root={% true %}>
@@ -35,14 +36,14 @@
             </pl-empty-state>
         {% elseif !running %}
             <pl-empty-state icon="terminal" attr:data-shell-not-running={% true %}>
-                <pl-empty-state-title>{{ t("not_running", scope: "instance_shell") }}</pl-empty-state-title>
-                <pl-empty-state-description>{{ t("not_running_description", scope: "instance_shell") }}</pl-empty-state-description>
+                <pl-empty-state-title>{{ t("not_running") }}</pl-empty-state-title>
+                <pl-empty-state-description>{{ t("not_running_description") }}</pl-empty-state-description>
             </pl-empty-state>
         {% else %}
             <pl-card attr:data-shell-available={% true %}>
                 <pl-card-header>
-                    <pl-card-title>{{ t("title", scope: "instance_shell") }}</pl-card-title>
-                    <pl-card-description>{{ t("description", scope: "instance_shell") }}</pl-card-description>
+                    <pl-card-title>{{ t("title") }}</pl-card-title>
+                    <pl-card-description>{{ t("description") }}</pl-card-description>
                 </pl-card-header>
                 <pl-card-content>
                     {#- readOnly is FALSE here (the console tab's terminal is read-only):
@@ -54,8 +55,8 @@
                         readOnly={% false %}
                         wsUrl={% shellWsUrl %}>
                     </pl-terminal>
-                    <p class="instance-console-hint">{{ t("limits_hint", scope: "instance_shell", sessions: maxSessions, minutes: idleMinutes) }}</p>
-                    <p class="instance-console-hint">{{ t("audit_hint", scope: "instance_shell") }}</p>
+                    <p class="instance-console-hint">{{ t("limits_hint", sessions: maxSessions, minutes: idleMinutes) }}</p>
+                    <p class="instance-console-hint">{{ t("audit_hint") }}</p>
                 </pl-card-content>
             </pl-card>
         {% /if %}

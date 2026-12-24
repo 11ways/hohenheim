@@ -3,6 +3,7 @@
    screen 6); a device the server keeps and no app holds recedes; a held device the server no longer lists says so,
    with since when on the line under it; the one sentence saying it cannot keep a card apart where it cannot; the
    parts every machine is built from behind one quiet link. #}
+{% scope "server_overview" %}
 {% declare widget: WidgetInstance %}
 {% declare data: DevicesView = null %}
 
@@ -26,17 +27,17 @@
 
 {% snippet head() %}
 <pl-table-header><pl-table-row>
-    <pl-table-head columnWidth="fit">{{ t("devices_device", scope: "server_overview") }}</pl-table-head>
-    <pl-table-head columnWidth="fit">{{ t("devices_model", scope: "server_overview") }}</pl-table-head>
-    <pl-table-head columnWidth="fit">{{ t("devices_place", scope: "server_overview") }}</pl-table-head>
-    <pl-table-head columnWidth="fill">{{ t("devices_held_by", scope: "server_overview") }}</pl-table-head>
+    <pl-table-head columnWidth="fit">{{ t("devices_device") }}</pl-table-head>
+    <pl-table-head columnWidth="fit">{{ t("devices_model") }}</pl-table-head>
+    <pl-table-head columnWidth="fit">{{ t("devices_place") }}</pl-table-head>
+    <pl-table-head columnWidth="fill">{{ t("devices_held_by") }}</pl-table-head>
 </pl-table-row></pl-table-header>
 {% /snippet %}
 
 {% if data %}
 <section class="widget hh-overview-card hh-devices">
     <pl-section-header>
-        <h2>{{ t("devices_heading", scope: "server_overview") }}</h2>
+        <h2>{{ t("devices_heading") }}</h2>
         <pl-section-header-lead>{{ data.lead }}</pl-section-header-lead>
     </pl-section-header>
     {% if data.apart %}<p id="devices-cannot-apart">{{ data.apart }}</p>{% /if %}

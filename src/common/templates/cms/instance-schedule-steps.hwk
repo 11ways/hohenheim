@@ -1,5 +1,6 @@
 {#- Steps tab on a schedule: the framework's child list section over the ordered chain, then its recent runs with
     per-step verdicts. -#}
+{% scope "instance_schedule" %}
 {% declare title: String %}
 {% declare sections: List<ChildListSectionState> %}
 {% declare panelSlug: String %}
@@ -14,13 +15,13 @@
     {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug %}
     {% /each %}
 
-    <h2>{{ t("recent_runs", scope: "instance_schedule") }}</h2>
+    <h2>{{ t("recent_runs") }}</h2>
     {% if runs %}
     <pl-table>
         <pl-table-header><pl-table-row>
-            <pl-table-head>{{ t("started", scope: "instance_schedule") }}</pl-table-head>
-            <pl-table-head>{{ t("state", scope: "instance_schedule") }}</pl-table-head>
-            <pl-table-head>{{ t("steps", scope: "instance_schedule") }}</pl-table-head>
+            <pl-table-head>{{ t("started") }}</pl-table-head>
+            <pl-table-head>{{ t("state") }}</pl-table-head>
+            <pl-table-head>{{ t("steps") }}</pl-table-head>
         </pl-table-row></pl-table-header>
         <pl-table-body>
             {% each runs as index, run %}
@@ -39,7 +40,7 @@
         </pl-table-body>
     </pl-table>
     {% else %}
-    <p>{{ t("no_runs", scope: "instance_schedule") }}</p>
+    <p>{{ t("no_runs") }}</p>
     {% /if %}
 </section>
 {% /block %}

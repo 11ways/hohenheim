@@ -1,3 +1,4 @@
+{% scope "server_media" %}
 {% tag HhInstallMedia {
     /* The live part of an Incus host's Install media tab (HostMediaTab.PART): the stored fetches with their
        progress, and the pool's media with their delete forms. Any write to the host's fetch rows and any upload
@@ -21,19 +22,19 @@
         {% if shown != null %}
 
         {% if shown.loadError %}
-        <pl-alert variant="destructive">{{ t("load_error", scope: "server_media", reason: shown.loadError) }}</pl-alert>
+        <pl-alert variant="destructive">{{ t("load_error", reason: shown.loadError) }}</pl-alert>
         {% /if %}
 
         {% if shown.fetches %}
         <pl-card id="media-fetches">
             <pl-card-header>
-                <pl-card-title>{{ t("fetches_title", scope: "server_media") }}</pl-card-title>
+                <pl-card-title>{{ t("fetches_title") }}</pl-card-title>
             </pl-card-header>
             <pl-card-content>
                 <pl-table>
                     <pl-table-header><pl-table-row>
                         <pl-table-head>{{ t("name", scope: "hohenheim_field") }}</pl-table-head>
-                        <pl-table-head>{{ t("fetch_state", scope: "server_media") }}</pl-table-head>
+                        <pl-table-head>{{ t("fetch_state") }}</pl-table-head>
                         <pl-table-head></pl-table-head>
                     </pl-table-row></pl-table-header>
                     <pl-table-body>
@@ -46,10 +47,10 @@
                             <pl-table-cell>
                                 {% if fetch.percent != null %}
                                 <pl-progress value={% fetch.percent %} max={% 100 %}
-                                             ariaLabel={% t("fetch_progress", scope: "server_media", name: fetch.name) %}></pl-progress>
+                                             ariaLabel={% t("fetch_progress", name: fetch.name) %}></pl-progress>
                                 {% elseif fetch.active %}
                                 <pl-progress indeterminate={% true %}
-                                             ariaLabel={% t("fetch_progress", scope: "server_media", name: fetch.name) %}></pl-progress>
+                                             ariaLabel={% t("fetch_progress", name: fetch.name) %}></pl-progress>
                                 {% elseif fetch.reason != null %}
                                 <span class="hh-fetch-reason">{{ fetch.reason }}</span>
                                 {% /if %}
@@ -75,9 +76,9 @@
                     <pl-table-cell>{{ medium.name }}</pl-table-cell>
                     <pl-table-cell>{{ medium.description }}</pl-table-cell>
                     <pl-table-cell>
-                        <form use:Zenit.form={% deleteTarget %} use:CmsConfirm.destructive={% t("delete_confirm", scope: "server_media") %}>
+                        <form use:Zenit.form={% deleteTarget %} use:CmsConfirm.destructive={% t("delete_confirm") %}>
                             <input type="hidden" name="name" value={% medium.name %}>
-                            <pl-button variant={% "destructive" %} type={% "submit" %} size="sm">{{ t("delete", scope: "server_media") }}</pl-button>
+                            <pl-button variant={% "destructive" %} type={% "submit" %} size="sm">{{ t("delete") }}</pl-button>
                         </form>
                     </pl-table-cell>
                 </pl-table-row>
@@ -87,8 +88,8 @@
         {% else %}
         {% if shown.loadError == null %}
         <pl-empty-state icon="compact-disc">
-            <pl-empty-state-title>{{ t("empty", scope: "server_media") }}</pl-empty-state-title>
-            <pl-empty-state-description>{{ t("empty_description", scope: "server_media") }}</pl-empty-state-description>
+            <pl-empty-state-title>{{ t("empty") }}</pl-empty-state-title>
+            <pl-empty-state-description>{{ t("empty_description") }}</pl-empty-state-description>
         </pl-empty-state>
         {% /if %}
         {% /if %}

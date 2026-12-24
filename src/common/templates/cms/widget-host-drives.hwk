@@ -3,23 +3,24 @@
    reason only on a drive that is not fine, whose line stands under its row, as the line of a drive out of use does
    under its receding row (FO187 screen 8); every drive's row opens to its self-tests and, for whoever manages the
    server, "Take out of use" with its dialog, "Put back in use", or why it cannot be taken out of use (screen 7). #}
+{% scope "server_overview" %}
 {% declare widget: WidgetInstance %}
 {% declare data: DrivesView = null %}
 
 {% if data %}
 <section class="widget hh-overview-card hh-drives" id="hh-drives">
     <pl-section-header>
-        <h2>{{ t("drives_heading", scope: "server_overview") }}</h2>
+        <h2>{{ t("drives_heading") }}</h2>
         <pl-section-header-lead>{{ data.summary }}</pl-section-header-lead>
-        {% if data.makePool != null %}<pl-section-header-actions><pl-button variant="primary" href={% data.makePool %} data-hh-make-pool>{{ t("drives_make_pool", scope: "server_overview") }}</pl-button></pl-section-header-actions>{% /if %}
+        {% if data.makePool != null %}<pl-section-header-actions><pl-button variant="primary" href={% data.makePool %} data-hh-make-pool>{{ t("drives_make_pool") }}</pl-button></pl-section-header-actions>{% /if %}
     </pl-section-header>
     <pl-table variant="card">
         <pl-table-header><pl-table-row>
-            <pl-table-head columnWidth="fit">{{ t("drives_bay", scope: "server_overview") }}</pl-table-head>
-            <pl-table-head columnWidth="fit">{{ t("drives_size", scope: "server_overview") }}</pl-table-head>
-            <pl-table-head columnWidth="fit">{{ t("drives_model", scope: "server_overview") }}</pl-table-head>
-            <pl-table-head columnWidth="fit">{{ t("drives_serial", scope: "server_overview") }}</pl-table-head>
-            <pl-table-head columnWidth="fill">{{ t("drives_holds", scope: "server_overview") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("drives_bay") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("drives_size") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("drives_model") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("drives_serial") }}</pl-table-head>
+            <pl-table-head columnWidth="fill">{{ t("drives_holds") }}</pl-table-head>
             <pl-table-head columnWidth="xl"></pl-table-head>
             <pl-table-head columnWidth="fit"></pl-table-head>
         </pl-table-row></pl-table-header>
@@ -77,7 +78,7 @@
         {% /each %}
     </pl-table>
     {% if data.pools %}
-    <p class="text-muted" data-hh-drives-pools>{{ t("drives_pools", scope: "server_overview") }} {% each data.pools as pool %}<a href={% pool.href %} data-hh-drives-pool={% pool.name %}>{{ pool.name }}</a> {% /each %}</p>
+    <p class="text-muted" data-hh-drives-pools>{{ t("drives_pools") }} {% each data.pools as pool %}<a href={% pool.href %} data-hh-drives-pool={% pool.name %}>{{ pool.name }}</a> {% /each %}</p>
     {% /if %}
 </section>
 {% /if %}

@@ -2,6 +2,7 @@
     own address, the way out), the apps on it with where each asks for names and its Set it to, then the names: the
     switch with where other names are asked and its Change, and the names that answer differently here under the Add
     a name dialog, each added one with its Remove. -#}
+{% scope "local_network" %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: LocalNetworkPageView %}
@@ -16,15 +17,15 @@
     </pl-alert>
     {% /if %}
     <pl-property-list variant="grid" data-hh-local-network-facts>
-        <pl-property label={% t("ln_addresses", scope: "local_network") %} data-hh-local-network-addresses>{% if view.addresses != null %}<span class="font-mono">{{ view.addresses }}</span>{% /if %}</pl-property>
+        <pl-property label={% t("ln_addresses") %} data-hh-local-network-addresses>{% if view.addresses != null %}<span class="font-mono">{{ view.addresses }}</span>{% /if %}</pl-property>
         <pl-property label={% view.serverAt %} data-hh-local-network-server-at><span class="font-mono">{{ view.address }}</span></pl-property>
-        <pl-property label={% t("ln_way_out", scope: "local_network") %} data-hh-local-network-way-out>{% if view.wayOut != null %}{{ view.wayOut }}{% /if %}</pl-property>
+        <pl-property label={% t("ln_way_out") %} data-hh-local-network-way-out>{% if view.wayOut != null %}{{ view.wayOut }}{% /if %}</pl-property>
     </pl-property-list>
 
     <section id="apps" data-hh-local-network-apps>
         <pl-section-header>
-            <h2>{{ t("ln_apps_on_it", scope: "local_network") }}</h2>
-            <pl-section-header-lead>{{ t("ln_apps_on_it_lead", scope: "local_network") }}</pl-section-header-lead>
+            <h2>{{ t("ln_apps_on_it") }}</h2>
+            <pl-section-header-lead>{{ t("ln_apps_on_it_lead") }}</pl-section-header-lead>
         </pl-section-header>
         {#- The carrier form every app's Set it to and the names' Change submit through by form=, so each stands inline
             in its sentence as a link with its confirmation and gate. -#}
@@ -35,9 +36,9 @@
         <pl-scroll-area class="cms-table-scroll">
         <pl-table variant="card">
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="lg">{{ t("ln_app", scope: "local_network") }}</pl-table-head>
-                <pl-table-head columnWidth="xl">{{ t("ln_address", scope: "local_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fill">{{ t("ln_asks_for_names", scope: "local_network") }}</pl-table-head>
+                <pl-table-head columnWidth="lg">{{ t("ln_app") }}</pl-table-head>
+                <pl-table-head columnWidth="xl">{{ t("ln_address") }}</pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("ln_asks_for_names") }}</pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
                 {% each view.apps as app key app.key %}
@@ -51,13 +52,13 @@
         </pl-table>
         </pl-scroll-area>
         {% else %}
-        <p class="text-muted" data-hh-local-network-no-apps>{{ t("ln_apps_none", scope: "local_network") }}</p>
+        <p class="text-muted" data-hh-local-network-no-apps>{{ t("ln_apps_none") }}</p>
         {% /if %}
     </section>
 
     <section id="names" data-hh-local-network-names>
         <pl-section-header>
-            <h2>{{ t("ln_names", scope: "local_network") }}</h2>
+            <h2>{{ t("ln_names") }}</h2>
         </pl-section-header>
         <div data-hh-local-network-switch attr:data-on={% view.on ? "" : null %}>
             <p>{% if view.turnOff != null %}<cms-record-switch control={% view.turnOff %}></cms-record-switch> {% /if %}<span data-hh-local-network-sentence>{{ view.sentence }}</span></p>
@@ -72,13 +73,13 @@
             {% /if %}
             {% if view.bindFailure != null %}
             <pl-alert variant="destructive" data-hh-local-network-bind-failure>
-                <pl-alert-title>{{ t("ln_listener_down_title", scope: "local_network") }}</pl-alert-title>
+                <pl-alert-title>{{ t("ln_listener_down_title") }}</pl-alert-title>
                 <pl-alert-description>{{ view.bindFailure }}</pl-alert-description>
             </pl-alert>
             {% /if %}
         </div>
         <pl-section-header>
-            <h3>{{ t("ln_answer_differently", scope: "local_network") }}</h3>
+            <h3>{{ t("ln_answer_differently") }}</h3>
             {% if view.add != null %}
             <pl-section-header-actions data-hh-local-network-add>
                 {% render "zenitcms:action/invoke" var:action=view.add %}
@@ -94,9 +95,9 @@
         <pl-scroll-area class="cms-table-scroll">
         <pl-table variant="card">
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fill">{{ t("ln_name", scope: "local_network") }}</pl-table-head>
-                <pl-table-head columnWidth="lg">{{ t("ln_answer_here", scope: "local_network") }}</pl-table-head>
-                <pl-table-head columnWidth="2xl">{{ t("ln_because", scope: "local_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("ln_name") }}</pl-table-head>
+                <pl-table-head columnWidth="lg">{{ t("ln_answer_here") }}</pl-table-head>
+                <pl-table-head columnWidth="2xl">{{ t("ln_because") }}</pl-table-head>
                 <pl-table-head columnWidth="fit"></pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
@@ -115,7 +116,7 @@
         {% if view.patterns != null %}
         <p class="text-muted" data-hh-local-network-patterns>{{ view.patterns }}</p>
         {% /if %}
-        <p class="text-muted">{{ t("ln_names_listed_by_hohenheim", scope: "local_network") }}</p>
+        <p class="text-muted">{{ t("ln_names_listed_by_hohenheim") }}</p>
     </section>
 </section>
 {% /block %}

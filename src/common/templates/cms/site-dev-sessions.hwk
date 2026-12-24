@@ -1,4 +1,5 @@
 {#- Dev sessions tab on a dev-namespace site: whose it is, the live tunnel registrations, and once a token made for the viewer. -#}
+{% scope "dev_sessions" %}
 {% declare title: String %}
 {% declare siteName: String %}
 {#- The people holding the namespace's manage grant, empty for nobody's (the operator's, registered with its token). -#}
@@ -15,16 +16,16 @@
     {% if disclosedToken %}
     <pl-one-time-secret heading={% t("registration_token_disclosure_title", scope: "site") %} warning={% t("registration_token_disclosure_warning", scope: "site") %} value={% disclosedToken %}></pl-one-time-secret>
     {% /if %}
-    <p>{% if owner %}{{ t("dev_owned_by", scope: "dev_sessions", owner: owner) }}{% else %}{{ t("dev_owned_by_nobody", scope: "dev_sessions") }}{% /if %}</p>
+    <p>{% if owner %}{{ t("dev_owned_by", owner: owner) }}{% else %}{{ t("dev_owned_by_nobody") }}{% /if %}</p>
 
     {% if sessions %}
     <pl-table>
         <pl-table-header><pl-table-row>
-            <pl-table-head>{{ t("name", scope: "dev_sessions") }}</pl-table-head>
-            <pl-table-head>{{ t("url", scope: "dev_sessions") }}</pl-table-head>
-            <pl-table-head>{{ t("connected_since", scope: "dev_sessions") }}</pl-table-head>
-            <pl-table-head>{{ t("active_streams", scope: "dev_sessions") }}</pl-table-head>
-            <pl-table-head>{{ t("dev_from", scope: "dev_sessions") }}</pl-table-head>
+            <pl-table-head>{{ t("name") }}</pl-table-head>
+            <pl-table-head>{{ t("url") }}</pl-table-head>
+            <pl-table-head>{{ t("connected_since") }}</pl-table-head>
+            <pl-table-head>{{ t("active_streams") }}</pl-table-head>
+            <pl-table-head>{{ t("dev_from") }}</pl-table-head>
         </pl-table-row></pl-table-header>
         <pl-table-body>
             {% each sessions as index, session %}
@@ -42,8 +43,8 @@
     </pl-table>
     {% else %}
     <pl-empty-state icon="flask">
-        <pl-empty-state-title>{{ t("empty", scope: "dev_sessions") }}</pl-empty-state-title>
-        <pl-empty-state-description>{{ t("empty_hint", scope: "dev_sessions") }}</pl-empty-state-description>
+        <pl-empty-state-title>{{ t("empty") }}</pl-empty-state-title>
+        <pl-empty-state-description>{{ t("empty_hint") }}</pl-empty-state-description>
     </pl-empty-state>
     {% /if %}
 </section>

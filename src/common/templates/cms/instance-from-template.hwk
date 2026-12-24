@@ -1,6 +1,7 @@
 {#- Create an instance from a template: without a selected template, the chooser of the templates the viewer may
     create from; with one, its fixed summary and the wizard document (details, then the template's variables) the
     framework draws for the PAGE action, submitted once through the hosting panel's invoke route. -#}
+{% scope "instance_from_template" %}
 {% declare title: String %}
 {% declare document: PageFormState = null %}
 {% declare templateName: String = "" %}
@@ -15,15 +16,15 @@
 <section class="cms-resource-form-page">
     {% if document != null %}
     <header class="cms-resource-list-header">
-        <h1>{{ t("create_from", scope: "instance_from_template") }} {{ templateName }}</h1>
+        <h1>{{ t("create_from") }} {{ templateName }}</h1>
     </header>
 
     {% if templateDescription != "" %}<p>{{ templateDescription }}</p>{% /if %}
     {% if !approved %}
-    <pl-alert variant="warning">{{ t("unapproved_note", scope: "instance_from_template") }}</pl-alert>
+    <pl-alert variant="warning">{{ t("unapproved_note") }}</pl-alert>
     {% /if %}
     {% if hasInstall %}
-    <pl-alert variant="info">{{ t("install_note", scope: "instance_from_template") }}</pl-alert>
+    <pl-alert variant="info">{{ t("install_note") }}</pl-alert>
     {% /if %}
 
     {% render "zenitcms:form/page-action" var:page=document %}
@@ -39,6 +40,6 @@
         </ul>
     </pl-card-content></pl-card>
     {% /if %}
-    <pl-button variant="ghost" use:Zenit.route={% cancelTarget %}>{{ t("cancel", scope: "instance_from_template") }}</pl-button>
+    <pl-button variant="ghost" use:Zenit.route={% cancelTarget %}>{{ t("cancel") }}</pl-button>
 </section>
 {% /block %}

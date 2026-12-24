@@ -1,5 +1,6 @@
 {#- Stats tab on an instance: the part a server's page draws (hh-usage), read from the apps' kept figures and kept
     live by the instance-stats channel, then the disk sweeper's stored observation. No script tag anywhere. -#}
+{% scope "instance_stats" %}
 {% declare title: String %}
 {% declare view: UsageView %}
 {% declare disk: InstanceDiskView %}
@@ -14,19 +15,19 @@
 
     <pl-card>
         <pl-card-header>
-            <pl-card-title>{{ t("disk", scope: "instance_stats") }}</pl-card-title>
-            <pl-card-description>{{ t("disk_description", scope: "instance_stats") }}</pl-card-description>
+            <pl-card-title>{{ t("disk") }}</pl-card-title>
+            <pl-card-description>{{ t("disk_description") }}</pl-card-description>
         </pl-card-header>
         {% if disk.measured && disk.enforced %}
         <pl-card-content data-disk-state="measured">
             <pl-usage-bar value={% disk.percent %} max={% 100 %} showLabel={% true %}></pl-usage-bar>
-            <p>{{ t("used_of_limit", scope: "instance_stats", used: disk.usedBytes, limit: disk.limitBytes) }}</p>
+            <p>{{ t("used_of_limit", used: disk.usedBytes, limit: disk.limitBytes) }}</p>
         </pl-card-content>
         {% else %}
         <pl-card-content data-disk-state="not-measured">
             <p class="hh-disk-unmeasured">
-                <pl-badge variant="secondary">{{ t("not_measured", scope: "instance_stats") }}</pl-badge>
-                {{ t("not_measured_body", scope: "instance_stats") }}
+                <pl-badge variant="secondary">{{ t("not_measured") }}</pl-badge>
+                {{ t("not_measured_body") }}
             </p>
         </pl-card-content>
         {% /if %}

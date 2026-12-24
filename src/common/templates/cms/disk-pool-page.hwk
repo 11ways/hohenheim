@@ -3,6 +3,7 @@
     this drive again"; its health and the one honest sentence on the quiet page; its room, folders, users and last
     checks; what else is true of its files; then its drives and how they are checked. A pool of a kind this build does
     not know is its one line. Every word is the server's (DiskPoolPageView). -#}
+{% scope "disk_pool" %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: DiskPoolPageView %}
@@ -23,7 +24,7 @@
     {% if view.openWithout != null %}
     <div class="flex items-center gap-sm">
         <pl-dialog open={% view.openWithout.form.form.refused %}>
-            <pl-dialog-trigger><pl-button variant="secondary" data-hh-pool-open-without>{{ t("pool_page_open_without", scope: "disk_pool") }}</pl-button></pl-dialog-trigger>
+            <pl-dialog-trigger><pl-button variant="secondary" data-hh-pool-open-without>{{ t("pool_page_open_without") }}</pl-button></pl-dialog-trigger>
             <pl-dialog-content size="default" narrow="sheet" data-hh-pool-open-without-dialog>
                 <pl-dialog-header>
                     <pl-dialog-title data-hh-pool-open-without-title>{{ view.openWithout.title }}</pl-dialog-title>
@@ -46,8 +47,8 @@
     </pl-alert>
     <pl-table variant="card" data-hh-pool-damage-files>
         <pl-table-header><pl-table-row>
-            <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("pool_page_file", scope: "disk_pool") }}</pl-table-head>
-            <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_found", scope: "disk_pool") }}</pl-table-head>
+            <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("pool_page_file") }}</pl-table-head>
+            <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_found") }}</pl-table-head>
             {#- The board's room for its mark (FO184's .mark, 140px), as the drives' table holds it. -#}
             <pl-table-head columnWidth="lg" nowrap={% true %}></pl-table-head>
         </pl-table-row></pl-table-header>
@@ -73,43 +74,43 @@
     {% /if %}
     {% if view.waiting != null %}
     <pl-property-list variant="strip" data-hh-pool-waiting-facts>
-        <pl-property label={% t("pool_page_waiting", scope: "disk_pool") %}><span data-hh-pool-waiting>{{ view.waiting }}</span></pl-property>
+        <pl-property label={% t("pool_page_waiting") %}><span data-hh-pool-waiting>{{ view.waiting }}</span></pl-property>
     </pl-property-list>
     {% /if %}
     {% if view.facts != null %}
     <pl-property-list variant="strip" data-hh-pool-facts>
-        <pl-property class="hh-pool-room" label={% t("pool_page_used", scope: "disk_pool") %} data-hh-pool-used>
+        <pl-property class="hh-pool-room" label={% t("pool_page_used") %} data-hh-pool-used>
             <pl-usage-bar value={% view.facts.percent %} max={% 100 %} warningAt={% 95 %} dangerAt={% 99 %} size="sm" label={% title %}></pl-usage-bar>
             <div>{{ view.facts.used }}</div>
         </pl-property>
-        <pl-property label={% t("pool_page_shared_folders", scope: "disk_pool", count: view.facts.folders |> Array.length) %} data-hh-pool-folders>
+        <pl-property label={% t("pool_page_shared_folders", count: view.facts.folders |> Array.length) %} data-hh-pool-folders>
             <div>{% each view.facts.folders as folder %}<a href={% folder.href %} data-hh-pool-folder>{{ folder.name }}</a> {% /each %}</div>
             <div data-hh-pool-used-by>{{ view.facts.usedBy }}</div>
         </pl-property>
         {% if view.facts.lastChecks != null %}
-        <pl-property label={% t("pool_page_last_checks", scope: "disk_pool") %} data-hh-pool-last-checks>{{ view.facts.lastChecks }}</pl-property>
+        <pl-property label={% t("pool_page_last_checks") %} data-hh-pool-last-checks>{{ view.facts.lastChecks }}</pl-property>
         {% /if %}
     </pl-property-list>
     {% /if %}
     {% if view.onTwoDrives != null || view.inNoFolder != null %}
     <pl-property-list variant="grid" data-hh-pool-more>
-        {% if view.onTwoDrives != null %}<pl-property label={% t("pool_page_on_two_drives", scope: "disk_pool") %} data-hh-pool-on-two-drives>{{ view.onTwoDrives }}</pl-property>{% /if %}
-        {% if view.inNoFolder != null %}<pl-property label={% t("pool_page_in_no_folder", scope: "disk_pool") %} data-hh-pool-in-no-folder>{{ view.inNoFolder }}</pl-property>{% /if %}
+        {% if view.onTwoDrives != null %}<pl-property label={% t("pool_page_on_two_drives") %} data-hh-pool-on-two-drives>{{ view.onTwoDrives }}</pl-property>{% /if %}
+        {% if view.inNoFolder != null %}<pl-property label={% t("pool_page_in_no_folder") %} data-hh-pool-in-no-folder>{{ view.inNoFolder }}</pl-property>{% /if %}
     </pl-property-list>
     {% /if %}
     {% if view.drives %}
     <section id="drives" data-hh-pool-drives>
         <pl-section-header>
-            <h2>{{ t("pool_page_drives", scope: "disk_pool") }}</h2>
+            <h2>{{ t("pool_page_drives") }}</h2>
         </pl-section-header>
         <pl-table variant="card">
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_bay", scope: "disk_pool") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_size", scope: "disk_pool") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_serial", scope: "disk_pool") }}</pl-table-head>
-                <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("pool_page_label", scope: "disk_pool") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_files", scope: "disk_pool") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_last_check", scope: "disk_pool") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_bay") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_size") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_serial") }}</pl-table-head>
+                <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("pool_page_label") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_files") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_last_check") }}</pl-table-head>
                 {#- The board's room for its mark (FO184's .mark, 140px): a fit column beside the fill one gives way to
                     one character, so it holds a width of the scale. -#}
                 <pl-table-head columnWidth="lg" nowrap={% true %}></pl-table-head>
@@ -120,7 +121,7 @@
                     <pl-table-cell nowrap={% true %} data-hh-pool-drive-bay>{{ drive.bay }}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{{ drive.size }}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}><span class="font-mono text-sm text-muted">{{ drive.serial }}</span></pl-table-cell>
-                    <pl-table-cell nowrap={% true %}>{% if drive.label != null %}{{ drive.label }}{% else %}<span class="text-muted">{{ t("pool_page_no_label", scope: "disk_pool") }}</span>{% /if %}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{% if drive.label != null %}{{ drive.label }}{% else %}<span class="text-muted">{{ t("pool_page_no_label") }}</span>{% /if %}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{{ drive.files }}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{% if drive.checked != null %}{{ drive.checked }}{% /if %}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{% if drive.away != null %}<pl-badge variant="warning" data-hh-pool-drive-away>{{ drive.away }}</pl-badge>{% /if %}</pl-table-cell>

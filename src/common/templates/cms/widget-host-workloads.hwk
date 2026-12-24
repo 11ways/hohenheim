@@ -2,13 +2,14 @@
    and delete -- by kind, with what each uses now beside what it reserved, and what they reserved
    together under the heading (board FO158 screen 1: a heading, its line and a card table, as Drives and Devices);
    a host running nothing says so there, once. #}
+{% scope "usage" %}
 {% declare widget: WidgetInstance %}
 {% declare data: HostAppsView = null %}
 
 {% if data %}
 <section class="widget hh-overview-card" data-hh-host-apps>
     <pl-section-header>
-        <h2>{{ t("apps_title", scope: "usage") }}</h2>
+        <h2>{{ t("apps_title") }}</h2>
         <pl-section-header-lead data-hh-apps-reserved>{{ data.reserved }}</pl-section-header-lead>
     </pl-section-header>
     {% if data.rows %}
@@ -17,9 +18,9 @@
             <pl-table-head columnWidth="fill">{{ t("workload_name", scope: "server_overview") }}</pl-table-head>
             <pl-table-head columnWidth="fit">{{ t("tier", scope: "server_overview") }}</pl-table-head>
             <pl-table-head columnWidth="fit">{{ t("status", scope: "server_overview") }}</pl-table-head>
-            <pl-table-head columnWidth="fit">{{ t("processor_title", scope: "usage") }}</pl-table-head>
-            <pl-table-head columnWidth="fit">{{ t("memory_title", scope: "usage") }}</pl-table-head>
-            <pl-table-head columnWidth="fit">{{ t("reserved_column", scope: "usage") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("processor_title") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("memory_title") }}</pl-table-head>
+            <pl-table-head columnWidth="fit">{{ t("reserved_column") }}</pl-table-head>
         </pl-table-row></pl-table-header>
         <pl-table-body>
             {% each data.rows as workload %}
@@ -37,10 +38,10 @@
                     {% if workload.processor != null %}{{ workload.processor }}{% /if %}
                 </pl-table-cell>
                 <pl-table-cell nowrap data-hh-app-memory>
-                    {% if workload.memoryBytes != null %}{{ t("amount", scope: "usage", bytes: workload.memoryBytes) }}{% /if %}
+                    {% if workload.memoryBytes != null %}{{ t("amount", bytes: workload.memoryBytes) }}{% /if %}
                 </pl-table-cell>
                 <pl-table-cell nowrap>
-                    {% if workload.bookedBytes != null %}{{ t("amount", scope: "usage", bytes: workload.bookedBytes) }}{% /if %}
+                    {% if workload.bookedBytes != null %}{{ t("amount", bytes: workload.bookedBytes) }}{% /if %}
                 </pl-table-cell>
             </pl-table-row>
             {% /each %}

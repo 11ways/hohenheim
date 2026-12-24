@@ -4,6 +4,7 @@
     per server that can take it now, FO119 screen 9). What a move would lose stands first: an app
     holding devices of its server is refused before any destination (FO157 screen 5). On an address
     of its own (hostMove false) only the card "to another server" is drawn, its note the address's. -#}
+{% scope "instance_migrate" %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -34,14 +35,14 @@
         servers would stand, with the way to the tab that takes them back. -#}
     <pl-card class="hh-overview-card" data-move-devices="1">
         <pl-card-header>
-            <pl-card-title>{{ t("to_another_server", scope: "instance_migrate") }}</pl-card-title>
+            <pl-card-title>{{ t("to_another_server") }}</pl-card-title>
         </pl-card-header>
         <pl-card-content>
             <pl-alert variant="warning">
                 <pl-alert-title>{{ devicesTitle }}</pl-alert-title>
                 <pl-alert-description>{{ devicesBody }}</pl-alert-description>
             </pl-alert>
-            {% if devicesTarget != null %}<p><pl-button variant="secondary" use:Zenit.route={% devicesTarget %} data-move-open-devices="1">{{ t("move_open_devices", scope: "instance_migrate") }}</pl-button></p>{% /if %}
+            {% if devicesTarget != null %}<p><pl-button variant="secondary" use:Zenit.route={% devicesTarget %} data-move-open-devices="1">{{ t("move_open_devices") }}</pl-button></p>{% /if %}
         </pl-card-content>
     </pl-card>
     {% /if %}
@@ -49,19 +50,19 @@
     {% if hostMove %}
     <pl-card class="hh-overview-card">
         <pl-card-header>
-            <pl-card-title>{{ t("to_another_host", scope: "instance_migrate", server: server) }}</pl-card-title>
-            {% if staysOnHost == null %}<pl-card-description>{{ t("cold_note", scope: "instance_migrate") }}</pl-card-description>{% /if %}
+            <pl-card-title>{{ t("to_another_host", server: server) }}</pl-card-title>
+            {% if staysOnHost == null %}<pl-card-description>{{ t("cold_note") }}</pl-card-description>{% /if %}
         </pl-card-header>
         <pl-card-content>
             {% if !held %}
             <p class="hh-migrate-source">
-                {{ t("current_host", scope: "instance_migrate") }}
+                {{ t("current_host") }}
                 <strong>{{ sourceHost }}</strong>
             </p>
             {% /if %}
             {% if !operable %}
             <pl-alert variant="warning" data-migrate-blocked="1">
-                {{ t("blocked_by_status", scope: "instance_migrate", name: instanceName, status: status) }}
+                {{ t("blocked_by_status", name: instanceName, status: status) }}
             </pl-alert>
             {% /if %}
             {% if staysOnHost != null %}
@@ -77,16 +78,16 @@
     {% if hostMove && !held && staysOnHost == null %}
     <pl-card class="hh-overview-card">
         <pl-card-header>
-            <pl-card-title>{{ t("destinations", scope: "instance_migrate") }}</pl-card-title>
+            <pl-card-title>{{ t("destinations") }}</pl-card-title>
         </pl-card-header>
         <pl-card-content>
             {% if targets %}
             <pl-table>
                 <pl-table-header><pl-table-row>
-                    <pl-table-head>{{ t("host", scope: "instance_migrate") }}</pl-table-head>
-                    <pl-table-head>{{ t("state", scope: "instance_migrate") }}</pl-table-head>
-                    <pl-table-head>{{ t("memory", scope: "instance_migrate") }}</pl-table-head>
-                    <pl-table-head>{{ t("action", scope: "instance_migrate") }}</pl-table-head>
+                    <pl-table-head>{{ t("host") }}</pl-table-head>
+                    <pl-table-head>{{ t("state") }}</pl-table-head>
+                    <pl-table-head>{{ t("memory") }}</pl-table-head>
+                    <pl-table-head>{{ t("action") }}</pl-table-head>
                 </pl-table-row></pl-table-header>
                 <pl-table-body>
                     {% each targets as target %}
@@ -94,9 +95,9 @@
                         <pl-table-cell>{{ target.name }}</pl-table-cell>
                         <pl-table-cell>
                             {% if target.eligible %}
-                            <pl-badge variant="success">{{ t("eligible", scope: "instance_migrate") }}</pl-badge>
+                            <pl-badge variant="success">{{ t("eligible") }}</pl-badge>
                             {% else %}
-                            <pl-badge variant="secondary">{{ t("ineligible", scope: "instance_migrate") }}</pl-badge>
+                            <pl-badge variant="secondary">{{ t("ineligible") }}</pl-badge>
                             <span class="hh-migrate-refusal" data-migrate-refusal="1">{{ target.refusal }}</span>
                             {% /if %}
                         </pl-table-cell>
@@ -104,7 +105,7 @@
                             {% if target.measured %}
                             <pl-usage-bar value={% target.bookedMb %} max={% target.bookableMb %} showLabel={% true %}></pl-usage-bar>
                             {% else %}
-                            <pl-badge variant="warning">{{ t("unmeasured", scope: "instance_migrate") }}</pl-badge>
+                            <pl-badge variant="warning">{{ t("unmeasured") }}</pl-badge>
                             {% /if %}
                         </pl-table-cell>
                         <pl-table-cell>
@@ -118,8 +119,8 @@
             </pl-table>
             {% else %}
             <pl-empty-state icon="server">
-                <pl-empty-state-title>{{ t("no_destinations", scope: "instance_migrate") }}</pl-empty-state-title>
-                <pl-empty-state-description>{{ t("no_destinations_hint", scope: "instance_migrate") }}</pl-empty-state-description>
+                <pl-empty-state-title>{{ t("no_destinations") }}</pl-empty-state-title>
+                <pl-empty-state-description>{{ t("no_destinations_hint") }}</pl-empty-state-description>
             </pl-empty-state>
             {% /if %}
         </pl-card-content>
@@ -130,15 +131,15 @@
     {% if servers %}
     <pl-card class="hh-overview-card" data-move-servers="1">
         <pl-card-header>
-            <pl-card-title>{{ t("to_another_server", scope: "instance_migrate") }}</pl-card-title>
+            <pl-card-title>{{ t("to_another_server") }}</pl-card-title>
             <pl-card-description>{{ serversNote }}</pl-card-description>
         </pl-card-header>
         <pl-card-content>
             <pl-table>
                 <pl-table-header><pl-table-row>
-                    <pl-table-head>{{ t("move_server_field", scope: "instance_migrate") }}</pl-table-head>
-                    <pl-table-head>{{ t("state", scope: "instance_migrate") }}</pl-table-head>
-                    <pl-table-head>{{ t("action", scope: "instance_migrate") }}</pl-table-head>
+                    <pl-table-head>{{ t("move_server_field") }}</pl-table-head>
+                    <pl-table-head>{{ t("state") }}</pl-table-head>
+                    <pl-table-head>{{ t("action") }}</pl-table-head>
                 </pl-table-row></pl-table-header>
                 <pl-table-body>
                     {% each servers as target %}
@@ -146,7 +147,7 @@
                         <pl-table-cell>{{ target.name }}</pl-table-cell>
                         <pl-table-cell>
                             {% if target.form != null %}
-                            <pl-badge variant="success">{{ t("eligible", scope: "instance_migrate") }}</pl-badge>
+                            <pl-badge variant="success">{{ t("eligible") }}</pl-badge>
                             {% else %}
                             <span class="hh-migrate-refusal" data-move-refusal="1">{{ target.state }}</span>
                             {% /if %}
@@ -165,8 +166,8 @@
     {% elseif master != "" %}
     <pl-card class="hh-overview-card" data-move-servers="0">
         <pl-card-header>
-            <pl-card-title>{{ t("to_another_server", scope: "instance_migrate") }}</pl-card-title>
-            <pl-card-description>{{ t("move_server_from_master", scope: "instance_migrate", master: master) }}</pl-card-description>
+            <pl-card-title>{{ t("to_another_server") }}</pl-card-title>
+            <pl-card-description>{{ t("move_server_from_master", master: master) }}</pl-card-description>
         </pl-card-header>
     </pl-card>
     {% /if %}

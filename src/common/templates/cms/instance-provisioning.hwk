@@ -1,5 +1,6 @@
 {#- Provisioning tab on an instance: template, install state and config files (its variables are the Variables
     tab's). -#}
+{% scope "template_contents" %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare templateName: String = "" %}
@@ -18,7 +19,7 @@
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     <div class="hh-tab-tools">
         {% if canAddFile %}
-        <pl-button variant="secondary" use:Zenit.route={% addFileTarget %} id="add-file-link">{{ t("add_file", scope: "template_contents") }}</pl-button>
+        <pl-button variant="secondary" use:Zenit.route={% addFileTarget %} id="add-file-link">{{ t("add_file") }}</pl-button>
         {% /if %}
     </div>
 
@@ -35,12 +36,12 @@
         </pl-card-content>
     </pl-card>
 
-    <h2>{{ t("files", scope: "template_contents") }}</h2>
+    <h2>{{ t("files") }}</h2>
     {% if files %}
     <pl-table striped={% true %}>
         <pl-table-header><pl-table-row>
-            <pl-table-head>{{ t("path", scope: "template_contents") }}</pl-table-head>
-            <pl-table-head>{{ t("mode", scope: "template_contents") }}</pl-table-head>
+            <pl-table-head>{{ t("path") }}</pl-table-head>
+            <pl-table-head>{{ t("mode") }}</pl-table-head>
         </pl-table-row></pl-table-header>
         <pl-table-body>
             {% each files as index, file %}
@@ -58,7 +59,7 @@
         </pl-table-body>
     </pl-table>
     {% else %}
-    <p>{{ t("no_files", scope: "template_contents") }}</p>
+    <p>{{ t("no_files") }}</p>
     {% /if %}
 </section>
 {% /block %}

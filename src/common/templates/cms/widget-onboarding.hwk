@@ -1,3 +1,4 @@
+{% scope "onboarding" %}
 {% declare widget: WidgetInstance %}
 {% declare data: Map = null %}
 {#- The fresh install's lead: nothing is online yet, so the ways onward are "Put something
@@ -5,16 +6,16 @@
     dashboard (AdminDashboard) through the typed CMS route, never a path literal. -#}
 <pl-empty-state data-hh-onboarding>
     <pl-icon name="rocket"></pl-icon>
-    <pl-empty-state-title>{{ t("title", scope: "onboarding") }}</pl-empty-state-title>
-    <pl-empty-state-description>{{ t("description", scope: "onboarding") }}</pl-empty-state-description>
+    <pl-empty-state-title>{{ t("title") }}</pl-empty-state-title>
+    <pl-empty-state-description>{{ t("description") }}</pl-empty-state-description>
     {% if data != null %}
     <pl-button variant="primary" use:Zenit.route={% data.get("putOnline") %} data-hh-onboarding-put-online>
         <pl-icon name="rocket"></pl-icon>
-        {{ t("put_online", scope: "onboarding") }}
+        {{ t("put_online") }}
     </pl-button>
     <pl-button variant="outline" use:Zenit.route={% data.get("pointAddress") %} data-hh-onboarding-address>
         <pl-icon name="arrow-right"></pl-icon>
-        {{ t("point_address", scope: "onboarding") }}
+        {{ t("point_address") }}
     </pl-button>
     {% /if %}
 </pl-empty-state>

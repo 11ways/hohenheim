@@ -1,3 +1,4 @@
+{% scope "instance_framebuffer" %}
 {% tag HhVmScreen {
     /* A VM's live screen with its control buttons: every viewer the gate admits may drive it, one at a time, so a
        watcher asks for control and the one holding it can give it back. Which button shows follows the role the
@@ -34,13 +35,13 @@
         <kvm-screen :ref={% screenEl %} endpoint={% endpoint %} label={% label %} remoteResize={% true %}></kvm-screen>
         <div class="hh-vm-screen-controls">
             <pl-button class="hh-vm-screen-take" variant="outline"
-                       event:click={% Kvm.control(screenEl, true) %}>{{ t("take_control", scope: "instance_framebuffer") }}</pl-button>
+                       event:click={% Kvm.control(screenEl, true) %}>{{ t("take_control") }}</pl-button>
             <pl-button class="hh-vm-screen-release" variant="outline"
-                       event:click={% Kvm.control(screenEl, false) %}>{{ t("release_control", scope: "instance_framebuffer") }}</pl-button>
+                       event:click={% Kvm.control(screenEl, false) %}>{{ t("release_control") }}</pl-button>
             <pl-button class="hh-vm-screen-take-over" variant="destructive"
-                       event:click={% Kvm.takeOver(screenEl) %}>{{ t("take_over", scope: "instance_framebuffer") }}</pl-button>
+                       event:click={% Kvm.takeOver(screenEl) %}>{{ t("take_over") }}</pl-button>
             <pl-button class="hh-vm-screen-reconnect" variant="outline"
-                       event:click={% Kvm.reconnect(screenEl) %}>{{ t("reconnect", scope: "instance_framebuffer") }}</pl-button>
+                       event:click={% Kvm.reconnect(screenEl) %}>{{ t("reconnect") }}</pl-button>
         </div>
     }
 } %}

@@ -1,3 +1,4 @@
+{% scope "spamservice" %}
 {% tag HhSpamChoice {
     /* The spam service this Hohenheim uses (board FO138 frames 1a to 1c): the one choice of two, then what belongs to
        the choice picked (its own app as a link, or the address and the key), the line saying what a Save does to the
@@ -61,42 +62,42 @@
                              state:plumage.choice.value={% picked{:} %}
                              event:change={% (e) => picked = e.detail %}>
                 <pl-choice-card value="own" attr:data-value="own" icon="server"
-                                label={% t("use_own", scope: "spamservice") %}
-                                description={% t("use_own_hint", scope: "spamservice") %}></pl-choice-card>
+                                label={% t("use_own") %}
+                                description={% t("use_own_hint") %}></pl-choice-card>
                 <pl-choice-card value="address" attr:data-value="address" icon="globe"
-                                label={% t("use_address", scope: "spamservice") %}
-                                description={% t("use_address_hint", scope: "spamservice") %}></pl-choice-card>
+                                label={% t("use_address") %}
+                                description={% t("use_address_hint") %}></pl-choice-card>
             </pl-choice-group>
 
             {% if picked{:} == "own" and part.appName != null %}
             <pl-field data-hh-spam-app>
-                <pl-label>{{ t("app", scope: "spamservice") }}</pl-label>
+                <pl-label>{{ t("app") }}</pl-label>
                 <span class="hh-spam-choice-line">
                     <a href={% part.appUrl %}>{{ part.appName }}</a>
                     {% if part.appLine != null %}<span class="hh-spam-choice-muted">{{ part.appLine }}</span>{% /if %}
                 </span>
-                <pl-field-description>{{ t("app_hint", scope: "spamservice") }}</pl-field-description>
+                <pl-field-description>{{ t("app_hint") }}</pl-field-description>
             </pl-field>
             {% /if %}
 
             {% if picked{:} == "address" %}
             <pl-field>
-                <pl-label>{{ t("address", scope: "spamservice") }}</pl-label>
+                <pl-label>{{ t("address") }}</pl-label>
                 <pl-input name="address" form={% part.saveForm %} value={% part.address %} type="url"
                           placeholder="https://" data-hh-spam-address></pl-input>
             </pl-field>
             <pl-field>
-                <pl-label>{{ t("key", scope: "spamservice") }}</pl-label>
+                <pl-label>{{ t("key") }}</pl-label>
                 {% if part.keyLine != null and part.chosen == "address" and !replacing{:} %}
                 <span class="hh-spam-choice-line" data-hh-spam-key-set>
                     <span>{{ part.keyLine }}</span>
-                    <pl-button type="button" variant="secondary" size="sm" event:click={% () => replacing = true %}>{{ t("replace_key", scope: "spamservice") }}</pl-button>
+                    <pl-button type="button" variant="secondary" size="sm" event:click={% () => replacing = true %}>{{ t("replace_key") }}</pl-button>
                 </span>
                 {% else %}
                 <pl-input type="password" name="key" form={% part.saveForm %} autocomplete="off"
-                          placeholder={% replacing{:} ? t("key_new_placeholder", scope: "spamservice") : t("key_placeholder", scope: "spamservice") %}
+                          placeholder={% replacing{:} ? t("key_new_placeholder") : t("key_placeholder") %}
                           data-hh-spam-key></pl-input>
-                {% if replacing{:} %}<pl-field-description>{{ t("key_replacing", scope: "spamservice") }}</pl-field-description>{% /if %}
+                {% if replacing{:} %}<pl-field-description>{{ t("key_replacing") }}</pl-field-description>{% /if %}
                 {% /if %}
             </pl-field>
             {% /if %}
@@ -113,12 +114,12 @@
             {% /if %}
 
             <div class="hh-spam-choice-buttons">
-                <pl-button type="submit" variant="primary" form={% part.saveForm %} data-hh-spam-save>{{ t("save", scope: "spamservice") }}</pl-button>
+                <pl-button type="submit" variant="primary" form={% part.saveForm %} data-hh-spam-save>{{ t("save") }}</pl-button>
                 {% if part.chosen != "" %}
-                <pl-button type="submit" variant="secondary" form={% part.testForm %} data-hh-spam-test>{{ t("test", scope: "spamservice") }}</pl-button>
+                <pl-button type="submit" variant="secondary" form={% part.testForm %} data-hh-spam-test>{{ t("test") }}</pl-button>
                 <span class="hh-spam-choice-end">
                     <input type="hidden" name="use" value="none" form={% part.stopForm %}>
-                    <pl-button type="submit" variant="destructive-outline" form={% part.stopForm %} data-hh-spam-stop>{{ t("stop_using", scope: "spamservice") }}</pl-button>
+                    <pl-button type="submit" variant="destructive-outline" form={% part.stopForm %} data-hh-spam-stop>{{ t("stop_using") }}</pl-button>
                 </span>
                 {% /if %}
             </div>
@@ -131,14 +132,14 @@
             <div data-hh-spam-state>
                 <p>{{ part.answered }}</p>
                 <div class="hh-spam-choice-uses">
-                    <span class="hh-spam-choice-muted">{{ t("used_for", scope: "spamservice") }}</span>
-                    <span class="hh-spam-choice-muted">{{ t("last_time", scope: "spamservice") }}</span>
+                    <span class="hh-spam-choice-muted">{{ t("used_for") }}</span>
+                    <span class="hh-spam-choice-muted">{{ t("last_time") }}</span>
                     {% each part.uses as use %}
                     <span class="hh-spam-choice-use">
                         <span>{{ use.label }}</span>
                         <span class="hh-spam-choice-muted">{{ use.hint }}</span>
                     </span>
-                    <span>{% if use.last != null %}{{ use.last }}{% elseif use.timed %}<span class="hh-spam-choice-muted">{{ t("use_never", scope: "spamservice") }}</span>{% /if %}</span>
+                    <span>{% if use.last != null %}{{ use.last }}{% elseif use.timed %}<span class="hh-spam-choice-muted">{{ t("use_never") }}</span>{% /if %}</span>
                     {% /each %}
                 </div>
             </div>

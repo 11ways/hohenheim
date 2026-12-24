@@ -1,6 +1,7 @@
 {#- A template's Game page tab (TemplateGamePage): its game package read to an operator, the facts, asks, actions and
     cards as tables and the document itself; its export is the template's own action in the head. A package building
     on another says on what, and marks each entry it adds or changes in quiet words after its name. -#}
+{% scope "instance_template" %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare page: GamePageView = null %}
@@ -19,7 +20,7 @@
     </div>
     <div class="hh-game-page-grid">
         <pl-card data-game-page-asks>
-            <pl-card-header><pl-card-title>{{ t("game_page_asks", scope: "instance_template") }}</pl-card-title></pl-card-header>
+            <pl-card-header><pl-card-title>{{ t("game_page_asks") }}</pl-card-title></pl-card-header>
             <pl-card-content>
                 <dl class="hh-game-facts">
                     {% each page.asks as line %}
@@ -29,12 +30,12 @@
             </pl-card-content>
         </pl-card>
         <pl-card data-game-page-facts>
-            <pl-card-header><pl-card-title>{{ t("game_page_facts", scope: "instance_template") }}</pl-card-title></pl-card-header>
+            <pl-card-header><pl-card-title>{{ t("game_page_facts") }}</pl-card-title></pl-card-header>
             <pl-card-content>
                 <pl-table>
                     <pl-table-header><pl-table-row>
-                        <pl-table-head>{{ t("game_page_col_fact", scope: "instance_template") }}</pl-table-head>
-                        <pl-table-head>{{ t("game_page_col_asked_by", scope: "instance_template") }}</pl-table-head>
+                        <pl-table-head>{{ t("game_page_col_fact") }}</pl-table-head>
+                        <pl-table-head>{{ t("game_page_col_asked_by") }}</pl-table-head>
                     </pl-table-row></pl-table-header>
                     <pl-table-body>
                         {% each page.facts as line %}
@@ -48,16 +49,16 @@
     {% if page.actions %}
     <pl-card data-game-page-actions>
         <pl-card-header>
-            <pl-card-title>{{ t("game_page_actions", scope: "instance_template") }}</pl-card-title>
-            <pl-card-description>{{ t("game_page_actions_lead", scope: "instance_template") }}</pl-card-description>
+            <pl-card-title>{{ t("game_page_actions") }}</pl-card-title>
+            <pl-card-description>{{ t("game_page_actions_lead") }}</pl-card-description>
         </pl-card-header>
         <pl-card-content>
             <pl-table>
                 <pl-table-header><pl-table-row>
-                    <pl-table-head>{{ t("game_page_col_action", scope: "instance_template") }}</pl-table-head>
-                    <pl-table-head>{{ t("game_page_col_sends", scope: "instance_template") }}</pl-table-head>
-                    <pl-table-head>{{ t("game_page_col_asks_for", scope: "instance_template") }}</pl-table-head>
-                    <pl-table-head>{{ t("game_page_col_right", scope: "instance_template") }}</pl-table-head>
+                    <pl-table-head>{{ t("game_page_col_action") }}</pl-table-head>
+                    <pl-table-head>{{ t("game_page_col_sends") }}</pl-table-head>
+                    <pl-table-head>{{ t("game_page_col_asks_for") }}</pl-table-head>
+                    <pl-table-head>{{ t("game_page_col_right") }}</pl-table-head>
                 </pl-table-row></pl-table-header>
                 <pl-table-body>
                     {% each page.actions as action %}
@@ -76,14 +77,14 @@
     {% if page.cards %}
     <pl-card data-game-page-cards>
         <pl-card-header>
-            <pl-card-title>{{ t("game_page_cards", scope: "instance_template") }}</pl-card-title>
-            <pl-card-description>{{ t("game_page_cards_lead", scope: "instance_template") }}</pl-card-description>
+            <pl-card-title>{{ t("game_page_cards") }}</pl-card-title>
+            <pl-card-description>{{ t("game_page_cards_lead") }}</pl-card-description>
         </pl-card-header>
         <pl-card-content>
             <pl-table>
                 <pl-table-header><pl-table-row>
-                    <pl-table-head>{{ t("game_page_col_card", scope: "instance_template") }}</pl-table-head>
-                    <pl-table-head>{{ t("game_page_col_shows", scope: "instance_template") }}</pl-table-head>
+                    <pl-table-head>{{ t("game_page_col_card") }}</pl-table-head>
+                    <pl-table-head>{{ t("game_page_col_shows") }}</pl-table-head>
                 </pl-table-row></pl-table-header>
                 <pl-table-body>
                     {% each page.cards as line %}

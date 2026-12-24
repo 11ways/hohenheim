@@ -1,3 +1,4 @@
+{% scope "instance_play" %}
 {% tag HhGamePlayerMenu {
     /* One player's actions of a game package, on a Play card and on a Players tab row alike: each action a form
        posting the placed game action with the player filled in; a destructive one confirmed first by the CMS's own
@@ -13,12 +14,12 @@
         {% if action.confirm %}
         <form use:Zenit.form={% menu{:}.target %} class="hh-game-action hh-game-action-alone"
               data-game-action={% action.name %}
-              use:CmsConfirm.destructive={% t("game_action_confirm", scope: "instance_play", action: action.label, player: player{:}) %}>
+              use:CmsConfirm.destructive={% t("game_action_confirm", action: action.label, player: player{:}) %}>
             <input type="hidden" name={% menu{:}.returnParam %} value={% menu{:}.returnUrl %}>
             <input type="hidden" name="action" value={% action.name %}>
             <input type="hidden" name="player" value={% player{:} %}>
             <pl-button type="submit" variant={% ButtonVariant.QUIET %} size="xs" iconOnly={% true %}
-                       aria-label={{ t("game_player_action", scope: "instance_play", action: action.label, player: player{:}) }}>
+                       aria-label={{ t("game_player_action", action: action.label, player: player{:}) }}>
                 <pl-icon name="xmark"></pl-icon>
             </pl-button>
         </form>
@@ -30,7 +31,7 @@
             <input type="hidden" name="action" value={% action.name %}>
             <input type="hidden" name="player" value={% player{:} %}>
             <pl-button type="submit" variant={% ButtonVariant.QUIET %} size="xs" iconOnly={% true %}
-                       aria-label={{ t("game_player_action", scope: "instance_play", action: action.label, player: player{:}) }}>
+                       aria-label={{ t("game_player_action", action: action.label, player: player{:}) }}>
                 <pl-icon name="xmark"></pl-icon>
             </pl-button>
         </form>
@@ -40,7 +41,7 @@
         <pl-dropdown-menu class="hh-game-player-menu">
             <pl-dropdown-menu-trigger>
                 <pl-button variant={% ButtonVariant.QUIET %} size="xs" iconOnly={% true %}
-                           aria-label={{ t("game_player_menu", scope: "instance_play", player: player{:}) }}>
+                           aria-label={{ t("game_player_menu", player: player{:}) }}>
                     <pl-icon name="ellipsis"></pl-icon>
                 </pl-button>
             </pl-dropdown-menu-trigger>
@@ -49,7 +50,7 @@
                 <pl-dropdown-menu-item>
                     {% if action.confirm %}
                     <form use:Zenit.form={% menu{:}.target %} class="hh-game-action" data-game-action={% action.name %}
-                          use:CmsConfirm.destructive={% t("game_action_confirm", scope: "instance_play", action: action.label, player: player{:}) %}>
+                          use:CmsConfirm.destructive={% t("game_action_confirm", action: action.label, player: player{:}) %}>
                         <input type="hidden" name={% menu{:}.returnParam %} value={% menu{:}.returnUrl %}>
                         <input type="hidden" name="action" value={% action.name %}>
                         <input type="hidden" name="player" value={% player{:} %}>

@@ -3,6 +3,7 @@
     then the list's line. While the list is read, one line says since when and how far; when its read failed, the
     alert says why and Read the list again reads it anew. Nothing here changes the backup: both restores are the
     backup's placed operations, each under the dialog that names its entry. -#}
+{% scope "instance_files" %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: BackupFilesView %}
@@ -34,7 +35,7 @@
         <input type="hidden" name="directory" value={% view.path %}>
         <input type="hidden" name="reader" value={% reader.id %}>
         <span>{{ reader.words }}</span>
-        <pl-button variant="secondary" size="sm" type={% "submit" %} data-hh-backup-reader-stop>{{ t("borg_files_stop", scope: "instance_files") }}</pl-button>
+        <pl-button variant="secondary" size="sm" type={% "submit" %} data-hh-backup-reader-stop>{{ t("borg_files_stop") }}</pl-button>
     </form>
     {% /each %}
 
@@ -46,13 +47,13 @@
     <form use:Zenit.form={% actionTarget %} data-hh-backup-files-again>
         <input type="hidden" name={% returnParam %} value={% returnUrl %}>
         <input type="hidden" name="action" value="read_again">
-        <pl-button variant="secondary" type={% "submit" %}>{{ t("borg_files_read_again", scope: "instance_files") }}</pl-button>
+        <pl-button variant="secondary" type={% "submit" %}>{{ t("borg_files_read_again") }}</pl-button>
     </form>
     {% else %}
 
     {% if view.folders %}
     <div class="hh-backup-files-where">
-        <nav class="hh-backup-folders" aria-label={{ t("borg_files_folders", scope: "instance_files") }} data-hh-backup-folders>
+        <nav class="hh-backup-folders" aria-label={{ t("borg_files_folders") }} data-hh-backup-folders>
             {% each view.folders as folder key folder.href %}
             {% if folder.current %}<b aria-current="page">{{ folder.label }}</b>{% else %}<a href={% folder.href %}>{{ folder.label }}</a>{% /if %}
             {% /each %}
@@ -70,9 +71,9 @@
             </form>
             <pl-table>
                 <pl-table-header><pl-table-row>
-                    <pl-table-head columnWidth="fill">{{ t("name", scope: "instance_files") }}</pl-table-head>
-                    <pl-table-head columnWidth="sm">{{ t("size", scope: "instance_files") }}</pl-table-head>
-                    <pl-table-head columnWidth="md">{{ t("borg_files_modified_head", scope: "instance_files") }}</pl-table-head>
+                    <pl-table-head columnWidth="fill">{{ t("name") }}</pl-table-head>
+                    <pl-table-head columnWidth="sm">{{ t("size") }}</pl-table-head>
+                    <pl-table-head columnWidth="md">{{ t("borg_files_modified_head") }}</pl-table-head>
                     <pl-table-head columnWidth="fit"></pl-table-head>
                 </pl-table-row></pl-table-header>
                 <pl-table-body>
@@ -89,7 +90,7 @@
                             <pl-dropdown-menu>
                                 {% render "zenitcms:action/menu-trigger" var:subject=item.name %}
                                 <pl-dropdown-menu-content align="end">
-                                    {% if item.openHref != "" %}<pl-dropdown-menu-item href={% item.openHref %} label={{ t("borg_files_open", scope: "instance_files") }}></pl-dropdown-menu-item>{% /if %}
+                                    {% if item.openHref != "" %}<pl-dropdown-menu-item href={% item.openHref %} label={{ t("borg_files_open") }}></pl-dropdown-menu-item>{% /if %}
                                     {% if item.downloadHref != "" %}<pl-dropdown-menu-item href={% item.downloadHref %} label={{ item.downloadLabel }} data-hh-backup-file-download></pl-dropdown-menu-item>{% /if %}
                                     {% if item.here != null %}{% render "zenitcms:action/menu-invoke" var:action=item.here var:formId="hh-backup-files-actions" %}{% /if %}
                                     {% if item.copy != null %}{% render "zenitcms:action/menu-invoke" var:action=item.copy var:formId="hh-backup-files-actions" %}{% /if %}

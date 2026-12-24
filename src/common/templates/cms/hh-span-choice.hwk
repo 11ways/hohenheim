@@ -1,3 +1,4 @@
+{% scope "traffic_screen" %}
 {% tag HhSpanChoice {
     /* The span a screen of kept figures shows (SpanChoice): the period switch, the span in words and its Previous and
        Next, every one a link, so the address always says what the screen shows. The span and its steps hold one line
@@ -33,7 +34,7 @@
     }
 
     template {
-        <pl-nav orientation="horizontal" variant="segmented" label={% t("period_label", scope: "traffic_screen") %} data-hh-traffic-periods>
+        <pl-nav orientation="horizontal" variant="segmented" label={% t("period_label") %} data-hh-traffic-periods>
             {% each choice.periods as period key period.url %}
             <pl-nav-item href={% period.url %} active={% period.active %}>{{ period.label }}</pl-nav-item>
             {% /each %}
@@ -41,11 +42,11 @@
         <span class="hh-span-choice-line">
             <span class="hh-span-choice-span" data-hh-traffic-span>{{ choice.span }}</span>
             <span class="hh-span-choice-steps">
-                <pl-button href={% choice.previousUrl %} variant="outline" size="sm" data-hh-traffic-previous>{{ t("previous", scope: "traffic_screen") }}</pl-button>
+                <pl-button href={% choice.previousUrl %} variant="outline" size="sm" data-hh-traffic-previous>{{ t("previous") }}</pl-button>
                 {% if choice.nextUrl != null %}
-                <pl-button href={% choice.nextUrl %} variant="outline" size="sm" data-hh-traffic-next>{{ t("next", scope: "traffic_screen") }}</pl-button>
+                <pl-button href={% choice.nextUrl %} variant="outline" size="sm" data-hh-traffic-next>{{ t("next") }}</pl-button>
                 {% else %}
-                <pl-button variant="outline" size="sm" disabled data-hh-traffic-next>{{ t("next", scope: "traffic_screen") }}</pl-button>
+                <pl-button variant="outline" size="sm" disabled data-hh-traffic-next>{{ t("next") }}</pl-button>
                 {% /if %}
             </span>
         </span>

@@ -8,13 +8,14 @@
    their row while Hohenheim holds them, and a drive out of use recedes with its line under it (screens 6 and 8). A
    machine that runs its own fans shows its temperatures and the one line under them; one whose processor offers no
    boost to set, why; a card a choice names that is gone, that it is set on no other card. #}
+{% scope "server_overview" %}
 {% declare widget: WidgetInstance %}
 {% declare data: CoolingView = null %}
 
 {% if data %}
 <section class="widget hh-overview-card hh-cooling" id="hh-cooling" data-hh-cooling>
     <pl-section-header>
-        <h2>{{ t("cooling_heading", scope: "server_overview") }}</h2>
+        <h2>{{ t("cooling_heading") }}</h2>
         <pl-section-header-lead data-hh-cooling-summary>{{ data.summary }}</pl-section-header-lead>
     </pl-section-header>
     <div class="hh-cooling-lists">
@@ -28,9 +29,9 @@
             {% /each %}
             <pl-table variant="card" data-hh-cooling-temperatures>
                 <pl-table-header><pl-table-row>
-                    <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("cooling_head_of", scope: "server_overview") }}</pl-table-head>
-                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_now", scope: "server_overview") }}</pl-table-head>
-                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_limit", scope: "server_overview") }}</pl-table-head>
+                    <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("cooling_head_of") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_now") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_limit") }}</pl-table-head>
                     <pl-table-head columnWidth="fit"></pl-table-head>
                 </pl-table-row></pl-table-header>
                 {% each data.temperatures as heat %}
@@ -71,9 +72,9 @@
             {% /each %}
             <pl-table variant="card" data-hh-cooling-fans>
                 <pl-table-header><pl-table-row>
-                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_connector", scope: "server_overview") }}</pl-table-head>
-                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_speed", scope: "server_overview") }}</pl-table-head>
-                    <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("cooling_head_cools", scope: "server_overview") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_connector") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_speed") }}</pl-table-head>
+                    <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("cooling_head_cools") }}</pl-table-head>
                     <pl-table-head columnWidth="fit"></pl-table-head>
                 </pl-table-row></pl-table-header>
                 {% each data.fans as fan %}

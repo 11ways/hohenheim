@@ -3,6 +3,7 @@
    bespoke overview template, minus the per-lane button rows -- every ceremony is one of
    the resource's own row actions and now renders once, in the record_actions band, where
    its confirmation and per-record capability gate travel with it. #}
+{% scope "server_overview" %}
 {% declare widget: WidgetInstance %}
 {% declare data: List<TrustLaneView> = null %}
 
@@ -16,27 +17,27 @@
     <pl-card-content>
         {% if lane.pinned %}
         <div class="hh-trust-row">
-            <span class="hh-trust-label">{{ t("pinned_fingerprint", scope: "server_overview") }}</span>
+            <span class="hh-trust-label">{{ t("pinned_fingerprint") }}</span>
             <code>{{ lane.fingerprint }}</code>
-            <pl-copy-button value={% lane.fingerprint %} ariaLabel={% t("copy", scope: "server_overview") %}></pl-copy-button>
+            <pl-copy-button value={% lane.fingerprint %} ariaLabel={% t("copy") %}></pl-copy-button>
             {% if lane.verified %}
-            <pl-badge variant="success">{{ t("confirmed", scope: "server_overview") }}</pl-badge>
+            <pl-badge variant="success">{{ t("confirmed") }}</pl-badge>
             {% else %}
-            <pl-badge variant="warning">{{ t("unconfirmed", scope: "server_overview") }}</pl-badge>
+            <pl-badge variant="warning">{{ t("unconfirmed") }}</pl-badge>
             {% /if %}
             {% if lane.pinnedAtIso != null %}
-            <span class="hh-trust-when">{{ t("pinned_at", scope: "server_overview") }}
+            <span class="hh-trust-when">{{ t("pinned_at") }}
                 <pl-relative-time datetime={% lane.pinnedAtIso %} title={% lane.pinnedAtIso %} units="one"></pl-relative-time>
             </span>
             {% /if %}
         </div>
         {% else %}
-        <p class="hh-trust-unpinned"><pl-badge variant="destructive">{{ t("not_pinned", scope: "server_overview") }}</pl-badge></p>
+        <p class="hh-trust-unpinned"><pl-badge variant="destructive">{{ t("not_pinned") }}</pl-badge></p>
         {% /if %}
         {% if lane.offeredFingerprint != "" %}
         <p class="hh-trust-mismatch" data-trust-mismatch="1">
             <pl-icon name="triangle-exclamation"></pl-icon>
-            {{ t("offered_mismatch", scope: "server_overview", fingerprint: lane.offeredFingerprint) }}
+            {{ t("offered_mismatch", fingerprint: lane.offeredFingerprint) }}
         </p>
         {% /if %}
         <div class="hh-trust-client">
@@ -45,9 +46,9 @@
             </span>
             {% if lane.clientMaterial != "" %}
             <pl-code value={% lane.clientMaterial %} wrap="wrap" size="sm"
-                     copy={% true %} copyLabel={% t("copy", scope: "server_overview") %}></pl-code>
+                     copy={% true %} copyLabel={% t("copy") %}></pl-code>
             {% else %}
-            <span>{{ t("client_missing", scope: "server_overview") }}</span>
+            <span>{{ t("client_missing") }}</span>
             {% /if %}
         </div>
     </pl-card-content>

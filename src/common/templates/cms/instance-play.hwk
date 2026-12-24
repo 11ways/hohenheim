@@ -6,6 +6,7 @@
     beside it; its cards stand beside the console once a package declares them, in the order a manager left them,
     with a quiet link under them into arranging mode (zenit-widget's: the bar under the tabs, the cards in its
     arranging element, the console and the strip as they are); until then that place draws nothing. -#}
+{% scope "instance_play" %}
 {% declare title: String %}
 {% declare instanceId: Integer %}
 {% declare head: RecordHeadState = null %}
@@ -32,7 +33,7 @@
                     <pl-card-content>
                         {% if address != null %}
                         <div class="hh-play-address" data-play-address>
-                            <span class="hh-play-address-label">{{ t("play_connect_to", scope: "instance_play") }}</span>
+                            <span class="hh-play-address-label">{{ t("play_connect_to") }}</span>
                             <span class="hh-play-address-value">
                                 <code>{{ address }}</code>
                                 <pl-copy-button value={% address %} ariaLabel={% t("copy", scope: "instance_overview") %}></pl-copy-button>
@@ -53,7 +54,7 @@
                     {% each quickCommands.commands as command %}
                     {% if command.confirm %}
                     <form use:Zenit.form={% quickCommands.target %} class="hh-game-command" data-game-command={% command.name %}
-                          use:CmsConfirm.destructive={% t("game_command_confirm", scope: "instance_play", command: command.label) %}>
+                          use:CmsConfirm.destructive={% t("game_command_confirm", command: command.label) %}>
                         <input type="hidden" name={% quickCommands.returnParam %} value={% quickCommands.returnUrl %}>
                         <input type="hidden" name="action" value={% command.name %}>
                         {% if command.input != null %}
@@ -86,7 +87,7 @@
             <div class="hh-play-package" data-play-package>
                 {% render "zenitwidget:widget-display/tree" var:tree=packageCards %}
                 {% if arrangeUrl != null %}
-                <a class="hh-play-arrange" href={% arrangeUrl %} data-play-arrange>{{ t("arrange_link", scope: "instance_play") }}</a>
+                <a class="hh-play-arrange" href={% arrangeUrl %} data-play-arrange>{{ t("arrange_link") }}</a>
                 {% /if %}
             </div>
             {% /if %}

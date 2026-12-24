@@ -6,6 +6,7 @@
    does not serve them as set (screen 8); on the server Hohenheim runs on, its SFTP switch under it, in the same
    shape (FO183 v5 screen 1). Each switch's carrier form is hidden, so it takes no place (and no gap) in the
    section's column: the switches stand one large step under the table and apart, as the board draws them. #}
+{% scope "shared_folder" %}
 {% declare widget: WidgetInstance %}
 {% declare data: ServerSharedFoldersView = null %}
 
@@ -15,34 +16,34 @@
 {% /if %}
 <section class="widget hh-overview-card hh-shared-folders" data-hh-server-shared-folders>
     <pl-section-header>
-        <h2>{{ t("sf_plural", scope: "shared_folder") }}</h2>
+        <h2>{{ t("sf_plural") }}</h2>
         {% if data.make != "" %}
         <pl-section-header-actions>
-            <pl-button variant="secondary" href={% data.make %} data-hh-shared-folder-make>{{ t("sf_make", scope: "shared_folder") }}</pl-button>
+            <pl-button variant="secondary" href={% data.make %} data-hh-shared-folder-make>{{ t("sf_make") }}</pl-button>
         </pl-section-header-actions>
         {% /if %}
     </pl-section-header>
     {% if data.folders %}
     <pl-table variant="card">
         <pl-table-header><pl-table-row>
-            <pl-table-head columnWidth="lg" nowrap={% true %}>{{ t("sf_folder", scope: "shared_folder") }}</pl-table-head>
-            <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("sf_lives_on", scope: "shared_folder") }}</pl-table-head>
-            <pl-table-head columnWidth="md" nowrap={% true %}>{{ t("sf_used_by", scope: "shared_folder") }}</pl-table-head>
-            <pl-table-head columnWidth="md" nowrap={% true %}>{{ t("sf_holds", scope: "shared_folder") }}</pl-table-head>
+            <pl-table-head columnWidth="lg" nowrap={% true %}>{{ t("sf_folder") }}</pl-table-head>
+            <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("sf_lives_on") }}</pl-table-head>
+            <pl-table-head columnWidth="md" nowrap={% true %}>{{ t("sf_used_by") }}</pl-table-head>
+            <pl-table-head columnWidth="md" nowrap={% true %}>{{ t("sf_holds") }}</pl-table-head>
         </pl-table-row></pl-table-header>
         <pl-table-body>
             {% each data.folders as folder key folder.key %}
             <pl-table-row attr:data-hh-server-shared-folder={% folder.key %}>
                 <pl-table-cell nowrap={% true %}><a href={% folder.href %}>{{ folder.name }}</a></pl-table-cell>
                 <pl-table-cell nowrap={% true %}>{{ folder.livesOn }}</pl-table-cell>
-                <pl-table-cell nowrap={% true %} data-hh-server-shared-folder-apps>{{ t("sf_apps_count", scope: "shared_folder", count: folder.apps) }}</pl-table-cell>
+                <pl-table-cell nowrap={% true %} data-hh-server-shared-folder-apps>{{ t("sf_apps_count", count: folder.apps) }}</pl-table-cell>
                 <pl-table-cell nowrap={% true %} data-hh-server-shared-folder-holds>{% if folder.holds != null %}{{ folder.holds }}{% /if %}</pl-table-cell>
             </pl-table-row>
             {% /each %}
         </pl-table-body>
     </pl-table>
     {% else %}
-    <p class="text-muted" data-hh-server-shared-folders-empty>{{ t("sf_empty", scope: "shared_folder") }}</p>
+    <p class="text-muted" data-hh-server-shared-folders-empty>{{ t("sf_empty") }}</p>
     {% /if %}
     {% if data.serving != null %}
     {% let serving = data.serving %}
@@ -57,9 +58,9 @@
         {% else %}
         <pl-switch size="sm" checked={% serving.on %} disabled={% true %}></pl-switch>
         {% /if %}
-        <pl-label>{{ t("sf_serve", scope: "shared_folder") }}</pl-label>
+        <pl-label>{{ t("sf_serve") }}</pl-label>
         {% if serving.refused != null %}
-        <pl-field-description data-hh-serve-folders-refused>{{ serving.refused }} {{ t("sf_serve_refused_go", scope: "shared_folder") }} <a href={% serving.settingsHref %}>{{ t("sf_serve_refused_settings", scope: "shared_folder") }}</a>{{ t("sf_serve_refused_go_after", scope: "shared_folder") }}</pl-field-description>
+        <pl-field-description data-hh-serve-folders-refused>{{ serving.refused }} {{ t("sf_serve_refused_go") }} <a href={% serving.settingsHref %}>{{ t("sf_serve_refused_settings") }}</a>{{ t("sf_serve_refused_go_after") }}</pl-field-description>
         {% else %}
         <pl-field-description data-hh-serve-folders-where>{{ serving.where }}</pl-field-description>
         {% if serving.installs != null %}<pl-field-description data-hh-serve-folders-installs>{{ serving.installs }}</pl-field-description>{% /if %}
@@ -74,7 +75,7 @@
     </form>
     <pl-field layout="inline" data-hh-serve-sftp attr:data-on={% sftp.on ? true : null %}>
         <pl-switch size="sm" checked={% sftp.on %} event:change={% Browser.submitForm("hh-serve-sftp-form") %}></pl-switch>
-        <pl-label>{{ t("sf_sftp", scope: "shared_folder") }}</pl-label>
+        <pl-label>{{ t("sf_sftp") }}</pl-label>
         <pl-field-description data-hh-serve-sftp-where>{{ sftp.where }}</pl-field-description>
         {% if sftp.failed != null %}<pl-field-description data-hh-serve-sftp-failed>{{ sftp.failed }}</pl-field-description>{% /if %}
     </pl-field>

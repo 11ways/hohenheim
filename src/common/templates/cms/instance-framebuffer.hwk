@@ -1,5 +1,6 @@
 {#- The screen mode of a VM's console: its live screen over zenit-kvm, fed by the VM's SPICE
     server, with input going back. VM kinds only (the mode hides on containers). -#}
+{% scope "instance_framebuffer" %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -18,18 +19,18 @@
         {% if running %}
             <pl-card>
                 <pl-card-header>
-                    <pl-card-title>{{ t("title", scope: "instance_framebuffer") }}</pl-card-title>
-                    <pl-card-description>{{ t("description", scope: "instance_framebuffer") }}</pl-card-description>
+                    <pl-card-title>{{ t("title") }}</pl-card-title>
+                    <pl-card-description>{{ t("description") }}</pl-card-description>
                 </pl-card-header>
                 <pl-card-content>
                     <hh-vm-screen endpoint={% screenUrl %} label={% instanceName %}></hh-vm-screen>
-                    <p class="instance-console-hint">{{ t("hint", scope: "instance_framebuffer") }}</p>
+                    <p class="instance-console-hint">{{ t("hint") }}</p>
                 </pl-card-content>
             </pl-card>
         {% else %}
             <pl-empty-state icon="display">
-                <pl-empty-state-title>{{ t("not_running", scope: "instance_framebuffer") }}</pl-empty-state-title>
-                <pl-empty-state-description>{{ t("not_running_description", scope: "instance_framebuffer") }}</pl-empty-state-description>
+                <pl-empty-state-title>{{ t("not_running") }}</pl-empty-state-title>
+                <pl-empty-state-description>{{ t("not_running_description") }}</pl-empty-state-description>
             </pl-empty-state>
         {% /if %}
     </section>

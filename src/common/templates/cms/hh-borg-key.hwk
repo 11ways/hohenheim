@@ -1,3 +1,4 @@
+{% scope "backup_target" %}
 {% tag HhBorgKey {
     /* A Borg repository's passphrase and key behind one press (board FO144 3b, 3c): while nobody has been shown the
        passphrase, the warning that says so; the press fetches both, each through core's reveal route, which asks its
@@ -71,28 +72,28 @@
     template {
         {% if passphrase{:} != null %}
         <div class="hh-borg-key-field" data-hh-borg-passphrase>
-            <span class="hh-borg-key-label">{{ t("borg_passphrase", scope: "backup_target") }}</span>
-            <pl-code value={% passphrase{:} %} copy={% true %} label={% t("borg_passphrase", scope: "backup_target") %}></pl-code>
+            <span class="hh-borg-key-label">{{ t("borg_passphrase") }}</span>
+            <pl-code value={% passphrase{:} %} copy={% true %} label={% t("borg_passphrase") %}></pl-code>
         </div>
         <div class="hh-borg-key-field" data-hh-borg-repository-key>
-            <span class="hh-borg-key-label">{{ t("borg_key", scope: "backup_target") }}</span>
-            <pl-code value={% repositoryKey{:} %} wrap="wrap" copy={% true %} label={% t("borg_repository_key", scope: "backup_target") %}></pl-code>
+            <span class="hh-borg-key-label">{{ t("borg_key") }}</span>
+            <pl-code value={% repositoryKey{:} %} wrap="wrap" copy={% true %} label={% t("borg_repository_key") %}></pl-code>
         </div>
         <div class="hh-borg-key-row">
-            <pl-button variant="secondary" href={% key.sheet %} data-hh-borg-sheet>{{ t("borg_download_sheet", scope: "backup_target") }}</pl-button>
-            <pl-button type="button" variant="ghost" event:click={% hide() %} data-hh-borg-hide>{{ t("borg_hide", scope: "backup_target") }}</pl-button>
+            <pl-button variant="secondary" href={% key.sheet %} data-hh-borg-sheet>{{ t("borg_download_sheet") }}</pl-button>
+            <pl-button type="button" variant="ghost" event:click={% hide() %} data-hh-borg-hide>{{ t("borg_hide") }}</pl-button>
         </div>
-        <span class="hh-borg-key-muted" data-hh-borg-shown-to>{{ t("borg_shown_to", scope: "backup_target", person: key.reader, at: shownAt{:}) }}</span>
+        <span class="hh-borg-key-muted" data-hh-borg-shown-to>{{ t("borg_shown_to", person: key.reader, at: shownAt{:}) }}</span>
         {% else %}
         {% if key.neverShown %}
         <pl-alert variant="warning" data-hh-borg-never-shown>
-            <pl-alert-title>{{ t("borg_never_shown_title", scope: "backup_target") }}</pl-alert-title>
-            <pl-alert-description>{{ t("borg_never_shown_body", scope: "backup_target") }}</pl-alert-description>
+            <pl-alert-title>{{ t("borg_never_shown_title") }}</pl-alert-title>
+            <pl-alert-description>{{ t("borg_never_shown_body") }}</pl-alert-description>
         </pl-alert>
         {% /if %}
         <div class="hh-borg-key-row">
-            <pl-button type="button" variant="secondary" event:click={% show() %} data-hh-borg-show>{{ t("borg_show_key", scope: "backup_target") }}</pl-button>
-            <span class="hh-borg-key-muted" data-hh-borg-last-shown>{{ t("borg_showing_recorded", scope: "backup_target") }}{% if key.lastShown != null %} {{ key.lastShown }}{% /if %}</span>
+            <pl-button type="button" variant="secondary" event:click={% show() %} data-hh-borg-show>{{ t("borg_show_key") }}</pl-button>
+            <span class="hh-borg-key-muted" data-hh-borg-last-shown>{{ t("borg_showing_recorded") }}{% if key.lastShown != null %} {{ key.lastShown }}{% /if %}</span>
         </div>
         {% if failed{:} %}
         <span class="hh-borg-key-muted" data-hh-borg-show-failed>{% if failure{:} != null %}{{ failure{:} }}{% else %}{{ t("secret_reveal_failed", scope: "plumage") }}{% /if %}</span>

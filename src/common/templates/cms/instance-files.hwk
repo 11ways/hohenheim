@@ -1,6 +1,7 @@
 {#- Files tab on an instance: a browser over its OWN volumes, plus an inline editor.
     Every write control is rendered behind canWrite, which is an AFFORDANCE only --
     the action endpoint asks InstanceFiles for files.write no matter what was drawn. -#}
+{% scope "instance_files" %}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -57,8 +58,8 @@
 
     {% if noVolumes %}
     <pl-empty-state icon="folder-tree" data-files-no-volumes="1">
-        <pl-empty-state-title>{{ t("no_volumes", scope: "instance_files") }}</pl-empty-state-title>
-        <pl-empty-state-description>{{ t("no_volumes_hint", scope: "instance_files") }}</pl-empty-state-description>
+        <pl-empty-state-title>{{ t("no_volumes") }}</pl-empty-state-title>
+        <pl-empty-state-description>{{ t("no_volumes_hint") }}</pl-empty-state-description>
     </pl-empty-state>
     {% /if %}
 
@@ -89,16 +90,16 @@
     <pl-card>
         <pl-card-content>
             {% if parentPath != "" %}
-                <pl-button variant="outline" use:Zenit.route={% parentTarget %}>{{ t("up", scope: "instance_files") }}</pl-button>
+                <pl-button variant="outline" use:Zenit.route={% parentTarget %}>{{ t("up") }}</pl-button>
             {% /if %}
 
             {% if entries %}
             <pl-table striped={% true %}>
                 <pl-table-header><pl-table-row>
-                    <pl-table-head>{{ t("name", scope: "instance_files") }}</pl-table-head>
-                    <pl-table-head>{{ t("size", scope: "instance_files") }}</pl-table-head>
-                    <pl-table-head>{{ t("mode", scope: "instance_files") }}</pl-table-head>
-                    <pl-table-head>{{ t("actions", scope: "instance_files") }}</pl-table-head>
+                    <pl-table-head>{{ t("name") }}</pl-table-head>
+                    <pl-table-head>{{ t("size") }}</pl-table-head>
+                    <pl-table-head>{{ t("mode") }}</pl-table-head>
+                    <pl-table-head>{{ t("actions") }}</pl-table-head>
                 </pl-table-row></pl-table-header>
                 <pl-table-body>
                     {% each entries as entryIndex, entry %}
@@ -110,20 +111,20 @@
                                 <code>{{ entry.get("name") }}</code>
                             {% /if %}
                             {% if entry.get("symlink") %}
-                                <pl-badge variant="warning">{{ t("symlink", scope: "instance_files") }}</pl-badge>
+                                <pl-badge variant="warning">{{ t("symlink") }}</pl-badge>
                             {% /if %}
                             {% if entry.get("managed") %}
-                                <pl-badge variant="secondary">{{ t("managed", scope: "instance_files") }}</pl-badge>
+                                <pl-badge variant="secondary">{{ t("managed") }}</pl-badge>
                             {% /if %}
                         </pl-table-cell>
                         <pl-table-cell>{{ entry.get("size") }}</pl-table-cell>
                         <pl-table-cell><code>{{ entry.get("mode") }}</code></pl-table-cell>
                         <pl-table-cell>
                             {% if entry.get("editable") %}
-                                <pl-button size="sm" variant="ghost" use:Zenit.route={% entry.get("editTarget") %}>{{ t("edit", scope: "instance_files") }}</pl-button>
+                                <pl-button size="sm" variant="ghost" use:Zenit.route={% entry.get("editTarget") %}>{{ t("edit") }}</pl-button>
                             {% /if %}
                             {% if entry.get("kind") == "FILE" %}
-                                <pl-button size="sm" variant="ghost" use:Zenit.route={% entry.get("downloadTarget") %}>{{ t("download", scope: "instance_files") }}</pl-button>
+                                <pl-button size="sm" variant="ghost" use:Zenit.route={% entry.get("downloadTarget") %}>{{ t("download") }}</pl-button>
                             {% /if %}
                             {% if canWrite %}
                             <form use:Zenit.form={% actionTarget %} class="instance-files-inline">
@@ -131,7 +132,7 @@
                                 <input type="hidden" name="action" value="delete">
                                 <input type="hidden" name="directory" value={% path %}>
                                 <input type="hidden" name="path" value={% entry.get("path") %}>
-                                <pl-button size="sm" variant="destructive" type={% "submit" %}>{{ t("delete", scope: "instance_files") }}</pl-button>
+                                <pl-button size="sm" variant="destructive" type={% "submit" %}>{{ t("delete") }}</pl-button>
                             </form>
                             {% if entry.get("archive") %}
                             <form use:Zenit.form={% actionTarget %} class="instance-files-inline" data-files-extract="1">
@@ -140,7 +141,7 @@
                                 <input type="hidden" name="directory" value={% path %}>
                                 <input type="hidden" name="path" value={% entry.get("path") %}>
                                 <input type="hidden" name="target" value={% path %}>
-                                <pl-button size="sm" variant="ghost" type={% "submit" %}>{{ t("extract_here", scope: "instance_files") }}</pl-button>
+                                <pl-button size="sm" variant="ghost" type={% "submit" %}>{{ t("extract_here") }}</pl-button>
                             </form>
                             {% /if %}
                             {% if entry.get("directory") %}
@@ -150,7 +151,7 @@
                                 <input type="hidden" name="directory" value={% path %}>
                                 <input type="hidden" name="path" value={% entry.get("path") %}>
                                 <input type="hidden" name="target" value={% entry.get("archivePath") %}>
-                                <pl-button size="sm" variant="ghost" type={% "submit" %}>{{ t("make_archive", scope: "instance_files") }}</pl-button>
+                                <pl-button size="sm" variant="ghost" type={% "submit" %}>{{ t("make_archive") }}</pl-button>
                             </form>
                             {% /if %}
                             {% /if %}
@@ -161,7 +162,7 @@
             </pl-table>
             {% else %}
             <pl-empty-state icon="folder-open">
-                <pl-empty-state-title>{{ t("empty", scope: "instance_files") }}</pl-empty-state-title>
+                <pl-empty-state-title>{{ t("empty") }}</pl-empty-state-title>
             </pl-empty-state>
             {% /if %}
         </pl-card-content>
@@ -173,70 +174,70 @@
     {% if sftpShown %}
     <pl-card data-sftp-card="1">
         <pl-card-header>
-            <pl-card-title>{{ t("sftp_title", scope: "instance_files") }}</pl-card-title>
+            <pl-card-title>{{ t("sftp_title") }}</pl-card-title>
             {% if sftpEnabled %}
-            <pl-card-description>{{ t("sftp_intro", scope: "instance_files") }}</pl-card-description>
-            <pl-card-description>{{ t("sftp_no_login_password", scope: "instance_files") }}</pl-card-description>
-            <pl-card-description>{{ t("sftp_running_hint", scope: "instance_files") }}</pl-card-description>
+            <pl-card-description>{{ t("sftp_intro") }}</pl-card-description>
+            <pl-card-description>{{ t("sftp_no_login_password") }}</pl-card-description>
+            <pl-card-description>{{ t("sftp_running_hint") }}</pl-card-description>
             {% else %}
-            <pl-card-description>{{ t("sftp_off", scope: "instance_files") }}</pl-card-description>
-            <pl-card-description>{{ t("sftp_off_hint", scope: "instance_files") }}</pl-card-description>
+            <pl-card-description>{{ t("sftp_off") }}</pl-card-description>
+            <pl-card-description>{{ t("sftp_off_hint") }}</pl-card-description>
             {% /if %}
         </pl-card-header>
         {% if sftpEnabled %}
         <pl-card-content>
             {% if !sftpRunning %}
-            <pl-alert variant="warning" data-sftp-not-running="1">{{ t("sftp_not_running", scope: "instance_files") }}</pl-alert>
+            <pl-alert variant="warning" data-sftp-not-running="1">{{ t("sftp_not_running") }}</pl-alert>
             {% /if %}
             <pl-table>
                 <pl-table-body>
                     <pl-table-row>
-                        <pl-table-cell>{{ t("sftp_address", scope: "instance_files") }}</pl-table-cell>
+                        <pl-table-cell>{{ t("sftp_address") }}</pl-table-cell>
                         <pl-table-cell><code data-sftp-host="1">{{ sftpHost }}</code></pl-table-cell>
                     </pl-table-row>
                     <pl-table-row>
-                        <pl-table-cell>{{ t("sftp_port", scope: "instance_files") }}</pl-table-cell>
+                        <pl-table-cell>{{ t("sftp_port") }}</pl-table-cell>
                         <pl-table-cell><code data-sftp-port="1">{{ sftpPort }}</code></pl-table-cell>
                     </pl-table-row>
                     {% if sftpUsername != "" %}
                     <pl-table-row>
-                        <pl-table-cell>{{ t("sftp_username", scope: "instance_files") }}</pl-table-cell>
+                        <pl-table-cell>{{ t("sftp_username") }}</pl-table-cell>
                         <pl-table-cell>
                             <code data-sftp-username="1">{{ sftpUsername }}</code>
-                            <pl-copy-button value={% sftpUsername %} ariaLabel={% t("sftp_copy_username", scope: "instance_files") %}></pl-copy-button>
+                            <pl-copy-button value={% sftpUsername %} ariaLabel={% t("sftp_copy_username") %}></pl-copy-button>
                         </pl-table-cell>
                     </pl-table-row>
                     {% /if %}
                     <pl-table-row>
-                        <pl-table-cell>{{ t("sftp_sign_in_with", scope: "instance_files") }}</pl-table-cell>
-                        <pl-table-cell data-sftp-credentials="1">{% if sftpKeys != "" %}{{ t("sftp_with_keys", scope: "instance_files", keys: sftpKeys) }}{% else %}{{ t("sftp_with_password", scope: "instance_files") }}{% /if %}</pl-table-cell>
+                        <pl-table-cell>{{ t("sftp_sign_in_with") }}</pl-table-cell>
+                        <pl-table-cell data-sftp-credentials="1">{% if sftpKeys != "" %}{{ t("sftp_with_keys", keys: sftpKeys) }}{% else %}{{ t("sftp_with_password") }}{% /if %}</pl-table-cell>
                     </pl-table-row>
                     {% if sftpFingerprint != "" %}
                     <pl-table-row>
-                        <pl-table-cell>{{ t("sftp_fingerprint", scope: "instance_files") }}</pl-table-cell>
+                        <pl-table-cell>{{ t("sftp_fingerprint") }}</pl-table-cell>
                         <pl-table-cell><code data-sftp-fingerprint="1">{{ sftpFingerprint }}</code></pl-table-cell>
                     </pl-table-row>
                     {% /if %}
                 </pl-table-body>
             </pl-table>
             {% if sftpSessions %}
-            <h3 class="hh-sftp-sessions-title">{{ t("sftp_sessions", scope: "instance_files") }}</h3>
+            <h3 class="hh-sftp-sessions-title">{{ t("sftp_sessions") }}</h3>
             <pl-table data-sftp-sessions="1">
                 <pl-table-body>
                     {% each sftpSessions as session key session.get("id") %}
                     <pl-table-row data-sftp-session={% session.get("id") %}>
-                        <pl-table-cell><pl-badge variant="success">{{ t("sftp_connected", scope: "instance_files") }}</pl-badge></pl-table-cell>
+                        <pl-table-cell><pl-badge variant="success">{{ t("sftp_connected") }}</pl-badge></pl-table-cell>
                         <pl-table-cell>
                             {% if session.get("address") != "" %}
-                            {{ t("sftp_session_from", scope: "instance_files", who: session.get("who"), address: session.get("address")) }}
+                            {{ t("sftp_session_from", who: session.get("who"), address: session.get("address")) }}
                             {% else %}
                             {{ session.get("who") }}
                             {% /if %}
                             {% if session.get("via") != "" %}<pl-info-tip text={% session.get("via") %}></pl-info-tip>{% /if %}
                             <div class="hh-sftp-session-meta">
-                                {{ t("sftp_session_since", scope: "instance_files") }}
+                                {{ t("sftp_session_since") }}
                                 <pl-relative-time datetime={% session.get("since") %} wording={% timeWording %}></pl-relative-time>
-                                &middot; {{ t("sftp_session_requests", scope: "instance_files", count: session.get("operations")) }}
+                                &middot; {{ t("sftp_session_requests", count: session.get("operations")) }}
                             </div>
                         </pl-table-cell>
                         <pl-table-cell>
@@ -245,7 +246,7 @@
                                 <input type="hidden" name="action" value="end_sftp_session">
                                 <input type="hidden" name="directory" value={% path %}>
                                 <input type="hidden" name="session" value={% session.get("id") %}>
-                                <pl-button variant="outline" size="sm" type={% "submit" %} data-sftp-end="1">{{ t("sftp_end", scope: "instance_files") }}</pl-button>
+                                <pl-button variant="outline" size="sm" type={% "submit" %} data-sftp-end="1">{{ t("sftp_end") }}</pl-button>
                             </form>
                         </pl-table-cell>
                     </pl-table-row>
@@ -260,14 +261,14 @@
             <form use:Zenit.form={% sftpPasswordTarget %} class="hh-sftp-password-form">
                 <input type="hidden" name="label" value={% sftpPasswordLabel %}>
                 <input type="hidden" name="scopes" value={% sftpPasswordScopes %} data-sftp-scopes="1">
-                <pl-button variant="primary" type={% "submit" %} data-sftp-password="1">{{ t("sftp_create_password", scope: "instance_files") }}</pl-button>
+                <pl-button variant="primary" type={% "submit" %} data-sftp-password="1">{{ t("sftp_create_password") }}</pl-button>
             </form>
-            <pl-button variant="outline" use:Zenit.route={% sftpKeysTarget %}>{{ t("sftp_add_key", scope: "instance_files") }}</pl-button>
+            <pl-button variant="outline" use:Zenit.route={% sftpKeysTarget %}>{{ t("sftp_add_key") }}</pl-button>
             {% /if %}
             {% if sftpOperator && !sftpEnabled && sftpSwitchTarget != null %}
-            <pl-button variant="outline" use:Zenit.route={% sftpSwitchTarget %} data-sftp-switch="1">{{ t("sftp_open_switch", scope: "instance_files") }}</pl-button>
+            <pl-button variant="outline" use:Zenit.route={% sftpSwitchTarget %} data-sftp-switch="1">{{ t("sftp_open_switch") }}</pl-button>
             {% elseif sftpOperator && sftpEnabled && !sftpRunning %}
-            <pl-button variant="outline" use:Zenit.route={% sftpSettingsTarget %} data-sftp-settings="1">{{ t("sftp_open_settings", scope: "instance_files") }}</pl-button>
+            <pl-button variant="outline" use:Zenit.route={% sftpSettingsTarget %} data-sftp-settings="1">{{ t("sftp_open_settings") }}</pl-button>
             {% /if %}
         </pl-card-footer>
     </pl-card>
@@ -288,9 +289,9 @@
                     <pl-textarea name="content" value={% editContent %} disabled={% !canWrite %}></pl-textarea>
                 </pl-field>
                 {% if canWrite %}
-                    <pl-button variant="primary" type={% "submit" %}>{{ t("save", scope: "instance_files") }}</pl-button>
+                    <pl-button variant="primary" type={% "submit" %}>{{ t("save") }}</pl-button>
                 {% else %}
-                    <p>{{ t("read_only", scope: "instance_files") }}</p>
+                    <p>{{ t("read_only") }}</p>
                 {% /if %}
             </form>
         </pl-card-content>
@@ -301,8 +302,8 @@
     {% if path != "" %}
     <pl-card>
         <pl-card-header>
-            <pl-card-title>{{ t("add", scope: "instance_files") }}</pl-card-title>
-            <pl-card-description>{{ t("upload_limit", scope: "instance_files", size: maxFileSize) }}</pl-card-description>
+            <pl-card-title>{{ t("add") }}</pl-card-title>
+            <pl-card-description>{{ t("upload_limit", size: maxFileSize) }}</pl-card-description>
         </pl-card-header>
         <pl-card-content>
             <form use:Zenit.form={% actionTarget %} enctype="multipart/form-data">
@@ -310,11 +311,11 @@
                 <input type="hidden" name="action" value="upload">
                 <input type="hidden" name="directory" value={% path %}>
                 <pl-field>
-                    <pl-label>{{ t("target_path", scope: "instance_files") }}</pl-label>
+                    <pl-label>{{ t("target_path") }}</pl-label>
                     <pl-input name="path" value={% path + "/" %}></pl-input>
                 </pl-field>
                 <pl-file-upload name="file"></pl-file-upload>
-                <pl-button variant="primary" type={% "submit" %}>{{ t("upload", scope: "instance_files") }}</pl-button>
+                <pl-button variant="primary" type={% "submit" %}>{{ t("upload") }}</pl-button>
             </form>
 
             <form use:Zenit.form={% actionTarget %}>
@@ -322,10 +323,10 @@
                 <input type="hidden" name="action" value="mkdir">
                 <input type="hidden" name="directory" value={% path %}>
                 <pl-field>
-                    <pl-label>{{ t("new_directory", scope: "instance_files") }}</pl-label>
+                    <pl-label>{{ t("new_directory") }}</pl-label>
                     <pl-input name="path" value={% path + "/" %}></pl-input>
                 </pl-field>
-                <pl-button variant="outline" type={% "submit" %}>{{ t("create", scope: "instance_files") }}</pl-button>
+                <pl-button variant="outline" type={% "submit" %}>{{ t("create") }}</pl-button>
             </form>
 
             <form use:Zenit.form={% actionTarget %}>
@@ -333,14 +334,14 @@
                 <input type="hidden" name="action" value="rename">
                 <input type="hidden" name="directory" value={% path %}>
                 <pl-field>
-                    <pl-label>{{ t("rename_from", scope: "instance_files") }}</pl-label>
+                    <pl-label>{{ t("rename_from") }}</pl-label>
                     <pl-input name="path" value={% path + "/" %}></pl-input>
                 </pl-field>
                 <pl-field>
-                    <pl-label>{{ t("rename_to", scope: "instance_files") }}</pl-label>
+                    <pl-label>{{ t("rename_to") }}</pl-label>
                     <pl-input name="target" value={% path + "/" %}></pl-input>
                 </pl-field>
-                <pl-button variant="outline" type={% "submit" %}>{{ t("rename", scope: "instance_files") }}</pl-button>
+                <pl-button variant="outline" type={% "submit" %}>{{ t("rename") }}</pl-button>
             </form>
         </pl-card-content>
     </pl-card>

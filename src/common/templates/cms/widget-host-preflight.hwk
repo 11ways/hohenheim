@@ -2,16 +2,17 @@
    advice that never blocks (each with what did not pass first, what it found in words, its own stamp and how to fix
    it), and the measured facts in words with their units. The overall verdict sits in the header's action slot, apart
    from the "Last preflight" line. No live probe happens here -- this reads what the last check wrote. #}
+{% scope "server_overview" %}
 {% declare widget: WidgetInstance %}
 {% declare data: HostPreflightReportView = null %}
 
 {% snippet preflightChecks(checks: List<PreflightCheckView>) %}
 <pl-table>
     <pl-table-header><pl-table-row>
-        <pl-table-head>{{ t("check", scope: "server_overview") }}</pl-table-head>
-        <pl-table-head>{{ t("status", scope: "server_overview") }}</pl-table-head>
-        <pl-table-head>{{ t("detail", scope: "server_overview") }}</pl-table-head>
-        <pl-table-head>{{ t("checked_at", scope: "server_overview") }}</pl-table-head>
+        <pl-table-head>{{ t("check") }}</pl-table-head>
+        <pl-table-head>{{ t("status") }}</pl-table-head>
+        <pl-table-head>{{ t("detail") }}</pl-table-head>
+        <pl-table-head>{{ t("checked_at") }}</pl-table-head>
     </pl-table-row></pl-table-header>
     <pl-table-body>
         {% each checks as check %}
@@ -21,7 +22,7 @@
             <pl-table-cell class="hh-check-detail">
                 {{ check.detail }}
                 {% if check.fix != null %}
-                <p class="hh-check-fix" data-fix="1"><strong>{{ t("how_to_fix", scope: "server_overview") }}</strong> {{ check.fix }}</p>
+                <p class="hh-check-fix" data-fix="1"><strong>{{ t("how_to_fix") }}</strong> {{ check.fix }}</p>
                 {% /if %}
             </pl-table-cell>
             <pl-table-cell>
@@ -37,10 +38,10 @@
 
 <pl-card class="widget hh-overview-card">
     <pl-card-header>
-        <pl-card-title>{{ t("preflight_report", scope: "server_overview") }}</pl-card-title>
+        <pl-card-title>{{ t("preflight_report") }}</pl-card-title>
         {% if data != null && data.probedAtIso != null %}
         <pl-card-description>
-            {{ t("last_preflight", scope: "server_overview") }}
+            {{ t("last_preflight") }}
             <pl-relative-time datetime={% data.probedAtIso %} title={% data.probedAtIso %} units="one"></pl-relative-time>
         </pl-card-description>
         <pl-card-header-actions>
@@ -51,21 +52,21 @@
     <pl-card-content>
         {% if data != null && data.kernel != null %}
         <p class="hh-kernel-state" data-kernel-isolation="1">
-            <span class="hh-trust-label">{{ t("kernel_isolation", scope: "server_overview") }}</span>
+            <span class="hh-trust-label">{{ t("kernel_isolation") }}</span>
             {% if data.kernel.required == false %}
-            <pl-badge variant="secondary">{{ t("kernel_not_required", scope: "server_overview") }}</pl-badge>
+            <pl-badge variant="secondary">{{ t("kernel_not_required") }}</pl-badge>
             {% elseif data.kernel.laneAvailable == false %}
-            <pl-badge variant="destructive">{{ t("kernel_no_lane", scope: "server_overview") }}</pl-badge>
+            <pl-badge variant="destructive">{{ t("kernel_no_lane") }}</pl-badge>
             {% elseif data.kernel.proven %}
-            <pl-badge variant="success">{{ t("kernel_proven", scope: "server_overview") }}</pl-badge>
+            <pl-badge variant="success">{{ t("kernel_proven") }}</pl-badge>
             {% if data.kernel.checkedAtIso != null %}
             <pl-relative-time datetime={% data.kernel.checkedAtIso %} title={% data.kernel.checkedAtIso %} units="one"></pl-relative-time>
             {% /if %}
             {% else %}
-            <pl-badge variant="destructive">{{ t("kernel_unproven", scope: "server_overview") }}</pl-badge>
+            <pl-badge variant="destructive">{{ t("kernel_unproven") }}</pl-badge>
             {% /if %}
             {% if data.kernel.endpointNote != "" %}
-            <span class="hh-kernel-endpoint">{{ t("kernel_endpoint_note", scope: "server_overview", socket: data.kernel.endpointNote) }}</span>
+            <span class="hh-kernel-endpoint">{{ t("kernel_endpoint_note", socket: data.kernel.endpointNote) }}</span>
             {% /if %}
         </p>
         {% /if %}
@@ -73,12 +74,12 @@
         {#- What did not pass is drawn open, with its fix; what passed folds behind its count (board FO91,
             Host-Overview): thirty rows saying "Passed" hid the two that needed reading. -#}
         {% if data.attention.size() > 0 %}
-        <p class="hh-checks-note">{{ t("advice_never_blocks", scope: "server_overview") }}</p>
+        <p class="hh-checks-note">{{ t("advice_never_blocks") }}</p>
         {% render preflightChecks(data.attention) %}
         {% /if %}
         {% if data.passing.size() > 0 %}
         <pl-collapsible data-preflight-passing="1">
-            <pl-collapsible-trigger caret>{{ t("checks_passed", scope: "server_overview", count: data.passing.size()) }}</pl-collapsible-trigger>
+            <pl-collapsible-trigger caret>{{ t("checks_passed", count: data.passing.size()) }}</pl-collapsible-trigger>
             <pl-collapsible-content>
                 {% render preflightChecks(data.passing) %}
             </pl-collapsible-content>
@@ -86,19 +87,19 @@
         {% /if %}
         {% else %}
         <pl-empty-state icon="stethoscope">
-            <pl-empty-state-title>{{ t("never_preflighted", scope: "server_overview") }}</pl-empty-state-title>
-            <pl-empty-state-description>{{ t("never_preflighted_hint", scope: "server_overview") }}</pl-empty-state-description>
+            <pl-empty-state-title>{{ t("never_preflighted") }}</pl-empty-state-title>
+            <pl-empty-state-description>{{ t("never_preflighted_hint") }}</pl-empty-state-description>
         </pl-empty-state>
         {% /if %}
         {% if data != null && data.facts %}
         <pl-collapsible data-preflight-facts="1">
-            <pl-collapsible-trigger caret>{{ t("facts_measured", scope: "server_overview", count: data.facts.size()) }}</pl-collapsible-trigger>
+            <pl-collapsible-trigger caret>{{ t("facts_measured", count: data.facts.size()) }}</pl-collapsible-trigger>
             <pl-collapsible-content>
                 <pl-table>
                     <pl-table-header><pl-table-row>
-                        <pl-table-head>{{ t("fact", scope: "server_overview") }}</pl-table-head>
-                        <pl-table-head>{{ t("value", scope: "server_overview") }}</pl-table-head>
-                        <pl-table-head>{{ t("measured_at", scope: "server_overview") }}</pl-table-head>
+                        <pl-table-head>{{ t("fact") }}</pl-table-head>
+                        <pl-table-head>{{ t("value") }}</pl-table-head>
+                        <pl-table-head>{{ t("measured_at") }}</pl-table-head>
                     </pl-table-row></pl-table-header>
                     <pl-table-body>
                         {% each data.facts as fact %}

@@ -1,3 +1,4 @@
+{% scope "spamservice" %}
 {% declare title: String %}
 {% declare connected: Boolean = false %}
 {% declare ready: Boolean = false %}
@@ -21,14 +22,14 @@
     {% render "zenitcms:page-header" var:title=title %}
     {% if statement != "" %}
     <pl-alert variant="destructive" data-hh-spam-not-answering>
-        <pl-alert-title>{{ t("not_answering_title", scope: "spamservice") }}</pl-alert-title>
+        <pl-alert-title>{{ t("not_answering_title") }}</pl-alert-title>
         <pl-alert-description>{{ statement }}</pl-alert-description>
     </pl-alert>
     {#- Test and the way to the app or to its settings on one line, Test first (board FO138 frame 2b). -#}
     <pl-form-actions layout="row" data-hh-spam-not-answering-actions>
         {% if testForm != null %}
         <pl-button slot="affirmative" type="submit" variant="primary" form={% testForm.id %}
-                   data-hh-spam-test>{{ t("test", scope: "spamservice") }}</pl-button>
+                   data-hh-spam-test>{{ t("test") }}</pl-button>
         {% /if %}
         {% if openUrl != "" %}<pl-button variant="secondary" href={% openUrl %} data-hh-spam-open>{{ openLabel }}</pl-button>{% /if %}
     </pl-form-actions>
@@ -40,25 +41,25 @@
         {% /each %}
     </form>
     {% /if %}
-    <p class="text-muted">{{ t("not_answering_lead", scope: "spamservice") }}</p>
+    <p class="text-muted">{{ t("not_answering_lead") }}</p>
     {% else %}
     {% if error != "" %}<pl-alert variant="destructive">{{ error }}</pl-alert>{% /if %}
     <pl-card class="hh-spamservice-sections">
-        <pl-card-header><pl-card-title>{{ t("sections", scope: "spamservice") }}</pl-card-title></pl-card-header>
+        <pl-card-header><pl-card-title>{{ t("sections") }}</pl-card-title></pl-card-header>
         <pl-card-content>
             <pl-nav>{% each sections as section %}<pl-nav-item href={% section.get("url") %} title={% section.get("hint") %}><pl-icon name={% section.get("icon") %}></pl-icon> {{ section.get("label") }}</pl-nav-item>{% /each %}</pl-nav>
         </pl-card-content>
     </pl-card>
     {% if connected %}
     <pl-card>
-        <pl-card-header><pl-card-title>{{ t("readiness", scope: "spamservice") }}</pl-card-title><pl-badge variant={% ready ? BadgeVariant.SUCCESS : BadgeVariant.WARNING %}>{% if ready %}{{ t("ready", scope: "spamservice") }}{% else %}{{ t("not_ready", scope: "spamservice") }}{% /if %}</pl-badge></pl-card-header>
-        <pl-card-content><pl-table><pl-table-body>{% each checks as check %}<pl-table-row><pl-table-head>{{ check.name }}</pl-table-head><pl-table-cell><pl-badge variant={% check.ok ? BadgeVariant.SUCCESS : BadgeVariant.DESTRUCTIVE %}>{{ check.ok }}</pl-badge></pl-table-cell></pl-table-row>{% else %}<pl-empty-state title={% t("no_checks", scope: "spamservice") %}></pl-empty-state>{% /each %}</pl-table-body></pl-table></pl-card-content>
+        <pl-card-header><pl-card-title>{{ t("readiness") }}</pl-card-title><pl-badge variant={% ready ? BadgeVariant.SUCCESS : BadgeVariant.WARNING %}>{% if ready %}{{ t("ready") }}{% else %}{{ t("not_ready") }}{% /if %}</pl-badge></pl-card-header>
+        <pl-card-content><pl-table><pl-table-body>{% each checks as check %}<pl-table-row><pl-table-head>{{ check.name }}</pl-table-head><pl-table-cell><pl-badge variant={% check.ok ? BadgeVariant.SUCCESS : BadgeVariant.DESTRUCTIVE %}>{{ check.ok }}</pl-badge></pl-table-cell></pl-table-row>{% else %}<pl-empty-state title={% t("no_checks") %}></pl-empty-state>{% /each %}</pl-table-body></pl-table></pl-card-content>
     </pl-card>
     <div class="cms-content-columns">
-        <pl-card><pl-card-header><pl-card-title>{{ t("clients", scope: "spamservice") }}</pl-card-title></pl-card-header><pl-card-content><strong>{{ summary.clients }}</strong><p>{{ t("active_keys_count", scope: "spamservice", count: summary.activeKeys) }}</p></pl-card-content></pl-card>
-        <pl-card><pl-card-header><pl-card-title>{{ t("samples", scope: "spamservice") }}</pl-card-title></pl-card-header><pl-card-content><strong>{{ summary.samples }}</strong><p>{{ t("spam_samples_count", scope: "spamservice", count: summary.spamSamples) }}</p></pl-card-content></pl-card>
-        <pl-card><pl-card-header><pl-card-title>{{ t("security_events", scope: "spamservice") }}</pl-card-title></pl-card-header><pl-card-content><strong>{{ summary.securityEvents }}</strong></pl-card-content></pl-card>
-        <pl-card><pl-card-header><pl-card-title>{{ t("spam_words", scope: "spamservice") }}</pl-card-title></pl-card-header><pl-card-content><strong>{{ summary.spamWords }}</strong><p>{{ t("confirmed_counts", scope: "spamservice", spam: summary.confirmedSpam, ham: summary.confirmedHam) }}</p></pl-card-content></pl-card>
+        <pl-card><pl-card-header><pl-card-title>{{ t("clients") }}</pl-card-title></pl-card-header><pl-card-content><strong>{{ summary.clients }}</strong><p>{{ t("active_keys_count", count: summary.activeKeys) }}</p></pl-card-content></pl-card>
+        <pl-card><pl-card-header><pl-card-title>{{ t("samples") }}</pl-card-title></pl-card-header><pl-card-content><strong>{{ summary.samples }}</strong><p>{{ t("spam_samples_count", count: summary.spamSamples) }}</p></pl-card-content></pl-card>
+        <pl-card><pl-card-header><pl-card-title>{{ t("security_events") }}</pl-card-title></pl-card-header><pl-card-content><strong>{{ summary.securityEvents }}</strong></pl-card-content></pl-card>
+        <pl-card><pl-card-header><pl-card-title>{{ t("spam_words") }}</pl-card-title></pl-card-header><pl-card-content><strong>{{ summary.spamWords }}</strong><p>{{ t("confirmed_counts", spam: summary.confirmedSpam, ham: summary.confirmedHam) }}</p></pl-card-content></pl-card>
     </div>
     {% /if %}
     {% /if %}

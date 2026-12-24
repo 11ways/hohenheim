@@ -1,12 +1,13 @@
 {#- The /manage landing's usage card: each listed budget, how much of the operator's cap
     this tenant holds with its bar, or "No limit" where the operator set none (TenantUsage). Its lead and
     closing line name the installation's operator when one is declared (CmsSupport.operatorWords). -#}
+{% scope "tenant_usage" %}
 {% declare widget: WidgetInstance %}
 {% declare data: TenantUsageCard = null %}
 {% if data != null and data.lines %}
 <pl-card data-hh-tenant-usage>
     <pl-card-header>
-        <pl-card-title>{{ t("title", scope: "tenant_usage") }}</pl-card-title>
+        <pl-card-title>{{ t("title") }}</pl-card-title>
         <pl-card-description>{{ data.lead }}</pl-card-description>
     </pl-card-header>
     <pl-card-content>
@@ -14,10 +15,10 @@
         <div class="hh-tenant-usage-line" data-hh-usage={% line.label %}>
             <span class="hh-tenant-usage-label">{{ line.label }}</span>
             {% if line.capped %}
-            <span class="hh-tenant-usage-amount">{% if line.bytes %}{{ t("of_size", scope: "tenant_usage", used: line.used, limit: line.limit) }}{% else %}{{ t("of_count", scope: "tenant_usage", used: line.used, limit: line.limit) }}{% /if %}</span>
+            <span class="hh-tenant-usage-amount">{% if line.bytes %}{{ t("of_size", used: line.used, limit: line.limit) }}{% else %}{{ t("of_count", used: line.used, limit: line.limit) }}{% /if %}</span>
             <pl-usage-bar value={% line.percent %} max={% 100 %} size="sm" ariaLabel={% line.label %}></pl-usage-bar>
             {% else %}
-            <span class="hh-tenant-usage-amount" data-hh-usage-uncapped>{{ t("no_limit", scope: "tenant_usage") }}</span>
+            <span class="hh-tenant-usage-amount" data-hh-usage-uncapped>{{ t("no_limit") }}</span>
             {% /if %}
         </div>
         {% /each %}

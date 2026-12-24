@@ -1,3 +1,4 @@
+{% scope "usage" %}
 {% tag HhUsage {
     /* What a server or an app is doing (UsageView, board FO158): one span choice for the whole part, then Processor,
        Memory and Network, each naming what it is NOW in its heading over its graph of the span, then a server's
@@ -136,20 +137,20 @@
         <div class="hh-usage-cards">
             <pl-card data-hh-usage-card="processor">
                 <pl-card-header>
-                    <pl-card-title>{{ t("processor_title", scope: "usage") }}</pl-card-title>
+                    <pl-card-title>{{ t("processor_title") }}</pl-card-title>
                     <pl-card-header-actions>
                         <span class="hh-usage-now">
-                            <span class="hh-usage-muted">{{ t("now_label", scope: "usage") }}</span>
+                            <span class="hh-usage-muted">{{ t("now_label") }}</span>
                             {% if now{:}.processorUnreported %}
-                            <span class="hh-usage-muted" data-hh-usage-now="processor">{{ t("not_read", scope: "usage") }}</span>
+                            <span class="hh-usage-muted" data-hh-usage-now="processor">{{ t("not_read") }}</span>
                             {% elseif now{:}.processor == null %}
-                            <span class="hh-usage-muted" data-hh-usage-now="processor">{{ t("no_reading", scope: "usage") }}</span>
+                            <span class="hh-usage-muted" data-hh-usage-now="processor">{{ t("no_reading") }}</span>
                             {% else %}
-                            <span class="hh-usage-figure" data-hh-usage-now="processor">{{ t("percent", scope: "usage", share: InstanceStats.percent(now{:}.processor)) }}</span>
+                            <span class="hh-usage-figure" data-hh-usage-now="processor">{{ t("percent", share: InstanceStats.percent(now{:}.processor)) }}</span>
                             {% if view.cores != null %}
-                            <span class="hh-usage-muted">{{ t("of_cores", scope: "usage", cores: view.cores) }}</span>
+                            <span class="hh-usage-muted">{{ t("of_cores", cores: view.cores) }}</span>
                             {% elseif view.server and latest{:} != null %}
-                            <span class="hh-usage-muted">{{ t("of_cores", scope: "usage", cores: InstanceStats.cores(latest{:})) }}</span>
+                            <span class="hh-usage-muted">{{ t("of_cores", cores: InstanceStats.cores(latest{:})) }}</span>
                             {% /if %}
                             {% /if %}
                         </span>
@@ -177,18 +178,18 @@
 
             <pl-card data-hh-usage-card="memory">
                 <pl-card-header>
-                    <pl-card-title>{{ t("memory_title", scope: "usage") }}</pl-card-title>
+                    <pl-card-title>{{ t("memory_title") }}</pl-card-title>
                     <pl-card-header-actions>
                         <span class="hh-usage-now">
-                            <span class="hh-usage-muted">{{ t("now_label", scope: "usage") }}</span>
+                            <span class="hh-usage-muted">{{ t("now_label") }}</span>
                             {% if now{:}.memoryUsed == null %}
-                            <span class="hh-usage-muted" data-hh-usage-now="memory">{{ t("no_reading", scope: "usage") }}</span>
+                            <span class="hh-usage-muted" data-hh-usage-now="memory">{{ t("no_reading") }}</span>
                             {% else %}
-                            <span class="hh-usage-figure" class:hh-usage-watch={% view.memoryShort %} data-hh-usage-now="memory">{{ t("amount", scope: "usage", bytes: now{:}.memoryUsed) }}</span>
+                            <span class="hh-usage-figure" class:hh-usage-watch={% view.memoryShort %} data-hh-usage-now="memory">{{ t("amount", bytes: now{:}.memoryUsed) }}</span>
                             {% if now{:}.memoryTotal != null %}
-                            <span class="hh-usage-muted">{{ t("in_use_of", scope: "usage", total: now{:}.memoryTotal) }}</span>
+                            <span class="hh-usage-muted">{{ t("in_use_of", total: now{:}.memoryTotal) }}</span>
                             {% else %}
-                            <span class="hh-usage-muted">{{ t("in_use_alone", scope: "usage") }}</span>
+                            <span class="hh-usage-muted">{{ t("in_use_alone") }}</span>
                             {% /if %}
                             {% /if %}
                         </span>
@@ -201,8 +202,8 @@
                         <div class="hh-usage-facts">
                             {% if free{:} != null %}
                             <span class="hh-usage-fact" data-hh-usage-fact="free">
-                                <span class="hh-usage-muted">{{ t("free", scope: "usage") }}</span>
-                                <span class:hh-usage-watch={% view.memoryShort %} data-hh-usage-now="free">{{ t("amount", scope: "usage", bytes: free{:}) }}</span>
+                                <span class="hh-usage-muted">{{ t("free") }}</span>
+                                <span class:hh-usage-watch={% view.memoryShort %} data-hh-usage-now="free">{{ t("amount", bytes: free{:}) }}</span>
                             </span>
                             {% /if %}
                             {% each view.memoryFacts as shown key shown.key %}
@@ -219,17 +220,17 @@
 
             <pl-card data-hh-usage-card="network">
                 <pl-card-header>
-                    <pl-card-title>{{ t("network_title", scope: "usage") }}</pl-card-title>
+                    <pl-card-title>{{ t("network_title") }}</pl-card-title>
                     <pl-card-header-actions>
                         <span class="hh-usage-now">
-                            <span class="hh-usage-muted">{{ t("now_label", scope: "usage") }}</span>
+                            <span class="hh-usage-muted">{{ t("now_label") }}</span>
                             {% if now{:}.received == null or now{:}.sent == null %}
-                            <span class="hh-usage-muted" data-hh-usage-now="network">{{ t("no_reading", scope: "usage") }}</span>
+                            <span class="hh-usage-muted" data-hh-usage-now="network">{{ t("no_reading") }}</span>
                             {% else %}
                             <span class="hh-usage-figure" data-hh-usage-now="received">{{ t("bytes_per_second", scope: "plumage", value: now{:}.received) }}</span>
-                            <span class="hh-usage-muted">{{ t("in_now", scope: "usage") }}</span>
+                            <span class="hh-usage-muted">{{ t("in_now") }}</span>
                             <span class="hh-usage-figure" data-hh-usage-now="sent">{{ t("bytes_per_second", scope: "plumage", value: now{:}.sent) }}</span>
-                            <span class="hh-usage-muted">{{ t("out_now", scope: "usage") }}</span>
+                            <span class="hh-usage-muted">{{ t("out_now") }}</span>
                             {% /if %}
                         </span>
                     </pl-card-header-actions>
@@ -245,7 +246,7 @@
         {% if view.disksLead != null %}
         <pl-card data-hh-usage-card="disks">
             <pl-card-header>
-                <pl-card-title>{{ t("disks", scope: "usage") }}</pl-card-title>
+                <pl-card-title>{{ t("disks") }}</pl-card-title>
                 <pl-card-header-actions>
                     <span class="hh-usage-muted">{{ view.disksLead }}</span>
                 </pl-card-header-actions>
@@ -267,7 +268,7 @@
                     {% /each %}
                 </div>
                 {% else %}
-                <p class="hh-usage-muted" data-hh-usage-empty="disks">{{ t("no_reading", scope: "usage") }}</p>
+                <p class="hh-usage-muted" data-hh-usage-empty="disks">{{ t("no_reading") }}</p>
                 {% /if %}
             </pl-card-content>
         </pl-card>

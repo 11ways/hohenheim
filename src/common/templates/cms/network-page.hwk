@@ -3,6 +3,7 @@
     each one's Remove under the Add an app dialog, the names added to it by hand under the Add a name dialog with where
     any other name is asked (board FO162 screen 2), then what goes in and out: whether it is reachable over the VPN and what its
     apps reach over it, with why any of that has no route. -#}
+{% scope "own_network" %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: NetworkPageView %}
@@ -12,15 +13,15 @@
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-network-page>
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     <pl-property-list variant="grid" data-hh-network-facts>
-        <pl-property label={% t("net_way_out", scope: "own_network") %} data-hh-network-way-out>{{ view.wayOut }}</pl-property>
-        <pl-property label={% t("net_subnet", scope: "own_network") %} data-hh-network-addresses><span class="font-mono">{{ view.addresses }}</span></pl-property>
-        <pl-property label={% t("net_names", scope: "own_network") %} data-hh-network-names>{{ t("net_names_end", scope: "own_network") }} <span class="font-mono">{{ view.namesEnd }}</span></pl-property>
+        <pl-property label={% t("net_way_out") %} data-hh-network-way-out>{{ view.wayOut }}</pl-property>
+        <pl-property label={% t("net_subnet") %} data-hh-network-addresses><span class="font-mono">{{ view.addresses }}</span></pl-property>
+        <pl-property label={% t("net_names") %} data-hh-network-names>{{ t("net_names_end") }} <span class="font-mono">{{ view.namesEnd }}</span></pl-property>
     </pl-property-list>
 
     <section id="apps" data-hh-network-apps>
         <pl-section-header>
-            <h2>{{ t("net_apps_plural", scope: "own_network") }}</h2>
-            <pl-section-header-lead>{{ t("net_apps_reach", scope: "own_network") }}</pl-section-header-lead>
+            <h2>{{ t("net_apps_plural") }}</h2>
+            <pl-section-header-lead>{{ t("net_apps_reach") }}</pl-section-header-lead>
             {% if view.add != null %}
             <pl-section-header-actions data-hh-network-add>
                 {% render "zenitcms:action/invoke" var:action=view.add %}
@@ -35,9 +36,9 @@
         <pl-scroll-area class="cms-table-scroll">
         <pl-table variant="card">
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fit">{{ t("net_column_app", scope: "own_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fill">{{ t("net_member_label", scope: "own_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("net_address", scope: "own_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("net_column_app") }}</pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("net_member_label") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("net_address") }}</pl-table-head>
                 <pl-table-head columnWidth="fit"></pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
@@ -62,16 +63,16 @@
         </pl-scroll-area>
         {% else %}
         <pl-empty-state icon="network-wired">
-            <pl-empty-state-title>{{ t("net_apps_empty", scope: "own_network") }}</pl-empty-state-title>
-            <pl-empty-state-description>{{ t("net_apps_lead", scope: "own_network") }}</pl-empty-state-description>
+            <pl-empty-state-title>{{ t("net_apps_empty") }}</pl-empty-state-title>
+            <pl-empty-state-description>{{ t("net_apps_lead") }}</pl-empty-state-description>
         </pl-empty-state>
         {% /if %}
     </section>
 
     <section id="names" data-hh-network-more-names>
         <pl-section-header>
-            <h2>{{ t("net_more_names", scope: "own_network") }}</h2>
-            <pl-section-header-lead>{{ t("net_more_names_lead", scope: "own_network", network: title) }}</pl-section-header-lead>
+            <h2>{{ t("net_more_names") }}</h2>
+            <pl-section-header-lead>{{ t("net_more_names_lead", network: title) }}</pl-section-header-lead>
             {% if view.addName != null %}
             <pl-section-header-actions data-hh-network-add-name>
                 {% render "zenitcms:action/invoke" var:action=view.addName %}
@@ -86,8 +87,8 @@
         <pl-scroll-area class="cms-table-scroll">
         <pl-table variant="card">
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fill">{{ t("net_member_label", scope: "own_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("net_address", scope: "own_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("net_member_label") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("net_address") }}</pl-table-head>
                 <pl-table-head columnWidth="fit"></pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
@@ -107,7 +108,7 @@
 
     <section id="in-and-out" data-hh-network-in-out>
         <pl-section-header>
-            <h2>{{ t("net_in_and_out", scope: "own_network") }}</h2>
+            <h2>{{ t("net_in_and_out") }}</h2>
         </pl-section-header>
         {% if view.unanswered != null %}
         <pl-alert variant="warning" data-hh-network-vpn-unanswered>
@@ -117,7 +118,7 @@
         {% /if %}
         {% if view.vpn != null %}
         <p data-hh-network-vpn><cms-record-switch control={% view.vpn %}></cms-record-switch>
-            {% if view.reach != null %}{{ t("net_vpn_reach_lead", scope: "own_network") }} {% if view.vpnHref != "" %}<a href={% view.vpnHref %}>{{ t("net_vpn_the_vpn", scope: "own_network") }}</a>{% else %}{{ t("net_vpn_the_vpn", scope: "own_network") }}{% /if %}{{ view.reach }}{% else %}{% if view.unanswered != null %}{{ t("net_vpn_on", scope: "own_network") }}{% else %}{{ t("net_vpn_switch", scope: "own_network") }}{% /if %}{% /if %}</p>
+            {% if view.reach != null %}{{ t("net_vpn_reach_lead") }} {% if view.vpnHref != "" %}<a href={% view.vpnHref %}>{{ t("net_vpn_the_vpn") }}</a>{% else %}{{ t("net_vpn_the_vpn") }}{% /if %}{{ view.reach }}{% else %}{% if view.unanswered != null %}{{ t("net_vpn_on") }}{% else %}{{ t("net_vpn_switch") }}{% /if %}{% /if %}</p>
         {% else %}
         <p data-hh-network-vpn>{{ view.vpnWords }}</p>
         {% /if %}
@@ -125,13 +126,13 @@
         <p class="text-muted" data-hh-network-vpn-names>{{ view.reachNames }}{% if view.reachMore != null %} <a href={% view.vpnHref %}>{{ view.reachMore }}</a>{% /if %}</p>
         {% /if %}
         {% if view.reaches != null %}
-        <p data-hh-network-reaches>{{ t("net_vpn_reaches", scope: "own_network") }}: {{ view.reaches }}</p>
+        <p data-hh-network-reaches>{{ t("net_vpn_reaches") }}: {{ view.reaches }}</p>
         {% each view.unreached as trouble %}
         <p class="text-muted" data-hh-network-unreached>{{ trouble }}</p>
         {% /each %}
         {% /if %}
         {% if view.vpnNote != null %}
-        <p class="text-muted" data-hh-network-vpn-note>{{ view.vpnNote }} <a href={% view.vpnHref %}>{{ t("net_vpn_connection_link", scope: "own_network") }}</a></p>
+        <p class="text-muted" data-hh-network-vpn-note>{{ view.vpnNote }} <a href={% view.vpnHref %}>{{ t("net_vpn_connection_link") }}</a></p>
         {% /if %}
     </section>
 </section>

@@ -1,3 +1,4 @@
+{% scope "access_log" %}
 {% tag HhAccessLog {
     /* A site's Access log tab (SiteAccessLogPage): the filter row, the switch that follows new lines, the download
        of the filtered lines, then one page of lines in nine columns, newest first, with what the read could say of
@@ -145,19 +146,19 @@
         <form method="get" action={% filters.listUrl %} id="hh-access-log-filters" class="hh-access-log-filters"
               data-hawkeye-navigation="replace" data-hh-access-log-filters>
             <pl-select name="status" value={% filters.status %} clearable
-                       placeholder={% t("access_log_status_all", scope: "access_log") %}
-                       ariaLabel={% t("access_log_status_label", scope: "access_log") %}
+                       placeholder={% t("access_log_status_all") %}
+                       ariaLabel={% t("access_log_status_label") %}
                        event:change={% (e) => apply(e) %}>
                 {% each filters.statuses as choice %}
                 <pl-select-item value={% choice.value %} label={% choice.label %}></pl-select-item>
                 {% /each %}
             </pl-select>
             <pl-input class="hh-access-log-path" name="path" value={% filters.path %}
-                      placeholder={% t("access_log_path_placeholder", scope: "access_log") %}
-                      ariaLabel={% t("access_log_path_placeholder", scope: "access_log") %}
+                      placeholder={% t("access_log_path_placeholder") %}
+                      ariaLabel={% t("access_log_path_placeholder") %}
                       event:input(debounce: 300)={% (e) => apply(e) %}></pl-input>
             <pl-select name="when" value={% &when %}
-                       ariaLabel={% t("access_log_when_label", scope: "access_log") %}
+                       ariaLabel={% t("access_log_when_label") %}
                        event:change={% (e) => whenPicked(e) %}>
                 {% each filters.times as choice %}
                 <pl-select-item value={% choice.value %} label={% choice.label %}></pl-select-item>
@@ -165,35 +166,35 @@
             </pl-select>
             {% if when{:} == "range" %}
             <pl-input type="datetime-local" name="from" bind:value={% from %}
-                      ariaLabel={% t("access_log_from_label", scope: "access_log") %}></pl-input>
+                      ariaLabel={% t("access_log_from_label") %}></pl-input>
             <pl-input type="datetime-local" name="to" bind:value={% to %}
-                      ariaLabel={% t("access_log_to_label", scope: "access_log") %}></pl-input>
+                      ariaLabel={% t("access_log_to_label") %}></pl-input>
             {% /if %}
             <pl-input class="hh-access-log-visitor" name="visitor" value={% filters.visitor %}
-                      placeholder={% t("access_log_visitor_placeholder", scope: "access_log") %}
-                      ariaLabel={% t("access_log_visitor_placeholder", scope: "access_log") %}
+                      placeholder={% t("access_log_visitor_placeholder") %}
+                      ariaLabel={% t("access_log_visitor_placeholder") %}
                       event:input(debounce: 300)={% (e) => apply(e) %}></pl-input>
         </form>
 
         <div class="hh-access-log-tools">
-            <span class="hh-access-log-muted" id="hh-access-log-follow">{{ t("access_log_follow", scope: "access_log") }}</span>
+            <span class="hh-access-log-muted" id="hh-access-log-follow">{{ t("access_log_follow") }}</span>
             <pl-switch bind:checked={% following %} data-hh-access-log-follow
-                       ariaLabel={% t("access_log_follow", scope: "access_log") %}></pl-switch>
-            <pl-button href={% filters.downloadUrl %} variant="outline" download data-hh-access-log-download>{{ t("access_log_download", scope: "access_log") }}</pl-button>
+                       ariaLabel={% t("access_log_follow") %}></pl-switch>
+            <pl-button href={% filters.downloadUrl %} variant="outline" download data-hh-access-log-download>{{ t("access_log_download") }}</pl-button>
         </div>
 
         {% if view{:}.lines %}
         <pl-table textSize="small" density="snug" data-hh-access-log-lines>
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fit">{{ t("access_log_column_time", scope: "access_log") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("access_log_column_visitor", scope: "access_log") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("access_log_column_method", scope: "access_log") }}</pl-table-head>
-                <pl-table-head columnWidth="fill">{{ t("access_log_column_path", scope: "access_log") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("access_log_column_status", scope: "access_log") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" data-alignment="right">{{ t("access_log_column_size", scope: "access_log") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" data-alignment="right" data-hh-access-log-took-head>{{ t("access_log_column_took", scope: "access_log") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("access_log_column_referrer", scope: "access_log") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("access_log_column_browser", scope: "access_log") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("access_log_column_time") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("access_log_column_visitor") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("access_log_column_method") }}</pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("access_log_column_path") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("access_log_column_status") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" data-alignment="right">{{ t("access_log_column_size") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" data-alignment="right" data-hh-access-log-took-head>{{ t("access_log_column_took") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("access_log_column_referrer") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("access_log_column_browser") }}</pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
                 {% each view{:}.lines as line key line.key %}

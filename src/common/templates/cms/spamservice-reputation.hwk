@@ -1,3 +1,4 @@
+{% scope "spamservice_reputation" %}
 {% declare title: String %}
 {% declare pageTarget: RouteTarget %}
 {% declare ip: String = "" %}
@@ -20,19 +21,19 @@
     <pl-card>
         <pl-card-content>
             <form use:Zenit.route={% pageTarget %} method="get">
-                <pl-field><pl-label target="spamservice-reputation-ip">{{ t("ip", scope: "spamservice_reputation") }}</pl-label><pl-input inputId="spamservice-reputation-ip" name="ip" value={% ip %} required></pl-input></pl-field>
-                <pl-button type="submit" variant="primary"><pl-icon name="magnifying-glass"></pl-icon>{{ t("lookup", scope: "spamservice_reputation") }}</pl-button>
+                <pl-field><pl-label target="spamservice-reputation-ip">{{ t("ip") }}</pl-label><pl-input inputId="spamservice-reputation-ip" name="ip" value={% ip %} required></pl-input></pl-field>
+                <pl-button type="submit" variant="primary"><pl-icon name="magnifying-glass"></pl-icon>{{ t("lookup") }}</pl-button>
             </form>
         </pl-card-content>
     </pl-card>
     {% if error != "" %}<pl-alert variant="destructive">{{ error }}</pl-alert>{% /if %}
     {% if result.ip %}
-        <pl-alert variant="info">{{ t("lookup_result", scope: "spamservice_reputation", ip: result.ip, subnet: result.subnet) }}</pl-alert>
+        <pl-alert variant="info">{{ t("lookup_result", ip: result.ip, subnet: result.subnet) }}</pl-alert>
         <div class="cms-content-columns">
-            <pl-card><pl-card-header><pl-card-title>{{ t("datasets", scope: "spamservice_reputation") }}</pl-card-title></pl-card-header><pl-card-content><pl-table><pl-table-body>{% each datasets as item %}<pl-table-row><pl-table-head>{{ item.name }}</pl-table-head><pl-table-cell>{{ item.value }}</pl-table-cell></pl-table-row>{% /each %}</pl-table-body></pl-table></pl-card-content></pl-card>
-            <pl-card><pl-card-header><pl-card-title>{{ t("signals", scope: "spamservice_reputation") }}</pl-card-title></pl-card-header><pl-card-content><pl-table><pl-table-header><pl-table-row><pl-table-head>{{ t("category", scope: "spamservice_reputation") }}</pl-table-head><pl-table-head>{{ t("negative", scope: "spamservice_reputation") }}</pl-table-head><pl-table-head>{{ t("positive", scope: "spamservice_reputation") }}</pl-table-head></pl-table-row></pl-table-header><pl-table-body>{% each negative as item %}<pl-table-row><pl-table-cell>{{ item.category }}</pl-table-cell><pl-table-cell>{{ item.count }}</pl-table-cell><pl-table-cell></pl-table-cell></pl-table-row>{% /each %}{% each positive as item %}<pl-table-row><pl-table-cell>{{ item.category }}</pl-table-cell><pl-table-cell></pl-table-cell><pl-table-cell>{{ item.count }}</pl-table-cell></pl-table-row>{% /each %}</pl-table-body></pl-table></pl-card-content></pl-card>
+            <pl-card><pl-card-header><pl-card-title>{{ t("datasets") }}</pl-card-title></pl-card-header><pl-card-content><pl-table><pl-table-body>{% each datasets as item %}<pl-table-row><pl-table-head>{{ item.name }}</pl-table-head><pl-table-cell>{{ item.value }}</pl-table-cell></pl-table-row>{% /each %}</pl-table-body></pl-table></pl-card-content></pl-card>
+            <pl-card><pl-card-header><pl-card-title>{{ t("signals") }}</pl-card-title></pl-card-header><pl-card-content><pl-table><pl-table-header><pl-table-row><pl-table-head>{{ t("category") }}</pl-table-head><pl-table-head>{{ t("negative") }}</pl-table-head><pl-table-head>{{ t("positive") }}</pl-table-head></pl-table-row></pl-table-header><pl-table-body>{% each negative as item %}<pl-table-row><pl-table-cell>{{ item.category }}</pl-table-cell><pl-table-cell>{{ item.count }}</pl-table-cell><pl-table-cell></pl-table-cell></pl-table-row>{% /each %}{% each positive as item %}<pl-table-row><pl-table-cell>{{ item.category }}</pl-table-cell><pl-table-cell></pl-table-cell><pl-table-cell>{{ item.count }}</pl-table-cell></pl-table-row>{% /each %}</pl-table-body></pl-table></pl-card-content></pl-card>
         </div>
-        <pl-card><pl-card-header><pl-card-title>{{ t("weighted_policy", scope: "spamservice_reputation") }}</pl-card-title><pl-card-description>{{ t("weighted_explanation", scope: "spamservice_reputation", weight: positiveWeight, probe: probeWeight, threshold: threshold, net: net) }}</pl-card-description></pl-card-header><pl-card-content><pl-table><pl-table-header><pl-table-row><pl-table-head>{{ t("category", scope: "spamservice_reputation") }}</pl-table-head><pl-table-head>{{ t("formula", scope: "spamservice_reputation") }}</pl-table-head><pl-table-head>{{ t("net", scope: "spamservice_reputation") }}</pl-table-head></pl-table-row></pl-table-header><pl-table-body>{% each weighted as item %}<pl-table-row><pl-table-cell>{{ item.category }}</pl-table-cell><pl-table-cell>{{ item.negative }} - ({{ item.positive }} x {{ item.weight }})</pl-table-cell><pl-table-cell>{{ item.net }}</pl-table-cell></pl-table-row>{% /each %}</pl-table-body></pl-table></pl-card-content></pl-card>
+        <pl-card><pl-card-header><pl-card-title>{{ t("weighted_policy") }}</pl-card-title><pl-card-description>{{ t("weighted_explanation", weight: positiveWeight, probe: probeWeight, threshold: threshold, net: net) }}</pl-card-description></pl-card-header><pl-card-content><pl-table><pl-table-header><pl-table-row><pl-table-head>{{ t("category") }}</pl-table-head><pl-table-head>{{ t("formula") }}</pl-table-head><pl-table-head>{{ t("net") }}</pl-table-head></pl-table-row></pl-table-header><pl-table-body>{% each weighted as item %}<pl-table-row><pl-table-cell>{{ item.category }}</pl-table-cell><pl-table-cell>{{ item.negative }} - ({{ item.positive }} x {{ item.weight }})</pl-table-cell><pl-table-cell>{{ item.net }}</pl-table-cell></pl-table-row>{% /each %}</pl-table-body></pl-table></pl-card-content></pl-card>
     {% /if %}
 </section>
 {% /block %}

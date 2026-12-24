@@ -2,6 +2,7 @@
     now and what follows, its brightness with the hours of another one (or the one line saying it cannot be dimmed),
     today in two strips, the rows of what it shows with Change and Remove, and "Add something to show"; where it cannot
     be chosen (no display, a helper older than its arms), why, in place of the actions. -#}
+{% scope "server_overview" %}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare card: ServerScreenCard %}
@@ -25,7 +26,7 @@
     {% if card.brightnessLead != null %}
     <section class="mb-xl" data-hh-screen-brightness>
         <pl-section-header>
-            <h2>{{ t("screen_brightness", scope: "server_overview") }}</h2>
+            <h2>{{ t("screen_brightness") }}</h2>
             {% if card.addHours != null or card.clear != null %}
             <pl-section-header-actions data-hh-screen-hours-add>
                 {% if card.clear != null %}<span data-hh-screen-bright-clear>{% render "zenitcms:action/invoke" var:action=card.clear %}</span>{% /if %}
@@ -57,7 +58,7 @@
     </section>
     <section class="mb-xl" data-hh-screen-rows>
         <pl-section-header>
-            <h2>{{ t("screen_shows_head", scope: "server_overview") }}</h2>
+            <h2>{{ t("screen_shows_head") }}</h2>
             {% if card.add != null %}
             <pl-section-header-actions data-hh-screen-add>
                 {% render "zenitcms:action/invoke" var:action=card.add %}
@@ -67,15 +68,15 @@
         {% if card.rows %}
         <pl-table variant="card" data-hh-screen-list>
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fill">{{ t("screen_column_shows", scope: "server_overview") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("screen_column_when", scope: "server_overview") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("screen_stays_for", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("screen_column_shows") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("screen_column_when") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("screen_stays_for") }}</pl-table-head>
                 <pl-table-head columnWidth="fit"></pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
                 {% each card.rows as index, row %}
                 <pl-table-row data-hh-screen-row={% index %} current={% row.now %}>
-                    <pl-table-cell>{{ row.shows }} <span class="text-muted">{{ row.quiet }}</span>{% if row.now %} <pl-badge variant="success" data-hh-screen-on>{{ t("screen_on_now", scope: "server_overview") }}</pl-badge>{% /if %}</pl-table-cell>
+                    <pl-table-cell>{{ row.shows }} <span class="text-muted">{{ row.quiet }}</span>{% if row.now %} <pl-badge variant="success" data-hh-screen-on>{{ t("screen_on_now") }}</pl-badge>{% /if %}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{{ row.when }}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{{ row.stays }}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{% if row.change != null %}{% render "zenitcms:action/invoke-button" var:action=row.change var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-screen-actions-form" %}{% /if %}{% if row.remove != null %}{% render "zenitcms:action/invoke-button" var:action=row.remove var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-screen-actions-form" %}{% /if %}</pl-table-cell>
@@ -85,7 +86,7 @@
         </pl-table>
         {% else %}
         <pl-empty-state icon="display">
-            <pl-empty-state-title>{{ t("screen_no_rows", scope: "server_overview") }}</pl-empty-state-title>
+            <pl-empty-state-title>{{ t("screen_no_rows") }}</pl-empty-state-title>
         </pl-empty-state>
         {% /if %}
         {% if card.form != null %}

@@ -1,3 +1,4 @@
+{% scope "outside_check" %}
 {% tag HhUptime {
     /* An address's Uptime tab (AddressUptimePage, UptimeView), from the top: who asks it since when, the last hour as
        one row of marks per asking server with its first and last minute under it, the figures as plain figures (board
@@ -68,14 +69,14 @@
             </div>
 
             {% if view.years %}
-            <h2>{{ t("per_month", scope: "outside_check") }}</h2>
+            <h2>{{ t("per_month") }}</h2>
             <pl-table variant="card" textSize="small" density="snug" data-hh-uptime-months>
                 <pl-table-header><pl-table-row>
-                    <pl-table-head columnWidth="fit">{{ t("year_column", scope: "outside_check") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit">{{ t("year_column") }}</pl-table-head>
                     {% each view.months as month %}
                     <pl-table-head data-alignment="right">{{ month }}</pl-table-head>
                     {% /each %}
-                    <pl-table-head data-alignment="right" nowrap>{{ t("whole_year", scope: "outside_check") }}</pl-table-head>
+                    <pl-table-head data-alignment="right" nowrap>{{ t("whole_year") }}</pl-table-head>
                 </pl-table-row></pl-table-header>
                 <pl-table-body>
                     {% each view.years as year key year.year %}
@@ -95,14 +96,14 @@
             <hh-traffic view={% view.graph %}></hh-traffic>
             {% /if %}
 
-            <h2>{{ t("outages_heading", scope: "outside_check") }}</h2>
+            <h2>{{ t("outages_heading") }}</h2>
             {% if view.outages %}
             <pl-table variant="card" data-hh-uptime-outages>
                 <pl-table-header><pl-table-row>
-                    <pl-table-head columnWidth="fit">{{ t("outage_from", scope: "outside_check") }}</pl-table-head>
-                    <pl-table-head columnWidth="fit">{{ t("outage_until", scope: "outside_check") }}</pl-table-head>
-                    <pl-table-head columnWidth="fit">{{ t("outage_for", scope: "outside_check") }}</pl-table-head>
-                    <pl-table-head columnWidth="fill">{{ t("outage_what", scope: "outside_check") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit">{{ t("outage_from") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit">{{ t("outage_until") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit">{{ t("outage_for") }}</pl-table-head>
+                    <pl-table-head columnWidth="fill">{{ t("outage_what") }}</pl-table-head>
                 </pl-table-row></pl-table-header>
                 <pl-table-body>
                     {% each view.outages as outage %}
@@ -116,9 +117,9 @@
                 </pl-table-body>
             </pl-table>
             {% else %}
-            <p class="hh-uptime-muted" data-hh-uptime-no-outage>{{ t("outages_none", scope: "outside_check") }}</p>
+            <p class="hh-uptime-muted" data-hh-uptime-no-outage>{{ t("outages_none") }}</p>
             {% /if %}
-            <span class="hh-uptime-muted">{{ t("outages_kept", scope: "outside_check") }}</span>
+            <span class="hh-uptime-muted">{{ t("outages_kept") }}</span>
         </div>
     }
 

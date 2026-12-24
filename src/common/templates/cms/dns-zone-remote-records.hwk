@@ -1,6 +1,7 @@
 {#- Records tab on a SECONDARY zone: the owner's live records read through the
     peer API, with edits forwarded to the owning instance. Falls back to the
     read-only replica when the owner is unreachable. -#}
+{% scope "dns_zone" %}
 {% declare title: String %}
 {% declare zoneId: Integer %}
 {% declare origin: String %}
@@ -26,7 +27,7 @@
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     <div class="hh-tab-tools">
         {% if editable %}
-        <pl-button variant="primary" use:Zenit.route={% addRecordTarget %} id="add-remote-record-link">{{ t("add_record", scope: "dns_zone") }}</pl-button>
+        <pl-button variant="primary" use:Zenit.route={% addRecordTarget %} id="add-remote-record-link">{{ t("add_record") }}</pl-button>
         {% /if %}
     </div>
 
@@ -46,7 +47,7 @@
             <pl-card-header>
                 <pl-card-title>
                     {% if editRecord.id == "" %}
-                    {{ t("add_record", scope: "dns_zone") }}
+                    {{ t("add_record") }}
                     {% else %}
                     {{ t("edit_record", scope: "dns_remote") }}
                     {% /if %}
@@ -54,11 +55,11 @@
             </pl-card-header>
             <pl-card-content class="hh-remote-record-form">
                 <pl-field>
-                    <pl-label target="rr_name">{{ t("record_name_column", scope: "dns_zone") }}</pl-label>
+                    <pl-label target="rr_name">{{ t("record_name_column") }}</pl-label>
                     <pl-input inputId="rr_name" type="text" name="name" value={% editRecord.name %}></pl-input>
                 </pl-field>
                 <pl-field>
-                    <pl-label target="rr_type">{{ t("record_type_column", scope: "dns_zone") }}</pl-label>
+                    <pl-label target="rr_type">{{ t("record_type_column") }}</pl-label>
                     <pl-select name="type" bind:value={% editType %} submitEmpty={% true %}>
                         {% each recordTypes as index, recordType %}
                         <pl-select-item value={% recordType %}>{{ recordType }}</pl-select-item>
@@ -66,11 +67,11 @@
                     </pl-select>
                 </pl-field>
                 <pl-field>
-                    <pl-label target="rr_value">{{ t("record_value_column", scope: "dns_zone") }}</pl-label>
+                    <pl-label target="rr_value">{{ t("record_value_column") }}</pl-label>
                     <pl-input inputId="rr_value" type="text" name="value" value={% editRecord.value %}></pl-input>
                 </pl-field>
                 <pl-field>
-                    <pl-label target="rr_ttl">{{ t("record_ttl_column", scope: "dns_zone") }}</pl-label>
+                    <pl-label target="rr_ttl">{{ t("record_ttl_column") }}</pl-label>
                     <pl-input-group>
                         <pl-number-input inputId="rr_ttl" name="ttl" value={% editTtl %} scale={% 0 %} min={% 0.0 %} submitEmpty={% true %}></pl-number-input>
                         <pl-input-group-addon>s</pl-input-group-addon>
@@ -95,10 +96,10 @@
                 </pl-field>
                 {% /if %}
                 <pl-field>
-                    <pl-label target="rr_enabled">{{ t("record_status_column", scope: "dns_zone") }}</pl-label>
+                    <pl-label target="rr_enabled">{{ t("record_status_column") }}</pl-label>
                     <pl-select name="enabled" value={% editRecord.enabled %} submitEmpty={% true %}>
-                        <pl-select-item value="true">{{ t("record_enabled_badge", scope: "dns_zone") }}</pl-select-item>
-                        <pl-select-item value="false">{{ t("record_disabled_badge", scope: "dns_zone") }}</pl-select-item>
+                        <pl-select-item value="true">{{ t("record_enabled_badge") }}</pl-select-item>
+                        <pl-select-item value="false">{{ t("record_disabled_badge") }}</pl-select-item>
                     </pl-select>
                 </pl-field>
             </pl-card-content>
@@ -113,11 +114,11 @@
     {% if records %}
     <pl-table>
         <pl-table-header><pl-table-row>
-            <pl-table-head>{{ t("record_name_column", scope: "dns_zone") }}</pl-table-head>
-            <pl-table-head>{{ t("record_type_column", scope: "dns_zone") }}</pl-table-head>
-            <pl-table-head>{{ t("record_ttl_column", scope: "dns_zone") }}</pl-table-head>
-            <pl-table-head>{{ t("record_value_column", scope: "dns_zone") }}</pl-table-head>
-            <pl-table-head>{{ t("record_status_column", scope: "dns_zone") }}</pl-table-head>
+            <pl-table-head>{{ t("record_name_column") }}</pl-table-head>
+            <pl-table-head>{{ t("record_type_column") }}</pl-table-head>
+            <pl-table-head>{{ t("record_ttl_column") }}</pl-table-head>
+            <pl-table-head>{{ t("record_value_column") }}</pl-table-head>
+            <pl-table-head>{{ t("record_status_column") }}</pl-table-head>
             {% if editable %}<pl-table-head></pl-table-head>{% /if %}
         </pl-table-row></pl-table-header>
         <pl-table-body>
@@ -135,12 +136,12 @@
                 <pl-table-cell><code>{{ record.value }}</code></pl-table-cell>
                 <pl-table-cell>
                     {% if record.enabled == true %}
-                    <pl-badge variant={% "success" %}>{{ t("record_enabled_badge", scope: "dns_zone") }}</pl-badge>
+                    <pl-badge variant={% "success" %}>{{ t("record_enabled_badge") }}</pl-badge>
                     {% else %}
-                    <pl-badge variant={% "outline" %}>{{ t("record_disabled_badge", scope: "dns_zone") }}</pl-badge>
+                    <pl-badge variant={% "outline" %}>{{ t("record_disabled_badge") }}</pl-badge>
                     {% /if %}
                     {% if record.managed == true %}
-                    <pl-badge variant={% "secondary" %}>{{ t("record_managed_badge", scope: "dns_zone") }}</pl-badge>
+                    <pl-badge variant={% "secondary" %}>{{ t("record_managed_badge") }}</pl-badge>
                     {% /if %}
                 </pl-table-cell>
                 {% if editable %}
@@ -161,7 +162,7 @@
     </pl-table>
     {% else %}
     <pl-empty-state icon="list-ul">
-        <pl-empty-state-title>{{ t("records_empty", scope: "dns_zone") }}</pl-empty-state-title>
+        <pl-empty-state-title>{{ t("records_empty") }}</pl-empty-state-title>
         <pl-empty-state-description>{{ t("remote_empty_hint", scope: "dns_remote") }}</pl-empty-state-description>
     </pl-empty-state>
     {% /if %}

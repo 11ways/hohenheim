@@ -1,5 +1,6 @@
 {#- Deployments tab on a stack: deploy history with captured logs. Deploy,
     stop and rollback are the stack's row actions (record toolbar). -#}
+{% scope "stack_deployments" %}
 {% declare title: String %}
 {% declare stackName: String %}
 {% declare deployments: List %}
@@ -14,10 +15,10 @@
     {% if deployments %}
     <pl-table striped={% true %}>
         <pl-table-header><pl-table-row>
-            <pl-table-head>{{ t("started", scope: "stack_deployments") }}</pl-table-head>
-            <pl-table-head>{{ t("status", scope: "stack_deployments") }}</pl-table-head>
-            <pl-table-head>{{ t("trigger", scope: "stack_deployments") }}</pl-table-head>
-            <pl-table-head>{{ t("duration", scope: "stack_deployments") }}</pl-table-head>
+            <pl-table-head>{{ t("started") }}</pl-table-head>
+            <pl-table-head>{{ t("status") }}</pl-table-head>
+            <pl-table-head>{{ t("trigger") }}</pl-table-head>
+            <pl-table-head>{{ t("duration") }}</pl-table-head>
         </pl-table-row></pl-table-header>
         <pl-table-body>
             {% each deployments as index, deploy %}
@@ -33,14 +34,14 @@
                 <pl-table-cell>{{ deploy.get("reasonLabel") }}</pl-table-cell>
                 <pl-table-cell>{{ deploy.get("duration") }}</pl-table-cell>
             </pl-table-row>
-            {% render "hohenheim:cms/deploy-detail" var:detail=deploy.get("detail") var:logLabel=t("deploy_log", scope: "stack_deployments") %}
+            {% render "hohenheim:cms/deploy-detail" var:detail=deploy.get("detail") var:logLabel=t("deploy_log") %}
             {% /each %}
         </pl-table-body>
     </pl-table>
     {% else %}
     <pl-empty-state icon="rocket">
-        <pl-empty-state-title>{{ t("empty", scope: "stack_deployments") }}</pl-empty-state-title>
-        <pl-empty-state-description>{{ t("empty_description", scope: "stack_deployments") }}</pl-empty-state-description>
+        <pl-empty-state-title>{{ t("empty") }}</pl-empty-state-title>
+        <pl-empty-state-description>{{ t("empty_description") }}</pl-empty-state-description>
     </pl-empty-state>
     {% /if %}
 </section>

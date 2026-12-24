@@ -1,3 +1,4 @@
+{% scope "server_overview" %}
 {% tag HhServerGlass {
     /* The server itself on its own screen (ServerGlassView, board FO163 screen 1), read from across a room: its name
        and the office's clock large at the top, what needs attention said first in one sentence (a red mark on the
@@ -159,8 +160,8 @@
             <h1 class="hh-glass-name" data-hh-glass-name>{{ now{:}.name }}</h1>
             <span class="hh-glass-place hh-glass-muted" data-hh-glass-address>{{ now{:}.address }}</span>
             <span class="hh-glass-clock">
-                <span class="hh-glass-time" data-hh-glass-time>{{ t("glass_time", scope: "server_overview", at: clock{:} ?? OfficeZone.now()) }}</span>
-                <span class="hh-glass-day hh-glass-muted" data-hh-glass-day>{{ t("glass_day", scope: "server_overview", at: clock{:} ?? OfficeZone.now()) }}</span>
+                <span class="hh-glass-time" data-hh-glass-time>{{ t("glass_time", at: clock{:} ?? OfficeZone.now()) }}</span>
+                <span class="hh-glass-day hh-glass-muted" data-hh-glass-day>{{ t("glass_day", at: clock{:} ?? OfficeZone.now()) }}</span>
             </span>
         </header>
         {% if now{:}.attention != null %}
@@ -186,7 +187,7 @@
                 {% /if %}
             </section>
             <section class="hh-glass-col" data-hh-glass-meters>
-                <h2 class="hh-glass-label">{{ t("glass_now", scope: "server_overview") }}</h2>
+                <h2 class="hh-glass-label">{{ t("glass_now") }}</h2>
                 {% each now{:}.meters as meter key meter.key %}
                 <div class="hh-glass-meter" attr:data-hh-glass-meter={% meter.key %}>
                     <span class="hh-glass-figure"><span>{{ meter.label }}</span><span class="hh-glass-end hh-glass-muted">{{ meter.figure }}</span></span>
@@ -199,14 +200,14 @@
                 {% /each %}
             </section>
             <section class="hh-glass-col" data-hh-glass-lately>
-                <h2 class="hh-glass-label">{{ t("glass_lately", scope: "server_overview") }}</h2>
+                <h2 class="hh-glass-label">{{ t("glass_lately") }}</h2>
                 {% each now{:}.lately as line %}
                 <p class="hh-glass-line">{{ line }}</p>
                 {% /each %}
             </section>
         </div>
         <footer class="hh-glass-foot">
-            <span>{{ t("glass_brand", scope: "server_overview") }}</span>
+            <span>{{ t("glass_brand") }}</span>
             <span class="hh-glass-end" data-hh-glass-manage>{{ now{:}.manage }}</span>
         </footer>
     }

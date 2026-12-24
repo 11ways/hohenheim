@@ -1,3 +1,4 @@
+{% scope "traffic_screen" %}
 {% tag HhAppsSending {
     /* The live "Apps sending" picture (AppsSending.watch over AppsSendingDriver): the viewer's apps on the left,
        where they sent data on the right, each flow a band as wide as what the app sent a second to that place over
@@ -99,16 +100,16 @@
         <pl-card data-hh-apps-sending>
             {% if !tv %}
             <pl-card-header>
-                <pl-card-title>{{ t("apps_sending_title", scope: "traffic_screen") }}</pl-card-title>
-                <pl-card-description>{{ t("apps_sending_lead", scope: "traffic_screen") }}</pl-card-description>
+                <pl-card-title>{{ t("apps_sending_title") }}</pl-card-title>
+                <pl-card-description>{{ t("apps_sending_lead") }}</pl-card-description>
             </pl-card-header>
             {% /if %}
             <pl-card-content>
                 {% if view{:}.recording %}
-                <p class="hh-apps-sending-line" data-hh-apps-sending-line>{{ view{:}.at == null ? t("apps_sending_waiting", scope: "traffic_screen")
-                    : t("apps_sending_line", scope: "traffic_screen", at: view{:}.at, seconds: view{:}.seconds) }}</p>
+                <p class="hh-apps-sending-line" data-hh-apps-sending-line>{{ view{:}.at == null ? t("apps_sending_waiting")
+                    : t("apps_sending_line", at: view{:}.at, seconds: view{:}.seconds) }}</p>
                 <z3d-surface class="hh-apps-sending-surface" :ref={% surfaceEl %} role="img"
-                             aria-label={% told{:} != null ? told{:}.picture : t("apps_sending_lead", scope: "traffic_screen") %}
+                             aria-label={% told{:} != null ? told{:}.picture : t("apps_sending_lead") %}
                              data-hh-apps-sending-surface></z3d-surface>
                 {% else %}
                 <pl-empty-state icon="route" plain data-hh-apps-sending-off>

@@ -1,6 +1,7 @@
 {# Every port claim this instance holds, joined to its host's declared address. The framework card around it
    (InstanceOverview) carries the title and the hint and is drawn only while a port is held; this widget is the
    table only. #}
+{% scope "instance_overview" %}
 {% declare widget: WidgetInstance %}
 {% declare data: InstanceEndpointTable = null %}
 
@@ -8,10 +9,10 @@
 {% let purposes = data.purposes %}
 <pl-table>
     <pl-table-header><pl-table-row>
-        {% if purposes %}<pl-table-head>{{ t("port_for", scope: "instance_overview") }}</pl-table-head>{% /if %}
-        <pl-table-head>{{ t("address", scope: "instance_overview") }}</pl-table-head>
-        <pl-table-head>{{ t("protocol", scope: "instance_overview") }}</pl-table-head>
-        <pl-table-head>{{ t("port_state", scope: "instance_overview") }}</pl-table-head>
+        {% if purposes %}<pl-table-head>{{ t("port_for") }}</pl-table-head>{% /if %}
+        <pl-table-head>{{ t("address") }}</pl-table-head>
+        <pl-table-head>{{ t("protocol") }}</pl-table-head>
+        <pl-table-head>{{ t("port_state") }}</pl-table-head>
     </pl-table-row></pl-table-header>
     <pl-table-body>
         {% each data.rows as endpoint %}
@@ -20,11 +21,11 @@
             <pl-table-cell>
                 {% if endpoint.address != "" %}
                 <code>{{ endpoint.address }}:{{ endpoint.port }}</code>
-                <pl-copy-button value={% endpoint.address + ":" + endpoint.port %} ariaLabel={% t("copy", scope: "instance_overview") %}></pl-copy-button>
+                <pl-copy-button value={% endpoint.address + ":" + endpoint.port %} ariaLabel={% t("copy") %}></pl-copy-button>
                 {% else %}
                 {#- No bare port: what is missing, and for an operator where to set it. -#}
                 {% if endpoint.note != null %}<span class="hh-endpoint-noaddress" data-endpoint-noaddress="1">{{ endpoint.note }}</span>{% else %}<code>{{ endpoint.port }}</code>{% /if %}
-                {% if endpoint.fixUrl != null %}<a href={% endpoint.fixUrl %} data-endpoint-fix="1">{{ t("set_public_address", scope: "instance_overview") }}</a>{% /if %}
+                {% if endpoint.fixUrl != null %}<a href={% endpoint.fixUrl %} data-endpoint-fix="1">{{ t("set_public_address") }}</a>{% /if %}
                 {% /if %}
             </pl-table-cell>
             <pl-table-cell>{{ endpoint.protocol }}</pl-table-cell>
