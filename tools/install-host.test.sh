@@ -127,6 +127,8 @@ expect "SFTP stays off without --sftp" "$PLAN" "SFTP for app files and shared fo
 PLAN="$(plan_of --roles instances --volume-root /srv/volumes --volume-root-size 4)"
 expect "--volume-root is baked into the helper plan" "$PLAN" "write /usr/local/libexec/hohenheim/hohenheim-helper"
 expect "a loop file goes at the given root" "$PLAN" "mount /srv/volumes"
+expect "and the helper puts its loop device on direct I/O right after" "$PLAN" "PLAN: mount /srv/volumes
+   PLAN: /usr/local/libexec/hohenheim/hohenheim-helper loop-direct"
 if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --volume-root "$WORK" 2>&1)"; then
     no "a volume root with no btrfs or ZFS mounted there is refused"
 else
@@ -644,6 +646,63 @@ status" no
         "hohenheim-helper: refused: '.hohenheim-staging' is a symlink"
     expect "with the helper's refusal status" "$OUT" "status 77"
     expect "and the symlink's target is untouched" "$(stat -c '%a %u:%g' "$PLANTED")" "$BEFORE"
+    # 2j'. loop-direct puts the loop device under each storage root of this helper on direct I/O and nothing else: the
+    #      mount table names the device, never the caller; what is direct already, a partition and a place with no
+    #      loop device are left alone; a refusal says why and leaves the device cached. Stand-ins answer for findmnt,
+    #      losetup and the kernel's folder of block devices.
+    LOOPS="$WORK/loops"
+    mkdir -p "$LOOPS/bin" "$LOOPS/root" "$LOOPS/already" "$LOOPS/partition" "$LOOPS/refusing" "$LOOPS/unsaid"
+    for loop in loop0:0 loop1:1 loop2:0 loop7:0; do
+        mkdir -p "$LOOPS/block/${loop%%:*}/loop"
+        printf '%s\n' "${loop#*:}" > "$LOOPS/block/${loop%%:*}/loop/dio"
+    done
+    touch "$LOOPS/block/loop2/refuses"
+    cat > "$LOOPS/bin/findmnt" <<FINDMNT
+#!/bin/sh
+for root in "\$@"; do :; done
+case "\$root" in
+    $LOOPS/root) echo /dev/loop0 ;;
+    $LOOPS/already) echo /dev/loop1 ;;
+    $LOOPS/partition) echo /dev/sda2 ;;
+    $LOOPS/refusing) echo /dev/loop2 ;;
+    *) exit 1 ;;
+esac
+FINDMNT
+    cat > "$LOOPS/bin/losetup" <<LOSETUP
+#!/bin/sh
+echo "\$*" >> "$LOOPS/asked"
+at="$LOOPS/block/\${2#/dev/}"
+if [ -e "\$at/refuses" ]; then
+    echo "losetup: \$2: set direct io failed: Invalid argument" >&2
+    exit 1
+fi
+echo 1 > "\$at/loop/dio"
+LOSETUP
+    chmod +x "$LOOPS/bin/findmnt" "$LOOPS/bin/losetup"
+    LOOP_HELPER="$WORK/hohenheim-helper-loops"
+    sed -e "s|@VOLUME_ROOT@|$LOOPS/root|" -e "s|^export PATH=|&$LOOPS/bin:|" -e "s|^LOOP_BLOCKS=.*|LOOP_BLOCKS=$LOOPS/block|" \
+        -e "s|@AREA_ROOTS@|'$LOOPS/already' '$LOOPS/partition' '$LOOPS/refusing' '$LOOPS/unsaid' '$LOOPS/gone'|" \
+        "$HELPER" > "$LOOP_HELPER"
+    chmod +x "$LOOP_HELPER"
+    OUT="$(apart "$LOOP_HELPER" loop-direct)"
+    expect "loop-direct switches the cached loop device, and says of every root what it is" "$OUT" \
+        "switched /dev/loop0 $LOOPS/root
+direct /dev/loop1 $LOOPS/already
+none - $LOOPS/partition
+refused /dev/loop2 $LOOPS/refusing
+why /dev/loop2: set direct io failed: Invalid argument
+unknown - $LOOPS/unsaid
+none - $LOOPS/gone
+status 0"
+    expect "it asks losetup of the cached ones alone" "$(cat "$LOOPS/asked")" "--direct-io=on /dev/loop0
+--direct-io=on /dev/loop2"
+    expect "the refused device is as it was, and a loop device of nobody's root is untouched" \
+        "$(cat "$LOOPS/block/loop2/loop/dio" "$LOOPS/block/loop7/loop/dio")" "0
+0"
+    OUT="$(apart "$LOOP_HELPER" loop-direct)"
+    expect "asked again, a switched device is direct" "$OUT" "direct /dev/loop0 $LOOPS/root"
+    OUT="$(apart "$LOOP_HELPER" loop-direct /dev/loop7)"
+    expect "loop-direct takes no device from its caller" "$OUT" "status 64"
 fi
 
 # 2k. --lan-bridge: the NIC's ifupdown stanzas move onto a bridge holding it, under a revert timer, shown as the change

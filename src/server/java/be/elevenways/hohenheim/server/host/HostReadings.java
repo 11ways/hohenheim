@@ -171,6 +171,8 @@ public final class HostReadings {
      *                       guard keeps them (ServerCooling.PEAK_FILE); empty where no fan is driven
      * @param graphics       each card whose driver takes a performance level, as its file says it (CardSpeed), null
      *                       where they were not read
+     * @param loops          each mount from a loop device and whether it is read and written directly (LoopDirectIo),
+     *                       null where they were not read
      */
     public record Reading(@NonNull Memory memory, long freeBytes, long zfsCacheBytes, @Nullable Counters processor,
                           int cores, @Nullable Double load, @Nullable Double waitingDisk,
@@ -178,7 +180,7 @@ public final class HostReadings {
                           @NonNull List<Sensor> sensors, @NonNull List<Filesystem> filesystems,
                           @NonNull List<BtrfsFilesystem> btrfs, @NonNull List<Fan> fans,
                           ProcessorBoost.@Nullable Found boost, @NonNull List<Sensor> peaks,
-                          @Nullable List<CardSpeed.Card> graphics) {
+                          @Nullable List<CardSpeed.Card> graphics, @Nullable List<LoopDirectIo.Mounted> loops) {
 
         public Reading {
             cards = List.copyOf(cards);
@@ -188,6 +190,7 @@ public final class HostReadings {
             fans = List.copyOf(fans);
             peaks = List.copyOf(peaks);
             graphics = graphics == null ? null : List.copyOf(graphics);
+            loops = loops == null ? null : List.copyOf(loops);
         }
 
         /** @return memory in use: the total less what is available, the ZFS cache counted as cache, never below 0 */
@@ -398,7 +401,7 @@ public final class HostReadings {
             + "$(cat \"$d/fan${i}_input\" 2>/dev/null || echo -) $(cat \"$d/pwm$i\" 2>/dev/null || echo -) "
             + "$(cat \"$d/pwm${i}_enable\" 2>/dev/null || echo -)\"; fi; i=$((i + 1)); done; done; "
             + "echo '" + MARK + "btrfs'; awk '$3 == \"btrfs\" { print $1, $4, $2 }' /proc/mounts 2>/dev/null; "
-            + ProcessorBoost.READ + CardSpeed.READ
+            + ProcessorBoost.READ + CardSpeed.READ + LoopDirectIo.READ
             + "echo '" + MARK + "disk'; timeout " + DISK_SECONDS + " df -B1 --output=size,used,target --" + quoted
             + " 2>/dev/null; echo '" + MARK + "end'";
     }
@@ -534,7 +537,8 @@ public final class HostReadings {
             pressure(parts.get("pressure_io"), "some"), pressure(parts.get("pressure_memory"), "some"), uptime, cards,
             sensors, filesystems, btrfs(parts.getOrDefault("btrfs", List.of())), fans,
             parts.containsKey("boost") ? ProcessorBoost.found(parts.get("boost")) : null, peaks,
-            parts.containsKey(CardSpeed.PART) ? CardSpeed.found(parts.get(CardSpeed.PART)) : null);
+            parts.containsKey(CardSpeed.PART) ? CardSpeed.found(parts.get(CardSpeed.PART)) : null,
+            parts.containsKey(LoopDirectIo.PART) ? LoopDirectIo.found(parts.get(LoopDirectIo.PART)) : null);
     }
 
     /**
@@ -594,7 +598,7 @@ public final class HostReadings {
     }
 
     /** @return a mount table field with its octal escapes ({@code \040} for a space) turned back into characters */
-    private static @NonNull String unescaped(@NonNull String field) {
+    static @NonNull String unescaped(@NonNull String field) {
         Matcher escape = MOUNT_ESCAPE.matcher(field);
         StringBuilder plain = new StringBuilder();
         while (escape.find()) {

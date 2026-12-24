@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 75;
+    public static final int VERSION = 76;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -820,7 +820,15 @@ public final class PrivilegedHelper {
          * taken of, exchanged back from aside, and drop awaits every subvolume removed before it (since 74; an older
          * helper's put back is Incus's restore of the way back, GuestSwap#back).
          */
-        GUEST_SWAP("guest-swap", 66, false, true);
+        GUEST_SWAP("guest-swap", 66, false, true),
+
+        /**
+         * No argument: the loop device under the volume root and under each {@code --area} put on direct I/O, one line
+         * a root in LoopDirectIo's words; a root on a real partition is left alone, a refusal changes nothing. Asked
+         * only of a server whose minute reading finds such a root cached, so an older helper lacks nothing else and
+         * its server's page says it is behind (since 76).
+         */
+        LOOP_DIRECT("loop-direct", 76, false, true);
 
         private final String token;
         private final int since;

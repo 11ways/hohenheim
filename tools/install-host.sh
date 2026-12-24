@@ -2057,7 +2057,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=75
+HELPER_VERSION=76
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3148,6 +3148,7 @@ usage() {
     printf '       hohenheim-helper guest-swap measure <container> <pool>\n' >&2
     printf '       hohenheim-helper guest-swap subvolume|drop <container> <pool>\n' >&2
     printf '       hohenheim-helper guest-swap back <container> <pool> <way back>\n' >&2
+    printf '       hohenheim-helper loop-direct\n' >&2
     exit 64
 }
 
@@ -5817,6 +5818,53 @@ serve_read() {
           if (s == "global") { if (k == "smb ports") port = val; if (k == "interfaces") ifs = val; if (k == "bind interfaces only") bio = val }
           else { if (k == "path") p = val; if (k == "valid users") v = val; if (k == "write list") w = val; if (k == "available") a = val } }
         END { flush() }')"
+}
+
+# A storage root in a loop file (loop-direct, since 76): where the kernel says of each loop device whether it reads and
+# writes its file directly, and the arm's words (LoopDirectIo, bound by PrivilegedHelperDriftTest).
+LOOP_BLOCKS=/sys/block
+LOOP_NONE=none
+LOOP_DIRECT=direct
+LOOP_SWITCHED=switched
+LOOP_REFUSED=refused
+LOOP_UNKNOWN=unknown
+LOOP_WHY='why '
+
+# Prints 1 while loop device $1 reads and writes its file directly, 0 while it goes through the page cache, nothing
+# where the kernel does not say.
+loop_dio() {
+    cat -- "$LOOP_BLOCKS/${1#/dev/}/loop/dio" 2>/dev/null || true
+}
+
+# Puts the loop device under the storage root $1 on direct I/O and says "<word> <device|-> <root>": what the mount
+# table names as the root's own source decides, and only a whole /dev/loop<N> is ever touched. A refusal is followed by
+# LOOP_WHY and what losetup said, and leaves the device as it was.
+loop_direct() {
+    local root="$1" source said
+    source="$(findmnt -n -v -o SOURCE --target "$root" 2>/dev/null | tail -n 1 || true)"
+    if [[ ! "$source" =~ ^/dev/loop[0-9]+$ ]]; then
+        if [ -z "$source" ] && [ -d "$root" ]; then
+            printf '%s - %s\n' "$LOOP_UNKNOWN" "$root"
+        else
+            printf '%s - %s\n' "$LOOP_NONE" "$root"
+        fi
+        return 0
+    fi
+    case "$(loop_dio "$source")" in
+        1) printf '%s %s %s\n' "$LOOP_DIRECT" "$source" "$root"; return 0 ;;
+        0) ;;
+        *) printf '%s %s %s\n' "$LOOP_UNKNOWN" "$source" "$root"; return 0 ;;
+    esac
+    said="$(losetup --direct-io=on "$source" 2>&1)" || true
+    case "$(loop_dio "$source")" in
+        1) printf '%s %s %s\n' "$LOOP_SWITCHED" "$source" "$root" ;;
+        0)
+            printf '%s %s %s\n' "$LOOP_REFUSED" "$source" "$root"
+            said="${said##*$'\n'}"
+            printf '%s%s\n' "$LOOP_WHY" "${said#losetup: }"
+            ;;
+        *) printf '%s %s %s\n' "$LOOP_UNKNOWN" "$source" "$root" ;;
+    esac
 }
 
 # A graphics card's speed (card-speed, since 62). Where the kernel lists the machine's PCI devices, the file a card's
@@ -9253,6 +9301,21 @@ case "$verb" in
             printf '%s%s\n' "$MACHINE_SAID" "$MACHINE_NONE"
         fi
         ;;
+    loop-direct)
+        # Each storage root this helper was installed with, the volume root and every --area, whose filesystem lies in a
+        # loop file: its loop device put on direct I/O (since 76), one line a root saying what it was or is now
+        # (loop_direct). A root on a real partition, or with no loop device, is left alone; no device is ever named by
+        # the caller. The switch is live and reversible, and the kernel forgets it at every unmount.
+        # AIDEV-NOTE: without direct I/O the loop driver's worker (Workqueue: loop0 loop_workfn) writes through the page
+        # cache of the file and charges that cache to the memory cgroup of the app that wrote. It allocates there with
+        # GFP_NOIO, so it cannot reclaim, and the kernel kills in that app: 590 times in nine days on one live server, a
+        # database during its own dump among them. Proven with 256 MB containers writing 1.5 GB: cached 3 kills and 41
+        # kernel traces of that worker, direct none of either, cached again a kill.
+        [ $# -eq 0 ] || usage
+        for root in "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; do
+            loop_direct "$root"
+        done
+        ;;
     guest-swap)
         # An in-place restore's swap of a machine's images from its stand-in (since 66). probe: whether the machine's
         # folder is there and each pool named clones a file without writing its data, said as SWAP_SAID and
@@ -9706,6 +9769,11 @@ else
         else
             run mount "$VOLUME_MOUNT"
         fi
+        # The file's page cache would be charged to the app that writes, and the kernel stops apps for it: the helper
+        # puts the loop device on direct I/O and says what it is now. Hohenheim asks the same after every restart.
+        VOLUME_LOOP_SAYS="$(run "$HELPER_PATH" loop-direct 2>&1)" \
+            || info "the helper could not say whether $VOLUME_IMAGE is read and written directly"
+        printf '%s\n' "$VOLUME_LOOP_SAYS"
     fi
     # A btrfs volume root counts what each folder holds only with its quota accounting on, and a fresh one has it
     # off: a size limit could not be judged against a folder's use (R12 B2). This is the one place a volume root is
@@ -10409,6 +10477,10 @@ if [ -n "$VOLUME_ROOT_GB" ]; then
     VOLUME_NEXT="   5. App folders live in $VOLUME_IMAGE, a ${VOLUME_ROOT_GB} GB loop FILE on this host's own disk.
       For production, mount a btrfs partition or disk at $VOLUME_ROOT_DIR instead and run this
       script with --volume-root $VOLUME_ROOT_DIR (no --volume-root-size)."
+    if grep -q '^refused ' <<< "$VOLUME_LOOP_SAYS"; then
+        VOLUME_NEXT+=$'\n'"      This machine refuses direct I/O on that file, so its cache counts as the memory of the app that
+      writes: an app that writes a lot can be stopped for memory. A partition or disk of its own ends that."
+    fi
 elif [ "$VOLUME_ROOT_GIVEN" = "yes" ]; then
     VOLUME_NEXT="   5. App folders live on the filesystem mounted at $VOLUME_ROOT_DIR, its size accounting on."
 else

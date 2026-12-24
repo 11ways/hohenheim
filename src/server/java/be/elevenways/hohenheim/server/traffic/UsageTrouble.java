@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostStorage;
+import be.elevenways.hohenheim.server.host.LoopDirectIo;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerMachines;
@@ -348,6 +349,12 @@ public final class UsageTrouble {
         ServerCooling.settle(server, reading, at);
         ProcessorBoost.settle(server, reading, at);
         CardSpeed.settle(server, reading, at);
+        // Its storage roots in a loop file put on direct I/O where this minute found one cached; never stops the minute.
+        try {
+            LoopDirectIo.settle(server, reading, at);
+        } catch (RuntimeException unsettled) {
+            Blast.log("LOOP FILES: could not settle those of", server.get(HostModel.NAME), "-", unsettled);
+        }
         // Its sshd told the addresses never banned, where due; one that cannot be told never stops the minute.
         try {
             SshPenalties.settle(server, at);

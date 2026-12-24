@@ -228,6 +228,15 @@ What each step does, in order:
    `0755`, re-asserted on every run: every directory below it is created and
    handed out by the helper, and a root the service user owned would let it swap
    an entry between the helper's check and its act.
+   The loop file is read and written with direct I/O: through the page cache, that
+   cache counts as the memory of the app that writes, and the kernel stops apps for
+   it. The helper's `loop-direct` switches it here; the kernel forgets it at every
+   unmount, so Hohenheim asks again within a minute of finding such a root cached
+   (after its own start, a restart of the machine, a remount), on every server
+   whose helper is 76 or newer. A server that refused is asked again after an
+   hour; one whose helper gave no answer too, or at Hohenheim's next start. Nothing
+   is said while it works. Where the disk refuses direct I/O, this script's closing
+   words, the server's page and the attention list say so.
 8b. **btrfs compression** -- with `--btrfs-compress <algo[:level]>` (`zstd:1` to `zstd:15`, `lzo`, `zlib:1` to
    `zlib:9`; `zstd` and `zlib` alone are level 3; anything else is refused before anything changes): every btrfs
    filesystem holding the volume root, a btrfs `--area` or an `--incus-pool` place gets `compress=<algo[:level]>` on

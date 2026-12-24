@@ -36,6 +36,7 @@ import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.IncusPools;
+import be.elevenways.hohenheim.server.host.LoopDirectIo;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
@@ -292,6 +293,8 @@ public final class HostParts {
             CardSpeed.readLines(keys, access).forEach((key, speed) -> lines.merge(key, speed, both));
             // Its machine's sshd: what it exempts from its penalties as it answered, the addresses never banned.
             SshPenalties.readLines(keys, access).forEach((key, ssh) -> lines.merge(key, ssh, both));
+            // A storage root in a loop file it refuses to write directly, none while there is no such root.
+            LoopDirectIo.readLines(keys, access).forEach((key, loops) -> lines.merge(key, loops, both));
             // What it is doing as the minute sampler last read it, its filesystems and its apps' last minute.
             UsageReads.readLines(keys, access).forEach((key, usage) -> lines.merge(key, usage, both));
             // What removals left there that no app's page names: old volumes, removed shared folders' directories,

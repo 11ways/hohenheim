@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.server.host.HostFact;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostStorage;
+import be.elevenways.hohenheim.server.host.LoopDirectIo;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
@@ -397,6 +398,12 @@ public final class HostAttention {
             if (mirrorTrouble != null) {
                 items.add(serverItem(mirrorTrouble.severity(), "hard-drive", HohenheimMicrocopy.ATTENTION_TITLE
                     .of("mirror_trouble").withArg("name", server.get(HostModel.NAME)), mirrorTrouble.words(), server));
+            }
+            // A storage root in a loop file that could not be put on direct I/O: apps writing there can be stopped.
+            Microcopy loopCached = LoopDirectIo.words(server);
+            if (loopCached != null) {
+                items.add(serverItem(AttentionSeverity.WARNING, "hard-drive", HohenheimMicrocopy.ATTENTION_TITLE
+                    .of("loop_cached").withArg("name", server.get(HostModel.NAME)), loopCached, server));
             }
             if (reading == null) {
                 continue;

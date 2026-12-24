@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.IncusStores;
+import be.elevenways.hohenheim.server.host.LoopDirectIo;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerCooling;
@@ -117,7 +118,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("75 f443d7d3a7d3d20038f7dfb9cfede29a72a3f3659e6e1e49ea09db0e65a0d876");
+            .isEqualTo("76 44d19708e0fb8e77980fd92b2cd21ccd5a163b57d7aac9515c04063db7aac84c");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -1046,5 +1047,17 @@ class PrivilegedHelperDriftTest {
                 !direct.contains("replace default"), PrivilegedHelper.VERSION >= PrivilegedHelper.NETWORK_ROUTE_REACHES_SINCE))
             .as("step 53: both forms send a range to the way in, closed behind it, and take away what is not named")
             .containsExactly(true, true, true, true, true, true, true, true, true);
+
+        // 54. (2026-12-24) Helper 76: loop-direct takes no argument and answers per storage root in LoopDirectIo's
+        //     words, so no caller names a device; it is optional, and no server is asked for 76.
+        PrivilegedHelper.Verb loops = PrivilegedHelper.Verb.LOOP_DIRECT;
+        assertThat(List.of(loops.since(), loops.optional(), PrivilegedHelper.needed() < 76,
+                PrivilegedHelper.heartbeatWanted() < 76))
+            .as("step 54: loop-direct is since 76 and optional").containsExactly(76, true, true, true);
+        assertThat(body).as("step 54: the arm's place and words are LoopDirectIo's")
+            .contains("\nLOOP_BLOCKS=" + LoopDirectIo.BLOCKS + "\nLOOP_NONE=" + LoopDirectIo.NONE + "\nLOOP_DIRECT="
+                + LoopDirectIo.DIRECT + "\nLOOP_SWITCHED=" + LoopDirectIo.SWITCHED + "\nLOOP_REFUSED="
+                + LoopDirectIo.REFUSED + "\nLOOP_UNKNOWN=" + LoopDirectIo.UNKNOWN + "\nLOOP_WHY='" + LoopDirectIo.WHY
+                + "'\n");
     }
 }

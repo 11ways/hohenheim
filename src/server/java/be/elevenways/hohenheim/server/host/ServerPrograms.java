@@ -296,6 +296,8 @@ public final class ServerPrograms {
         server("sed", "sed", InstallerStep.DEBIAN);
         server("tar", "tar", InstallerStep.DEBIAN);
         server("umount", "mount", InstallerStep.DEBIAN);
+        // The helper's loop-direct arm: a storage root in a loop file, put on direct I/O.
+        server("losetup", "mount", InstallerStep.DEBIAN);
         server("gzip", "gzip", InstallerStep.DEBIAN);
         // The privileged helper's programs-install arm runs the package manager of the one distribution the installer
         // supports.

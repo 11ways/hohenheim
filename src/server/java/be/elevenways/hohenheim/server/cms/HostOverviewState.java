@@ -42,6 +42,7 @@ import be.elevenways.hohenheim.server.host.HostPins;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
+import be.elevenways.hohenheim.server.host.LoopDirectIo;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
@@ -228,6 +229,12 @@ public final class HostOverviewState {
             trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("left_site_files_title").resolve(locales, resolver),
                 siteFilesLeft.resolve(locales, resolver))));
+        }
+        Microcopy loopCached = LoopDirectIo.words(server);
+        if (loopCached != null) {
+            trouble.add(alert(AlertVariant.WARNING, NoticeData.of(
+                HohenheimMicrocopy.SERVER_OVERVIEW.of("loop_cached_title").resolve(locales, resolver),
+                loopCached.resolve(locales, resolver))));
         }
         // The four rules of trouble its last minute reading was judged by (UsageTrouble), in the words its attention
         // line and alert use; drives near their limit that no fan follows end on the link that opens a fan's row.

@@ -1,11 +1,14 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.LoopDirectIo;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.test.ApiSupport;
@@ -59,8 +62,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * What Hohenheim holds of a machine (HeldSetting) walked minute by minute, the processor's boost and a graphics card's
  * speed beside it: one row per way a kernel offers the boost and one for a processor that offers none; three cards, two
  * Hohenheim sets and one whose driver it does not, each named by its address and ids; and the helper's card-speed arm
- * refusing every other card, value and path. The machine's files are a folder of the test mounted over the kernel's own
- * place in a user namespace, read by the minute's own script part and written by the privileged helper's own arm.
+ * refusing every other card, value and path; and the loop device under a storage root, kept on direct I/O. The
+ * machine's files are a folder of the test mounted over the kernel's own place in a user namespace, read by the
+ * minute's own script part and written by the privileged helper's own arm.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -521,6 +525,170 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
                 + ")").containsExactly(false, List.of(CardSpeed.AUTO, CardSpeed.AUTO, CardSpeed.AUTO));
             assertThat(result.text()).as(row + ": in words").contains(refusal);
         }
+    }
+
+    /** The kernel's word of three loop devices: under the first root, the second, and no root of the server. */
+    private static final String FIRST = "loop0/loop/dio";
+    private static final String SECOND = "loop1/loop/dio";
+    private static final String OTHER = "loop7/loop/dio";
+
+    /**
+     * Installs the current helper for a server with those storage roots, stand-ins answering for findmnt and losetup
+     * before the machine's own: a loop device with a {@code refuses} file refuses with the words it holds.
+     *
+     * @param second null for a helper installed without the second root
+     */
+    private static void loopHelper(Machine box, Path bin, String first, String second) throws IOException {
+        Files.createDirectories(bin);
+        Files.writeString(bin.resolve("findmnt"), "#!/bin/sh\ncase \"$*\" in *\"--target " + first
+            + "\") echo /dev/loop0 ;; *--target*) echo /dev/loop1 ;; *) exec /usr/bin/findmnt \"$@\" ;; esac\n");
+        Files.writeString(bin.resolve("losetup"), "#!/bin/sh\nat=" + LoopDirectIo.BLOCKS + "/${2#/dev/}\n"
+            + "if [ -e \"$at/refuses\" ]; then cat \"$at/refuses\" >&2; exit 1; fi\necho 1 > \"$at/loop/dio\"\n");
+        for (String program : List.of("findmnt", "losetup")) {
+            assertThat(bin.resolve(program).toFile().setExecutable(true)).isTrue();
+        }
+        box.helperVersion(PrivilegedHelper.VERSION);
+        Files.writeString(box.helper, Files.readString(box.helper)
+            .replace("\nexport PATH=", "\nexport PATH=" + bin + ":")
+            .replace(box.helper.getParent().resolve("volumes").toString(), first)
+            .replace("\nAREA_ROOTS=()\n", "\nAREA_ROOTS=(" + (second == null ? "" : "'" + second + "'") + ")\n"));
+    }
+
+    @Test
+    void aStorageRootInALoopFileIsPutOnDirectIoAndSaidOnlyWhileTheServerRefusesIt() throws Exception {
+        String tag = McpCalls.letters();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        HostShell.Shells real = HostShell.SHELLS.require();
+        try {
+            TrafficFixtures.countUnder(cleanUp, "loops-" + tag);
+            String name = "loops-" + tag;
+            int id = machine(name, cleanUp);
+            cleanUp.push(() -> UsageCounting.retain(Set.of(), Set.of()));
+            String first = StorageAreas.first(CoolingWorld.server(id)).root();
+            String second = "/srv/loops-" + tag;
+            HostFixtures.plantArea(id, "Second", second, HostFixtures.btrfs());
+            Path dir = Files.createDirectories(root.resolve("loops-" + tag));
+            Path bin = dir.resolve("bin");
+            Path mounts = Files.writeString(dir.resolve("mounts"), "/dev/sda2 / ext4 rw 0 0\n/dev/loop0 " + first
+                + " btrfs rw,relatime 0 0\n/dev/loop1 " + second + " btrfs rw,relatime 0 0\n"
+                + "/dev/loop7 /snap/tool squashfs ro 0 0\n");
+            Machine box = new Machine(dir, LoopDirectIo.BLOCKS, LoopDirectIo.READ.replace(LoopDirectIo.MOUNTS,
+                mounts.toString()), PrivilegedHelper.Verb.LOOP_DIRECT, Map.of(FIRST, "0", SECOND, "1", OTHER, "0"),
+                real.of(null));
+            loopHelper(box, bin, first, second);
+            HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), id) ? box
+                : real.of(server));
+            cleanUp.push(() -> HostShell.SHELLS.restoreInstalled(shellsBefore));
+            AccessContext operator = TenantConduits.operator();
+            CoolingWorld.Minutes minutes = new CoolingWorld.Minutes(Now.instant().truncatedTo(ChronoUnit.HOURS)
+                .plus(Duration.ofDays(2)));
+            List<String> loops = List.of(FIRST, SECOND, OTHER);
+
+            // 1. The first minute after a start finds a root cached: the helper is asked once and puts its loop device
+            //    on direct I/O, no other one. Nothing is said, on the read nor in the attention list.
+            assertThat(HostReadings.script(List.of("/"))).as("step 1: the minute reads it").contains(LoopDirectIo.READ);
+            minutes.readWith(id, 0, box.read());
+            assertThat(List.of(box.take(), box.values(loops), loopLine(id, operator))).as("step 1: switched, silent")
+                .containsExactly(List.of(""), List.of("1", "1", "0"), List.of());
+            assertThat(loopItems(name)).as("step 1: nothing to attend to").isZero();
+
+            // 2. A minute that finds it direct asks nothing; a restart of the machine forgets the switch, and the next
+            //    minute makes it again at once.
+            minutes.readWith(id, 1, box.read());
+            assertThat(box.take()).as("step 2: not asked").isEmpty();
+            box.write(List.of(FIRST), "0");
+            minutes.readWith(id, 2, box.read());
+            assertThat(List.of(box.take(), box.values(loops))).as("step 2: switched again")
+                .containsExactly(List.of(""), List.of("1", "1", "0"));
+
+            // 3. A helper older than the arm refuses the ask: nothing changes, nothing is said of the root, and it is
+            //    asked again after an hour, never by the next minute.
+            box.write(List.of(FIRST), "0");
+            box.helperVersion(PrivilegedHelper.Verb.LOOP_DIRECT.since() - 1);
+            minutes.readWith(id, 3, box.read());
+            assertThat(List.of(box.take(), box.values(loops), loopLine(id, operator)))
+                .as("step 3: an older helper is no trouble of the root")
+                .containsExactly(List.of(""), List.of("0", "1", "0"), List.of());
+            minutes.readWith(id, 4, box.read());
+            assertThat(box.take()).as("step 3: the next minute does not ask").isEmpty();
+            minutes.readWith(id, 63, box.read());
+            assertThat(box.take()).as("step 3: the hour does").containsExactly("");
+
+            // 4. Both roots cached and the second refusing: the first is switched, and only the second is named, with
+            //    why. The next minute finds that one cached alone and does not ask again.
+            loopHelper(box, bin, first, second);
+            box.write(List.of(SECOND), "0");
+            box.write(List.of("loop1/refuses"), "losetup: /dev/loop1: set direct io failed: Invalid argument");
+            minutes.readWith(id, 123, box.read());
+            String refused = second + " lies in a file on the server's own disk, and the server refuses to write that"
+                + " file directly. What it keeps of the file in memory then counts as the memory of the app that"
+                + " writes, so an app that writes a lot, such as a database during its backup, can be stopped although"
+                + " it uses little itself. A partition or disk of its own for the app folders ends this. The server said:"
+                + " /dev/loop1: set direct io failed: Invalid argument";
+            assertThat(List.of(box.take(), box.values(loops), loopLine(id, operator)))
+                .as("step 4: the refusing root alone").containsExactly(List.of(""), List.of("1", "0", "0"),
+                    List.of(refused));
+            assertThat(loopItems(name)).as("step 4: one item to attend to").isOne();
+            minutes.readWith(id, 124, box.read());
+            assertThat(box.take()).as("step 4: not asked within the hour").isEmpty();
+
+            // 5. After the hour a helper installed without that root does not name it: what was said stands, and the
+            //    server is not asked every minute for an answer it does not give.
+            loopHelper(box, bin, first, null);
+            minutes.readWith(id, 183, box.read());
+            assertThat(List.of(box.take(), loopLine(id, operator))).as("step 5: unanswered, so it stands")
+                .containsExactly(List.of(""), List.of(refused));
+            minutes.readWith(id, 184, box.read());
+            assertThat(box.take()).as("step 5: nor asked by the next minute").isEmpty();
+
+            // 6. A second root the kernel says nothing of keeps what was said of it, and does not keep the first from
+            //    being asked and switched.
+            loopHelper(box, bin, first, second);
+            box.write(List.of(FIRST), "0");
+            box.write(List.of(SECOND), "?");
+            minutes.readWith(id, 243, box.read());
+            assertThat(List.of(box.take(), box.values(loops), loopLine(id, operator)))
+                .as("step 6: the first switched, the second as said").containsExactly(List.of(""),
+                    List.of("1", "?", "0"), List.of(refused));
+
+            // 7. Both refuse without a reason: both are named in words for several, and no reason is made up.
+            box.write(List.of(FIRST, SECOND), "0");
+            box.write(List.of("loop0/refuses", "loop1/refuses"), "");
+            minutes.readWith(id, 244, box.read());
+            String both = first + ", " + second + " lie in files on the server's own disk, and the server refuses to"
+                + " write those files directly. What it keeps of them in memory then counts as the memory of the app"
+                + " that writes, so an app that writes a lot, such as a database during its backup, can be stopped"
+                + " although it uses little itself. A partition or disk of their own for the app folders ends this.";
+            assertThat(List.of(box.take(), loopLine(id, operator))).as("step 7: both, without a reason")
+                .containsExactly(List.of(""), List.of(both));
+
+            // 8. A minute that did not read the loop devices leaves what was said; one that finds them direct ends it.
+            minutes.readWith(id, 245, "");
+            assertThat(loopLine(id, operator)).as("step 8: not read, not over").containsExactly(both);
+            box.write(List.of(FIRST, SECOND), "1");
+            minutes.readWith(id, 246, box.read());
+            assertThat(List.of(box.take(), loopLine(id, operator))).as("step 8: over")
+                .containsExactly(List.of(), List.of());
+            assertThat(loopItems(name)).as("step 8: nothing to attend to").isZero();
+        } finally {
+            while (!cleanUp.isEmpty()) {
+                cleanUp.pop().run();
+            }
+        }
+    }
+
+    /** @return the server's read line of a storage root it refuses to write directly, none for none */
+    private static List<String> loopLine(int serverId, AccessContext operator) {
+        return McpCalls.readLinesNamed(HostModel.MODEL_ID, serverId, operator, LoopDirectIo.READ_LOOPS);
+    }
+
+    /** @return how many items the attention list holds of such a root on the server of that name */
+    private static long loopItems(String name) {
+        List<AttentionItem> items = new ArrayList<>();
+        HostAttention.storageInTrouble(items);
+        return items.stream().filter(item -> CoolingWorld.say(item.title())
+            .equals("Apps on " + name + " that write a lot can be stopped for memory")).count();
     }
 
     /** @return the server's read lines of its processor boost, as the record's read says them */
