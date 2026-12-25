@@ -13133,7 +13133,11 @@
     "scope": "violations"
   },
   "runtime_image_unknown": {
-    "text": "Runtime image {$id} does not exist or is disabled",
+    "text": "Runtime image {$id} does not exist any more. Pick another one for this app.",
+    "scope": "violations"
+  },
+  "runtime_image_disabled": {
+    "text": "The runtime image {$name} is disabled. Enable it under Runtime images, or pick another one for this app.",
     "scope": "violations"
   },
   "runtime_image_no_variant": {

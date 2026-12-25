@@ -1510,7 +1510,8 @@ class ApplicationReleaseContractTest {
                 disabled.set(RuntimeImageModel.ENABLED, false);
                 Models.get(RuntimeImageModel.class).save(disabled);
                 assertThat(String.valueOf(upload(siteId, applicationId, "three").get("reason")))
-                    .as("step 9: THE ASSERTION, refused in words").contains("does not exist or is disabled");
+                    .as("step 9: THE ASSERTION, refused in words that name it")
+                    .contains("runtime image uploaded-programs-runtime is disabled");
                 assertThat(List.of(ApplicationReleases.storedCommit(servingOf(applicationId)), notLive(applicationId)))
                     .as("step 9: the one before it serves, and its page reads that the newer one waits")
                     .isEqualTo(List.of(two, ApplicationReleases.NotLive.CHANGES));

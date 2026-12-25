@@ -82,14 +82,17 @@ public final class RuntimeImages {
      * The runtime image a record is deployed on now.
      *
      * @throws Violations {@code runtime_image_required} when the record names none,
-     *         {@code runtime_image_unknown} when it names one that is gone or disabled
+     *         {@code runtime_image_unknown} when it names one that is gone,
+     *         {@code runtime_image_disabled} when it is disabled
      */
     public static @NonNull Row requireFor(@NonNull Row instance) {
 
         Row image = declaredBy(instance);
 
         if (!Boolean.TRUE.equals(image.get(RuntimeImageModel.ENABLED))) {
-            throw unknown(image.get(RuntimeImageModel.ID));
+            throw Violations.ofField(InstanceModel.RUNTIME_IMAGE_ID.getName(), image.get(RuntimeImageModel.ID),
+                HohenheimMicrocopy.VIOLATIONS.of("runtime_image_disabled")
+                    .withArg("name", String.valueOf((Object) image.get(RuntimeImageModel.NAME))));
         }
 
         return image;
@@ -118,7 +121,9 @@ public final class RuntimeImages {
         Row image = Models.get(RuntimeImageModel.class).findById(imageId);
 
         if (image == null) {
-            throw unknown(imageId);
+            throw Violations.ofField(InstanceModel.RUNTIME_IMAGE_ID.getName(), imageId,
+                HohenheimMicrocopy.VIOLATIONS.of("runtime_image_unknown")
+                    .withArg("id", String.valueOf(imageId)));
         }
 
         return image;
@@ -128,18 +133,13 @@ public final class RuntimeImages {
      * What each lane that deploys an app asks before it touches anything: the plain deploy, a workspace's source, an
      * application's new release and a move to another server, which makes the app anew there.
      *
-     * @throws Violations {@code runtime_image_unknown} when the record names an image that is gone or disabled; a
-     *         record that names none passes
+     * @throws Violations {@code runtime_image_unknown} or {@code runtime_image_disabled} for an image that is gone or
+     *         disabled; a record that names none passes
      */
     public static void requireDeployable(@NonNull Row instance) {
         if (instance.get(InstanceModel.RUNTIME_IMAGE_ID) != null) {
             requireFor(instance);
         }
-    }
-
-    private static @NonNull Violations unknown(@NonNull Integer imageId) {
-        return Violations.ofField(InstanceModel.RUNTIME_IMAGE_ID.getName(), imageId,
-            HohenheimMicrocopy.VIOLATIONS.of("runtime_image_unknown").withArg("id", String.valueOf(imageId)));
     }
 
     /**

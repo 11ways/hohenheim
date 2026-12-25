@@ -322,7 +322,7 @@ class WorkspaceKindTest {
                     () -> new InstanceMigrations().migrateTo(plain, elsewhere, null));
                 for (ThrowingCallable deploy : deploys) {
                     assertThat(catchThrowable(deploy)).as("step 2: refused").isInstanceOf(Violations.class)
-                        .hasMessageContaining("runtime_image_unknown");
+                        .hasMessageContaining("runtime_image_disabled");
                 }
                 assertThat(daemon.execs).as("step 2: no new source was checked out").hasSize(checkouts);
                 assertThat(List.of(plain, sourced)).as("step 2: and what ran still runs").allMatch(id ->

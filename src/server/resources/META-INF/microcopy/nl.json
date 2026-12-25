@@ -13133,7 +13133,11 @@
     "scope": "violations"
   },
   "runtime_image_unknown": {
-    "text": "Runtime-image {$id} bestaat niet of staat uit",
+    "text": "Runtime-image {$id} bestaat niet meer. Kies een andere voor deze app.",
+    "scope": "violations"
+  },
+  "runtime_image_disabled": {
+    "text": "De runtime-image {$name} staat uit. Zet ze aan onder Runtime-images, of kies een andere voor deze app.",
     "scope": "violations"
   },
   "runtime_image_no_variant": {
