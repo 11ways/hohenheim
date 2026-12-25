@@ -397,6 +397,7 @@ public final class InstanceMigrations {
         Resolved resolved = this.movable(instanceId);
         // A destination may create the workload from its spec.
         resolved.requireImage();
+        RuntimeImages.requireDeployable(resolved.row());
         InstanceOperationGuard.requireOperable(resolved.row());
         if (InstanceModel.INSTALL_INSTALLING.equals(
                 resolved.row().get(InstanceModel.INSTALL_STATE))) {

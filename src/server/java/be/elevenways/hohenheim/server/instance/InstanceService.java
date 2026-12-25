@@ -417,8 +417,12 @@ public final class InstanceService {
         // The workspace's own fold, on exactly the same terms: WorkspaceBuilds stays THE
         // mechanism and brings the workload up through deployWorkload below, so this is a
         // branch and never a second deploy path.
-        if (WorkspaceBuilds.deploysSource(liveRow(instanceId))) {
+        Row row = liveRow(instanceId);
+        if (WorkspaceBuilds.deploysSource(row)) {
             return new Deployed(new WorkspaceBuilds(this).deploy(instanceId, null, null, trigger).status(), null);
+        }
+        if (row != null && bring == Bring.RENEW) {
+            RuntimeImages.requireDeployable(row);
         }
         return new Deployed(deployWorkloadNow(instanceId, trigger, null, false, bring), null);
     }

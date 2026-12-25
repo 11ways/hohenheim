@@ -427,6 +427,9 @@ public final class ApplicationReleases {
                     return new Release(servingId, restarted);
                 }
 
+                // Every lane below makes a new release; what serves unchanged was answered above.
+                RuntimeImages.requireDeployable(application);
+
                 if (serving == null) {
                     DesiredSpec desired = desiredSettings(docker, application, settings);
                     source.recordIn(desired.settings());
@@ -1034,7 +1037,7 @@ public final class ApplicationReleases {
         settings.putAll(overrides);
         settings.put("crash_policy", application.get(InstanceModel.CRASH_POLICY));
         if (application.get(InstanceModel.RUNTIME_IMAGE_ID) != null) {
-            Row image = RuntimeImages.requireFor(application);
+            Row image = RuntimeImages.declaredBy(application);
             settings.put(SourceMarks.IMAGE_ID, image.get(RuntimeImageModel.ID));
             settings.put("runtime_image_context", image.get(RuntimeImageModel.BUILD_CONTEXT));
             settings.put(SourceMarks.IMAGE_REFERENCE,

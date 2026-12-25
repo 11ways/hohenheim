@@ -145,6 +145,8 @@ public final class WorkspaceBuilds {
 
         Resolved resolved = this.instances.resolve(instanceId);
         requireWorkspace(resolved);
+        // Before the checkout, which lands in the home of the workspace that runs.
+        RuntimeImages.requireDeployable(resolved.row());
         Map<String, Object> settings = resolved.settings();
 
         if (!SiteSources.hasRepository(settings)) {
@@ -333,7 +335,7 @@ public final class WorkspaceBuilds {
                   @NonNull BuildLog log) {
 
         String command = WorkspaceKind.buildCommandOf(settings,
-            RuntimeImages.requireFor(resolved.row()));
+            RuntimeImages.declaredBy(resolved.row()));
 
         if (command.isEmpty()) {
             return false;

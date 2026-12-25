@@ -11,10 +11,12 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.build.BuildLog;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceReadiness;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
@@ -39,6 +41,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -276,6 +279,76 @@ class WorkspaceKindTest {
                 .as("step 3: and the deploy-time half still refuses by the same name")
                 .isInstanceOf(Violations.class)
                 .hasMessageContaining("runtime_image_required");
+        });
+    }
+
+    /**
+     * A runtime image that is disabled refuses an app's next deploy, as its field says, before anything of the app is
+     * touched; what it ran before is stopped, brought back and deleted as ever.
+     *
+     * AIDEV-NOTE: the defect (2026-12-25): every read of the app's spec asked for an ENABLED image, so once an
+     * administrator disabled it, a running app could not be stopped or deleted any more. This daemon, as Incus, cannot
+     * tell how a container was made, so what comes back is made anew: refused there, an app stayed down after its own
+     * backup.
+     */
+    @Test
+    void aDisabledRuntimeImageRefusesTheNextDeployAlone() {
+        Db.run(datasource, () -> {
+            FakeWorkspaceDaemon daemon = FakeWorkspaceDaemon.install();
+            try {
+                InstanceService service = new InstanceService();
+                RuntimeImageModel images = Models.get(RuntimeImageModel.class);
+                int imageId = runtimeImage("ws-disabled", "hohenheim/ws-disabled:1", "hohenheim/ws-disabled", "run",
+                    null, null);
+                int plain = workspace("ws-image-disabled", imageId, HostModel.localHostId(), Map.of());
+                int sourced = workspace("ws-image-disabled-source", imageId, HostModel.localHostId(),
+                    Map.of("repository_url", "https://git.example.test/team/app.git", "branch", "main"));
+                String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, plain);
+
+                // 1. An app of files and one of a repository are deployed and run; then their image is disabled.
+                service.deploy(plain, DeployTrigger.MANUAL);
+                service.deploy(sourced, DeployTrigger.MANUAL);
+                assertThat(daemon.execs).as("step 1: the source was checked out").isNotEmpty();
+                Row image = images.findById(imageId);
+                image.set(RuntimeImageModel.ENABLED, false);
+                images.save(image);
+
+                // 2. A deploy of either is refused by name, and so is a move, which would make it anew elsewhere.
+                //    Nothing was touched: no checkout landed in the workspace that runs, and both still run.
+                int checkouts = daemon.execs.size();
+                int elsewhere = incusHost("ws-disabled-move-target");
+                List<ThrowingCallable> deploys = List.of(() -> service.deploy(plain, DeployTrigger.MANUAL),
+                    () -> service.deploy(sourced, DeployTrigger.MANUAL),
+                    () -> new InstanceMigrations().migrateTo(plain, elsewhere, null));
+                for (ThrowingCallable deploy : deploys) {
+                    assertThat(catchThrowable(deploy)).as("step 2: refused").isInstanceOf(Violations.class)
+                        .hasMessageContaining("runtime_image_unknown");
+                }
+                assertThat(daemon.execs).as("step 2: no new source was checked out").hasSize(checkouts);
+                assertThat(List.of(plain, sourced)).as("step 2: and what ran still runs").allMatch(id ->
+                    daemon.isRunning(ControllerScope.handle(ControllerScope.KIND_INSTANCE, id)));
+
+                // 3. It is stopped. Refused before, as its deploy is.
+                service.stop(plain);
+                assertThat(daemon.isRunning(handle)).as("step 3: stopped").isFalse();
+                assertThat((String) Models.get(InstanceModel.class).findById(plain).get(InstanceModel.STATUS))
+                    .as("step 3: and recorded so").isEqualTo(InstanceModel.STATUS_STOPPED);
+
+                // 4. It comes back: started by a person, and after the capture of its backup stopped it.
+                service.start(plain, DeployTrigger.MANUAL);
+                assertThat(daemon.isRunning(handle)).as("step 4: started again").isTrue();
+                service.stop(plain);
+                service.startCaptured(plain);
+                assertThat(daemon.isRunning(handle)).as("step 4: and back after a capture").isTrue();
+
+                // 5. It is deleted, its container with it.
+                service.destroy(plain);
+                assertThat(daemon.status(handle).state()).as("step 5: its container is gone")
+                    .isEqualTo(ContainerState.ABSENT);
+                assertThat(Models.get(InstanceModel.class).findById(plain)).as("step 5: and so is the app").isNull();
+            } finally {
+                FakeWorkspaceDaemon.uninstall();
+            }
         });
     }
 

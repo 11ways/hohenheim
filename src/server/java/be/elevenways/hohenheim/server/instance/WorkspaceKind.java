@@ -286,7 +286,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
 
         Row instance = requireInstance(instanceId);
-        Row image = RuntimeImages.requireFor(instance);
+        Row image = RuntimeImages.declaredBy(instance);
         String serverName = HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID));
         String runtime = runtimeOf(serverName);
         boolean incus = HostModel.RUNTIME_INCUS.equals(runtime);
@@ -383,7 +383,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
     /** Its runtime image built on the host when that lacks it. */
     @Override
     public void prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings) {
-        RuntimeImages.ensurePresent(RuntimeImages.requireFor(requireInstance(instanceId)), serverName,
+        RuntimeImages.ensurePresent(RuntimeImages.declaredBy(requireInstance(instanceId)), serverName,
             runtimeOf(serverName));
     }
 

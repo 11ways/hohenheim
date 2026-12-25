@@ -4536,7 +4536,7 @@ public final class InstanceBackups {
             declarations.add(declarationOf(volume));
         }
         Map<String, Object> runtime = built && owner.get(InstanceModel.RUNTIME_IMAGE_ID) == null ? null
-            : runtimeIdentity(RuntimeImages.requireFor(owner));
+            : runtimeIdentity(RuntimeImages.declaredBy(owner));
         if (runtime != null) {
             // The version that serves, never the one the image's row was moved to since.
             runtime.put("docker_image", made.runtimeImageReference());

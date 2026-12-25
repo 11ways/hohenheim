@@ -1503,6 +1503,17 @@ class ApplicationReleaseContractTest {
                     .as("step 8: THE ASSERTION, the newer one serves and nothing is said to be rolled back")
                     .isEqualTo(List.of(List.of(two, ApplicationReleases.NotLive.NOTHING), two,
                         ApplicationReleases.NotLive.NOTHING, true));
+
+                // 9. Its runtime image is disabled: the next program is refused in words, the one before it serves on,
+                //    and the app is still read. Before, every read of it was refused too.
+                Row disabled = Models.get(RuntimeImageModel.class).findById(runtime.get(RuntimeImageModel.ID));
+                disabled.set(RuntimeImageModel.ENABLED, false);
+                Models.get(RuntimeImageModel.class).save(disabled);
+                assertThat(String.valueOf(upload(siteId, applicationId, "three").get("reason")))
+                    .as("step 9: THE ASSERTION, refused in words").contains("does not exist or is disabled");
+                assertThat(List.of(ApplicationReleases.storedCommit(servingOf(applicationId)), notLive(applicationId)))
+                    .as("step 9: the one before it serves, and its page reads that the newer one waits")
+                    .isEqualTo(List.of(two, ApplicationReleases.NotLive.CHANGES));
             } finally {
                 Models.get(SiteModel.class).delete(siteId);
                 ApplicationReleases.destroyFor(applicationId);

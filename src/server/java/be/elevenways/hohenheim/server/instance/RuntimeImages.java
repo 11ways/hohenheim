@@ -79,12 +79,34 @@ public final class RuntimeImages {
     }
 
     /**
-     * The runtime image a record declares.
+     * The runtime image a record is deployed on now.
      *
      * @throws Violations {@code runtime_image_required} when the record names none,
      *         {@code runtime_image_unknown} when it names one that is gone or disabled
      */
     public static @NonNull Row requireFor(@NonNull Row instance) {
+
+        Row image = declaredBy(instance);
+
+        if (!Boolean.TRUE.equals(image.get(RuntimeImageModel.ENABLED))) {
+            throw unknown(image.get(RuntimeImageModel.ID));
+        }
+
+        return image;
+    }
+
+    /**
+     * The runtime image a record names, disabled or not: what every read of an app asks, and all that brings back what
+     * it was (a start, a restore, the start after its backup's capture).
+     *
+     * AIDEV-NOTE: a disabled image refuses the next deploy and nothing else (its field's help), and
+     * {@link #requireDeployable} is where: asked any later, it left a source checked out that was never served, and on
+     * a runtime that makes a stopped container anew an app down after its own backup.
+     *
+     * @throws Violations {@code runtime_image_required} when the record names none,
+     *         {@code runtime_image_unknown} when it names one that is gone
+     */
+    public static @NonNull Row declaredBy(@NonNull Row instance) {
 
         Integer imageId = instance.get(InstanceModel.RUNTIME_IMAGE_ID);
 
@@ -95,13 +117,29 @@ public final class RuntimeImages {
 
         Row image = Models.get(RuntimeImageModel.class).findById(imageId);
 
-        if (image == null || !Boolean.TRUE.equals(image.get(RuntimeImageModel.ENABLED))) {
-            throw Violations.ofField(InstanceModel.RUNTIME_IMAGE_ID.getName(), imageId,
-                HohenheimMicrocopy.VIOLATIONS.of("runtime_image_unknown")
-                    .withArg("id", String.valueOf(imageId)));
+        if (image == null) {
+            throw unknown(imageId);
         }
 
         return image;
+    }
+
+    /**
+     * What each lane that deploys an app asks before it touches anything: the plain deploy, a workspace's source, an
+     * application's new release and a move to another server, which makes the app anew there.
+     *
+     * @throws Violations {@code runtime_image_unknown} when the record names an image that is gone or disabled; a
+     *         record that names none passes
+     */
+    public static void requireDeployable(@NonNull Row instance) {
+        if (instance.get(InstanceModel.RUNTIME_IMAGE_ID) != null) {
+            requireFor(instance);
+        }
+    }
+
+    private static @NonNull Violations unknown(@NonNull Integer imageId) {
+        return Violations.ofField(InstanceModel.RUNTIME_IMAGE_ID.getName(), imageId,
+            HohenheimMicrocopy.VIOLATIONS.of("runtime_image_unknown").withArg("id", String.valueOf(imageId)));
     }
 
     /**
