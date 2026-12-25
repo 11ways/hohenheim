@@ -85,35 +85,39 @@
 # 18962 -> 25454). Nothing of Hohenheim's own code grew past its limit.
 # 2026-12-25: a picture field offers the library (zenit-media's FormMediaUpload, cms.zenitmedia.js +3.9 KB raw);
 # Hohenheim itself added nothing client side.
-cms.app.js.raw=2152036 measured=2049558
-cms.app.js.gzip=674386 measured=642272
-cms.hohenheim.js.raw=1251144 measured=1191565
-cms.hohenheim.js.gzip=337400 measured=321333
-cms.js.raw=3010025 measured=2866690
-cms.js.gzip=1023364 measured=974632
-cms.plumage-calendar.js.raw=182212 measured=173535
-cms.plumage-calendar.js.gzip=55632 measured=52982
+# 2026-12-25: a record can be written on its own page. What draws it is a file of its own, cms.zenitcms-on-page.js
+# (raw 85877, gzip 28454), asked for only there; the other files are measured anew.
+cms.js.raw=3028566 measured=2884348
+cms.js.gzip=1028495 measured=979519
+cms.app.js.raw=2166160 measured=2063009
+cms.app.js.gzip=679784 measured=647413
+cms.hohenheim.js.raw=1250197 measured=1190663
+cms.hohenheim.js.gzip=336918 measured=320874
+cms.plumage.js.raw=2306385 measured=2196557
+cms.plumage.js.gzip=619331 measured=589839
+cms.plumage-calendar.js.raw=182007 measured=173340
+cms.plumage-calendar.js.gzip=55528 measured=52883
 cms.plumage-chart.js.raw=131336 measured=125081
 cms.plumage-chart.js.gzip=43145 measured=41090
-cms.plumage-media.js.raw=126934 measured=120889
-cms.plumage-media.js.gzip=40436 measured=38510
-cms.plumage-nav-menu-editor.js.raw=97972 measured=93306
-cms.plumage-nav-menu-editor.js.gzip=26727 measured=25454
-cms.plumage.js.raw=2309809 measured=2199818
-cms.plumage.js.gzip=621030 measured=591457
+cms.plumage-media.js.raw=127483 measured=121412
+cms.plumage-media.js.gzip=40639 measured=38703
+cms.plumage-nav-menu-editor.js.raw=97915 measured=93252
+cms.plumage-nav-menu-editor.js.gzip=26699 measured=25427
 cms.zenit3d.js.raw=3884 measured=3699
 cms.zenit3d.js.gzip=1953 measured=1860
-cms.zenitauth.js.raw=465282 measured=443125
-cms.zenitauth.js.gzip=130628 measured=124407
-cms.zenitcms.js.raw=1289929 measured=1228503
-cms.zenitcms.js.gzip=343101 measured=326762
-cms.zenitforms.js.raw=657736 measured=626415
-cms.zenitforms.js.gzip=181453 measured=172812
+cms.zenitauth.js.raw=465234 measured=443080
+cms.zenitauth.js.gzip=130585 measured=124366
+cms.zenitcms.js.raw=1289895 measured=1228471
+cms.zenitcms.js.gzip=343130 measured=326790
+cms.zenitforms.js.raw=669876 measured=637977
+cms.zenitforms.js.gzip=184235 measured=175461
 cms.zenitkvm.js.raw=8701 measured=8286
 cms.zenitkvm.js.gzip=3858 measured=3674
-cms.zenitmedia.js.raw=56353 measured=53669
-cms.zenitmedia.js.gzip=19091 measured=18181
-cms.zenitnotifications.js.raw=114692 measured=109230
-cms.zenitnotifications.js.gzip=34593 measured=32945
-cms.zenitwidget.js.raw=157284 measured=149794
-cms.zenitwidget.js.gzip=47235 measured=44985
+cms.zenitmedia.js.raw=56368 measured=53683
+cms.zenitmedia.js.gzip=19107 measured=18197
+cms.zenitnotifications.js.raw=114597 measured=109140
+cms.zenitnotifications.js.gzip=34541 measured=32896
+cms.zenitwidget.js.raw=157248 measured=149760
+cms.zenitwidget.js.gzip=47191 measured=44943
+cms.zenitcms-on-page.js.raw=90171 measured=85877
+cms.zenitcms-on-page.js.gzip=29877 measured=28454
