@@ -4,6 +4,13 @@
 # /bin/bash).
 FROM node:16-bullseye-slim
 
+# Bullseye is EOL since 2026-08-31: its security packages left deb.debian.org for archive.debian.org while the old
+# index still answers, so `apt-get install` ends in a 404 per package (seen 2026-12-25). The sources are rewritten and
+# their Valid-Until check is off as in ../node-12/Dockerfile, whose reasons hold here too.
+RUN rm -f /etc/apt/sources.list.d/*.list \
+ && printf 'deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n' > /etc/apt/sources.list \
+ && printf 'Acquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99no-check-valid-until
+
 # python3/make/g++: node-gyp, so an npm install with a native module that ships no
 # prebuilt binary (measured 2026-08-29: alchemymvc's @picturae/mmmagic) builds
 # instead of failing -- a Node runtime that cannot install native modules is not one.

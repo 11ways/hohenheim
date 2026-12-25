@@ -117,11 +117,12 @@ public final class RuntimeImageSeeder implements Seeder {
         // apps, which run on EOL Node (16.13.2, 12.18.2/12.16.2 and 10.15.3 in production).
         // The base tags are the last releases of those lines, so the runtime is newer than
         // the app was pinned to but the major -- the only thing Alchemy's native modules care
-        // about -- matches. node-12's and node-10's Dockerfiles carry the archive.debian.org
-        // rewrite buster needs. Tag :2 of these three adds the exiv2 command (as :3 of node-18 and up).
+        // about -- matches. All three Dockerfiles carry the archive.debian.org rewrite their EOL Debian needs. Tag :2
+        // of these three adds the exiv2 command (as :3 of node-18 and up); tag :3 of node-16 is the first with that
+        // rewrite, as :2 could no longer be built once bullseye's security packages were archived.
         new Builtin("node-16",
             "Node.js 16 on Debian, for a legacy app that cannot run on a current release.",
-            "code", "hohenheim/node-16:2", "images/node-16",
+            "code", "hohenheim/node-16:3", "images/node-16",
             "npm start", 3000, "npm ci && npm run build --if-present", null).onNode(NodeHeap.BY_THE_MACHINE),
 
         new Builtin("node-12",
