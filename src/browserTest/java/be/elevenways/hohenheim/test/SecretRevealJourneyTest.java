@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.cms.HohenheimSecrets;
 import be.elevenways.hohenheim.source.GitSourceSchema;
+import be.elevenways.protoblast.testsupport.browser.PlaywrightEngine;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.orm.activity.ZenitActivityAction;
@@ -45,7 +46,7 @@ class SecretRevealJourneyTest extends HohenheimTestBase {
 
     @Override
     protected void configureContext(BrowserContext context) {
-        context.grantPermissions(List.of("clipboard-read", "clipboard-write"));
+        PlaywrightEngine.declared().grantClipboard(context);
     }
 
     @Test
