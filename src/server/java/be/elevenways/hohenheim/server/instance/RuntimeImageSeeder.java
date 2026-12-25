@@ -198,7 +198,7 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin("java-25-media",
             "Temurin JDK 25 with Sketerm's headless browser, ffmpeg, fpcalc and Python, for a Zenit app that works"
                 + " with audio and video.",
-            "flask", "hohenheim/java-25-media:2", "images/java-25-media",
+            "flask", "hohenheim/java-25-media:3", "images/java-25-media",
             "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096, LARGE_BUILD_SECONDS));
 
     public RuntimeImageSeeder() {
