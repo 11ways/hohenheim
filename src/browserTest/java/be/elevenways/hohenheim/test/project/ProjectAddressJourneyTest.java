@@ -98,6 +98,7 @@ import be.elevenways.zenit.auth.server.RecordSharing;
 import be.elevenways.zenit.auth.server.identity.AutoProvisioningSink;
 import be.elevenways.zenit.auth.server.identity.IdentityProviderRegistry;
 import be.elevenways.zenit.auth.server.identity.proteus.ProteusIdentityProvider;
+import be.elevenways.zenit.auth.server.session.SessionSignIn;
 import be.elevenways.zenit.auth.test.FakeProteus;
 import be.elevenways.zenit.auth.test.RecordHistory;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
@@ -131,6 +132,7 @@ import be.elevenways.zenit.common.routing.Door;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.session.SessionToken;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.validation.Violations;
@@ -1576,6 +1578,23 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             String home = cookieOf(atDoor(port, ROWAN, member[1], member[0]));
             assertThat(atDoor(port, ROWAN, "/manage/apps", home)).as("step 10: Rowan's home").startsWith("HTTP/1.1 200")
                 .contains(PREFIX + "Rowan");
+
+            // 10a. With "Keep me signed in on this device" ticked on the address's own sign-in page, the choice crosses the
+            //      main address and the realm in the trip's own state, the realm asked to ask nothing: his session there
+            //      is kept, where the one of step 10 is not.
+            String signInPage = ProxyTestSupport.rawRequest(port, ROWAN, "/login", "Accept: text/html");
+            Matcher ticked = Pattern.compile("href=\"(" + Pattern.quote(start) + "\\?(?:[^\"]*&amp;)?keep=(?!no\\b)[^\"]+)\"")
+                .matcher(signInPage);
+            assertThat(ticked.find()).as("step 10a: a way in for the ticked box").isTrue();
+            String[] keeping = tripTo(port, ROWAN, ticked.group(1).replace("&amp;", "&"), cookieOf(signInPage), realm,
+                person);
+            assertThat(realm.lastRequest("create_login_session")).as("step 10a: asked once")
+                .doesNotContainKey("offer_keep_signed_in");
+            String kept = cookieOf(atDoor(port, ROWAN, keeping[1], keeping[0]));
+            assertThat(SessionSignIn.isKept(Zenit.getSessionStore().get(SessionToken.of(kept))))
+                .as("step 10a: THE ASSERTION -- kept at the address").isTrue();
+            assertThat(SessionSignIn.isKept(Zenit.getSessionStore().get(SessionToken.of(home))))
+                .as("step 10a: the unticked one is not").isFalse();
 
             // 11. A code lives seconds: past them it is a failed sign-in.
             String[] late = tripTo(port, ROWAN, realm, person);
@@ -3177,11 +3196,20 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
      * @return the browser's session at the address and the path of the arrival the main address sent it to
      */
     private String[] tripTo(int port, String host, FakeProteus realm, FakeProteus.Person person) throws Exception {
-        String departed = ProxyTestSupport.rawRequest(port, host, "/login/" + REALM + "/start", "Accept: text/html");
+        return tripTo(port, host, "/login/" + REALM + "/start", null, realm, person);
+    }
+
+    /** {@link #tripTo(int, String, FakeProteus, FakeProteus.Person)} from a link of a page {@code session} was shown. */
+    private String[] tripTo(int port, String host, String start, String session, FakeProteus realm,
+                            FakeProteus.Person person) throws Exception {
+        String departed = session == null ? ProxyTestSupport.rawRequest(port, host, start, "Accept: text/html")
+            : atDoor(port, host, start, session);
         String relayed = main(pathOf(ProxyTestSupport.headerValue(departed, "Location")), null);
         String called = main(pathOf(realm.signIn(ProxyTestSupport.headerValue(relayed, "Location"), person)),
             cookieOf(relayed));
-        return new String[] {cookieOf(departed), pathOf(ProxyTestSupport.headerValue(called, "Location"))};
+        String minted = cookieOf(departed);
+        return new String[] {minted == null ? session : minted,
+            pathOf(ProxyTestSupport.headerValue(called, "Location"))};
     }
 
     /** @return the raw answer of a GET on the main address, in the browser holding {@code session} (null: none) */
