@@ -445,6 +445,17 @@ class SiteOwnFilesJourneyTest {
             .as("step 14: a dot name refuses the archive").isEqualTo("files_archive_name_refused");
         assertThat(Files.exists(storage.resolve("sites/" + siteId + "/ok.txt"))).as("step 14: nothing of it stored")
             .isFalse();
+        Path damaged = zipOf(Map.of("bad.txt", "bad"));
+        byte[] bytes = Files.readAllBytes(damaged);
+        // The CRC the zip's directory states of the entry, 30 bytes before its name there.
+        bytes[new String(bytes, StandardCharsets.ISO_8859_1).lastIndexOf("bad.txt") - 30] ^= 1;
+        verbs.uploadFrom(root, "/damaged.zip", Files.write(damaged, bytes), false);
+        Throwable refused = catchThrowable(() -> verbs.extract(root, "/damaged.zip", "/", ProgressSink.SILENT));
+        assertThat(keyOf(refused)).as("step 14: a damaged entry refuses the archive").isEqualTo(
+            "files_archive_broken_entry");
+        assertThat(messageOf(refused).args().asMap()).as("step 14: by its name").containsEntry("entry", "bad.txt");
+        assertThat(Files.exists(storage.resolve("sites/" + siteId + "/bad.txt"))).as("step 14: nothing of it either")
+            .isFalse();
         InstanceFiles.Archived packed = verbs.pack(root, "/docs", "/docs.tar.gz", ProgressSink.SILENT);
         assertThat(packed.files()).as("step 14: the folder's two files packed").isEqualTo(2);
         List<String> names = new ArrayList<>();

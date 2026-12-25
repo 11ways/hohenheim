@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
+import java.util.zip.ZipException;
 
 /**
  * THE judgement of an archive unpacked into a folder: a first pass over the whole archive refuses it before a byte
@@ -30,7 +31,8 @@ import java.util.function.Predicate;
  * AIDEV-NOTE: what the first pass refuses, the whole archive with it: an entry naming an absolute path or a
  * {@code ..} part (or a NUL), an entry passing through a link the archive made or through anything in the folder that
  * is not a real directory, a path the archive names both as a link and as a folder, a hard link, a name the tree
- * cannot hold, a file or link where a managed configuration file's folder is, and past the declared limits (entries,
+ * cannot hold, a file or link where a managed configuration file's folder is, a zip entry that is not what the zip's
+ * directory states of it (its size and CRC-32), and past the declared limits (entries,
  * one entry's bytes, all of them together, counted as the archive is read: a zip as it inflates, a tar's every byte,
  * headers included). What it leaves out and counts: device nodes, FIFOs and sockets, every link where the tree keeps
  * none, and a link it cannot prove to stay inside the folder (an absolute one, one climbing out of the folder, one
@@ -171,7 +173,7 @@ final class ArchiveUnpack {
                                 .withArg("bytes", this.limits.maxUnpackedBytes()));
                         }
                         if (this.format == ArchiveFormat.ZIP) {
-                            requireHolds(reader.body(), entry.size(), path);
+                            requireHolds(reader.body(), path);
                         }
                         files++;
                         placed.add(path);
@@ -439,10 +441,14 @@ final class ArchiveUnpack {
         return false;
     }
 
-    /** Refuses a zip entry whose header claims other bytes than it inflates to: its size is what a tar entry says. */
-    private static void requireHolds(@NonNull InputStream body, long claimed, @NonNull String path) throws IOException {
-        long held = body.transferTo(OutputStream.nullOutputStream());
-        if (held != claimed) {
+    /**
+     * Refuses a zip holding an entry that is not what the zip's directory states of it, its size included: that size is
+     * what the tree writes a file by.
+     */
+    private static void requireHolds(@NonNull InputStream body, @NonNull String path) throws IOException {
+        try {
+            body.transferTo(OutputStream.nullOutputStream());
+        } catch (ZipException damaged) {
             throw refused("files_archive_broken_entry", path);
         }
     }
