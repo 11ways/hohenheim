@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.application.SourceMarks;
+import be.elevenways.hohenheim.server.docker.DockerReclaim;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -62,18 +63,28 @@ public final class RuntimeImageSeeder implements Seeder {
      *                            suffice
      * @param buildTimeoutSeconds the wall clock its build needs at least, above the build settings' own; null when
      *                            those suffice
+     * @param nodeHeap            how its Node.js is told the memory its container may use; null when its programs read
+     *                            that themselves, or it runs no Node.js
      */
     record Builtin(@NonNull String name, @NonNull String description, @NonNull String icon,
                    @NonNull String dockerImage, @NonNull String buildContext, @Nullable String defaultCommand,
                    @Nullable Integer defaultPort, @Nullable String defaultBuildCommand,
-                   @Nullable Integer buildMemoryMb, @Nullable Integer buildTimeoutSeconds) {
+                   @Nullable Integer buildMemoryMb, @Nullable Integer buildTimeoutSeconds,
+                   @Nullable NodeHeap nodeHeap) {
 
         /** A built-in whose build the build settings' wall clock suffices for. */
         Builtin(@NonNull String name, @NonNull String description, @NonNull String icon,
                 @NonNull String dockerImage, @NonNull String buildContext, @Nullable String defaultCommand,
                 @Nullable Integer defaultPort, @Nullable String defaultBuildCommand, @Nullable Integer buildMemoryMb) {
             this(name, description, icon, dockerImage, buildContext, defaultCommand, defaultPort, defaultBuildCommand,
-                buildMemoryMb, null);
+                buildMemoryMb, null, null);
+        }
+
+        /** This built-in, which runs a Node.js told its memory so. */
+        @NonNull Builtin onNode(@NonNull NodeHeap heap) {
+            return new Builtin(this.name, this.description, this.icon, this.dockerImage, this.buildContext,
+                this.defaultCommand, this.defaultPort, this.defaultBuildCommand, this.buildMemoryMb,
+                this.buildTimeoutSeconds, heap);
         }
     }
 
@@ -85,7 +96,7 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin("node-22",
             "Node.js 22 on Debian, with npm, git and a login shell.",
             "code", "hohenheim/node-22:1", "images/node-22",
-            "npm start", 3000, "npm ci && npm run build --if-present", null),
+            "npm start", 3000, "npm ci && npm run build --if-present", null).onNode(NodeHeap.BY_ITS_LIMIT),
 
         new Builtin("java-21",
             "Temurin JDK 21 with Gradle and Maven homes inside the data directory.",
@@ -111,17 +122,17 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin("node-16",
             "Node.js 16 on Debian, for a legacy app that cannot run on a current release.",
             "code", "hohenheim/node-16:2", "images/node-16",
-            "npm start", 3000, "npm ci && npm run build --if-present", null),
+            "npm start", 3000, "npm ci && npm run build --if-present", null).onNode(NodeHeap.BY_THE_MACHINE),
 
         new Builtin("node-12",
             "Node.js 12 on Debian buster, for a legacy app that cannot run on a current release.",
             "code", "hohenheim/node-12:2", "images/node-12",
-            "npm start", 3000, "npm ci && npm run build --if-present", null),
+            "npm start", 3000, "npm ci && npm run build --if-present", null).onNode(NodeHeap.BY_THE_MACHINE),
 
         new Builtin("node-10",
             "Node.js 10 on Debian buster, the oldest runtime still offered.",
             "code", "hohenheim/node-10:2", "images/node-10",
-            "npm start", 3000, "npm ci && npm run build --if-present", null),
+            "npm start", 3000, "npm ci && npm run build --if-present", null).onNode(NodeHeap.BY_THE_MACHINE),
 
         // AIDEV-NOTE: java-25 exists because the Zenit chain targets Java 25 (its apps
         // declare sourceCompatibility VERSION_25), so a Zenit application cannot run on
@@ -144,17 +155,17 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin("node-18",
             "Node.js 18 on Ubuntu 22.04, with the image and graphics libraries a copied legacy site links.",
             "code", "hohenheim/node-18:3", "images/node-18",
-            "npm start", 3000, "npm ci && npm run build --if-present", null),
+            "npm start", 3000, "npm ci && npm run build --if-present", null).onNode(NodeHeap.BY_THE_MACHINE),
 
         new Builtin("node-20",
             "Node.js 20 on Ubuntu 22.04, with the image and graphics libraries a copied legacy site links.",
             "code", "hohenheim/node-20:3", "images/node-20",
-            "npm start", 3000, "npm ci && npm run build --if-present", null),
+            "npm start", 3000, "npm ci && npm run build --if-present", null).onNode(NodeHeap.BY_ITS_LIMIT),
 
         new Builtin("node-24",
             "Node.js 24 on Ubuntu 22.04, with the image and graphics libraries a copied legacy site links.",
             "code", "hohenheim/node-24:3", "images/node-24",
-            "npm start", 3000, "npm ci && npm run build --if-present", null),
+            "npm start", 3000, "npm ci && npm run build --if-present", null).onNode(NodeHeap.BY_ITS_LIMIT),
 
         // AIDEV-NOTE: 4096 MiB, because the build was killed for memory at 2.05 GB under the default 2048 (live,
         // 2026-12-04) and built under 6144. Kaniko's --reproducible rewrite (DockerfileBuilder) holds the image's
@@ -164,7 +175,8 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin("node-24-chrome",
             "Node.js 24 on Ubuntu 22.04 with Chrome and Ghostscript, for an app that prints its own PDFs.",
             "code", "hohenheim/node-24-chrome:3", "images/node-24-chrome",
-            "npm start", 3000, "npm ci && npm run build --if-present", 4096, LARGE_BUILD_SECONDS),
+            "npm start", 3000, "npm ci && npm run build --if-present", 4096, LARGE_BUILD_SECONDS,
+            NodeHeap.BY_ITS_LIMIT),
 
         // AIDEV-NOTE: kerberos-kdc is the image of the "Kerberos KDC" starter template's container app (KerberosKdc),
         // a built-in so every server builds it from its packaged context as a workspace's runtime is built
@@ -184,7 +196,7 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin("java-25-browsing",
             "Temurin JDK 25 with Sketerm's headless browser, for a Zenit app that prints PDFs or drives web pages.",
             "flask", "hohenheim/java-25-browsing:2", "images/java-25-browsing",
-            "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096, LARGE_BUILD_SECONDS),
+            "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096, LARGE_BUILD_SECONDS, null),
 
         // AIDEV-NOTE: java-25-media is java-25-browsing plus ffmpeg, fpcalc and Python with venv, for a Zenit app that
         // reads, fingerprints and converts audio (Ampcove, RULINGS 2026-12-16 01:20). Its own image for the reason
@@ -194,7 +206,7 @@ public final class RuntimeImageSeeder implements Seeder {
             "Temurin JDK 25 with Sketerm's headless browser, ffmpeg, fpcalc and Python, for a Zenit app that works"
                 + " with audio and video.",
             "flask", "hohenheim/java-25-media:2", "images/java-25-media",
-            "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096, LARGE_BUILD_SECONDS));
+            "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096, LARGE_BUILD_SECONDS, null));
 
     public RuntimeImageSeeder() {
     }
@@ -231,6 +243,30 @@ public final class RuntimeImageSeeder implements Seeder {
     public static @Nullable Integer buildTimeoutSecondsOf(@NonNull Row image) {
         Builtin declared = declaredOf(image);
         return declared == null ? null : declared.buildTimeoutSeconds();
+    }
+
+    /**
+     * @return how the Node.js of a runtime image is told its memory, as the built-in whose recipe it is built from
+     *         declares it; null for a recipe that runs none, or an image without one of these recipes
+     */
+    public static @Nullable NodeHeap nodeHeapOf(@NonNull Row image) {
+        for (Builtin declared : BUILTINS) {
+            if (declared.buildContext().equals(image.get(RuntimeImageModel.BUILD_CONTEXT))) {
+                return declared.nodeHeap();
+            }
+        }
+        return null;
+    }
+
+    /** @return the built-in an image reference names, in any version of it; null for any other image */
+    static @Nullable Builtin named(@NonNull String reference) {
+        String repository = DockerReclaim.repositoryOf(reference.trim());
+        for (Builtin declared : BUILTINS) {
+            if (DockerReclaim.repositoryOf(declared.dockerImage()).equals(repository)) {
+                return declared;
+            }
+        }
+        return null;
     }
 
     /** @return the built-in this code declares under the image's name, null for an image of the server's own */

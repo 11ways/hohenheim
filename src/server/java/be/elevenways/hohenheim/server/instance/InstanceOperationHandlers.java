@@ -462,6 +462,12 @@ public final class InstanceOperationHandlers {
             boolean admin = HohenheimAccess.isAdmin(access);
             stopLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
+            // What Hohenheim itself sets in an app's environment when it makes its container (NodeHeap), stored on no
+            // variable's row, to whoever may read the app's variables.
+            if (InstanceVariableOperations.LIST_VARIABLES.gate().admits(access)) {
+                heapLines(apps, access).forEach((key, line) ->
+                    lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
+            }
             memoryLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             backupLines(apps, access).forEach((key, line) ->
@@ -586,6 +592,20 @@ public final class InstanceOperationHandlers {
     }
 
     private InstanceOperationHandlers() {
+    }
+
+    /** @return per key of an app whose Node.js is told its memory, what it is told, in the reader's words */
+    private static @NonNull Map<String, RecordReadLines.Line> heapLines(@NonNull List<Row> apps,
+                                                                       @NonNull AccessContext access) {
+        Map<String, RecordReadLines.Line> lines = new HashMap<>();
+        for (Row app : apps) {
+            NodeHeap.Given heap = authored(app) ? NodeHeap.givenTo(app) : null;
+            if (heap != null) {
+                lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), new RecordReadLines.Line(
+                    "environment " + heap.variable(), heap.option() + " (" + access.text(heap.said()) + ")"));
+            }
+        }
+        return lines;
     }
 
     /**

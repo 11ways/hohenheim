@@ -630,6 +630,19 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .doesNotContain(HohenheimSettings.Sftp.ENABLED.getPath());
             assertThat(appRead.text()).as("step 8: what its host books for it, set no reserved memory (R3, H15)")
                 .contains("memory booked: ").contains("because no reserved memory is set");
+            // 8a. An app on a Node.js that would not read its limit: its read says what Hohenheim sets in its
+            //     environment beside the variables the list names, with the figure and where it comes from.
+            Row noded = Models.get(InstanceModel.class).findById(appId);
+            Object plain = noded.get(InstanceModel.SETTINGS);
+            noded.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "hohenheim/node-16:2",
+                "memory_limit_mb", 1024)));
+            Models.get(InstanceModel.class).save(noded);
+            assertThat(admin.call("read", Map.of("codes", List.of(appCode))).text()).as("step 8a: told its memory")
+                .contains("environment NODE_OPTIONS: --max-old-space-size=704 (Set by Hohenheim: ");
+            noded.set(InstanceModel.SETTINGS, plain);
+            Models.get(InstanceModel.class).save(noded);
+            assertThat(appRead.text()).as("step 8a: another image's app is told nothing")
+                .doesNotContain("environment NODE_OPTIONS");
             // 8b. A file past the tools' bound is refused in words that name the way it does go, SFTP, and who turns
             //     it on, never "here"; a managed file, a folder holding one and an archive entry landing on one name the
             //     tool that sets it, never a panel tab.

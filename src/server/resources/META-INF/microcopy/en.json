@@ -28308,5 +28308,6 @@
   "rolled_back_unnamed_detail": {"text": "This app was rolled back: the version from before its last deploy runs. A deploy brings the newer one back.", "scope": "app_health"},
   "back_up_waits_wind_down": {"text": "Waits until the previous version of {$app} finished its last requests and stopped", "scope": "instance"},
   "instance_backup_winding_down": {"text": "No backup of {$name} was made: it changed to another version a moment ago and the previous one has not stopped yet. Try again in a few minutes.", "scope": "violations"},
-  "instance_backup_former_runs": {"text": "No backup of {$name} was made: an earlier version of it still runs beside the one that serves, so its files could change under the backup. Stop {$name} and start it again, then back it up.", "scope": "violations"}
+  "instance_backup_former_runs": {"text": "No backup of {$name} was made: an earlier version of it still runs beside the one that serves, so its files could change under the backup. Stop {$name} and start it again, then back it up.", "scope": "violations"},
+  "variable_node_heap": {"text": "Set by Hohenheim: the {$heap :bytes} its Node.js may use for objects, of the {$limit :bytes} this app may use in all. A running app takes it up at its next restart at the latest. An option of the app's own that sizes the heap, in its NODE_OPTIONS or its start command, counts instead.", "scope": "instance_variable"}
 }

@@ -1,6 +1,7 @@
 {#- Variables tab on an app (InstanceVariablesPage), the same for an app of this server and of a linked one: every
     variable of its own with the presses changing and removing it, each opening its dialog, and the names its settings
-    hold, set and changed there. A secret's value is never in this page. `deploys`: a change waits for the app's next
+    hold, set and changed there, and what Hohenheim itself gives the app beside them (`line.given`). A secret's value
+    is never in this page. `deploys`: a change waits for the app's next
     deploy, else for its next start. -#}
 {% default t(scope: "instance_variable") %}
 {% declare title: String %}
@@ -44,6 +45,8 @@
                             <pl-table-cell label={% t("variable_value", scope: "hohenheim_field") %}>
                                 {% if line.settings != null %}
                                 <a use:Zenit.route={% line.settings %}>{{ t("variable_in_settings") }}</a>{% if line.overridden %} <span class="text-muted" data-hh-app-variable-overridden>{{ t("variable_in_settings_overridden", name: line.key) }}</span>{% /if %}
+                                {% elseif line.given != null %}
+                                <span class="font-mono">{{ line.value }}</span> <span class="text-muted" data-hh-app-variable-given>{{ line.given }}</span>
                                 {% elseif line.byItself %}
                                 <span class="text-muted">{{ t("variable_set_by_hohenheim", scope: "hohenheim_field") }}</span>
                                 {% elseif line.value != null %}

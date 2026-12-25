@@ -187,6 +187,33 @@ class InstanceVariablesSectionTest extends HohenheimTestBase {
         assertThat(TabPresses.lines(HohenheimSlugs.ADMIN, ownInstance, admin)).as("step 9: the setting counts again")
             .filteredOn(line -> line.key().equals("ZZ_PLAIN")).singleElement()
             .satisfies(line -> assertThat(line.overridden()).isFalse());
+
+        // 10. Moved onto a Node.js that does not read its container's limit, the app is told its memory by Hohenheim: a
+        //     line of its own, in words and offering nothing to press, beside a NODE_OPTIONS of the app's that says
+        //     nothing of the heap and in place of none that does.
+        Row noded = Models.get(InstanceModel.class).findById(ownInstance);
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(noded));
+        settings.put("image", "hohenheim/node-16");
+        settings.put("tag", "2");
+        settings.put("memory_limit_mb", 1024);
+        noded.set(InstanceModel.SETTINGS, settings);
+        Models.get(InstanceModel.class).save(noded);
+        TabPresses.set(HohenheimSlugs.ADMIN, ownInstance, Map.of("key", "NODE_OPTIONS", "kind", "plain", "plain_value",
+            "--enable-source-maps"), admin);
+        assertThat(TabPresses.lines(HohenheimSlugs.ADMIN, ownInstance, admin)).as("step 10: its own and what is given")
+            .filteredOn(line -> line.key().equals("NODE_OPTIONS")).extracting(InstanceVariableLine::at)
+            .containsExactly("variable:NODE_OPTIONS", "given:NODE_OPTIONS");
+        assertThat(TabPresses.lines(HohenheimSlugs.MANAGE, ownInstance, delegate)).as("step 10: ASSERTED, in words")
+            .filteredOn(line -> line.at().equals("given:NODE_OPTIONS")).singleElement().satisfies(line -> {
+                assertThat(line.value()).isEqualTo("--max-old-space-size=704");
+                assertThat(line.given()).contains("704 MB").contains("1 GB").contains("next restart");
+                assertThat(line.change() == null && line.remove() == null).isTrue();
+            });
+        TabPresses.press(line("NODE_OPTIONS", admin).change(), Map.of("kind", "plain", "plain_value",
+            "--max-old-space-size=900"), admin);
+        assertThat(TabPresses.lines(HohenheimSlugs.ADMIN, ownInstance, admin)).as("step 10: what the app says wins")
+            .filteredOn(line -> line.key().equals("NODE_OPTIONS")).extracting(InstanceVariableLine::value)
+            .containsExactly("--max-old-space-size=900");
     }
 
     private static InstanceVariableLine line(String key, AccessContext access) {

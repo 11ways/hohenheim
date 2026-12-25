@@ -520,6 +520,18 @@ public record InstanceSpec(@NonNull String handle,
             this.guestSystem, cards, this.importedNameServer);
     }
 
+    /** A copy given this environment. */
+    public @NonNull InstanceSpec withEnv(@NonNull Map<String, String> given) {
+        return new InstanceSpec(this.handle, this.image, this.command, this.entrypoint, given, this.volumes,
+            this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
+            this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
+            this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
+            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb, this.tpm,
+            this.controllerStarts, this.deviceFiles, this.guestDrivers,
+            this.guestSystem, this.networkCards, this.importedNameServer);
+    }
+
     /**
      * The FIRST declared publication, or null -- the single-publication reading every
      * one-port tier already had. Derived from {@link #publications()}, which stays the

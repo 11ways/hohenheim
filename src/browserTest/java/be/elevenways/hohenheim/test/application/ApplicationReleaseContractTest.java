@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.application.SourceMarks;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
@@ -449,6 +450,109 @@ class ApplicationReleaseContractTest {
                 assertThat(List.of(daemon.hasImage(oldBase), daemon.hasImage(newBase)))
                     .as("step 5: THE ASSERTION, the old recipe's image goes once no release records it")
                     .containsExactly(false, true);
+            } finally {
+                ApplicationReleases.destroyFor(applicationId);
+            }
+        });
+    }
+
+    /**
+     * An app on a Node.js that does not read its container's limit is told it by Hohenheim, and nothing the app or its
+     * release records says so: a release made before Hohenheim told it is unchanged, gets it at its next restart, and
+     * a release brought back is told by the limit it was made with.
+     */
+    @Test
+    void aReleaseOnANodeImageIsToldItsMemoryAndNothingReadsAsChangedForItJourney() throws Exception {
+        Path artifact = Files.createTempFile("node-heap-app", ".jar");
+        Files.writeString(artifact, "release-one", StandardCharsets.UTF_8);
+        Db.run(datasource, () -> {
+            int applicationId = application("node-heap-app");
+            Row runtime = Models.get(RuntimeImageModel.class).createEmptyRow();
+            runtime.set(RuntimeImageModel.NAME, "node-heap-runtime");
+            runtime.set(RuntimeImageModel.ENABLED, true);
+            runtime.set(RuntimeImageModel.DOCKER_IMAGE, "hohenheim/node-16:2");
+            runtime.set(RuntimeImageModel.BUILD_CONTEXT, "images/node-16");
+            runtime.set(RuntimeImageModel.DEFAULT_COMMAND, "node app.jar");
+            runtime.set(RuntimeImageModel.DEFAULT_PORT, 8080);
+            runtime.set(RuntimeImageModel.WORKDIR, "/home/site");
+            Models.get(RuntimeImageModel.class).save(runtime);
+            Row app = Models.get(InstanceModel.class).findById(applicationId);
+            app.set(InstanceModel.RUNTIME_IMAGE_ID, runtime.get(RuntimeImageModel.ID));
+            Models.get(InstanceModel.class).save(app);
+            Map<String, Object> source = new LinkedHashMap<>(Map.of("artifact_path", artifact.toString(),
+                "commit_sha", "d".repeat(64), "builder", "dockerfile", "dockerfile", "Dockerfile",
+                "memory_limit_mb", 1024));
+            try {
+                // 1. Its container is made with the figure of its limit; neither its release nor the app stores it.
+                pull(new HostService().clientFor(HostModel.localHostId()), RuntimeImageBuilds.reference(runtime));
+                converge(applicationId, source);
+                Row first = servingOf(applicationId);
+                int firstId = first.get(InstanceModel.ID);
+                String handle = FakeDockerDaemon.handleOf(firstId);
+                assertThat(daemon.envOf(handle)).as("step 1: THE ASSERTION, told")
+                    .containsEntry("NODE_OPTIONS", "--max-old-space-size=704");
+                assertThat(String.valueOf(settingsOf(first)) + new InstanceVariables().ownValuesFor(firstId))
+                    .as("step 1: and nothing stored says it").doesNotContain("max-old-space-size");
+                await("step 1: the first release settled", () -> ReleaseSettling.settled(applicationId));
+
+                // 2. The same release as an earlier Hohenheim made it, told nothing: no change waits and a deploy
+                //    finds nothing to do, the container left running as it is.
+                daemon.madeWithout(handle, "NODE_OPTIONS");
+                assertThat(notLive(applicationId)).as("step 2: THE ASSERTION, nothing waits")
+                    .isEqualTo(ApplicationReleases.NotLive.NOTHING);
+                assertThat(List.of(ApplicationReleases.converge(applicationId, Map.of()).instanceId(),
+                        daemon.envOf(handle).containsKey("NODE_OPTIONS")))
+                    .as("step 2: a deploy leaves it").containsExactly(firstId, false);
+
+                // 3. Its restart is the same release, its container made again with it.
+                new InstanceService().restart(applicationId, DeployTrigger.MANUAL);
+                assertThat(List.of(servingOf(applicationId).get(InstanceModel.ID), daemon.isRunning(handle)))
+                    .as("step 3: the same release runs").containsExactly(firstId, true);
+                assertThat(daemon.envOf(handle)).as("step 3: THE ASSERTION, told from its restart on")
+                    .containsEntry("NODE_OPTIONS", "--max-old-space-size=704");
+
+                // 4. Half the memory is a new release told by it, and the one before, brought back, by its own.
+                source.put("memory_limit_mb", 512);
+                converge(applicationId, source);
+                int secondId = servingOf(applicationId).get(InstanceModel.ID);
+                assertThat(secondId).as("step 4: a new release").isNotEqualTo(firstId);
+                assertThat(daemon.envOf(FakeDockerDaemon.handleOf(secondId))).as("step 4: told its new limit")
+                    .containsEntry("NODE_OPTIONS", "--max-old-space-size=320");
+                await("step 4: the second release settled", () -> ReleaseSettling.settled(applicationId));
+                ReleaseEngine.rollback(applicationId, DeployTrigger.MANUAL);
+                assertThat(daemon.envOf(FakeDockerDaemon.handleOf(servingOf(applicationId).get(InstanceModel.ID))))
+                    .as("step 4: THE ASSERTION, brought back with the limit it was made with")
+                    .containsEntry("NODE_OPTIONS", "--max-old-space-size=704");
+                await("step 4: the roll back settled", () -> ReleaseSettling.settled(applicationId));
+
+                // 5. That release as one from before releases recorded their runtime image, its app on Java since: the
+                //    build of the image it stands on still says which Node.js it runs.
+                int backId = servingOf(applicationId).get(InstanceModel.ID);
+                Row build = Models.get(BuildOperationModel.class).createEmptyRow();
+                build.set(BuildOperationModel.FOR_MODEL, RuntimeImageModel.MODEL_ID.toString());
+                build.set(BuildOperationModel.FOR_ID, runtime.get(RuntimeImageModel.ID));
+                build.set(BuildOperationModel.BUILDER_KIND, BuildOperationModel.KIND_DOCKERFILE);
+                build.set(BuildOperationModel.STATUS, BuildOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED));
+                build.set(BuildOperationModel.IMAGE_ID, FakeDockerDaemon.digestOf(RuntimeImageBuilds.reference(runtime)));
+                Models.get(BuildOperationModel.class).save(build);
+                inApplicationScope(applicationId, () -> {
+                    Row unmarked = Models.get(InstanceModel.class).findById(backId);
+                    Map<String, Object> made = new LinkedHashMap<>(InstanceModel.settingsOf(unmarked));
+                    assertThat(made.remove(SourceMarks.KEY)).as("step 5 anchor: it recorded it").isNotNull();
+                    unmarked.set(InstanceModel.SETTINGS, made);
+                    InstanceModel.saveConfiguration(unmarked);
+                });
+                Row java = Models.get(RuntimeImageModel.class).createEmptyRow();
+                java.set(RuntimeImageModel.NAME, "node-heap-java");
+                java.set(RuntimeImageModel.ENABLED, true);
+                java.set(RuntimeImageModel.DOCKER_IMAGE, "hohenheim/java-25:1");
+                java.set(RuntimeImageModel.BUILD_CONTEXT, "images/java-25");
+                Models.get(RuntimeImageModel.class).save(java);
+                Row moved = Models.get(InstanceModel.class).findById(applicationId);
+                moved.set(InstanceModel.RUNTIME_IMAGE_ID, java.get(RuntimeImageModel.ID));
+                Models.get(InstanceModel.class).save(moved);
+                assertThat(new InstanceService().resolve(backId).spec().env()).as("step 5: THE ASSERTION, told as it runs")
+                    .containsEntry("NODE_OPTIONS", "--max-old-space-size=704");
             } finally {
                 ApplicationReleases.destroyFor(applicationId);
             }

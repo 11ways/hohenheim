@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.application.SourceMarks;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.build.BuildQuota;
 import be.elevenways.hohenheim.server.build.BuildRequest;
@@ -13,6 +14,7 @@ import be.elevenways.hohenheim.server.cms.HohenheimSettingsSections;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerReclaim;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.diagnostic.FileTrees;
@@ -155,6 +157,50 @@ public final class RuntimeImages {
             .where(RuntimeImageModel.BUILTIN.eq(true))
             .where(RuntimeImageModel.ENABLED.eq(true))
             .first();
+    }
+
+    /**
+     * How the Node.js of a container made on one of Hohenheim's own runtime images is told its memory.
+     *
+     * @param reference the image the container is made from, as it is named; one naming a built-in decides
+     * @param image     the runtime image its record names, null for none: an image of the server's own runs the Node.js
+     *                  of the recipe it is built from
+     * @return null for a container on none of them, or on one whose programs are told nothing
+     */
+    static @Nullable NodeHeap nodeHeapOf(@NonNull String reference, @Nullable Row image) {
+        RuntimeImageSeeder.Builtin named = RuntimeImageSeeder.named(reference);
+        return named != null ? named.nodeHeap() : image == null ? null : RuntimeImageSeeder.nodeHeapOf(image);
+    }
+
+    /**
+     * {@link #nodeHeapOf} of the image under a workload's container.
+     *
+     * AIDEV-NOTE: a release names no runtime image of its own: the image it was made on is what it recorded, else what
+     * the build of the image it stands on says, and its application's only when neither tells. A roll back so keeps the
+     * figure of the Node.js it runs, whatever image its application names since. A built-in named by its reference costs
+     * no read of the database.
+     *
+     * @param workload  the record whose container it is; for one that takes its image from an app, that app's release
+     * @param reference the image it runs
+     */
+    static @Nullable NodeHeap nodeHeapUnder(@NonNull Row workload, @NonNull String reference) {
+        RuntimeImageModel images = Models.get(RuntimeImageModel.class);
+        if (!ReleaseKind.ID.toString().equals(workload.get(InstanceModel.KIND))) {
+            Integer imageId = workload.get(InstanceModel.RUNTIME_IMAGE_ID);
+            return nodeHeapOf(reference, imageId == null || RuntimeImageSeeder.named(reference) != null ? null
+                : images.findById(imageId));
+        }
+        String made = SourceMarks.runtimeReferenceOf(workload);
+        if (made == null || RuntimeImageSeeder.named(made) != null) {
+            return made == null ? null : nodeHeapOf(made, null);
+        }
+        Integer imageId = SourceMarks.runtimeImageIdUnder(workload);
+        if (imageId == null) {
+            Row application = Models.get(InstanceModel.class).findById(workload.get(InstanceModel.GENERATED_FOR_ID));
+            imageId = application == null ? null : application.get(InstanceModel.RUNTIME_IMAGE_ID);
+        }
+        Row image = imageId == null ? null : images.findById(imageId);
+        return image == null || !made.isEmpty() && !isNamedBy(image, made) ? null : nodeHeapOf(made, image);
     }
 
     /**

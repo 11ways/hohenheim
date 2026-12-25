@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
+import be.elevenways.hohenheim.server.instance.NodeHeap;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -145,14 +146,23 @@ public final class InstanceVariablesPage implements RecordTab.Rendered<Row> {
             boolean marked = SystemVariables.isMarked(variable);
             keys.add(key);
             lines.add(new InstanceVariableLine("variable:" + key, key, words(kind, reader), kind.isSecret(),
-                InstanceVariableParts.plainValue(variable), null, false, marked,
+                InstanceVariableParts.plainValue(variable), null, false, marked, null,
                 marked ? null : changing(this.offered(request, SET, app, item(kind, key), pageUrl), key, kind),
                 marked ? null : removing(this.offered(request, UNSET, app, key, pageUrl), key,
                     InstanceKinds.deploysCode(app))));
         }
         for (String key : settingNames(app, reader)) {
             lines.add(new InstanceVariableLine("setting:" + key, key, words(VariableKind.SECRET, reader), true, null,
-                settingsOf(request, app), keys.contains(key), false, null, null));
+                settingsOf(request, app), keys.contains(key), false, null, null, null));
+        }
+        // What Hohenheim adds when it makes the container is stored nowhere, so it is told from the app as it stands;
+        // a linked server's app is not: what decides it (its settings' environment) stays home.
+        NodeHeap.Given heap = app instanceof KeptRow || !InstanceOperationHandlers.authored(app) ? null
+            : NodeHeap.givenTo(app);
+        if (heap != null) {
+            lines.add(new InstanceVariableLine("given:" + heap.variable(), heap.variable(),
+                words(VariableKind.PLAIN, reader), false, heap.option(), null, false, true, reader.text(heap.said()),
+                null, null));
         }
         // Alphabetical whatever the case, and stable: a variable was added before the setting of its name.
         lines.sort(Comparator.comparing(InstanceVariableLine::key, String.CASE_INSENSITIVE_ORDER)

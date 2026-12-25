@@ -820,6 +820,9 @@ public final class IncusInstanceRuntime
     /** The variable a workspace's init reads the uid it drops to from (images/hohenheim-init). */
     public static final String RUN_UID_VARIABLE = "HOHENHEIM_RUN_UID";
 
+    /** The variable a workspace's init reads the command it runs from (images/hohenheim-init). */
+    public static final String START_COMMAND_VARIABLE = "HOHENHEIM_START_COMMAND";
+
     /**
      * Rewrite the managed config of an existing OWNED instance and its Hohenheim folders' devices; the rootfs is
      * untouched.

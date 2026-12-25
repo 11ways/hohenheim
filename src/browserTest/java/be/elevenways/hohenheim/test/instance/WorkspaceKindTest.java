@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.build.BuildLog;
 import be.elevenways.hohenheim.model.DeployTrigger;
@@ -889,6 +890,124 @@ class WorkspaceKindTest {
             assertThat(lane.serves(listener.getLocalPort())).isEqualTo(serves);
         }
     }
+
+    /** What a workspace's container finds in its NODE_OPTIONS, per image, limit, server and what the app says. */
+    static Stream<Arguments> containersToldTheirMemory() {
+        String own = "NODE_OPTIONS";
+        return Stream.of(
+            // Node.js 18 and older read no cgroup v2 limit: three quarters less 64 MB, never less than half.
+            arguments("node-10", false, limit(384), "--max-old-space-size=224"),
+            arguments("node-12", false, limit(512), "--max-old-space-size=320"),
+            arguments("node-16", false, limit(256), "--max-old-space-size=128"),
+            arguments("node-16", false, limit(1024), "--max-old-space-size=704"),
+            arguments("node-18", false, limit(4096), "--max-old-space-size=3008"),
+            // A workspace that sets no maximum is capped at its kind's 1024 MB.
+            arguments("node-16", false, Map.of(), "--max-old-space-size=704"),
+            // Node.js 20 and up take half their limit, which stands, but 256 MB at least: told only where that is more.
+            arguments("node-20", false, limit(512), null),
+            arguments("node-22", false, limit(1024), null),
+            arguments("node-24", false, limit(384), "--max-old-space-size=224"),
+            arguments("node-24-chrome", false, limit(256), "--max-old-space-size=128"),
+            arguments("java-25", false, limit(256), null),
+            // An image of the server's own built from a Node.js recipe of Hohenheim's.
+            arguments("node-16-own", false, limit(512), "--max-old-space-size=320"),
+            // What the app says itself: added to without the option, left alone with it, in either spelling.
+            arguments("node-16", false, with(512, "environment_variables", Map.of(own, "--enable-source-maps")),
+                "--enable-source-maps --max-old-space-size=320"),
+            arguments("node-16", false, with(512, "environment_variables", Map.of(own, "--max_old_space_size=400")),
+                "--max_old_space_size=400"),
+            arguments("node-24", false, with(256, "environment_variables", Map.of(own,
+                "--max-old-space-size-percentage=60")), "--max-old-space-size-percentage=60"),
+            arguments("node-16", false, with(512, "start_command", "node --max-old-space-size=400 app.js"), null),
+            // An Incus server's start command travels in the environment, and is read there.
+            arguments("node-16", true, limit(512), "--max-old-space-size=320"),
+            arguments("node-16", true, with(512, "start_command", "node --max-old-space-size=400 app.js"), null));
+    }
+
+    private static Map<String, Object> limit(int memoryMb) {
+        return Map.of("memory_limit_mb", memoryMb);
+    }
+
+    private static Map<String, Object> with(int memoryMb, String setting, Object value) {
+        return Map.of("memory_limit_mb", memoryMb, setting, value);
+    }
+
+    /** A Node.js that would take more memory than its container has is told what it may use, as its app is declared. */
+    @ParameterizedTest(name = "{0}, Incus {1}, {2}: {3}")
+    @MethodSource("containersToldTheirMemory")
+    void aContainerIsToldTheMemoryItsNodeMayUse(String image, boolean incus, Map<String, Object> settings,
+                                                String told) {
+        FakeWorkspaceDaemon.install();
+        try {
+            Db.run(datasource, () -> {
+                boolean own = image.endsWith("-own");
+                int imageId = runtimeImage("told-" + image, (own ? "local/" : "hohenheim/") + image + ":7",
+                    (own ? "local/" : "hohenheim/") + image, "npm start", 3000, null);
+                Row recipe = Models.get(RuntimeImageModel.class).findById(imageId);
+                recipe.set(RuntimeImageModel.BUILD_CONTEXT, "images/" + image.replace("-own", ""));
+                Models.get(RuntimeImageModel.class).save(recipe);
+                int id = workspace("ws-told-" + instances.size(), imageId,
+                    incus ? incusHost("ws-told-incus") : HostModel.localHostId(), settings);
+                assertThat(new InstanceService().resolve(id).spec().env().get("NODE_OPTIONS")).isEqualTo(told);
+            });
+        } finally {
+            FakeWorkspaceDaemon.uninstall();
+        }
+    }
+
+    /**
+     * A workspace's build runs inside its container, so its Node.js is told what the container's is, also in one made
+     * before its Node.js was told; what the build says itself wins as what the app says does.
+     */
+    @Test
+    void aBuildIsToldTheMemoryOfTheContainerItRunsIn() {
+        Db.run(datasource, () -> {
+            int node = runtimeImage("told-build-node", "hohenheim/node-16:2", "hohenheim/node-16", "npm start", 3000,
+                "npm ci");
+            int java = runtimeImage("told-build-java", "hohenheim/java-25:1", "hohenheim/java-25", "java -jar app.jar",
+                8080, "./gradlew build");
+
+            // 1. The container's own environment holds nothing: the build is told all the same.
+            assertThat(builtWith(node, limit(1024), Map.of(), ResourceLimits.of(1024, null)))
+                .as("step 1: THE ASSERTION, told its container's memory")
+                .isEqualTo(Map.of("NODE_OPTIONS", "--max-old-space-size=704"));
+            // 2. Its own options without the heap get it added; with it they stand; the app's own stand in for none.
+            assertThat(builtWith(node, limit(1024), Map.of("NODE_OPTIONS", "--trace-warnings", "CI", "1"),
+                    ResourceLimits.of(1024, null))).as("step 2: added to the build's own")
+                .isEqualTo(Map.of("NODE_OPTIONS", "--trace-warnings --max-old-space-size=704", "CI", "1"));
+            assertThat(builtWith(node, limit(1024), Map.of("NODE_OPTIONS", "--max-old-space-size=900"),
+                    ResourceLimits.of(1024, null))).as("step 2: the build's own figure stands")
+                .isEqualTo(Map.of("NODE_OPTIONS", "--max-old-space-size=900"));
+            assertThat(builtWith(node, with(1024, "environment_variables", Map.of("NODE_OPTIONS",
+                    "--max-old-space-size=800")), Map.of(), ResourceLimits.of(1024, null)))
+                .as("step 2: and the app's").isEqualTo(Map.of("NODE_OPTIONS", "--max-old-space-size=800"));
+            // 3. A container without a limit, and one on another runtime, are told nothing.
+            assertThat(builtWith(node, limit(1024), Map.of(), ResourceLimits.none())).as("step 3: no limit").isEmpty();
+            assertThat(builtWith(java, limit(1024), Map.of(), ResourceLimits.of(1024, null))).as("step 3: Java's own")
+                .isEmpty();
+        });
+    }
+
+    /**
+     * @param limits the limits of the container the build runs in, which holds the app's environment alone
+     * @return the environment the build command of a workspace of these settings is run with
+     */
+    private static Map<String, String> builtWith(int imageId, Map<String, Object> settings,
+                                                 Map<String, String> buildEnvironment, ResourceLimits limits) {
+        Map<String, Object> declared = new LinkedHashMap<>(settings);
+        declared.put("build_environment_variables", buildEnvironment);
+        int id = workspace("ws-told-build-" + instances.size(), imageId, HostModel.localHostId(), declared);
+        InstanceSpec made = InstanceKinds.getHandler(KIND).specFor(id, declared);
+        InstanceSpec spec = InstanceSpec.builder(made.handle(), made.image(), limits, made.hardening(),
+            made.ownerLabels()).env(made.env()).command(made.command()).build();
+        RecordingRuntime runtime = new RecordingRuntime();
+        assertThat(new WorkspaceBuilds().build(new InstanceService.Resolved(
+            Models.get(InstanceModel.class).findById(id), InstanceKinds.getHandler(KIND), runtime, spec,
+            HostModel.localHostId(), Map.of(), declared, null), declared, new BuildLog(64 * 1024)))
+            .as("a build ran").isTrue();
+        return runtime.lastOptions.env();
+    }
+
 
     // -- fixtures ---------------------------------------------------------------
 

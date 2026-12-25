@@ -332,8 +332,8 @@ public final class WorkspaceBuilds {
     public boolean build(@NonNull Resolved resolved, @NonNull Map<String, Object> settings,
                   @NonNull BuildLog log) {
 
-        String command = WorkspaceKind.buildCommandOf(settings,
-            RuntimeImages.requireFor(resolved.row()));
+        Row image = RuntimeImages.requireFor(resolved.row());
+        String command = WorkspaceKind.buildCommandOf(settings, image);
 
         if (command.isEmpty()) {
             return false;
@@ -346,9 +346,11 @@ public final class WorkspaceBuilds {
         for (String value : environment.values()) {
             log.redact(value);
         }
+        // Its programs are the container's too: a Node.js among them is told the same memory.
+        NodeHeap heap = RuntimeImages.nodeHeapUnder(resolved.row(), resolved.spec().image());
         ExecSupport.ExecOutcome run = exec(resolved, command,
             ExecSupport.ExecOptions.in(SourceBuildDetail.workingDirectory(settings, CHECKOUT_PATH))
-                .withEnv(environment),
+                .withEnv(heap == null ? environment : heap.tellInside(resolved.spec(), environment)),
             SourceBuildDetail.timeoutMs(settings, BUILD_TIMEOUT_MS));
         log.append(run.outputTail());
 

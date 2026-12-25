@@ -23,7 +23,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
@@ -75,8 +74,7 @@ public final class InstanceAppUpdates {
             throw HohenheimViolations.instanceRefusal("app_update_requires_running", resolved.row(), null);
         }
 
-        Map<String, String> env = new LinkedHashMap<>(resolved.spec().env());
-        env.putAll(resolved.variables());
+        Map<String, String> env = resolved.oneShotEnvironment();
         if (CommunityScripts.requiresFunctionLibrary(script)
                 || CommunityScripts.requiresFunctionLibrary(
                     templateInstallScript(resolved.row()))) {
