@@ -2251,7 +2251,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             page.mouse().move(moved.x + moved.width * 0.4, movedY);
             page.mouse().up();
             BoundedAssertions.assertThat(page.locator("[data-hh-screen-usual] [data-cms-write-unconfirmed]"))
-                .containsText("We could not confirm the result. Reload and check what changed before continuing.");
+                .containsText("The server did not answer, so we do not know whether this was saved. Reload the page"
+                    + " and check before you do it again.");
             BoundedAssertions.assertThat(range).hasCount(0);
             assertThat(dropped.get()).as("step 6d: one write, no retry").isEqualTo(1);
             assertThat(lambik.calls).as("step 6d: opening the page writes nothing, the value refused in 6c included")
