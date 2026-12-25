@@ -7,7 +7,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 /**
  * The schema changes after M030_VpnReaches.
  *
- * AIDEV-NOTE: OPEN: no live server applied it yet; further schema changes edit it until a live deploy publishes it.
+ * AIDEV-NOTE: PUBLISHED (the live servers applied it on 2026-12-25): never edited again, its comments aside; the next
+ * schema change is a new migration.
  *
  * Why an upload was refused (lane hh-edges, 2026-12-24): artifact_operations.release_operation_id, the release
  * operation that says it in words; null for every upload of before, whose reason was kept nowhere; down() drops it.
