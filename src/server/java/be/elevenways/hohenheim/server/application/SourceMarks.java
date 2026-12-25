@@ -93,30 +93,6 @@ public final class SourceMarks {
     }
 
     /**
-     * The runtime image an application's release was made on, as the release itself tells it: the reference it was
-     * resolved from, else the one its marks name.
-     *
-     * @return "" for a release that stands on one its records do not name, made before releases recorded it; null for
-     *         one that stands on none: an image built from its repository, or one its application names by itself
-     */
-    public static @Nullable String runtimeReferenceOf(@NonNull Row release) {
-        Map<String, Object> made = InstanceModel.settingsOf(release);
-        String resolvedFrom = trimmed(made.get("image_ref"));
-        if (!resolvedFrom.isEmpty()) {
-            return resolvedFrom;
-        }
-        if (!trimmed(made.get(ApplicationReleases.BUILD_IDENTITY)).isEmpty()) {
-            return null;
-        }
-        String marked = recordedBy(release).get(IMAGE_REFERENCE);
-        if (marked != null) {
-            return marked;
-        }
-        return trimmed(made.get(ApplicationReleases.ARTIFACT_PATH)).isEmpty()
-            && trimmed(made.get(RuntimeImageBuilds.RELEASE_BASE)).isEmpty() ? null : "";
-    }
-
-    /**
      * What is known of the values {@code release} was made with: its marks, else, for a release made before releases
      * recorded them, the recipe its runtime image was built from.
      *
@@ -306,15 +282,6 @@ public final class SourceMarks {
         }
         String recipe = build == null ? "" : trimmed(build.get(BuildOperationModel.SOURCE_REF));
         return recipe.isEmpty() ? null : recipe;
-    }
-
-    /** @return the runtime image the build under the release made, by its id; null when it names none or none is recorded */
-    public static @Nullable Integer runtimeImageIdUnder(@NonNull Row release) {
-        String base = trimmed(InstanceModel.settingsOf(release).get(RuntimeImageBuilds.RELEASE_BASE));
-        Row build = base.isEmpty() ? null : Models.get(BuildOperationModel.class).find()
-            .where(BuildOperationModel.FOR_MODEL.eq(RuntimeImageModel.MODEL_ID.toString()))
-            .where(BuildOperationModel.IMAGE_ID.eq(base)).orderBy(BuildOperationModel.ID, SortOrder.DESC).first();
-        return build == null ? null : build.get(BuildOperationModel.FOR_ID);
     }
 
     /** @return the build of that runtime image the release stands on, null when it names none or none is recorded */

@@ -9,7 +9,6 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
-import be.elevenways.hohenheim.server.instance.NodeHeap;
 import be.elevenways.hohenheim.server.instance.RuntimeImageSeeder;
 import be.elevenways.hohenheim.server.instance.RuntimeImages;
 import be.elevenways.zenit.common.Zenit;
@@ -23,14 +22,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -47,15 +43,13 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  */
 class RuntimeImageSeedTest {
 
-    /** The major of the Node.js an image's Dockerfile takes. */
-    private static final Pattern NODE_BASE = Pattern.compile("(?m)^FROM node:(\\d+)-");
 
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
 
     @Test
     @DisplayName("every built-in runtime image is seeded, complete and buildable from this repo")
-    void theBuiltInsAreSeededAndBuildable() throws IOException {
+    void theBuiltInsAreSeededAndBuildable() {
 
         Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder());
 
@@ -90,12 +84,6 @@ class RuntimeImageSeedTest {
             assertThat((String) image.get(RuntimeImageModel.INCUS_IMAGE))
                 .as("step 4: '%s' names its local Incus alias", name)
                 .isEqualTo("hohenheim/" + name);
-
-            // 5. An image on Node.js declares how that Node.js learns its container's memory, by the major its
-            //    Dockerfile takes: 20 and up read a cgroup v2 limit, 18 and older do not; any other declares nothing.
-            Matcher node = NODE_BASE.matcher(Files.readString(Path.of(context, "Dockerfile")));
-            assertThat(RuntimeImageSeeder.nodeHeapOf(image)).as("step 5: how '%s' is told its memory", name)
-                .isEqualTo(!node.find() ? null : new NodeHeap(Integer.parseInt(node.group(1)) < 20 ? null : 256));
         }
     }
 

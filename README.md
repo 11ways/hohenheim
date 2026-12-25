@@ -571,28 +571,6 @@ An application's releases, previews and pre-deploy command get a change at the n
 database have neither. A build keeps its own cap (`hohenheim.builds.pids_limit`), which only ever lowers the
 installation's.
 
-### The memory a Node.js app is told
-
-An app's maximum memory is its container's limit, which the kernel keeps by killing the app. Node.js 20 and up read that
-limit; Node.js 18 and older do not read it on a server with cgroup v2 and size their heap by the whole machine, so they
-tidy up too late. A container made on one of Hohenheim's own Node.js runtime images is therefore given
-`NODE_OPTIONS=--max-old-space-size=<MB>`: three quarters of its limit less 64 MB, and never less than half (128 of 256,
-320 of 512, 704 of 1024). The rest is for what the same limit holds beside the app's objects: its code, buffers, native
-modules, and the programs it starts. Node.js 20 and up take half their limit themselves and keep that, except in a
-container below about 430 MB, where they would take 256 MB whatever the limit: there they are given the figure too.
-
-- It counts for a workspace, an application's releases and their command before each deploy, a `docker_container` on one
-  of these images, and a workspace's build, which runs inside its container.
-- What the app says itself wins: its own `NODE_OPTIONS` naming `--max-old-space-size`,
-  `--max-old-space-size-percentage` or `--max-heap-size`, or a start command naming one. A `NODE_OPTIONS` without them
-  keeps what it holds and gets the figure added.
-- It is worked out when the container is made and stored nowhere. A container made before gets it at its next start or
-  restart, or at a deploy that makes one anew, and no app reads as changed for it.
-- It moves with the limit. A workspace or `docker_container` on a Docker server is made anew when its limit is saved. A
-  workspace on an Incus server takes a new limit while it runs, but its Node.js keeps the figure it started with until
-  its next restart. An application gets both at its next deploy.
-- The Variables tab of the app and the assistant's read of it show it.
-
 ### A background worker beside an app ("Image from app")
 
 A worker that must run the same build as an app (a queue consumer, a scheduler) is a `docker_container` whose

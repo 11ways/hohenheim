@@ -67,9 +67,8 @@ public final class AppImageFollowers {
      *
      * @param image   the local image id of the app's serving release, "" when refused
      * @param refusal why it can run nothing now, or null
-     * @param release that release, null when refused
      */
-    public record Source(@NonNull String image, @Nullable Microcopy refusal, @Nullable Row release) {
+    public record Source(@NonNull String image, @Nullable Microcopy refusal) {
     }
 
     /** {@link Source} with the rows it was read from, for the convergence's decision. */
@@ -92,8 +91,7 @@ public final class AppImageFollowers {
      */
     public static @Nullable Source sourceOf(@NonNull Row instance) {
         Followed followed = followedBy(instance);
-        return followed == null ? null : new Source(followed.image(), followed.refusal(),
-            followed.refusal() == null ? followed.serving() : null);
+        return followed == null ? null : new Source(followed.image(), followed.refusal());
     }
 
     private static @Nullable Followed followedBy(@NonNull Row instance) {

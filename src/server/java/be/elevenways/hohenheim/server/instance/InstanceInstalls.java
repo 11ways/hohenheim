@@ -19,6 +19,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -207,7 +208,8 @@ public final class InstanceInstalls {
             resolved.row().get(InstanceModel.NAME));
         this.beforeInstallRun.run();
 
-        Map<String, String> env = resolved.oneShotEnvironment();
+        Map<String, String> env = new LinkedHashMap<>(resolved.spec().env());
+        env.putAll(resolved.variables());
         if (CommunityScripts.requiresFunctionLibrary(script)) {
             // The one injection point of the pinned shim library: the script's
             // `source /dev/stdin <<<"$FUNCTIONS_FILE_PATH"` runs verbatim against it.

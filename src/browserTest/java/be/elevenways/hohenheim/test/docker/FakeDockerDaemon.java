@@ -525,14 +525,6 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         workload.owned = new DockerInstanceRuntime.OwnedBinds(workload.owned.binds(), Set.of("drifted-group"));
     }
 
-    /** The container under this handle reads as made without this variable, as an earlier Hohenheim made it. */
-    public void madeWithout(@NonNull String handle, @NonNull String variable) {
-        Workload workload = this.workloads.get(handle);
-        Map<String, String> env = new LinkedHashMap<>(workload.env);
-        env.remove(variable);
-        workload.env = Map.copyOf(env);
-    }
-
     /** The daemon under this handle answers again. */
     public void answers(@NonNull String handle) {
         this.unreachable.remove(handle);

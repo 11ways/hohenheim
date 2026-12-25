@@ -531,7 +531,8 @@ public final class InstanceService {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("release_pre_deploy_unavailable"));
             }
             this.leases.requireFence(resolved.serverId());
-            Map<String, String> env = resolved.oneShotEnvironment();
+            Map<String, String> env = new LinkedHashMap<>(resolved.spec().env());
+            env.putAll(resolved.variables());
             try {
                 // The volume directories the one-shot binds must exist before its create, as for the workload's own.
                 prepareHost(resolved, instanceId, true);
@@ -2099,16 +2100,6 @@ public final class InstanceService {
         }
 
         /**
-         * What a command run once beside this workload finds in its environment: what the workload itself is given,
-         * over its variables, which a kind without an environment of its own keeps out of its spec.
-         */
-        @NonNull Map<String, String> oneShotEnvironment() {
-            Map<String, String> environment = new LinkedHashMap<>(this.variables);
-            environment.putAll(this.spec.env());
-            return environment;
-        }
-
-        /**
          * Asked by every path that creates a workload from this spec; a verb on a workload that exists, or never will,
          * does not need an image.
          *
@@ -2825,13 +2816,6 @@ public final class InstanceService {
             settings.remove("tag");
         }
         InstanceSpec spec = handler.specFor(instanceId, settings);
-        // Told last, over whatever environment it gets: the memory its container may use, to a Node.js that would not
-        // read it (NodeHeap). A container following an app runs what that app's release stands on.
-        NodeHeap heap = RuntimeImages.nodeHeapUnder(source == null || source.release() == null ? row
-            : source.release(), spec.image());
-        if (heap != null) {
-            spec = heap.tell(spec);
-        }
         // The record's pinned resolved image identity rides the spec: a driver that
         // resolves by fingerprint recreates an ABSENT workload from the pin, never by
         // re-resolving the mutable alias (cleared on image change by the write hook). A

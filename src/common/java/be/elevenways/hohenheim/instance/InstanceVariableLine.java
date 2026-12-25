@@ -16,7 +16,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * @param settings   the app's settings, where the name is set and changed; null for a variable
  * @param overridden whether a variable of the same name counts instead of this setting
  * @param byItself   whether Hohenheim wrote it, so nobody changes it
- * @param given      what Hohenheim gives the app beside its variables, in the reader's words; null for every other line
  * @param change     the change as this reader is offered it, null for none
  * @param remove     the removal as this reader is offered it, null for none
  * @author Jelle De Loecker
@@ -25,6 +24,5 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 @HawkeyeClass
 public record InstanceVariableLine(String at, String key, String kind, boolean secret, @Nullable String value,
                                    @Nullable RouteTarget settings, boolean overridden, boolean byItself,
-                                   @Nullable String given,
                                    @Nullable InvokeActionState change, @Nullable InvokeActionState remove) {
 }

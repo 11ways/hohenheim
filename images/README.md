@@ -30,11 +30,6 @@ NAMESPACE id: the volume directory on the host belongs to the host uid it maps t
 (`WorkspaceUids.incusHostUid`), which needs no `/etc/subuid` change and no kernel
 idmapped-mount support.
 
-A Node.js image (`node-*`) declares in its `RuntimeImageSeeder` row how its Node.js learns the memory its container may
-use (`NodeHeap`): `BY_ITS_LIMIT` for one that reads a cgroup v2 limit (Node.js 20.3 and up), `BY_THE_MACHINE` for one
-that does not (18 and older). Hohenheim then sets `NODE_OPTIONS` where that is needed. A Java image declares nothing:
-Java reads the limit itself.
-
 The Incus variant of an image is the SAME image, converted on the host:
 `docker export` of a container created from the built image is a rootfs tarball, and
 that plus a generated `metadata.yaml` is what `incus image import` takes

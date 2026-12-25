@@ -333,7 +333,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
             // Incus execs /sbin/init, so the start command and the identity travel in the
             // container environment for the image's hohenheim-init to read. The driver
             // turns runUser() into the raw.idmap and the init.cmd override.
-            env.put(IncusInstanceRuntime.START_COMMAND_VARIABLE, startCommand);
+            env.put("HOHENHEIM_START_COMMAND", startCommand);
             env.put(IncusInstanceRuntime.RUN_UID_VARIABLE, String.valueOf(uid));
             env.put("HOHENHEIM_WORKDIR", HOME_PATH);
         } else {

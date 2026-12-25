@@ -28308,6 +28308,5 @@
   "rolled_back_unnamed_detail": {"text": "Deze app is teruggedraaid: de versie van voor de laatste uitrol draait. Een uitrol brengt de nieuwere terug.", "scope": "app_health"},
   "back_up_waits_wind_down": {"text": "Wacht tot de vorige versie van {$app} haar laatste verzoeken heeft afgehandeld en gestopt is", "scope": "instance"},
   "instance_backup_winding_down": {"text": "Er is geen back-up van {$name} gemaakt: er kwam net een andere versie live en de vorige is nog niet gestopt. Probeer het over enkele minuten opnieuw.", "scope": "violations"},
-  "instance_backup_former_runs": {"text": "Er is geen back-up van {$name} gemaakt: een eerdere versie draait nog naast de versie die bezoekers bedient, waardoor bestanden tijdens de back-up kunnen veranderen. Stop {$name}, start opnieuw en maak dan een back-up.", "scope": "violations"},
-  "variable_node_heap": {"text": "Gezet door Hohenheim: de {$heap :bytes} die Node.js voor objecten mag gebruiken, van de {$limit :bytes} die deze app in totaal mag gebruiken. Een draaiende app neemt dit uiterlijk bij de volgende herstart over. Een optie van de app zelf die de heap begrenst, in NODE_OPTIONS of het startcommando, telt in de plaats.", "scope": "instance_variable"}
+  "instance_backup_former_runs": {"text": "Er is geen back-up van {$name} gemaakt: een eerdere versie draait nog naast de versie die bezoekers bedient, waardoor bestanden tijdens de back-up kunnen veranderen. Stop {$name}, start opnieuw en maak dan een back-up.", "scope": "violations"}
 }
