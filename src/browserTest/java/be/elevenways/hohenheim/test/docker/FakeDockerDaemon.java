@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.WorkspaceKind;
 import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
@@ -1929,6 +1930,11 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         InstanceKinds.replace(new FakeRuntimeKind(new VpnWayInKind(), this));
     }
 
+    /** ALSO point {@code hohenheim:workspace} at this fake: a workspace on a Docker server. */
+    public void installWorkspaceKind() {
+        InstanceKinds.replace(new FakeRuntimeKind(new WorkspaceKind(), this));
+    }
+
     /**
      * ALSO point {@code hohenheim:database_container} at this fake, so a managed database's engine instance (a
      * shared engine's or a dedicated record's) is deployed hermetically through the instance contract.
@@ -1940,12 +1946,13 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         InstanceKinds.replace(new FakeRuntimeKind(new DatabaseContainerKind(), this));
     }
 
-    /** Undo {@link #install()}, {@link #installContainerKind()} and {@link #installDatabaseKind()}; safe either way. */
+    /** Undo {@link #install()} and every other {@code install...Kind()} here; safe whichever was called. */
     public static void restore() {
         InstanceKinds.replace(new ReleaseKind());
         InstanceKinds.replace(new DockerContainerKind());
         InstanceKinds.replace(new DatabaseContainerKind());
         InstanceKinds.replace(new VpnWayInKind());
+        InstanceKinds.replace(new WorkspaceKind());
         DockerClient.overrideLocalTransportForTest(null);
     }
 

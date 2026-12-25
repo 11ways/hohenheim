@@ -2555,8 +2555,9 @@ public final class InstanceService {
     }
 
     /**
-     * The spec of a stored instance, trashed included, as its stored settings make it: its handle, image and volumes,
-     * what a removal of its daemon side reads; null for a record of no known kind.
+     * The spec of a stored instance, trashed included, made of its stored settings by its kind
+     * ({@link InstanceKindHandler#storedSpecFor}): what a removal of its daemon side reads; null for a record of no
+     * known kind.
      *
      * AIDEV-NOTE: never {@link #resolve}, which refuses a soft-deleted record; the published ports, whose container
      * part may name a variable the stored settings never substitute, are no part of it (found 2026-11-30: a delete with
@@ -2570,7 +2571,7 @@ public final class InstanceService {
         }
         Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
         settings.remove(PublishedPort.FIELD);
-        return ContainerVolumeMoves.namedVolumeSpec(row, handler.specFor(row.get(InstanceModel.ID), settings));
+        return ContainerVolumeMoves.namedVolumeSpec(row, handler.storedSpecFor(row.get(InstanceModel.ID), settings));
     }
 
     /**

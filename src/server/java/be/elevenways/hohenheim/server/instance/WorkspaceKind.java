@@ -346,6 +346,19 @@ public final class WorkspaceKind implements InstanceKindHandler {
     }
 
     /**
+     * Its handle and its owner labels: its home is a folder, so a removal reads nothing more of its spec.
+     *
+     * AIDEV-NOTE: never {@link #specFor}, which reads the live record and its runtime image: a record in the trash is
+     * not live, and names no image any more once that was deleted (InstanceCatalogGuards). Found on Feeny 2026-12-24:
+     * a deleted workspace's delete for good was refused "App #21 does not exist (or was deleted)", so it stayed in
+     * the trash for ever.
+     */
+    @Override
+    public @NonNull InstanceSpec storedSpecFor(int instanceId, @NonNull Map<String, Object> settings) {
+        return InstanceSpec.forInstance(instanceId, "", settings, defaultFootprintMb(settings), HARDENING).build();
+    }
+
+    /**
      * Materialize every declared volume with its quota and its ownership.
      *
      * AIDEV-NOTE: the funnel calls this BETWEEN resolving the spec and creating the

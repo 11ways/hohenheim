@@ -2093,7 +2093,7 @@ public final class OwnNetworks {
                 return GuestCardOutcome.NONE;
             }
             return kind.runtimeFor(HostModel.canonicalNameOf(stored.get(InstanceModel.HOST_ID))).changeCard(
-                kind.specFor(instanceId, InstanceModel.settingsOf(stored)).handle(), was, now, after);
+                kind.storedSpecFor(instanceId, InstanceModel.settingsOf(stored)).handle(), was, now, after);
         }
 
         @Override

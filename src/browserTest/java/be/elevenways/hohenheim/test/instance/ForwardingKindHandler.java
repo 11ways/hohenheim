@@ -70,6 +70,11 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
         return this.real.specFor(instanceId, settings);
     }
 
+    @Override
+    public @NonNull InstanceSpec storedSpecFor(int instanceId, @NonNull Map<String, Object> settings) {
+        return this.real.storedSpecFor(instanceId, settings);
+    }
+
     @Override public boolean tenantAuthored() { return this.real.tenantAuthored(); }
     @Override public @NonNull WorkloadIsolation isolation() { return this.real.isolation(); }
     @Override public boolean releaseManaged() { return this.real.releaseManaged(); }

@@ -62,6 +62,15 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings);
 
     /**
+     * The spec a stored record's daemon side is reached by, its record in the trash too. By default {@link #specFor}
+     * whole; a kind whose spec reads what a record in the trash no longer has answers with less, always with its
+     * handle, its owner labels and the named volumes it mounts.
+     */
+    default @NonNull InstanceSpec storedSpecFor(int instanceId, @NonNull Map<String, Object> settings) {
+        return specFor(instanceId, settings);
+    }
+
+    /**
      * Whether records of this kind carry tenant-authored workloads. Tenant-authored
      * kinds place only on an ADMITTED host (HostAdmission.requireInstancePlacement);
      * an operator-authored kind (ReleaseKind, writable only through the site
