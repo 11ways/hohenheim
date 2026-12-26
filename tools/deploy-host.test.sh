@@ -347,11 +347,11 @@ expect "a green lane says what it leaves on the host and why" "$OUT" \
 expect "prints a runbook skeleton" "$OUT" "## Deploy"
 expect "the skeleton carries the jar sha" "$OUT" "$JAR_SHA"
 expect "the skeleton names the rollback command" "$OUT" "--rollback testbox --preflight"
-expect "step 12 keeps the default five preflights" "$OUT" "keeping the 5 newest /root/hohenheim-preflight-*"
+expect "step 12 keeps the default two preflights" "$OUT" "keeping the 2 newest /root/hohenheim-preflight-*"
 expect "step 12 names what it pruned" "$OUT" "pruned /root/hohenheim-preflight-20260901-old"
 expect "step 9 asks the new jar which helper this server needs" "$OUT" "9. Bring the privileged helper of testbox level"
 expect "a level helper is left alone, in one line" "$OUT" "helper level (15), nothing done"
-expect "the default retention is five" "$(cat "$PRUNE_SCRIPT")" "keep=5"
+expect "the default retention is two" "$(cat "$PRUNE_SCRIPT")" "keep=2"
 expect "the scratch cleanup never touches a preflight" "$(cat "$CLEANUP_SCRIPT")" "hohenheim-preflight-" no
 
 SCRIPTS="$(cat "$REMOTE_SCRIPTS")"
@@ -945,16 +945,16 @@ rm() { printf 'rm %s\n' "$*"; }
 . "$PRUNE_SCRIPT"
 REMOTE
 OUT="$(sh "$WORK/execute-prune.sh" 2>&1)" || no "the prune script runs under POSIX sh"
-expect "the oldest beyond five is pruned" "$OUT" "rm -rf -- /root/hohenheim-preflight-20261006-f"
-expect "the next oldest beyond five is pruned" "$OUT" "rm -rf -- /root/hohenheim-preflight-20261007-e"
-expect "the fourth newest other is kept" "$OUT" "rm -rf -- /root/hohenheim-preflight-20261008-d" no
+expect "the oldest is pruned" "$OUT" "rm -rf -- /root/hohenheim-preflight-20261006-f"
+expect "the next oldest is pruned" "$OUT" "rm -rf -- /root/hohenheim-preflight-20261007-e"
+expect "the second newest other is pruned" "$OUT" "rm -rf -- /root/hohenheim-preflight-20261010-b"
 expect "the newest other is kept" "$OUT" "rm -rf -- /root/hohenheim-preflight-20261011-a" no
 expect "the current preflight is never pruned" "$OUT" "rm -rf -- /root/hohenheim-preflight-20261012-040000" no
 expect "a directory outside the pattern is never pruned" "$OUT" "not-a-preflight" no
-if [ "$(printf '%s\n' "$OUT" | /usr/bin/grep -c '^rm ')" = 2 ]; then
-    ok "exactly two preflights are pruned"
+if [ "$(printf '%s\n' "$OUT" | /usr/bin/grep -c '^rm ')" = 5 ]; then
+    ok "exactly five preflights are pruned"
 else
-    no "exactly two preflights are pruned"
+    no "exactly five preflights are pruned"
 fi
 expect "a pruned path is reported" "$OUT" "pruned /root/hohenheim-preflight-20261006-f"
 

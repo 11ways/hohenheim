@@ -25,7 +25,8 @@
 #
 # A lane removes its own rehearsal copy and uploaded jar on every way out, success or failure, and says what it
 # leaves on the host and why. Only a lane that ends healthy and current prunes the host's older preflight
-# backups, keeping the target's "keepPreflights" newest (default 5), its own included.
+# backups, keeping the target's "keepPreflights" newest, its own included (default 2: a host's disk is its mail's and
+# its databases' too, and five of 1.4 GB filled one to 87%, 2026-12-26).
 #
 # The host, jar path and service name come from the SAME `deployments` config
 # `zenit-dev deployed` reads: ~/.config/zenit-dev/config.json, key
@@ -52,7 +53,7 @@ REHEARSE_DIR=""
 # Where every lane's preflight backup lives; retention prunes only this pattern.
 PREFLIGHT_ROOT="/root"
 PREFLIGHT_PREFIX="hohenheim-preflight-"
-DEFAULT_KEEP_PREFLIGHTS="5"
+DEFAULT_KEEP_PREFLIGHTS="2"
 KEEP_PREFLIGHTS=""
 # Room the free-space gate leaves on every filesystem beyond the lane's own copies:
 # the rehearsal JVM extracts native libraries, and the live service keeps writing.
@@ -139,7 +140,7 @@ Options:
                          what each moved workload will do on the older build)
   --help                 this text
 
-The deployments entry may declare "keepPreflights" (default 5): after a deploy
+The deployments entry may declare "keepPreflights" (default 2): after a deploy
 that ends healthy and current, only that many of the newest
 /root/hohenheim-preflight-* backups stay, this deploy's own always among them.
 
