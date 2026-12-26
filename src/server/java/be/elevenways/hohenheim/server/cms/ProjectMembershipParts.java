@@ -992,7 +992,7 @@ public final class ProjectMembershipParts {
                     : String.valueOf(labels.getOrDefault(subject, subject));
                 Row user = person.invited() ? null : users.get(person.subject().id());
                 AuthPersonCell face = user != null && person.subject().type() == GrantSubjectType.USER
-                    ? AuthAdminParts.personCell(user) : new AuthPersonCell(label, "", "", false, false, false);
+                    ? AuthAdminParts.personCell(user) : new AuthPersonCell(label, "", "", false, false, false, null);
                 rows.add(new Membership(person.projectId() + ":" + subject, person.projectId(), person.groupId(), name,
                     person.subject().type().key(), person.subject().id(), label, face,
                     person.role() == null ? null : person.role().key(), says,
