@@ -86,29 +86,29 @@
 # 2026-12-25: a picture field offers the library (zenit-media's FormMediaUpload, cms.zenitmedia.js +3.9 KB raw);
 # Hohenheim itself added nothing client side.
 # 2026-12-25: a record can be written on its own page. What draws it is a file of its own, cms.zenitcms-on-page.js
-# (raw 91817, gzip 30475), asked for only there; the other files are measured anew.
-cms.js.raw=3032184 measured=2887794
-cms.js.gzip=1030154 measured=981099
-cms.app.js.raw=2166897 measured=2063711
-cms.app.js.gzip=679961 measured=647581
+# (raw 96309, gzip 32118), asked for only there; the other files are measured anew.
+cms.js.raw=3032573 measured=2888164
+cms.js.gzip=1030404 measured=981337
+cms.app.js.raw=2170242 measured=2066897
+cms.app.js.gzip=680874 measured=648451
 cms.hohenheim.js.raw=1250197 measured=1190663
 cms.hohenheim.js.gzip=336918 measured=320874
-cms.plumage.js.raw=2306385 measured=2196557
-cms.plumage.js.gzip=619331 measured=589839
+cms.plumage.js.raw=2306380 measured=2196552
+cms.plumage.js.gzip=619332 measured=589840
 cms.plumage-calendar.js.raw=182007 measured=173340
 cms.plumage-calendar.js.gzip=55528 measured=52883
 cms.plumage-chart.js.raw=131336 measured=125081
 cms.plumage-chart.js.gzip=43145 measured=41090
-cms.plumage-media.js.raw=127483 measured=121412
-cms.plumage-media.js.gzip=40639 measured=38703
+cms.plumage-media.js.raw=133568 measured=127207
+cms.plumage-media.js.gzip=42347 measured=40330
 cms.plumage-nav-menu-editor.js.raw=97915 measured=93252
 cms.plumage-nav-menu-editor.js.gzip=26699 measured=25427
 cms.zenit3d.js.raw=3884 measured=3699
 cms.zenit3d.js.gzip=1953 measured=1860
-cms.zenitauth.js.raw=465234 measured=443080
-cms.zenitauth.js.gzip=130585 measured=124366
-cms.zenitcms.js.raw=1289906 measured=1228481
-cms.zenitcms.js.gzip=343133 measured=326793
+cms.zenitauth.js.raw=483350 measured=460333
+cms.zenitauth.js.gzip=135284 measured=128841
+cms.zenitcms.js.raw=1290072 measured=1228640
+cms.zenitcms.js.gzip=343153 measured=326812
 cms.zenitforms.js.raw=670695 measured=638757
 cms.zenitforms.js.gzip=184432 measured=175649
 cms.zenitkvm.js.raw=8701 measured=8286
@@ -119,5 +119,5 @@ cms.zenitnotifications.js.raw=114597 measured=109140
 cms.zenitnotifications.js.gzip=34541 measured=32896
 cms.zenitwidget.js.raw=157248 measured=149760
 cms.zenitwidget.js.gzip=47191 measured=44943
-cms.zenitcms-on-page.js.raw=96408 measured=91817
-cms.zenitcms-on-page.js.gzip=31999 measured=30475
+cms.zenitcms-on-page.js.raw=101125 measured=96309
+cms.zenitcms-on-page.js.gzip=33724 measured=32118
