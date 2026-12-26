@@ -86,11 +86,11 @@
 # 2026-12-25: a picture field offers the library (zenit-media's FormMediaUpload, cms.zenitmedia.js +3.9 KB raw);
 # Hohenheim itself added nothing client side.
 # 2026-12-25: a record can be written on its own page. What draws it is a file of its own, cms.zenitcms-on-page.js
-# (raw 85877, gzip 28454), asked for only there; the other files are measured anew.
-cms.js.raw=3028566 measured=2884348
-cms.js.gzip=1028495 measured=979519
-cms.app.js.raw=2166160 measured=2063009
-cms.app.js.gzip=679784 measured=647413
+# (raw 91817, gzip 30475), asked for only there; the other files are measured anew.
+cms.js.raw=3032184 measured=2887794
+cms.js.gzip=1030154 measured=981099
+cms.app.js.raw=2166897 measured=2063711
+cms.app.js.gzip=679961 measured=647581
 cms.hohenheim.js.raw=1250197 measured=1190663
 cms.hohenheim.js.gzip=336918 measured=320874
 cms.plumage.js.raw=2306385 measured=2196557
@@ -107,10 +107,10 @@ cms.zenit3d.js.raw=3884 measured=3699
 cms.zenit3d.js.gzip=1953 measured=1860
 cms.zenitauth.js.raw=465234 measured=443080
 cms.zenitauth.js.gzip=130585 measured=124366
-cms.zenitcms.js.raw=1289895 measured=1228471
-cms.zenitcms.js.gzip=343130 measured=326790
-cms.zenitforms.js.raw=669876 measured=637977
-cms.zenitforms.js.gzip=184235 measured=175461
+cms.zenitcms.js.raw=1289906 measured=1228481
+cms.zenitcms.js.gzip=343133 measured=326793
+cms.zenitforms.js.raw=670695 measured=638757
+cms.zenitforms.js.gzip=184432 measured=175649
 cms.zenitkvm.js.raw=8701 measured=8286
 cms.zenitkvm.js.gzip=3858 measured=3674
 cms.zenitmedia.js.raw=56368 measured=53683
@@ -119,5 +119,5 @@ cms.zenitnotifications.js.raw=114597 measured=109140
 cms.zenitnotifications.js.gzip=34541 measured=32896
 cms.zenitwidget.js.raw=157248 measured=149760
 cms.zenitwidget.js.gzip=47191 measured=44943
-cms.zenitcms-on-page.js.raw=90171 measured=85877
-cms.zenitcms-on-page.js.gzip=29877 measured=28454
+cms.zenitcms-on-page.js.raw=96408 measured=91817
+cms.zenitcms-on-page.js.gzip=31999 measured=30475
