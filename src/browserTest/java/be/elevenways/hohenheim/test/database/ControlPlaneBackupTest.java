@@ -18,7 +18,10 @@ import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.cli.RestoreControlPlaneCommand;
 import be.elevenways.zenit.server.cli.OfflineCommandContext;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
+import be.elevenways.zenit.server.storage.PutOptions;
 import be.elevenways.zenit.server.storage.StorageAdapter;
+import be.elevenways.zenit.server.storage.StorageException;
+import be.elevenways.zenit.server.storage.StoredObject;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -33,10 +36,12 @@ import be.elevenways.zenit.server.orm.crypto.KeyringGuard;
 import be.elevenways.zenit.server.orm.migration.MigrationRunner;
 import be.elevenways.zenit.server.security.PassphraseSeal;
 import be.elevenways.zenit.server.setting.ServerSettings;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -177,6 +182,31 @@ class ControlPlaneBackupTest {
             .doesNotContain("SQLite format").doesNotContain(keyring.activeKeyId());
         assertThat(sealedTarget.storedSha256(sealed.key())).as("step 2b: verified by the storage too")
             .isEqualTo(sealed.sha256());
+
+        // 2c. A storage that takes the bytes and fails its last step: the refusal names the public category alone, the
+        //     log says what the storage answered, each cause once (2026-12-26: a NAS's 500 was kept nowhere).
+        StorageAdapter failing = new RecordingStorage(new LocalDiskStorageAdapter(sealedRoot)) {
+            @Override
+            public @NonNull StoredObject put(@NonNull String key, @NonNull InputStream data,
+                                             @NonNull PutOptions options) {
+                String answer = "nas: CompleteMultipartUpload " + key + " answered 500 (InternalError)";
+                throw new StorageException(StorageException.Kind.IO, key, answer, new IllegalStateException(answer));
+            }
+        };
+        logged.clear();
+        LogLines.captureInto(logged);
+        Throwable notStored;
+        try {
+            notStored = catchThrowable(() -> BackupStorages.store(failing, "instance-9/b.hib", keyringFile));
+        } finally {
+            BlastLog.setLogSink(previousSink);
+        }
+        assertThat(notStored).as("step 2c: the public category, and no cause to show or keep")
+            .isInstanceOfSatisfying(BackupStorages.Failure.class, failure ->
+                assertThat(failure.words()).isEqualTo(BackupStorages.unavailable())).hasNoCause();
+        assertThat(logged).as("step 2c: the log says what the storage answered").containsExactly(
+            "BACKUP: a storage could not store instance-9/b.hib - StorageException: nas: CompleteMultipartUpload"
+                + " instance-9/b.hib answered 500 (InternalError)");
 
         // 3. THE POINT: nothing of the archive is on the local disk. A local copy would die in
         //    the very failure this backup exists for.

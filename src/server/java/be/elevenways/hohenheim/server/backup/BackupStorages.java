@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageProblem;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.diagnostic.AtomicFiles;
 import be.elevenways.protoblast.server.io.ContainedPaths;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -95,6 +96,29 @@ public final class BackupStorages {
         return HohenheimMicrocopy.VIOLATIONS.of("backup_storage_unavailable");
     }
 
+    /**
+     * The refusal of a call the storage failed. What the storage said goes to this server's log alone: the refusal is
+     * kept on records and shown to whoever may read them, so it names the public category and carries no cause.
+     *
+     * AIDEV-NOTE: without this line nobody could learn why a backup failed: a NAS answered 500 to the last step of two
+     * backups of one night, and the record, the log and the message said "check the connection" (2026-12-26).
+     *
+     * @param doing what was asked of the storage, the key with it
+     */
+    private static @NonNull Failure storageFailed(@NonNull String doing, @NonNull Exception cause) {
+        StringBuilder said = new StringBuilder();
+        for (Throwable link = cause; link != null; link = link.getCause()) {
+            String line = String.valueOf(link.getMessage());
+            // A wrapper repeats its cause's words more often than not.
+            if (said.indexOf(line) < 0) {
+                said.append(said.isEmpty() ? "" : "; ").append(link.getClass().getSimpleName()).append(": ")
+                    .append(line);
+            }
+        }
+        Blast.log("BACKUP: a storage could not", doing, "-", said);
+        return new Failure(unavailable());
+    }
+
     /** A receipt must match a shipped diagnosis in full, including its scope, fallback and absence of arguments. */
     public static @Nullable Microcopy knownProblem(@Nullable Microcopy words) {
         if (words == null) return null;
@@ -180,7 +204,7 @@ public final class BackupStorages {
         try {
             check = StorageReadings.check(storage);
         } catch (RuntimeException failed) {
-            throw new Failure(unavailable());
+            throw storageFailed("be checked", failed);
         }
         if (!check.isUsable()) {
             throw new Failure(Objects.requireNonNull(check.problem()).copy());
@@ -198,7 +222,7 @@ public final class BackupStorages {
         try {
             storage.put(key, file, PutOptions.builder().contentLength(Files.size(file)).durable().build());
         } catch (RuntimeException failed) {
-            throw new Failure(unavailable());
+            throw storageFailed("store " + key, failed);
         }
     }
 
@@ -208,7 +232,7 @@ public final class BackupStorages {
         try {
             return storage.storedSha256(key);
         } catch (RuntimeException failed) {
-            throw new Failure(unavailable());
+            throw storageFailed("read back " + key, failed);
         }
     }
 
@@ -217,7 +241,7 @@ public final class BackupStorages {
         try {
             return storage.exists(key);
         } catch (RuntimeException failed) {
-            throw new Failure(unavailable());
+            throw storageFailed("tell whether it holds " + key, failed);
         }
     }
 
@@ -230,8 +254,10 @@ public final class BackupStorages {
             throws IOException {
         try (InputStream in = open(storage, key)) {
             Files.copy(in, destination, StandardCopyOption.REPLACE_EXISTING);
+        } catch (Failure told) {
+            throw told;
         } catch (IOException | RuntimeException failed) {
-            throw new Failure(unavailable());
+            throw storageFailed("send " + key, failed);
         }
     }
 
@@ -244,7 +270,7 @@ public final class BackupStorages {
         try {
             return storage.get(key);
         } catch (RuntimeException failed) {
-            throw new Failure(unavailable());
+            throw storageFailed("open " + key, failed);
         }
     }
 
@@ -258,7 +284,7 @@ public final class BackupStorages {
         try {
             return storage.localPath(key);
         } catch (RuntimeException failed) {
-            throw new Failure(unavailable());
+            throw storageFailed("tell the file of " + key, failed);
         }
     }
 
@@ -274,7 +300,7 @@ public final class BackupStorages {
         try {
             keys = storage.list(prefix);
         } catch (RuntimeException failed) {
-            throw new Failure(unavailable());
+            throw storageFailed("list " + prefix, failed);
         }
         List<String> committed = new ArrayList<>(keys.size());
         for (String key : keys) {
@@ -300,7 +326,7 @@ public final class BackupStorages {
                 storage.deleteFolder(key.substring(0, slash));
             }
         } catch (RuntimeException failed) {
-            throw new Failure(unavailable());
+            throw storageFailed("delete " + key, failed);
         }
     }
 
@@ -332,9 +358,7 @@ public final class BackupStorages {
         try {
             storage.move(key + PARTIAL_SUFFIX, key);
         } catch (RuntimeException failed) {
-            Failure refused = new Failure(unavailable());
-            refused.initCause(failed);
-            throw refused;
+            throw storageFailed("commit " + key, failed);
         }
     }
 
@@ -347,7 +371,7 @@ public final class BackupStorages {
         try {
             return StorageReadings.room(storage).map(StorageRoom::freeBytes);
         } catch (RuntimeException failed) {
-            throw new Failure(unavailable());
+            throw storageFailed("tell its free space", failed);
         }
     }
 }
