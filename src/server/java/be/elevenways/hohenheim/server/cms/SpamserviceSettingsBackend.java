@@ -172,13 +172,27 @@ public final class SpamserviceSettingsBackend implements SettingsBackend {
             return new ApplyResult(result.revision(), List.of(), result.changed(),
                 result.restartRequired(), elided);
         } catch (SpamserviceApiException failure) {
-            if (failure.status() == 409 || failure.code().toLowerCase(Locale.ROOT).contains("revision")) {
-                return new ApplyResult(built.snapshot().revision(), List.of(
-                    new Refusal("", RefusalKind.STALE_REVISION, built.snapshot().revision())), 0, false, Set.of());
-            }
-            return new ApplyResult(built.snapshot().revision(), List.of(
-                new Refusal("", RefusalKind.NOT_ALLOWED, null)), 0, false, Set.of());
+            return new ApplyResult(built.snapshot().revision(), List.of(refusalOf(failure, built.snapshot().revision())),
+                0, false, Set.of());
         }
+    }
+
+    /**
+     * What the spam service refused a whole change for, as this page says it. Only the service knows the settings file it
+     * runs on, so one it can not use is said in its own words; an older service has no answer for that and fails, which
+     * stays the refusal it always was here.
+     *
+     * @param revision the revision the change was made on
+     */
+    private static @NonNull Refusal refusalOf(@NonNull SpamserviceApiException failure, @NonNull String revision) {
+        if (SettingsApplyResult.FILE_UNUSABLE.equals(failure.code())) {
+            return new Refusal("", RefusalKind.FILE_UNUSABLE, null, List.of(),
+                HohenheimMicrocopy.SPAMSERVICE.of("service_refused").withArg("reason", failure.getMessage()));
+        }
+        if (failure.status() == 409 || failure.code().toLowerCase(Locale.ROOT).contains("revision")) {
+            return new Refusal("", RefusalKind.STALE_REVISION, revision);
+        }
+        return new Refusal("", RefusalKind.NOT_ALLOWED, null);
     }
 
     private @NonNull Snapshot unavailableSnapshot(@NonNull Microcopy reason) {

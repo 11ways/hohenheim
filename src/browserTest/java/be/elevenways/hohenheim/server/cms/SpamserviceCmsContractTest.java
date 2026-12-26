@@ -223,6 +223,47 @@ class SpamserviceCmsContractTest extends HohenheimHttpTestBase {
             .succeeded()).isFalse();
     }
 
+    /**
+     * A change of the spam service's own settings that it refuses is told for what the service said of it.
+     */
+    @Test
+    void aRefusedChangeOfTheRemoteSettingsIsToldForWhatTheServiceSaid() throws Exception {
+        AtomicReference<Reply> patched = new AtomicReference<>();
+        SpamserviceClient client = answering(exchange -> "GET".equals(exchange.getRequestMethod()) ? new Reply(200, """
+            {"revision":"r1","settings":[
+              {"path":"scoring.threshold","label":"Threshold","description":"Cutoff","type":"integer","secret":false,"multiline":false,"suffix":"points","filesystem_path":false,"restart_required":true,"configured":true,"readonly":false,"source":"settings/spamservice.dry","value":50,"has_secret":false,"default_value":40,"allowed_values":[]}
+            ]}
+            """) : patched.get());
+        SpamserviceSettingsBackend backend = new SpamserviceSettingsBackend(() -> client);
+        AccessContext operator = TestAccessContexts.withPermissions(HohenheimSources.ADMIN_SYSTEM.value());
+        Supplier<SettingsBackend.Refusal> refusal = () -> {
+            SettingsBackend.ApplyResult result = as(operator, () -> backend.apply(new SettingsBackend.Patch("r1",
+                List.of(SettingsBackend.Change.set("scoring.threshold", "60")))));
+            assertThat(result.refusals()).as("one refusal of the whole save").hasSize(1);
+            return result.refusals().getFirst();
+        };
+
+        // 1. Settings that moved since the page read them are looked at again and saved again.
+        patched.set(new Reply(409, "{\"error\":{\"code\":\"settings_revision_conflict\","
+            + "\"message\":\"The settings changed since the snapshot was read\"}}"));
+        assertThat(refusal.get().kind()).as("1: moved").isEqualTo(SettingsBackend.RefusalKind.STALE_REVISION);
+
+        // 2. A settings file the service cannot use is said in the words of the service, which alone knows that file: no
+        //    look at the settings and no other value helps.
+        patched.set(new Reply(422, "{\"error\":{\"code\":\"settings_file_unusable\",\"message\":\"The settings file"
+            + " /srv/spam/local.dry is not there any more. Nothing was saved. Put it back, then save again.\"}}"));
+        SettingsBackend.Refusal unusable = refusal.get();
+        assertThat(unusable.kind()).as("2: the file").isEqualTo(SettingsBackend.RefusalKind.FILE_UNUSABLE);
+        assertThat(unusable.ruleCopy().resolve(LocaleChain.ofTags("en"), new ShippedCatalogs())).as("2: in its words")
+            .isEqualTo("The spam service refused it: The settings file /srv/spam/local.dry is not there any more."
+                + " Nothing was saved. Put it back, then save again.");
+
+        // 3. A service older than that code fails on such a file, which is refused as it always was.
+        patched.set(new Reply(500, "{\"error\":{\"code\":\"management_failed\","
+            + "\"message\":\"The management operation failed\"}}"));
+        assertThat(refusal.get().kind()).as("3: an older one").isEqualTo(SettingsBackend.RefusalKind.NOT_ALLOWED);
+    }
+
     private static List<SettingDefinition<?>> definitionsUnder(SettingGroup group) {
         List<SettingDefinition<?>> definitions = new ArrayList<>(group.getSettingDefinitions().values());
         for (SettingGroup child : group.getChildGroups().values()) {
@@ -393,16 +434,23 @@ class SpamserviceCmsContractTest extends HohenheimHttpTestBase {
     }
 
     private SpamserviceClient client(Function<HttpExchange, String> responder) throws IOException {
+        return answering(exchange -> new Reply(200, responder.apply(exchange)));
+    }
+
+    /** What the stub of the spam service answers. */
+    private record Reply(int status, String body) {}
+
+    private SpamserviceClient answering(Function<HttpExchange, Reply> responder) throws IOException {
         this.fakeService = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         this.fakeService.createContext("/", exchange -> respond(exchange, responder.apply(exchange)));
         this.fakeService.start();
         return SpamserviceClient.builder("http://127.0.0.1:" + this.fakeService.getAddress().getPort(), "test-key").build();
     }
 
-    private static void respond(HttpExchange exchange, String body) throws IOException {
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+    private static void respond(HttpExchange exchange, Reply reply) throws IOException {
+        byte[] bytes = reply.body().getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.sendResponseHeaders(reply.status(), bytes.length);
         exchange.getResponseBody().write(bytes);
         exchange.close();
     }
