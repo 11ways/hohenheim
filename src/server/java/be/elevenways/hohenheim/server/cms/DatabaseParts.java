@@ -781,8 +781,7 @@ public final class DatabaseParts {
                 .renderer(CmsTemplateIds.CELL_RECORD_LINKS).build())
             .column(ColumnSpec.virtual(USED_BY_COLUMN, HohenheimMicrocopy.DATABASE_LIST.of("used_by_column"))
                 .renderer(CmsTemplateIds.CELL_RECORD_LINKS).build())
-            .column(ColumnSpec.virtual(LAST_BACKUP_COLUMN, HohenheimMicrocopy.DATABASE_LIST.of("last_backup_column"))
-                .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
+            .column(lastBackupColumn().build())
             .column(ColumnSpec.fromField(DatabaseModel.DB_NAME).filterable().copyable().hidden().build())
             .column(ColumnSpec.fromField(DatabaseModel.HOST_ID)
                 .relation(RelationPick.of(DatabaseModel.HOST_ID, HostModel.MODEL_ID).build()).hidden().build())
@@ -884,6 +883,8 @@ public final class DatabaseParts {
             .column(ColumnSpec.fromField(DatabaseModel.PLACEMENT).hidden().build())
             .column(stateColumn())
             .column(ColumnSpec.fromField(DatabaseModel.STATUS).filterable().hidden().build())
+            // An app's Backups tab reads it here too (InstanceBackupsPage), so this list holds it behind its picker.
+            .column(lastBackupColumn().hidden().build())
             .build();
         // A row of the tenant's sidebar, in its place (ManagePanel's sidebar note), and its list page, behind ONE gate
         // (listOpens, S3.6): what the sidebar does not offer never opens by its address. reachesAny, because an id set
@@ -905,6 +906,8 @@ public final class DatabaseParts {
                     (database, request) -> DatabaseVerdict.ofDatabase(database).cell())
                 .computed(Objects.requireNonNull(table.column(USED_BY_COLUMN)),
                     (database, request) -> usedByCell(database, request))
+                .computed(Objects.requireNonNull(table.column(LAST_BACKUP_COLUMN)),
+                    (database, request) -> lastBackupCell(database, backupOf(database), request.conduit()))
                 .build())
             // One primary submit, at the foot (board FO135 New-Database): no second Create database in the heading.
             .form(ResourceForm.<Row>of(form)
@@ -1733,6 +1736,12 @@ public final class DatabaseParts {
     private static @NonNull ColumnSpec stateColumn() {
         return ColumnSpec.virtual(STATE_COLUMN, HohenheimMicrocopy.DATABASE_LIST.of("state_column"))
             .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build();
+    }
+
+    /** The last-backup column of both database lists, which an app's Backups tab reads its databases' cells through. */
+    private static ColumnSpec.@NonNull Builder lastBackupColumn() {
+        return ColumnSpec.virtual(LAST_BACKUP_COLUMN, HohenheimMicrocopy.DATABASE_LIST.of("last_backup_column"))
+            .renderer(HohenheimTemplateIds.CELL_STATE_LINE);
     }
 
     // -- the shared engines ---------------------------------------------------------------------------------------

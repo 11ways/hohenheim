@@ -241,6 +241,12 @@ class InstanceDatabaseSurfaceTest extends HohenheimTestBase {
             .as("step 7: the Backups tab names the attached databases")
             .contains("data-hh-attached-database-backups").contains(PREFIX + "db2")
             .contains("/admin/databases/" + second);
+        //    The hosting panel's own Backups tab names them alike, each leading to its page there.
+        HttpResponse<String> hosted = adminGet(CmsRoutes.subpage(HohenheimSlugs.MANAGE, HohenheimSlugs.INSTANCES,
+            instanceId, HohenheimSlugs.Tab.BACKUPS).toUrl());
+        assertThat(hosted.statusCode()).as("step 7: the hosting panel's Backups tab renders").isEqualTo(200);
+        assertThat(hosted.body()).as("step 7: and names the attached databases")
+            .contains("data-hh-attached-database-backups").contains("/manage/databases/" + second);
         PanelRequest operatorRequest = new PanelRequest(admin, TenantConduits.stubFor(null),
             TenantConduits.operator(), null);
         DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(InstanceDatabaseModel.class)
