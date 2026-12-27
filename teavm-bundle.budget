@@ -87,6 +87,8 @@
 # Hohenheim itself added nothing client side.
 # 2026-12-25: a record can be written on its own page. What draws it is a file of its own, cms.zenitcms-on-page.js
 # (raw 119248, gzip 39455), asked for only there; the other files are measured anew.
+# 2026-12-27: the file a page is edited with grows by steps (blocks that can be put back, a link to a draft, files in a
+# text, several writers at once): its limit has room for them at once, and is measured anew after the last one.
 cms.js.raw=3042358 measured=2897483
 cms.js.gzip=1033523 measured=984307
 cms.app.js.raw=2194131 measured=2089648
@@ -119,5 +121,5 @@ cms.zenitnotifications.js.raw=116506 measured=110958
 cms.zenitnotifications.js.gzip=35002 measured=33335
 cms.zenitwidget.js.raw=157847 measured=150330
 cms.zenitwidget.js.gzip=47394 measured=45137
-cms.zenitcms-on-page.js.raw=125211 measured=119248
-cms.zenitcms-on-page.js.gzip=41428 measured=39455
+cms.zenitcms-on-page.js.raw=185000 measured=119248
+cms.zenitcms-on-page.js.gzip=57000 measured=39455
