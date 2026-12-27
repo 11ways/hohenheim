@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -15,6 +16,7 @@ import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
+import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
@@ -25,6 +27,7 @@ import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.server.application.InstanceUpstreamHandler;
+import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.cms.OwnNetworkNameParts;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
@@ -60,12 +63,14 @@ import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
 import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.test.application.FakeApps;
+import be.elevenways.hohenheim.test.application.ReleaseSettling;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeIncusSocket;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -80,6 +85,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.task.DefaultTaskContext;
@@ -127,7 +133,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * hidden app's ports and a local-network guest's listed ports through the Allow dialog, reads the guest's address
  * from its server, holds the private names under a real zone, puts a managed database on it by its own code (its
  * engine joins beside its own connection), serves an app taking its way out from an address at its app port, and
- * takes it down again,
+ * takes it down again, and one built from code keeps its place there through every release of it,
  * every refusal said in words before anything changes and every removed app taken off at once. Each screen of board
  * FO154 it walks is saved under build/own-networks/ to compare with the board; that an allowed source reaches the
  * port and another is refused is IncusPublishedPortsLiveTest's and DockerPortRunLiveTest's proof on Daystrom.
@@ -687,10 +693,6 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .assign(InstanceModel.STATUS, InstanceModel.STATUS_CREATED).updateAll();
             assertThat(admin.call("network_set", Map.of("code", networkCode, "way_out", "app", "gateway_app",
                 gateCode)).error()).as("step 4c: the gate is the way out again").isFalse();
-            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text())
-                .as("step 4c: THE ASSERTION, a way out of a kind that cannot pass packets on is said")
-                .contains("way out app: " + OwnNetworks.shownNameOf(Objects.requireNonNull(Models.get(
-                    InstanceModel.class).findById(gate))) + " cannot pass the network's packets on");
             assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "tunnel", "remove",
                 true)).error()).as("step 4c: the app leaves").isFalse();
 
@@ -2097,6 +2099,195 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         }
     }
 
+    /**
+     * An application on a network: its container is its serving release, which every deploy replaces while both run,
+     * so its one fixed address moves with the switch. Its cards go through the machine's own applier to the release
+     * kind's runtime; the daemon behind that gives an address to one running container at a time, as Docker does.
+     */
+    @Test
+    void anApplicationKeepsItsPlaceThroughEveryRelease() throws Exception {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        String tag = McpCalls.letters();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+        OwnNetworks.overrideForTest(new NetworksPlayed());
+        try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
+                .getResolvedDatasource())) {
+            FakeDockerDaemon daemon = apps.daemon();
+            AccessContext operator = TenantConduits.operator();
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            int incus = HostFixtures.admittedIncusHost(PREFIX + "rel-incus-" + tag);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), incus));
+            int lab = networkOn(cleanUp, incus, "rel-lab-" + tag);
+            int annex = networkOn(cleanUp, incus, "rel-annex-" + tag);
+            String labCode = McpCalls.code(NetworkModel.MODEL_ID, lab, operator);
+            String labName = "rel-lab-" + tag;
+            int shop = FakeApps.application(PREFIX + "shop-" + tag, "v1");
+            cleanUp.push(() -> {
+                drained(shop);
+                ApplicationReleases.destroyFor(shop);
+                OwnNetworks.deleteForInstance(shop);
+                InstanceRowCleanup.delete(shop);
+            });
+            String shopCode = McpCalls.code(InstanceModel.MODEL_ID, shop, operator);
+
+            // 1. Never deployed, it joins: its card comes with its first release. It cannot take the network's way
+            //    out, which is refused in words before anything is written.
+            assertRefused(admin.call("network_app_set", Map.of("network", labCode, "label", "shop", "app", shopCode,
+                "takes_way_out", true)), "step 1: its connection", "is deployed from its own code");
+            McpHttpSession.Answer joined = admin.call("network_app_set", Map.of("network", labCode, "label", "shop",
+                "app", shopCode));
+            assertThat(joined.error()).as("step 1: " + joined.text()).isFalse();
+            assertThat(cardCalls(daemon, 0)).as("step 1: nothing runs, nothing is changed").isEmpty();
+            assertThat(admin.call("network_set", Map.of("code", labCode, "way_out", "app", "gateway_app", shopCode))
+                .error()).as("step 1: the network's way out through it").isFalse();
+            assertThat(admin.call("read", Map.of("codes", List.of(labCode))).text())
+                .as("step 1: THE ASSERTION, a way out of a kind that cannot pass packets on is said")
+                .contains("way out app: " + PREFIX + "shop-" + tag + " cannot pass the network's packets on");
+            assertThat(admin.call("network_set", Map.of("code", labCode, "way_out", "none")).error())
+                .as("step 1: and none again").isFalse();
+            String address = Models.get(NetworkMemberModel.class).findPair(lab, shop).get(NetworkMemberModel.ADDRESS);
+            String labCard = OwnNetworks.stateOf(Models.get(NetworkModel.class).findById(lab)).dockerNetwork();
+            String first = deployed(shop, "v1");
+            assertThat(daemon.cardsOf(first)).as("step 1: its first release starts on it").containsExactly(
+                Map.entry(labCard, address));
+
+            // 2. A deploy: the new release starts without the card while the old one serves with it, and is given it
+            //    at the switch, the old one relieved first; the deploy's own log says both.
+            int from = daemon.calls().size();
+            String second = deployed(shop, "v2");
+            assertThat(daemon.calls().subList(from, daemon.calls().size())).as("step 2: THE ASSERTION, in this order")
+                .containsSubsequence("start:" + second, "card-off:" + first + ":" + address,
+                    "card-on:" + second + ":" + address);
+            assertThat(daemon.cardsOf(first)).as("step 2: the old release is off it").isEmpty();
+            assertThat(daemon.cardsOf(second)).as("step 2: the new one on it").containsEntry(labCard, address);
+            assertThat(stepsOf(shop)).as("step 2: said in the deploy's log")
+                .contains("network " + labName + ": the serving release keeps the app's address there until the switch")
+                .contains("network " + labName + ": the app's address there is this release's now");
+
+            // 3. A daemon that refuses the card at the switch, and once more in the next round: the deploy stands and
+            //    says it, the network's read says it, and the round after that levels it. A further one asks nothing.
+            daemon.refuseNextCard("the daemon is busy");
+            daemon.refuseNextCard("the daemon is busy");
+            String third = deployed(shop, "v3");
+            assertThat(daemon.cardsOf(third)).as("step 3: it serves without the card").isEmpty();
+            assertThat(stepsOf(shop)).as("step 3: THE ASSERTION, the deploy says it").contains("WARNING: The version"
+                + " that serves it now is not on network " + labName + " yet").contains("the daemon is busy");
+            assertThat(admin.call("read", Map.of("codes", List.of(labCode))).text()).as("step 3: the network says it")
+                .contains("is not on network " + labName + " yet");
+            TaskBatch refused = new TaskBatch();
+            VpnRoutes.keep(refused);
+            assertThat(refused.hasFailures()).as("step 3: a round that is refused too fails in words").isTrue();
+            VpnRoutes.keep(new TaskBatch());
+            assertThat(daemon.cardsOf(third)).as("step 3: THE ASSERTION, the next round gives it").containsEntry(labCard,
+                address);
+            assertThat(VpnRoutes.troublesOf(lab)).as("step 3: and nothing is said any more").isEmpty();
+            int quiet = daemon.calls().size();
+            VpnRoutes.keep(new TaskBatch());
+            assertThat(cardCalls(daemon, quiet)).as("step 3: a round with nothing to level").isEmpty();
+
+            // 4. A second network joined while it runs, and what it reaches: the serving release's own container gets
+            //    the card and the route at once, nothing restarts.
+            int live = daemon.calls().size();
+            join(annex, shop);
+            reach(annex, "own1net/own1res=10.47.0.0/16");
+            VpnRoutes.keep(new TaskBatch());
+            String annexAddress = Models.get(NetworkMemberModel.class).findPair(annex, shop)
+                .get(NetworkMemberModel.ADDRESS);
+            assertThat(cardCalls(daemon, live)).as("step 4: THE ASSERTION, on the container that serves")
+                .containsExactly("card-on:" + third + ":" + annexAddress, "routes:" + third + ":[10.47.0.0/16]");
+            assertThat(daemon.calls().subList(live, daemon.calls().size())).as("step 4: no restart")
+                .doesNotContain("stop:" + third, "start:" + third);
+
+            // 5. Rolled back, restarted, and stopped, taken off one network and started: each time the release that
+            //    serves holds the cards the rows give it, and no other does.
+            drained(shop);
+            ReleaseEngine.rollback(shop, DeployTrigger.MANUAL);
+            String back = servingHandle(shop);
+            assertThat(back).as("step 5: another release serves").isNotEqualTo(third);
+            assertThat(List.of(daemon.cardsOf(back).size(), daemon.cardsOf(third).size()))
+                .as("step 5: THE ASSERTION, a rollback takes both cards along").isEqualTo(List.of(2, 0));
+            drained(shop);
+            new InstanceService().restart(shop, DeployTrigger.MANUAL);
+            assertThat(daemon.cardsOf(servingHandle(shop))).as("step 5: a restart keeps both").hasSize(2);
+            ApplicationReleases.stopFor(shop);
+            Models.get(NetworkMemberModel.class).delete(Objects.requireNonNull(
+                Models.get(NetworkMemberModel.class).findPair(annex, shop)));
+            ApplicationReleases.startServing(shop);
+            assertThat(daemon.cardsOf(servingHandle(shop))).as("step 5: stopped, left one, started on the other")
+                .containsExactly(Map.entry(labCard, address));
+
+            // 6. It leaves while it runs: off at once, and its next release costs the daemon no card call at all.
+            String serving = servingHandle(shop);
+            int leaving = daemon.calls().size();
+            assertThat(admin.call("network_app_set", Map.of("network", labCode, "label", "shop", "remove", true))
+                .error()).as("step 6: taken off").isFalse();
+            assertThat(cardCalls(daemon, leaving)).as("step 6: THE ASSERTION, off the container that serves")
+                .containsExactly("card-off:" + serving + ":" + address);
+            int after = daemon.calls().size();
+            deployed(shop, "v4");
+            VpnRoutes.keep(new TaskBatch());
+            assertThat(cardCalls(daemon, after)).as("step 6: an app on no network asks nothing").isEmpty();
+            assertThat(stepsOf(shop)).as("step 6: nor says anything").doesNotContain("network rel-");
+        } finally {
+            while (!cleanUp.isEmpty()) cleanUp.pop().run();
+            OwnNetworks.overrideForTest(null);
+            local.restore();
+        }
+    }
+
+    /** @return a network on that server in the first free block, removed at the end */
+    private static int networkOn(Deque<Runnable> cleanUp, int server, String name) {
+        Row network = Models.get(NetworkModel.class).createEmptyRow();
+        network.set(NetworkModel.SERVER_ID, server);
+        network.set(NetworkModel.NAME, name);
+        Models.get(NetworkModel.class).save(network);
+        int id = network.get(NetworkModel.ID);
+        cleanUp.push(() -> Models.get(NetworkModel.class).delete(Models.get(NetworkModel.class).findById(id)));
+        return id;
+    }
+
+    private static void join(int network, int app) {
+        Row member = Models.get(NetworkMemberModel.class).createEmptyRow();
+        member.set(NetworkMemberModel.NETWORK_ID, network);
+        member.set(NetworkMemberModel.INSTANCE_ID, app);
+        Models.get(NetworkMemberModel.class).save(member);
+    }
+
+    /** @return the container of the release that serves once this version of the application is deployed */
+    private static String deployed(int application, String version) {
+        FakeApps.setSettings(application, version);
+        ApplicationReleases.converge(application, Map.of());
+        return servingHandle(application);
+    }
+
+    /** Waits until the application's last release operation let go of it: its drain holds it until then. */
+    private static void drained(int application) {
+        Poll.until("the last release's drain", Duration.ofSeconds(5), Duration.ofMillis(20),
+            () -> ReleaseSettling.settled(application));
+    }
+
+    private static String servingHandle(int application) {
+        return FakeDockerDaemon.handleOf(Objects.requireNonNull(ApplicationReleases.ownedServing(application))
+            .get(InstanceModel.ID));
+    }
+
+    /** @return the step log of the application's last release operation */
+    private static String stepsOf(int application) {
+        return String.valueOf((Object) Objects.requireNonNull(Models.get(ReleaseOperationModel.class).find()
+            .where(ReleaseOperationModel.FOR_ID.eq(application)).orderBy(ReleaseOperationModel.ID, SortOrder.DESC)
+            .first()).get(ReleaseOperationModel.STEP_LOG));
+    }
+
+    /** @return what the daemon was asked of cards on networks since {@code from} */
+    private static List<String> cardCalls(FakeDockerDaemon daemon, int from) {
+        List<String> calls = daemon.calls();
+        return calls.subList(from, calls.size()).stream()
+            .filter(call -> call.startsWith("card-") || call.startsWith("routes:")).toList();
+    }
+
     /** @return since when the app's card on that network waits for its next start, as its member row keeps it */
     private static @Nullable Instant waitsSince(int networkId, int appId) {
         return Objects.requireNonNull(Models.get(NetworkMemberModel.class).find()
@@ -2153,13 +2344,11 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         return spec;
     }
 
-    /** @return an app of the fake image, removed at the end with its places on networks */
+    /** @return a Docker app of the fake image, its own container, removed at the end with its places on networks */
     private static int app(Deque<Runnable> cleanUp, String name) {
-        int id = FakeApps.application(PREFIX + name, "v1");
-        cleanUp.push(() -> {
-            OwnNetworks.deleteForInstance(id);
-            HardDeletes.byId(Models.get(InstanceModel.class), id);
-        });
+        int id = workload(cleanUp, name, DockerContainerKind.ID.toString(), HostModel.localHostId(),
+            FakeApps.settingsFor("v1"));
+        cleanUp.push(() -> OwnNetworks.deleteForInstance(id));
         return id;
     }
 
@@ -2253,6 +2442,36 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
     private static void assertRefused(McpHttpSession.Answer answer, String step, String words) {
         assertThat(answer.error()).as(step + ": " + answer.text()).isTrue();
         assertThat(answer.text()).as(step + ": refused in words").contains(words);
+    }
+
+    /** A machine whose networks are played, its cards changed by the applier of real machines. */
+    private static final class NetworksPlayed implements OwnNetworks.Applier {
+
+        @Override
+        public void apply(@NonNull OwnNetworkState state, @NonNull OwnNetworkMachine machine) {
+        }
+
+        @Override
+        public void remove(int networkId, @NonNull OwnNetworkMachine machine) {
+        }
+
+        @Override
+        public @NonNull List<NetworkSubnets.Used> used(@NonNull OwnNetworkMachine machine) {
+            return List.of();
+        }
+
+        @Override
+        public @NonNull GuestCardOutcome changeCard(int workloadId, @Nullable NetworkCard was,
+                                                    @Nullable NetworkCard now, @NonNull List<NetworkCard> after)
+                throws IOException {
+            return OwnNetworks.machineForTest().changeCard(workloadId, was, now, after);
+        }
+
+        @Override
+        public @NonNull GuestCardOutcome settleRoutes(int workloadId, @NonNull List<NetworkCard> cards)
+                throws IOException {
+            return OwnNetworks.machineForTest().settleRoutes(workloadId, cards);
+        }
     }
 
     /** A machine that keeps what it was given, and says it uses what the test lays in {@code used}. */

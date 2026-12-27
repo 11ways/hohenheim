@@ -18,12 +18,12 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
  * @author Jelle De Loecker
  * @since  0.1.0
  */
-final class ReleaseSettling {
+public final class ReleaseSettling {
 
     private ReleaseSettling() {
     }
 
-    static boolean settled(int applicationId) {
+    public static boolean settled(int applicationId) {
         Row latest = Models.get(ReleaseOperationModel.class).find()
             .where(ReleaseOperationModel.FOR_MODEL.eq(InstanceModel.MODEL_ID.toString()))
             .where(ReleaseOperationModel.FOR_ID.eq(applicationId))

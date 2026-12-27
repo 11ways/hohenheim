@@ -65,6 +65,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.Set;
 import java.util.function.LongConsumer;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -326,10 +327,19 @@ public final class DockerInstanceRuntime
      * at Hohenheim's next start of it.
      */
     private void routeStarted(@NonNull String handle) throws IOException {
-        OwnerLabels.Owner owner = OwnerLabels.parse(RawValues.map(RawValues.map(
-            this.docker.inspectContainer(handle).get("Config")).get("Labels")));
-        Integer instanceId = OwnerLabels.instanceIdOf(owner);
-        List<NetworkCard> cards = instanceId == null ? List.of() : OwnNetworks.cardsHeldBy(instanceId);
+        Map<String, Object> container = this.docker.inspectContainer(handle);
+        Integer instanceId = OwnerLabels.instanceIdOf(OwnerLabels.parse(RawValues.map(RawValues.map(
+            container.get("Config")).get("Labels"))));
+        if (instanceId == null) {
+            return;
+        }
+        int app = OwnNetworks.appOf(instanceId);
+        List<NetworkCard> cards = OwnNetworks.cardsHeldBy(app);
+        if (app != instanceId && container.get("NetworkSettings") instanceof Map<?, ?> settings
+                && settings.get("Networks") instanceof Map<?, ?> joined) {
+            // A release beside the one that serves holds no card yet, and is given its routes with it.
+            cards = cards.stream().filter(card -> joined.containsKey(card.dockerNetwork())).toList();
+        }
         if (cards.isEmpty()) {
             return;
         }
@@ -345,7 +355,7 @@ public final class DockerInstanceRuntime
                 throw unrouted;
             }
         }
-        OwnNetworks.routesGiven(instanceId, cards);
+        OwnNetworks.routesGiven(app, cards);
     }
 
     /** How long the routes helper may take. */
@@ -4260,7 +4270,8 @@ public final class DockerInstanceRuntime
 
     /**
      * The container's {@code HostConfig.NetworkMode} against the network a create would make it on, and each network
-     * of its {@code NetworkSettings} asked of the daemon by the id it was joined under.
+     * of its {@code NetworkSettings} asked of the daemon by the id it was joined under; its networks of one's own are
+     * exactly those it is given a card on, so one it lost, or kept past a leave its create did not see, makes it anew.
      */
     @Override
     public boolean createdOnNetworks(@NonNull InstanceSpec spec) throws IOException {
@@ -4275,6 +4286,11 @@ public final class DockerInstanceRuntime
         if (!(inspect.get("NetworkSettings") instanceof Map<?, ?> settings)
                 || !(settings.get("Networks") instanceof Map<?, ?> joined)) {
             return true;
+        }
+        Set<String> own = joined.keySet().stream().map(String::valueOf)
+            .filter(NetworkCard::isOwnDockerNetwork).collect(Collectors.toSet());
+        if (!own.equals(spec.networkCards().stream().map(NetworkCard::dockerNetwork).collect(Collectors.toSet()))) {
+            return false;
         }
         for (Map.Entry<?, ?> each : joined.entrySet()) {
             // Docker's own networks get another id each time it starts and are found by name, and so is one an endpoint
@@ -4332,16 +4348,21 @@ public final class DockerInstanceRuntime
         Map<?, ?> networks = container.get("NetworkSettings") instanceof Map<?, ?> settings
             && settings.get("Networks") instanceof Map<?, ?> held ? held : Map.of();
         if (now != null) {
-            if (!networks.containsKey(now.dockerNetwork())) {
+            boolean joins = !networks.containsKey(now.dockerNetwork());
+            if (joins) {
                 this.docker.connectContainerAt(now.dockerNetwork(), handle, now.address(), now.ownNames(),
                     now.nameInside());
             }
             if (!now.routes().isEmpty()) {
                 try {
-                    this.writeRoutes(handle, after);
+                    // A release handed several cards is on the later ones' networks only once they are given too.
+                    this.writeRoutes(handle, after.stream().filter(card -> networks.containsKey(card.dockerNetwork())
+                        || card.dockerNetwork().equals(now.dockerNetwork())).toList());
                 } catch (IOException | RuntimeException unrouted) {
-                    // The join is refused, so the container holds no card its rows do not say.
-                    this.docker.disconnectContainerFromNetwork(now.dockerNetwork(), handle, true);
+                    if (joins) {
+                        // The join is refused, so the container holds no card its rows do not say.
+                        this.docker.disconnectContainerFromNetwork(now.dockerNetwork(), handle, true);
+                    }
                     throw unrouted;
                 }
             }

@@ -40,6 +40,7 @@ import be.elevenways.hohenheim.server.instance.ReleaseCopies;
 import be.elevenways.hohenheim.server.instance.RestoreWaits;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.WorkloadStop;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.preview.PreviewDeployments;
@@ -65,6 +66,7 @@ import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -672,6 +674,7 @@ public final class ReleaseEngine {
                     "promoting healthy initial release");
                 new InstanceService().assignRuntimeRole(instanceId, InstanceModel.ROLE_SERVING);
                 ApplicationUpstreams.invalidate(applicationId);
+                networksStep(op, applicationId);
                 op.set(ReleaseOperationModel.IMAGE_ID, trimmed(desired.get(InstanceKindFields.IMAGE)));
                 finish(op,
                     ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED), null, "deployed");
@@ -1053,6 +1056,7 @@ public final class ReleaseEngine {
                 ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.DEPLOYING),
                 "candidate instance " + candidateId + " created beside serving instance "
                     + servingId);
+            stepWithoutNetworks(op, applicationId, candidateId);
             // The command before each deploy runs for a forward release only: a rollback returns to a release whose
             // command already ran against the data it then served (its stored settings still carry it).
             if (ReleaseOperationModel.KIND_RELEASE.equals(op.get(ReleaseOperationModel.KIND))) {
@@ -1091,6 +1095,7 @@ public final class ReleaseEngine {
             // retired container until the drain stopped it, which IS the dropped request
             // the gated swap exists to prevent.
             ApplicationUpstreams.invalidate(applicationId);
+            networksStep(op, applicationId);
             transition(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.DRAINING),
                 "instance " + candidateId + " now serving; instance " + servingId
                     + " retained as the rollback target, draining");
@@ -1128,6 +1133,44 @@ public final class ReleaseEngine {
         // still on the operation's thread and under the app's claim, after the drain was handed over.
         followersStep(op, applicationId);
         return released;
+    }
+
+    /**
+     * Moves the application's cards on networks of one's own to the release that serves it now, before the drain, and
+     * says it in the operation's step log; nothing for an app on none.
+     *
+     * AIDEV-NOTE: never a failure of the operation: traffic was switched already, so a network that could not be moved
+     * is said (here, to the operation's caller, and in the network's read) and every round of the minute tries it
+     * again (VpnRoutes.keep).
+     */
+    private static void networksStep(@NonNull Row op, int applicationId) {
+        try {
+            OwnNetworks.HandOver handed = OwnNetworks.handOver(applicationId);
+            if (handed.networks().isEmpty() && handed.troubles().isEmpty()) {
+                return;
+            }
+            if (handed.troubles().isEmpty()) {
+                step(op, "network " + String.join(", ", handed.networks())
+                    + ": the app's address there is this release's now");
+                return;
+            }
+            handed.troubles().values().forEach(OperationTold::tell);
+            for (Microcopy words : handed.troubles().values()) {
+                step(op, "WARNING: " + HohenheimViolations.textOf(words));
+            }
+        } catch (RuntimeException unmoved) {
+            Blast.log("RELEASE: the networks of application", applicationId, "were not all handed to its new release -",
+                unmoved.getMessage());
+        }
+    }
+
+    /** Names the networks the candidate starts without, as the release that serves holds the app's address there. */
+    private static void stepWithoutNetworks(@NonNull Row op, int applicationId, int candidateId) {
+        List<String> without = OwnNetworks.startsWithout(applicationId, candidateId);
+        if (!without.isEmpty()) {
+            step(op, "network " + String.join(", ", without) + ": the serving release keeps the app's address there"
+                + " until the switch, so the candidate starts without it");
+        }
     }
 
     /**

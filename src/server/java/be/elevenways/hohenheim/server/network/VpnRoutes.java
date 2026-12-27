@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
 import be.elevenways.hohenheim.server.runtime.GuestCardRefused;
 import be.elevenways.hohenheim.server.runtime.GuestUnreachable;
@@ -37,6 +38,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * the network's ranges. So a change is followed whoever wrote the ranges, a controller that ended in between does it
  * at its first round, and a member that could not be given its route is tried again every round. It runs after the
  * VPN's write lock is let go (VpnWayIns.keepAll): a guest that answers slowly never keeps the VPN's writes waiting.
+ * It begins with the applications whose serving release does not hold their cards yet ({@link OwnNetworks#handOver}): a
+ * controller that ended between a deploy's switch and its hand-over, or a daemon that refused it, is levelled there.
  *
  * AIDEV-NOTE: a member not given its routes is no failure of the network: the others have theirs, and until it has it
  * reaches what it reached before. Its words are kept in memory ({@link #troublesOf}), found again by the first round
@@ -53,16 +56,53 @@ public final class VpnRoutes {
     /** Why members have no route to what their network reaches, by network id and then app id. */
     private static final Map<Integer, Map<Integer, Microcopy>> TROUBLES = new ConcurrentHashMap<>();
 
+    /** Why applications' serving releases have no card on their networks, by app id and then network id. */
+    private static final Map<Integer, Map<Integer, Microcopy>> UNPLACED = new ConcurrentHashMap<>();
+
     private VpnRoutes() {
     }
 
-    /** @return per app of a network that was not given the way to its ranges, why; empty when every one was */
+    /** @return per app of a network that is not on it, or was not given the way to its ranges, why; empty for none */
     public static @NonNull Map<Integer, Microcopy> troublesOf(int networkId) {
-        return TROUBLES.getOrDefault(networkId, Map.of());
+        Map<Integer, Microcopy> unrouted = TROUBLES.getOrDefault(networkId, Map.of());
+        if (UNPLACED.isEmpty()) {
+            return unrouted;
+        }
+        Map<Integer, Microcopy> troubles = new HashMap<>(unrouted);
+        UNPLACED.forEach((app, networks) -> {
+            Microcopy words = networks.get(networkId);
+            if (words != null) {
+                troubles.put(app, words);
+            }
+        });
+        return troubles;
+    }
+
+    /** Keeps why an application's serving release has no card yet, by network id; empty when it holds every one. */
+    static void handedOver(int app, @NonNull Map<Integer, Microcopy> troubles) {
+        Map<Integer, Microcopy> held = troubles.isEmpty() ? UNPLACED.remove(app)
+            : UNPLACED.put(app, Map.copyOf(troubles));
+        Map<Integer, Microcopy> before = held == null ? Map.of() : held;
+        troubles.forEach((network, words) -> {
+            if (!words.equals(before.get(network))) {
+                Blast.log("OWN NETWORK: the serving release of application", app, "is not on network", network, "-",
+                    words);
+            }
+        });
+    }
+
+    /** An application's serving release was given its card on one network by a join. */
+    static void placed(int app, int networkId) {
+        UNPLACED.computeIfPresent(app, (ignored, networks) -> {
+            Map<Integer, Microcopy> left = new HashMap<>(networks);
+            left.remove(networkId);
+            return left.isEmpty() ? null : Map.copyOf(left);
+        });
     }
 
     /** Follows what every network reaches now into its server and its members. */
     public static void keep(@NonNull TaskBatch batch) {
+        handOver(batch);
         Set<Integer> standing = new HashSet<>();
         for (Row network : Models.get(NetworkModel.class).find().all()) {
             int id = network.get(NetworkModel.ID);
@@ -74,7 +114,7 @@ public final class VpnRoutes {
                 TROUBLES.remove(id);
                 continue;
             }
-            Map<Integer, Microcopy> before = troublesOf(id);
+            Map<Integer, Microcopy> before = TROUBLES.getOrDefault(id, Map.of());
             Map<Integer, Microcopy> troubles = follow(network, members, batch);
             troubles.forEach((app, words) -> {
                 if (!words.equals(before.get(app))) {
@@ -92,6 +132,35 @@ public final class VpnRoutes {
         TROUBLES.keySet().retainAll(standing);
     }
 
+    /**
+     * Hands each application's cards to the release that serves it, where another one was last known to hold them; a
+     * stopped one gets them with its start.
+     */
+    private static void handOver(@NonNull TaskBatch batch) {
+        Set<Integer> apps = new HashSet<>();
+        for (Row member : Models.get(NetworkMemberModel.class).find().all()) {
+            apps.add(member.get(NetworkMemberModel.INSTANCE_ID));
+        }
+        UNPLACED.keySet().retainAll(apps);
+        ApplicationReleases.servingOfEach(apps).forEach((app, release) -> {
+            if (OwnNetworks.heldBy(app, release.get(InstanceModel.ID))
+                    || InstanceModel.STATUS_STOPPED.equals(release.get(InstanceModel.STATUS))) {
+                return;
+            }
+            try {
+                Map<Integer, Microcopy> troubles = OwnNetworks.handOver(app).troubles();
+                if (troubles.isEmpty()) {
+                    batch.succeeded();
+                } else {
+                    troubles.values().forEach(batch::failed);
+                }
+            } catch (RuntimeException failed) {
+                // One application's rows that cannot be read or written keep no other from its network.
+                batch.failed(GuestCardRefused.reasonOf(failed));
+            }
+        });
+    }
+
     /** @return why each member that could not be given its routes was not */
     private static @NonNull Map<Integer, Microcopy> follow(@NonNull Row network, @NonNull List<Row> members,
                                                            @NonNull TaskBatch batch) {
@@ -101,7 +170,7 @@ public final class VpnRoutes {
         for (Row row : members) {
             int app = row.get(NetworkMemberModel.INSTANCE_ID);
             OwnNetworkState.Member member = state.memberOf(app);
-            if (member == null) {
+            if (member == null || UNPLACED.getOrDefault(app, Map.of()).containsKey(state.networkId())) {
                 continue;
             }
             NetworkCard card = state.cardOf(member);
@@ -152,7 +221,7 @@ public final class VpnRoutes {
         }
         try {
             List<NetworkCard> cards = List.copyOf(OwnNetworks.cardsOf(app));
-            GuestCardOutcome outcome = OwnNetworks.applier().settleRoutes(app, cards);
+            GuestCardOutcome outcome = OwnNetworks.settleRoutes(app, cards);
             OwnNetworks.cardsSetUp(app, cards.stream().filter(each -> each.setUpInside() || !onIncus(app)).toList(),
                 outcome);
             batch.succeeded();

@@ -23,12 +23,14 @@ import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.FolderFirstUseSupport;
+import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.ImageIdentitySupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
 import be.elevenways.hohenheim.server.runtime.MemoryPressureSupport;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkPosture;
 import be.elevenways.hohenheim.server.runtime.PreDeploySupport;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
@@ -78,9 +80,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -175,6 +179,10 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     private final Map<String, Workload> workloads = new LinkedHashMap<>();
     private final Map<String, Map<String, String>> volumes = new LinkedHashMap<>();
+    /** container -> the networks of one's own it is on -> its address there. */
+    private final Map<String, Map<String, String>> ownCards = new ConcurrentHashMap<>();
+    /** Why the next cards given are refused, one each. */
+    private final Queue<String> cardRefusals = new ConcurrentLinkedQueue<>();
     /** image reference -> the container paths it declares as volumes; see {@link #declaresVolumes}. */
     private final Map<String, List<String>> imageVolumes = new ConcurrentHashMap<>();
     /** volume name -> the driver options its create sent. */
@@ -554,6 +562,16 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         return new DockerInstanceRuntime(new DockerClient(this), new WorkloadNetworkPolicy((args, stdin) -> {
             throw new AssertionError("nft must never run for a shared-bridge workload");
         }, () -> true), NetworkPosture.SHARED_BRIDGE, Egress.OPEN);
+    }
+
+    /** @return the address a container holds on each network of one's own it is on, by the network's Docker name */
+    public @NonNull Map<String, String> cardsOf(@NonNull String handle) {
+        return Map.copyOf(this.ownCards.getOrDefault(handle, Map.of()));
+    }
+
+    /** The daemon refuses the next card a container is given, once per call, in these words. */
+    public void refuseNextCard(@NonNull String reason) {
+        this.cardRefusals.add(reason);
     }
 
     /**
@@ -1297,11 +1315,63 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 && workload.deviceGroups.equals(DockerInstanceRuntime.deviceGroups(spec));
         }
 
-        /** This fake models no network but the link networks, which a removal takes the container out of. */
+        /** Whether it is on every network of one's own its spec gives it a card on; link networks a start joins. */
         @Override
         public boolean createdOnNetworks(@NonNull InstanceSpec spec) throws IOException {
             require(spec.handle());
-            return true;
+            Set<String> joined = FakeDockerDaemon.this.cardsOf(spec.handle()).keySet();
+            return spec.networkCards().stream().allMatch(card -> joined.contains(card.dockerNetwork()));
+        }
+
+        /**
+         * A card given to or taken off the container as the daemon does it: an address is one RUNNING container's at a
+         * time, and a container the daemon does not hold has nothing to change.
+         */
+        @Override
+        public @NonNull GuestCardOutcome changeCard(@NonNull String handle, @Nullable NetworkCard was,
+                                                    @Nullable NetworkCard now, @NonNull List<NetworkCard> after)
+                throws IOException {
+            Workload workload = FakeDockerDaemon.this.workloads.get(handle);
+            if (workload == null) {
+                return GuestCardOutcome.NONE;
+            }
+            Map<String, String> held = FakeDockerDaemon.this.ownCards.computeIfAbsent(handle,
+                any -> new ConcurrentHashMap<>());
+            if (now == null && was != null && held.remove(was.dockerNetwork()) != null) {
+                FakeDockerDaemon.this.calls.add("card-off:" + handle + ":" + was.address());
+            }
+            if (was == null && now != null && !held.containsKey(now.dockerNetwork())) {
+                String refusal = FakeDockerDaemon.this.cardRefusals.poll();
+                if (refusal != null) {
+                    throw new IOException(refusal);
+                }
+                requireFree(handle, now.dockerNetwork(), now.address(), workload.running);
+                held.put(now.dockerNetwork(), now.address());
+                FakeDockerDaemon.this.calls.add("card-on:" + handle + ":" + now.address());
+            }
+            return GuestCardOutcome.NONE;
+        }
+
+        /** The ranges a running container was given a route to, as a call the journey reads. */
+        @Override
+        public @NonNull GuestCardOutcome settleRoutes(@NonNull String handle, @NonNull List<NetworkCard> cards)
+                throws IOException {
+            require(handle);
+            FakeDockerDaemon.this.calls.add("routes:" + handle + ":" + cards.stream()
+                .flatMap(card -> card.ranges().stream()).toList());
+            return GuestCardOutcome.NONE;
+        }
+
+        /** The daemon's own refusal of an address another running container of the network holds. */
+        private void requireFree(@NonNull String handle, @NonNull String network, @NonNull String address,
+                                 boolean running) throws IOException {
+            for (Map.Entry<String, Map<String, String>> other : FakeDockerDaemon.this.ownCards.entrySet()) {
+                Workload holder = FakeDockerDaemon.this.workloads.get(other.getKey());
+                if (running && holder != null && holder.running && !other.getKey().equals(handle)
+                        && address.equals(other.getValue().get(network))) {
+                    throw new IOException("failed to set up container networking: Address already in use");
+                }
+            }
         }
 
         @Override
@@ -1444,6 +1514,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             created.inRole = GatewayRole.holds(OwnerLabels.instanceIdOf(owner));
             created.limits = limitsOf(spec);
             FakeDockerDaemon.this.workloads.put(spec.handle(), created);
+            Map<String, String> cards = new ConcurrentHashMap<>();
+            spec.networkCards().forEach(card -> cards.put(card.dockerNetwork(), card.address()));
+            FakeDockerDaemon.this.ownCards.put(spec.handle(), cards);
             // Made through the runtime face: no daemon-API body of an earlier container under the name is its own.
             FakeDockerDaemon.this.createBodies.remove(spec.handle());
             Set<String> covered = new LinkedHashSet<>(spec.volumes().values());
@@ -1486,6 +1559,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         @Override
         public void start(@NonNull String handle) throws IOException {
             Workload workload = require(handle);
+            for (Map.Entry<String, String> card : FakeDockerDaemon.this.cardsOf(handle).entrySet()) {
+                requireFree(handle, card.getKey(), card.getValue(), true);
+            }
             if (workload.containerPort > 0 && workload.responder == null) {
                 try {
                     bind(workload);
@@ -1895,6 +1971,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     /** The container is gone or replaced: whatever networks the old one had joined, it holds no more. */
     private void leaveLinkNetworks(@NonNull String handle) {
         this.linkMembers.values().forEach(members -> members.remove(handle));
+        this.ownCards.remove(handle);
     }
 
     // -- the kind face --------------------------------------------------------

@@ -1258,10 +1258,12 @@ public final class ContainerHardening {
                 + " address of the network of one's own that is the workload's connection"
                 + (connection == null ? ", and it has none." : " (" + connection.gateway() + ")."));
         }
-        if (instanceId != null && profile.capabilities().stream().anyMatch(capability -> "NET_RAW".equals(
-                normalizeCapability(capability))) && OwnNetworks.networkOf(instanceId) != null) {
+        String network = instanceId == null || profile.capabilities().stream().noneMatch(capability ->
+                "NET_RAW".equals(normalizeCapability(capability))) ? null
+            : OwnNetworks.networkOf(OwnNetworks.appOf(instanceId));
+        if (network != null) {
             throw new Refused("REFUSED to create container: it declares NET_RAW while its app is on network "
-                + OwnNetworks.networkOf(instanceId) + ". A raw socket sends as any address and answers for any"
+                + network + ". A raw socket sends as any address and answers for any"
                 + " neighbour, which a network of one's own keeps its members from; take it off the network first.");
         }
         return connection;

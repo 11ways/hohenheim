@@ -51,6 +51,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.text.SlugText;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
@@ -70,6 +71,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -79,6 +81,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntConsumer;
 import java.util.regex.Pattern;
 
@@ -109,6 +112,14 @@ import java.util.regex.Pattern;
  * rename) sets the managed members' guests up again after the commit (their hosts block); an edit that changes no
  * name or role touches no guest.
  *
+ * AIDEV-NOTE: a member row names the APP; the container that holds its card is the app's WORKLOAD, an application's
+ * serving release ({@link ApplicationReleases#consumerInstanceOf}). An address is fixed and Docker gives it to one
+ * running container at a time, while a deploy runs two releases side by side: so a release is made with the cards when
+ * it serves, or when the one that serves is stopped, and the card moves to the new release at the switch
+ * ({@link #handOver}), the network's rules, which are by address, untouched. An application never takes a network's way
+ * out: the release engine judges a release on the port it publishes, which an app whose connection is a network has
+ * none of ({@link #beforeMemberWrite}).
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -117,9 +128,9 @@ public final class OwnNetworks {
     /**
      * What a network's state is written to: its machine's daemons and kernel, and its apps' cards there.
      *
-     * AIDEV-NOTE: a call that writes an app's cards is handed them, read from its member rows by its caller, which
-     * keeps on those rows what it handed over and no more: an app's resolved spec carries no cards (only a create's
-     * does, {@link #cardsFor}), so nothing here may look for them there.
+     * AIDEV-NOTE: a call that writes a workload's cards is handed them, read from its app's member rows by its caller,
+     * which keeps on those rows what it handed over and no more: a workload's resolved spec carries no cards (only a
+     * create's does, {@link #cardsFor}), so nothing here may look for them there.
      */
     public interface Applier {
 
@@ -133,37 +144,38 @@ public final class OwnNetworks {
         @NonNull List<NetworkSubnets.Used> used(@NonNull OwnNetworkMachine machine) throws IOException;
 
         /**
-         * Changes one app's card on its workload at once: {@code was} null gives it the card it joins with, null
+         * Changes one card on a workload at once: {@code was} null gives it the card its app joins with, null
          * {@code now} takes it off; see InstanceRuntime.changeCard.
          *
+         * @param workloadId the instance whose container or guest it is: an application's release, never its record
          * @param was   the card as the member rows gave it, null for a card the app joins with
          * @param after every card the app has once the change is made ({@link OwnNetworks#changeCard})
          * @return what setting the card up inside its guest did that its operator is told
          */
-        @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was, @Nullable NetworkCard now,
+        @NonNull GuestCardOutcome changeCard(int workloadId, @Nullable NetworkCard was, @Nullable NetworkCard now,
                                              @NonNull List<NetworkCard> after) throws IOException;
 
         /**
-         * Sets one app's managed cards up inside its guest again as its member rows declare them, after a name on one
+         * Sets one workload's managed cards up inside its guest again as its app's rows declare them, after a name on one
          * of its networks changed; see InstanceRuntime.settleCards.
          *
          * @param cards every card the app has, as its member rows declare them
          * @return what setting them up inside its guest did, which its member rows keep
          */
-        default @NonNull GuestCardOutcome settleCards(int instanceId, @NonNull List<NetworkCard> cards)
+        default @NonNull GuestCardOutcome settleCards(int workloadId, @NonNull List<NetworkCard> cards)
                 throws IOException {
             return GuestCardOutcome.NONE;
         }
 
         /**
-         * Brings the ranges one running app sends over its cards level with its member rows, without a restart, after
+         * Brings the ranges one running workload sends over its cards level with its app's rows, without a restart, after
          * what one of its networks reaches over the VPN changed; see InstanceRuntime.settleRoutes.
          *
          * @param cards every card the app has, as its member rows declare them, each with its routes
          */
-        default @NonNull GuestCardOutcome settleRoutes(int instanceId, @NonNull List<NetworkCard> cards)
+        default @NonNull GuestCardOutcome settleRoutes(int workloadId, @NonNull List<NetworkCard> cards)
                 throws IOException {
-            return this.settleCards(instanceId, cards);
+            return this.settleCards(workloadId, cards);
         }
 
         /**
@@ -207,6 +219,11 @@ public final class OwnNetworks {
     /** @param applier the applier networks are written through, or null for their machines */
     public static void overrideForTest(@Nullable Applier applier) {
         override = applier;
+    }
+
+    /** @return the applier of real machines, for a test's own that plays the networks alone and leaves cards to it */
+    public static @NonNull Applier machineForTest() {
+        return MACHINE;
     }
 
     static @NonNull Applier applier() {
@@ -578,28 +595,40 @@ public final class OwnNetworks {
     // -- what a deploy reads ------------------------------------------------------
 
     /**
-     * The cards an app has on networks of one's own, each network written to its machine first, so a started app
-     * finds its network as its rows declare it; a network's way in gets its card at the way-in address.
+     * The cards a workload is made with on networks of one's own, each network written to its machine first, so a
+     * started app finds its network as its rows declare it; a network's way in gets its card at the way-in address.
      *
+     * @return its app's cards; none for a release while another one of its application holds them, which hands them
+     *         over at the switch ({@link #handOver})
      * @throws DeployFailure.Named when a network cannot be written, naming it: the app does not start on a network
      *                             that is not there
      */
-    public static @NonNull List<NetworkCard> cardsFor(int instanceId) throws IOException {
+    public static @NonNull List<NetworkCard> cardsFor(int workloadId) throws IOException {
         List<NetworkCard> cards = new ArrayList<>();
-        for (Row member : Models.get(NetworkMemberModel.class).findOfApps(List.of(instanceId))) {
+        Row workload = Models.get(InstanceModel.class).findById(workloadId);
+        int app = workload == null ? workloadId : ApplicationReleases.linkOwnerOf(workload);
+        boolean release = app != workloadId;
+        List<Row> members = Models.get(NetworkMemberModel.class).findOfApps(List.of(app));
+        if (release && (members.isEmpty() || heldBeside(app, workloadId))) {
+            return List.of();
+        }
+        for (Row member : members) {
             Row network = Models.get(NetworkModel.class).findById(member.get(NetworkMemberModel.NETWORK_ID));
             if (network == null) {
                 continue;
             }
             OwnNetworkState state = stateOf(network);
             applyForStart(state, network);
-            for (OwnNetworkState.Member each : state.members()) {
-                if (each.instanceId() == instanceId) {
-                    cards.add(state.cardOf(each));
-                }
+            OwnNetworkState.Member own = state.memberOf(app);
+            if (own != null && !(release && own.takesWayOut())) {
+                cards.add(state.cardOf(own));
             }
         }
-        Integer wayInOf = VpnWayIns.networkOfWayIn(Models.get(InstanceModel.class).findById(instanceId));
+        if (release) {
+            clearForStart(app, workload, cards);
+            return List.copyOf(cards);
+        }
+        Integer wayInOf = VpnWayIns.networkOfWayIn(workload);
         Row network = wayInOf == null ? null : Models.get(NetworkModel.class).findById(wayInOf);
         if (network != null) {
             OwnNetworkState state = stateOf(network);
@@ -607,6 +636,202 @@ public final class OwnNetworks {
             cards.add(state.wayInCard());
         }
         return List.copyOf(cards);
+    }
+
+    // -- the release that holds an application's cards ----------------------------
+
+    /** One change at a time of which release of an application holds its cards, by application id. */
+    private static final KeyedLocks<Integer> PLACES = new KeyedLocks<>();
+
+    /**
+     * The release each application's cards were last handed to, by application id.
+     *
+     * AIDEV-NOTE: kept in memory as VpnRoutes keeps what it wrote: after a boot nothing is known, so the first round
+     * asks the daemon once per application on a network, and a controller that ended between a switch and its hand-over
+     * finishes it there.
+     */
+    private static final Map<Integer, Integer> HOLDERS = new ConcurrentHashMap<>();
+
+    /**
+     * What handing an application's cards to the release that serves it now came to.
+     *
+     * @param networks the networks it is on beside its own connection, by name; empty for an app on none
+     * @param troubles per network id, why the serving release has no card there yet
+     */
+    public record HandOver(@NonNull List<String> networks, @NonNull Map<Integer, Microcopy> troubles) {
+
+        private static final HandOver NOTHING = new HandOver(List.of(), Map.of());
+    }
+
+    /** @return the app whose member rows give a workload its cards: a release's application, any other app itself */
+    public static int appOf(int workloadId) {
+        if (!Models.get(InstanceModel.class).resolvesDatasource()) {
+            return workloadId;
+        }
+        Row workload = Models.get(InstanceModel.class).findById(workloadId);
+        return workload == null ? workloadId : ApplicationReleases.linkOwnerOf(workload);
+    }
+
+    /**
+     * @return whether another release of the application holds its cards: the one that serves, unless it was stopped (by
+     *         a person, or before a deploy whose folder takes one writer) and so gives its address to the next one made
+     */
+    private static boolean heldBeside(int app, int releaseId) {
+        Row serving = ApplicationReleases.ownedServing(app);
+        return serving != null && !Objects.equals(serving.get(InstanceModel.ID), releaseId)
+            && !InstanceModel.STATUS_STOPPED.equals(serving.get(InstanceModel.STATUS));
+    }
+
+    /** @return the networks a release starts without while another one of its application holds their cards, by name */
+    public static @NonNull List<String> startsWithout(int app, int releaseId) {
+        List<Row> members = Models.get(NetworkMemberModel.class).findOfApps(List.of(app));
+        if (members.isEmpty() || !heldBeside(app, releaseId)) {
+            return List.of();
+        }
+        return Models.get(NetworkModel.class).find().where(NetworkModel.ID.in(members.stream()
+            .map(member -> (Integer) member.get(NetworkMemberModel.NETWORK_ID)).toList())).all().stream()
+            .map(network -> (String) network.get(NetworkModel.NAME)).toList();
+    }
+
+    /**
+     * Takes the cards a release is about to start with off every other release of its application but the one that
+     * serves (which runs no more, {@link #heldBeside}), so its address is free: one a hand-over could not reach may
+     * hold it still. What cannot be taken is left to the daemon's own refusal of the start.
+     */
+    private static void clearForStart(int app, @NonNull Row release, @NonNull List<NetworkCard> cards) {
+        if (cards.isEmpty()) {
+            return;
+        }
+        Row serving = ApplicationReleases.ownedServing(app);
+        try (KeyedLocks.Held held = PLACES.hold(app)) {
+            for (Row other : ApplicationReleases.ownedInstances(app)) {
+                if (serving != null && Objects.equals(other.get(InstanceModel.ID), serving.get(InstanceModel.ID))) {
+                    continue;
+                }
+                for (NetworkCard card : cards) {
+                    takeOff(other, release, card);
+                }
+            }
+        } catch (IOException | RuntimeException unasked) {
+            Blast.log("OWN NETWORK: an earlier release of application", app, "may still hold its card -",
+                unasked.getMessage());
+        }
+    }
+
+    /** Takes a card off a release for the one that gets it; one on another server holds none of this machine's. */
+    private static void takeOff(@NonNull Row from, @NonNull Row forRelease, @NonNull NetworkCard card)
+            throws IOException {
+        if (!Objects.equals(from.get(InstanceModel.ID), forRelease.get(InstanceModel.ID))
+                && HostModel.canonicalHostId(from.get(InstanceModel.HOST_ID))
+                    == HostModel.canonicalHostId(forRelease.get(InstanceModel.HOST_ID))) {
+            applier().changeCard(from.get(InstanceModel.ID), card, null, List.of());
+        }
+    }
+
+    /**
+     * Hands an application's cards, with their routes, to the release that serves it now: off every other release of
+     * it, then on that one, live; one that holds them already is left as it is. A card that could not be moved is said
+     * in the network's read, and every round of the minute (VpnRoutes) tries it again.
+     *
+     * AIDEV-NOTE: a machine's refusal is answered, never thrown: it is asked after the switch, when traffic goes to the
+     * new release, and a network that does not answer is no reason to undo that. The rows are written after the lock is
+     * let go: a join holds its write transaction while it waits for this lock.
+     */
+    public static @NonNull HandOver handOver(int app) {
+        List<NetworkCard> given = new ArrayList<>();
+        List<String> networks = new ArrayList<>();
+        Map<Integer, Microcopy> troubles = new LinkedHashMap<>();
+        boolean moved = true;
+        try (KeyedLocks.Held held = PLACES.hold(app)) {
+            List<Row> members = Models.get(NetworkMemberModel.class).findOfApps(List.of(app));
+            Row serving = members.isEmpty() ? null : ApplicationReleases.ownedServing(app);
+            if (serving == null) {
+                HOLDERS.remove(app);
+                VpnRoutes.handedOver(app, Map.of());
+                return HandOver.NOTHING;
+            }
+            int servingId = serving.get(InstanceModel.ID);
+            boolean holds = Objects.equals(HOLDERS.get(app), servingId);
+            List<NetworkCard> all = cardsHeldBeside(app);
+            List<Row> releases = holds ? List.of() : ApplicationReleases.ownedInstances(app);
+            for (Row row : members) {
+                Row network = Models.get(NetworkModel.class).findById(row.get(NetworkMemberModel.NETWORK_ID));
+                OwnNetworkState state = network == null ? null : stateOf(network);
+                OwnNetworkState.Member member = state == null ? null : state.memberOf(app);
+                if (member == null) {
+                    continue;
+                }
+                if (member.takesWayOut()) {
+                    // Added while an application was let take a network's way out, which no release of it ever had.
+                    troubles.put(state.networkId(), HohenheimMicrocopy.VIOLATIONS.of("network_member_releases_way_out")
+                        .withArg("app", appName(app)));
+                    continue;
+                }
+                networks.add(state.name());
+                if (holds) {
+                    continue;
+                }
+                NetworkCard card = state.cardOf(member);
+                try {
+                    for (Row release : releases) {
+                        takeOff(release, serving, card);
+                    }
+                    applier().changeCard(servingId, null, card, all);
+                    given.add(card);
+                } catch (IOException | RuntimeException failed) {
+                    moved = false;
+                    troubles.put(state.networkId(), HohenheimMicrocopy.OWN_NETWORK.of("net_release_not_on")
+                        .withArg("network", state.name())
+                        .withArg("reason", GuestCardRefused.reasonOf(failed)));
+                }
+            }
+            if (moved) {
+                HOLDERS.put(app, servingId);
+            } else {
+                HOLDERS.remove(app);
+            }
+        }
+        cardsSetUp(app, given, GuestCardOutcome.NONE);
+        VpnRoutes.handedOver(app, troubles);
+        return new HandOver(List.copyOf(networks), Collections.unmodifiableMap(troubles));
+    }
+
+    /** @return an application's cards beside its own connection, the only ones a release is given */
+    private static @NonNull List<NetworkCard> cardsHeldBeside(int app) {
+        return cardsOf(app).stream().filter(card -> !card.takesWayOut()).toList();
+    }
+
+    /** @return whether the application's cards are known to be held by that release, so a round has nothing to move */
+    static boolean heldBy(int app, int servingId) {
+        return Objects.equals(HOLDERS.get(app), servingId);
+    }
+
+    /**
+     * Once a join or a leave of an application commits, brings the releases level with it when a switch passed it by: a
+     * hand-over reads the rows as committed, so one that ran beside the write neither saw the card that came nor missed
+     * the one that went.
+     *
+     * @param given the release the write changed the card of, null for none
+     * @param left  the card the application left with, null for a join
+     */
+    private static void levelAfterCommit(int app, @Nullable Integer given, @Nullable NetworkCard left) {
+        Models.get(NetworkMemberModel.class).getResolvedDatasource().afterCommit(() -> {
+            Integer serving = ApplicationReleases.consumerInstanceOf(app);
+            if (Objects.equals(serving, given)) {
+                return;
+            }
+            if (left == null) {
+                HOLDERS.remove(app);
+                handOver(app);
+                return;
+            }
+            try {
+                changeCard(app, left, null);
+            } catch (IOException | RuntimeException failed) {
+                Blast.log("OWN NETWORK: application", app, "left", left.dockerNetwork(), "while a deploy handed its card"
+                    + " over, and its serving release still holds it -", failed.getMessage());
+            }
+        });
     }
 
     /** Writes a network to its machine for an app that starts on it, a failure said with the network's name. */
@@ -1281,12 +1506,17 @@ public final class OwnNetworks {
         if (member == null) {
             return;
         }
+        NetworkCard card = state.cardOf(member);
+        Integer workload = ApplicationReleases.consumerInstanceOf(instanceId);
         try {
-            changeCard(instanceId, state.cardOf(member), null);
+            changeCard(instanceId, card, null);
         } catch (IOException | RuntimeException failed) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_detach_failed")
                 .withArg("app", appName(instanceId)).withArg("network", state.name())
                 .withArg("reason", GuestCardRefused.reasonOf(failed)));
+        }
+        if (!Objects.equals(workload, instanceId)) {
+            levelAfterCommit(instanceId, workload, card);
         }
     }
 
@@ -1294,7 +1524,7 @@ public final class OwnNetworks {
      * Gives a joining member's card to its workload at once, so a running app reaches the network and is reached on
      * it without a restart; a card that is (or stops being) the app's connection is its workload made anew, which a
      * live app gets by a restart once the write commits (InstanceResize). A card that cannot be given refuses the
-     * join, so the rows never say more than the machine holds.
+     * join, so the rows never say more than the machine holds. An application nothing serves gets it at its next start.
      */
     private static void follow(@NonNull Row network, int instanceId, boolean joined) {
         OwnNetworkState state = stateOf(network);
@@ -1303,7 +1533,9 @@ public final class OwnNetworks {
             return;
         }
         NetworkCard card = state.cardOf(member);
-        if (!joined || card.takesWayOut()) {
+        Integer workload = ApplicationReleases.consumerInstanceOf(instanceId);
+        boolean released = !Objects.equals(workload, instanceId);
+        if (card.takesWayOut() || !joined && !released) {
             InstanceResize.restartAfterCommit(instanceId);
             return;
         }
@@ -1313,6 +1545,10 @@ public final class OwnNetworks {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_member_attach_failed")
                 .withArg("app", appName(instanceId)).withArg("network", state.name())
                 .withArg("reason", GuestCardRefused.reasonOf(failed)));
+        }
+        if (released) {
+            VpnRoutes.placed(instanceId, state.networkId());
+            levelAfterCommit(instanceId, workload, null);
         }
     }
 
@@ -1340,6 +1576,8 @@ public final class OwnNetworks {
     /**
      * Changes one card on an app's workload at once ({@link Applier#changeCard}), handing over every card the app has
      * after it: its member rows' (a joining row is written already, a leaving one still there) with this one changed.
+     * An application's workload is its serving release, a leaving card taken off every other release of it too; with
+     * none it has nothing to change, and its next start brings the card.
      */
     private static @NonNull GuestCardOutcome changeCard(int instanceId, @Nullable NetworkCard was,
                                                         @Nullable NetworkCard now) throws IOException {
@@ -1349,7 +1587,41 @@ public final class OwnNetworks {
         if (now != null) {
             after.add(now);
         }
-        return applier().changeCard(instanceId, was, now, List.copyOf(after));
+        Integer workload = ApplicationReleases.consumerInstanceOf(instanceId);
+        if (workload != null && workload == instanceId) {
+            return applier().changeCard(workload, was, now, List.copyOf(after));
+        }
+        try (KeyedLocks.Held held = PLACES.hold(instanceId)) {
+            // Read again under the lock: the switch of a deploy may have passed while this waited for its hand-over.
+            workload = ApplicationReleases.consumerInstanceOf(instanceId);
+            if (now == null) {
+                for (Row release : ApplicationReleases.ownedInstances(instanceId)) {
+                    if (!Objects.equals(release.get(InstanceModel.ID), workload)) {
+                        applier().changeCard(release.get(InstanceModel.ID), was, null, List.of());
+                    }
+                }
+            }
+            return workload == null ? GuestCardOutcome.NONE
+                : applier().changeCard(workload, was, now, List.copyOf(after));
+        }
+    }
+
+    /**
+     * {@link Applier#settleCards} of an app's workload; an application nothing serves has none, so its rows stay as
+     * they are.
+     */
+    private static @NonNull GuestCardOutcome settleCards(int app, @NonNull List<NetworkCard> cards) throws IOException {
+        Integer workload = ApplicationReleases.consumerInstanceOf(app);
+        return workload == null ? GuestCardOutcome.untouched(cards) : applier().settleCards(workload, cards);
+    }
+
+    /**
+     * {@link Applier#settleRoutes} of an app's workload; an application nothing serves gets its routes with its next
+     * start, which is what its rows then say.
+     */
+    static @NonNull GuestCardOutcome settleRoutes(int app, @NonNull List<NetworkCard> cards) throws IOException {
+        Integer workload = ApplicationReleases.consumerInstanceOf(app);
+        return workload == null ? GuestCardOutcome.NONE : applier().settleRoutes(workload, cards);
     }
 
     /** {@link #cardsSetUp} of one member's card. */
@@ -1380,7 +1652,7 @@ public final class OwnNetworks {
             for (int app : apps) {
                 try {
                     List<NetworkCard> cards = List.copyOf(cardsOf(app));
-                    GuestCardOutcome outcome = applier().settleCards(app, cards);
+                    GuestCardOutcome outcome = settleCards(app, cards);
                     cardsSetUp(app, cards.stream().filter(NetworkCard::setUpInside).toList(), outcome);
                 } catch (IOException | RuntimeException failed) {
                     Blast.log("OWN NETWORK: the names of network", networkId, "were not written inside app", app,
@@ -1548,6 +1820,10 @@ public final class OwnNetworks {
         String address = row.afterWrite(NetworkMemberModel.ADDRESS, stored);
         boolean becomesConnection = Boolean.TRUE.equals(row.afterWrite(NetworkMemberModel.TAKES_WAY_OUT, stored))
             && (stored == null || row.changes(NetworkMemberModel.TAKES_WAY_OUT, stored));
+        if (becomesConnection && InstanceKinds.isReleaseManaged(app.get(InstanceModel.KIND))) {
+            throw Violations.ofField(NetworkMemberModel.TAKES_WAY_OUT.getName(), true,
+                HohenheimMicrocopy.VIOLATIONS.of("network_member_releases_way_out").withArg("app", shownNameOf(app)));
+        }
         boolean addressGiven = stored == null ? address != null && !address.isBlank()
             : row.changes(NetworkMemberModel.ADDRESS, stored);
         if (becomesConnection && !addressGiven) {

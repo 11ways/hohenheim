@@ -8,20 +8,26 @@ import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
+import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
+import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.dns.DnsServer;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.network.VpnRoutes;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.application.ReleaseSettling;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
@@ -29,6 +35,8 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.task.TaskBatch;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
@@ -73,7 +81,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * running or stopped, and an app joining beside its own way out reaches it by name.
  * AIDEV-NOTE: the names are answered by this controller's inside listener, started on the address the machine reaches
  * it on (DESIGN-own-networks section 3); everything made carries the f4- prefix (the way out app's test g1-, the
- * reached member's g2-), and
+ * reached member's g2-, the application handed over's anw-), and
  * teardown removes it all. The
  * gateway is a plain container that keeps its own way out and forwards: Hohenheim routes to it, the app routes on.
  * AIDEV-NOTE: the tunnel's provider is one throwaway virtual machine named g1-wg-*, its endpoint a TEST-NET-3 address
@@ -705,6 +713,190 @@ class OwnNetworkLiveTest {
     private static long effective(String handle) {
         String capEff = host("docker exec " + HostShell.quote(handle) + " grep CapEff /proc/1/status");
         return Long.parseUnsignedLong(capEff.substring(capEff.indexOf(':') + 1).trim(), 16);
+    }
+
+    /**
+     * An application's releases hand its one address over at each deploy while another app keeps asking it over the
+     * network, and it reaches what the network reaches through the way in; how long the address was away is measured.
+     */
+    @Test
+    void anApplicationsReleasesHandItsPlaceOver() {
+        String way = "anw-way-" + Long.toString(System.nanoTime(), 36);
+        String log = "/tmp/" + way + ".log";
+        String stop = "/tmp/" + way + ".stop";
+        Integer savedDrain = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Releases.DRAIN_SECONDS);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.DRAIN_SECONDS, 2);
+        Db.run(datasource, () -> {
+            InstanceService service = new InstanceService();
+            System.out.println("=== ANW the test server: " + host("cat /etc/hostname").trim() + " " + machine);
+            int incus = Models.get(HostModel.class).findByName(INCUS).get(HostModel.ID);
+            int docker = Models.get(HostModel.class).findByName(DOCKER).get(HostModel.ID);
+            int network = network(incus, "anw-lab");
+            int peer = app("anw-peer", DockerContainerKind.ID.toString(), docker, Map.of("image", "alpine", "tag",
+                "3.22", "command", "sleep infinity"));
+            int shop = app("anw-shop", ApplicationKind.ID.toString(), docker, release("1.36"));
+            try {
+                join(network, peer, false);
+                service.deploy(peer);
+
+                // 1. Serving already, it joins live: its serving release's own container answers at its address, never
+                //    restarted for it.
+                ApplicationReleases.converge(shop, Map.of());
+                String first = servingHandle(shop);
+                String startedAt = startedAt(first);
+                long joining = System.nanoTime();
+                join(network, shop, false);
+                System.out.println("=== ANW joined live in " + millisSince(joining) + " ms");
+                OwnNetworkState state = OwnNetworks.stateOf(Models.get(NetworkModel.class).findById(network));
+                String address = addressOf(state, shop);
+                String ask = "wget -qO- -T 1 http://" + address + ":8080/hostname 2>/dev/null; true";
+                Poll.until("the peer is answered by the first release", Duration.ofSeconds(20), STEP,
+                    () -> dockerExec(handle(peer)).run(ask).trim().equals(hostnameOf(first)));
+                assertThat(startedAt(first)).as("step 1: never restarted").isEqualTo(startedAt);
+
+                // 2. What the network reaches: a machine at its way in, holding an address beyond the network. The
+                //    round gives the serving release its route.
+                host("docker run -d --name " + way + " --network " + HostShell.quote(state.dockerNetwork()) + " --ip "
+                    + state.wayInAddress() + " --cap-add NET_ADMIN busybox:1.36 sh -c 'ip addr add 198.51.100.7/32"
+                    + " dev lo; exec httpd -f -p 80 -h /etc'");
+                Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(network))
+                    .assign(NetworkModel.VPN_REACH_RANGES, "anw/anw=198.51.100.0/24").updateAll();
+                VpnRoutes.keep(new TaskBatch());
+                System.out.println("=== ANW troubles " + VpnRoutes.troublesOf(network));
+                assertThat(reachesBeyond(first)).as("step 2: through the way in").isTrue();
+
+                // 3. Two deploys while the peer asks every few milliseconds: each answer names its release.
+                host("rm -f " + stop + "; nohup nsenter -n -t \"$(docker inspect -f '{{.State.Pid}}' "
+                    + HostShell.quote(handle(peer)) + ")\" bash -c 'while [ ! -e " + stop + " ]; do"
+                    + " a=$(curl -s -m 0.25 http://" + address + ":8080/hostname); echo \"$(date +%s%3N) ${a:--}\";"
+                    + " sleep 0.01; done' > " + log + " 2>&1 < /dev/null &");
+                List<String> releases = new ArrayList<>(List.of(first));
+                for (String tag : List.of("1.36.1", "1.37")) {
+                    Row app = Models.get(InstanceModel.class).findById(shop);
+                    app.set(InstanceModel.SETTINGS, release(tag));
+                    Models.get(InstanceModel.class).save(app);
+                    long deploying = System.nanoTime();
+                    ApplicationReleases.converge(shop, Map.of());
+                    String now = servingHandle(shop);
+                    System.out.println("=== ANW deployed " + tag + " in " + millisSince(deploying) + " ms; log: "
+                        + lastSteps(shop));
+                    releases.add(now);
+                    assertThat(networksOf(releases.get(releases.size() - 2))).as("step 3: the old one is off it")
+                        .doesNotContain(state.dockerNetwork());
+                    assertThat(reachesBeyond(now)).as("step 3: THE ASSERTION, the new release reaches what the network"
+                        + " reaches").isTrue();
+                    Poll.until("the peer is answered by the new release", Duration.ofSeconds(30), STEP,
+                        () -> dockerExec(handle(peer)).run(ask).trim().equals(hostnameOf(now)));
+                }
+                host("touch " + stop);
+                String asked = host("sleep 1; cat " + log);
+                List<Long> away = handOvers(asked, releases.stream().map(OwnNetworkLiveTest::hostnameOf).toList());
+                System.out.println("=== ANW the address was away at the hand-overs (ms): " + away + " of "
+                    + asked.lines().count() + " asks, " + asked.lines().filter(line -> line.endsWith(" -")).count()
+                    + " unanswered");
+                assertThat(away).as("step 3: THE ASSERTION, each hand-over short").hasSize(2)
+                    .allSatisfy(gap -> assertThat(gap).isLessThan(10_000L));
+
+                // 4. Rolled back and restarted, it keeps its place and what it reaches.
+                drained(shop);
+                ReleaseEngine.rollback(shop, DeployTrigger.MANUAL);
+                String back = servingHandle(shop);
+                assertThat(networksOf(back)).as("step 4: a rollback takes it along").contains(state.dockerNetwork());
+                drained(shop);
+                service.restart(shop, DeployTrigger.MANUAL);
+                String serving = servingHandle(shop);
+                Poll.until("the peer is answered after a restart", Duration.ofSeconds(30), STEP,
+                    () -> dockerExec(handle(peer)).run(ask).trim().equals(hostnameOf(serving)));
+                assertThat(reachesBeyond(serving)).as("step 4: restarted, it reaches it still").isTrue();
+
+                // 5. Taken off the network, it is reached and reaches nothing there at once, still serving.
+                String running = startedAt(serving);
+                Models.get(NetworkMemberModel.class).delete(Objects.requireNonNull(
+                    Models.get(NetworkMemberModel.class).findPair(network, shop)));
+                assertThat(networksOf(serving)).as("step 5: THE ASSERTION, off at once")
+                    .doesNotContain(state.dockerNetwork());
+                assertThat(dockerExec(handle(peer)).run(ask).trim()).as("step 5: nothing answers there").isEmpty();
+                assertThat(reachesBeyond(serving)).as("step 5: nor does it reach beyond").isFalse();
+                assertThat(startedAt(serving)).as("step 5: never restarted").isEqualTo(running);
+            } finally {
+                quietlyOn("touch " + stop + "; docker rm -f " + way + "; sleep 1; rm -f " + log + " " + stop);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.DRAIN_SECONDS, savedDrain);
+                drained(shop);
+                ApplicationReleases.destroyFor(shop);
+                OwnNetworks.deleteForInstance(shop);
+                service.destroy(peer);
+                made.clear();
+                Models.get(NetworkModel.class).delete(Models.get(NetworkModel.class).findById(network));
+            }
+            System.out.println("=== ANW left: " + host("docker ps -a --format '{{.Names}} {{.Image}}' | grep -c"
+                + " -e anw- -e busybox:1.3; docker network ls --format '{{.Name}}' | grep -c ownnet; ls /tmp | grep -c"
+                + " anw-; true").replace('\n', ' '));
+        });
+    }
+
+    /** Waits until the application's last release operation let go of it: its drain holds it until then. */
+    private static void drained(int application) {
+        Poll.until("the last release's drain", Duration.ofMinutes(1), STEP,
+            () -> ReleaseSettling.settled(application));
+    }
+
+    /** @return an application's settings: a web server answering its container's own name, at this version */
+    private static Map<String, Object> release(String tag) {
+        return new LinkedHashMap<>(Map.of("image", "busybox", "tag", tag, "container_port", 8080, "command",
+            "httpd -f -p 8080 -h /etc", "health_path", "/hostname"));
+    }
+
+    private static String servingHandle(int application) {
+        return handle(Objects.requireNonNull(ApplicationReleases.ownedServing(application)).get(InstanceModel.ID));
+    }
+
+    private static String hostnameOf(String handle) {
+        return host("docker inspect -f '{{.Config.Hostname}}' " + HostShell.quote(handle)).trim();
+    }
+
+    private static String startedAt(String handle) {
+        return host("docker inspect -f '{{.State.StartedAt}}' " + HostShell.quote(handle)).trim();
+    }
+
+    private static String networksOf(String handle) {
+        return host("docker inspect -f '{{json .NetworkSettings.Networks}}' " + HostShell.quote(handle));
+    }
+
+    /** @return whether a container is answered by the address the network reaches through its way in */
+    private static boolean reachesBeyond(String handle) {
+        return !dockerExec(handle).run("wget -qO- -T 2 http://198.51.100.7/hostname 2>/dev/null; true").isBlank();
+    }
+
+    private static long millisSince(long nanos) {
+        return (System.nanoTime() - nanos) / 1_000_000L;
+    }
+
+    /** @return what the application's last release operation says of its networks */
+    private static String lastSteps(int application) {
+        return String.valueOf((Object) Objects.requireNonNull(Models.get(ReleaseOperationModel.class).find()
+            .where(ReleaseOperationModel.FOR_ID.eq(application)).orderBy(ReleaseOperationModel.ID, SortOrder.DESC)
+            .first()).get(ReleaseOperationModel.STEP_LOG)).lines().filter(line -> line.contains("network"))
+            .toList().toString();
+    }
+
+    /** @return per hand-over, the milliseconds between the last answer of one release and the first of the next */
+    private static List<Long> handOvers(String log, List<String> releases) {
+        List<Long> gaps = new ArrayList<>();
+        String answering = releases.getFirst();
+        long last = 0;
+        for (String line : log.lines().toList()) {
+            String[] parts = line.trim().split(" ");
+            if (parts.length != 2 || !releases.contains(parts[1])) {
+                continue;
+            }
+            long at = Long.parseLong(parts[0]);
+            if (!parts[1].equals(answering)) {
+                gaps.add(at - last);
+                answering = parts[1];
+            }
+            last = at;
+        }
+        return gaps;
     }
 
     @Test

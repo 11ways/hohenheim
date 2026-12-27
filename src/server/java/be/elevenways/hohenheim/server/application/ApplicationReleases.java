@@ -794,8 +794,7 @@ public final class ApplicationReleases {
             List<Integer> ids = new ArrayList<>();
             for (Row application : applications) ids.add(application.get(InstanceModel.ID));
             Set<Integer> deploying = deployingAmong(ids);
-            Map<Integer, Row> serving = servingByApplication(servingReleases()
-                .where(InstanceModel.GENERATED_FOR_ID.in(ids)));
+            Map<Integer, Row> serving = servingOfEach(ids);
             List<Row> served = new ArrayList<>();
             for (Row application : applications) {
                 if (serving.containsKey((Integer) application.get(InstanceModel.ID))) served.add(application);
@@ -846,10 +845,7 @@ public final class ApplicationReleases {
                 applicationIds.add(id);
             }
         }
-        if (!applicationIds.isEmpty()) {
-            runtimes.putAll(servingByApplication(servingReleases()
-                .where(InstanceModel.GENERATED_FOR_ID.in(applicationIds))));
-        }
+        runtimes.putAll(servingOfEach(applicationIds));
         return runtimes;
     }
 
@@ -947,6 +943,12 @@ public final class ApplicationReleases {
             byApplication.put(release.get(InstanceModel.GENERATED_FOR_ID), release);
         }
         return byApplication;
+    }
+
+    /** @return the serving release of each of these ids that is an application's with one, by application id */
+    public static @NonNull Map<Integer, Row> servingOfEach(@NonNull Collection<Integer> ids) {
+        return ids.isEmpty() ? Map.of()
+            : servingByApplication(servingReleases().where(InstanceModel.GENERATED_FOR_ID.in(ids)));
     }
 
     /** Every live release of the application, whatever its role, newest first. */
