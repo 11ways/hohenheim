@@ -203,7 +203,9 @@ public final class HohenheimStatsFunctions {
         }
         boolean unreported = cpuUnreported(sample);
         // One reading is no window yet: its processor is no figure, the held one stands.
-        Double of = cores == null && Boolean.TRUE.equals(whole) && cores(sample) > 0 ? (double) cores(sample) : cores;
+        // Boxed on both sides: with a primitive on one, Java unboxes the other, and an app without a limit has none.
+        Double of = cores == null && Boolean.TRUE.equals(whole) && cores(sample) > 0
+            ? Double.valueOf(cores(sample)) : cores;
         Long share = unreported || !(previous instanceof Map<?, ?>) ? null : shareOf(sample, of);
         Long memoryTotal = memoryLimit(sample);
         Long received = rate(previous, sample, Metric.RX.key());

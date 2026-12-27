@@ -28,11 +28,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestReporter;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -91,14 +93,16 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
             pushSpaced(stream, seen, 3, sample(1_200_000_000L, 10_800_000_000L, 700, 800));
 
             // 2. The tab draws the part: Processor, Memory and Network, each over its graph of the span. Nothing was
-            //    kept of this app yet, so each graph says so in words; the line that said the figures are live only
+            //    kept of this app yet, so those graphs say so in words; the line that said the figures are live only
             //    is gone, and so are the sparklines of before.
             navigateToApp("/admin/instances/" + instanceId + "/page/stats");
             waitForHydration();
             assertThat(page.locator("[data-hh-usage-card]").count())
                 .as("step 2: processor, memory and network; an app has no Disks card of the part").isEqualTo(3);
-            assertThat(page.locator("[data-hh-usage-empty]").count())
-                .as("step 2: each graph says nothing was kept in this span").isEqualTo(3);
+            assertThat(page.locator("[data-hh-usage-empty]").all().stream()
+                .map(graph -> graph.getAttribute("data-hh-usage-empty")).toList())
+                .as("step 2: the graphs of what was kept say it is nothing; the bytes the samples moved are counted")
+                .containsExactly("processor", "memory");
             assertThat(page.locator("pl-sparkline, [data-stats-contract]").count())
                 .as("step 2: no sparkline and no live-only line").isZero();
 
@@ -232,7 +236,8 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
 
     /**
      * A Stats tab whose live link opens only after a sample arrived still reads that sample: the hub hands a new link
-     * the readings it holds, and the page folds only those newer than its seed.
+     * the readings it holds, and the page folds only those newer than its seed. The app has no processor limit here,
+     * as most have none: its processor reads as a share of one core.
      */
     @Test
     void aTabWhoseLinkOpensAfterASampleReadsIt() throws Exception {
@@ -241,6 +246,7 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
         List<InstanceStats.Sample> seen = new CopyOnWriteArrayList<>();
         InstanceStats.Subscription viewer = InstanceStats.subscribe(instanceId, seen::add);
         Duration offset = Now.offset();
+        limitProcessor(null);
         List<Route> held = new CopyOnWriteArrayList<>();
         Predicate<String> bundle = url -> url.contains("/cms.js");
         try {
@@ -270,9 +276,12 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
             String expected = rateWords(seen.get(2), seen.get(3));
             Poll.until("step 4: the late link read the sample it missed (" + expected + ")", WAIT,
                 () -> nowText("received").equals(expected));
+            assertThat(nowText("processor")).as("step 4: THE ASSERTION, a full core of an app without a limit")
+                .isEqualTo("100%");
         } finally {
             viewer.close();
             Now.setOffset(offset);
+            limitProcessor(2);
             navigateToApp("/admin");
             InstanceStats.shutdown();
         }
@@ -330,6 +339,14 @@ class AppMetricsJourneyTest extends HohenheimTestBase {
         assertThat(rate).as("two samples a moment apart have a rate").isNotNull();
         return PlumageMicrocopy.mc("bytes_per_second").withArg("value", rate)
             .resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver());
+    }
+
+    /** Gives the app a processor limit in cores, null for none; its page reads it with each render. */
+    private static void limitProcessor(@Nullable Integer cores) {
+        Row row = Objects.requireNonNull(Models.get(InstanceModel.class).findById(instanceId));
+        row.set(InstanceModel.SETTINGS, cores == null ? Map.of("image", "fake/image")
+            : Map.of("image", "fake/image", "cpu_limit", cores));
+        Models.get(InstanceModel.class).save(row);
     }
 
     /** @return whether the hub's stream pump is blocked on its session, waiting to record what it read */
