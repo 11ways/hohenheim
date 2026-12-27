@@ -121,7 +121,7 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
                 names.getOrDefault(appId, String.valueOf(appId)), href == null ? "" : href,
                 member.get(NetworkMemberModel.LABEL) + "." + state.domain(),
                 String.valueOf((Object) member.get(NetworkMemberModel.ADDRESS)),
-                remove == null ? null : CmsSupport.relabelled(remove, removeLabel),
+                remove == null ? null : remove.withLabel(removeLabel),
                 place == null ? null : OwnNetworks.servedWords(place, served.getOrDefault(appId, List.of())),
                 unrouted.get(appId)));
         }
@@ -135,7 +135,7 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
             namesAdded.add(new NetworkPageView.Name(String.valueOf((Object) name.get(NetworkNameModel.ID)),
                 name.get(NetworkNameModel.NAME) + "." + state.domain(),
                 String.valueOf((Object) name.get(NetworkNameModel.ADDRESS)),
-                remove == null ? null : CmsSupport.relabelled(remove, removeLabel)));
+                remove == null ? null : remove.withLabel(removeLabel)));
         }
 
         Integer gatewayId = network.get(NetworkModel.GATEWAY_INSTANCE_ID);

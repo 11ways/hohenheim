@@ -234,7 +234,7 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
             WorkloadLinks.Removal removal = each.removal();
             InvokeActionState offered = removal == null ? null
                 : offers.get(removal.resourceSlug()).apply(removal.row());
-            InvokeActionState remove = offered == null ? null : CmsSupport.relabelled(offered, removal.label());
+            InvokeActionState remove = offered == null ? null : offered.withLabel(removal.label());
             AppConnectionsView.Line line = new AppConnectionsView.Line(each.key(), each.text(),
                 href == null ? "" : href, each.port(), each.reachedAt(), remove);
             switch (each.direction()) {

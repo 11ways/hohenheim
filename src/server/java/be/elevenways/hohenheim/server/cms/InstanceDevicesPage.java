@@ -217,7 +217,7 @@ public final class InstanceDevicesPage implements RecordTab.Rendered<Row> {
             InvokeActionState takeBack = null;
             for (RowOffer offer : offers.apply(device)) {
                 if (offer.invoke() != null && takesBack(offer)) {
-                    takeBack = CmsSupport.relabelled(offer.invoke(), HohenheimMicrocopy.INSTANCE_DEVICE.of("take_back"));
+                    takeBack = offer.invoke().withLabel(HohenheimMicrocopy.INSTANCE_DEVICE.of("take_back"));
                 }
             }
             // A shared graphics card that also computes says so, in the words the server's page says it in.

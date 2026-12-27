@@ -280,9 +280,7 @@ public final class InstanceVariablesPage implements RecordTab.Rendered<Row> {
     /** @return the offered press under a line's own label and dialog, its target, gate and input unchanged */
     private static @Nullable InvokeActionState drawn(@Nullable InvokeActionState offered, @NonNull Microcopy label,
                                                      @NonNull ConfirmationSpec dialog) {
-        return offered == null ? null : new InvokeActionState(offered.id(), label, offered.icon(), offered.style(),
-            offered.target(), ActionState.ConfirmationState.of(dialog, offered.confirmation() == null ? null
-                : offered.confirmation().input()), offered.description(), offered.disabledReason(),
-            offered.menuGroup());
+        return offered == null ? null : offered.withLabel(label).withConfirmation(ActionState.ConfirmationState.of(
+            dialog, offered.confirmation() == null ? null : offered.confirmation().input()));
     }
 }

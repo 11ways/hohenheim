@@ -414,12 +414,6 @@ public final class CmsSupport {
         };
     }
 
-    /** @return the same action under another name */
-    public static @NonNull InvokeActionState relabelled(@NonNull InvokeActionState action, @NonNull Microcopy label) {
-        return new InvokeActionState(action.id(), label, action.icon(), action.style(), action.target(),
-            action.confirmation(), action.description(), action.disabledReason(), action.menuGroup());
-    }
-
     /**
      * One action of a record's tab as this viewer is offered it there, returning to the tab's page: a ROW action as the
      * tab's row offers draw it, a PAGE action as the button opening its dialog ({@link PageActions#tabButton}).

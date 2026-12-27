@@ -92,7 +92,7 @@
     </section>
     {#- The carrier form every line's Change and Remove submit through by form=, so its dialog and gate come with it.
         Last, as it draws nothing the block after it would stand apart from. -#}
-    <form id="hh-screen-actions-form" method="post" hidden>
+    <form id="hh-screen-actions-form" method="post" hidden data-hwk-retry-field={% Cms.invocationField() %}>
         {% csrf() %}
     </form>
 </section>

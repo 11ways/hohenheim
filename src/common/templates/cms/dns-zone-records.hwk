@@ -114,7 +114,7 @@
         revoke, delete) was an inert button that closed the menu and sent nothing, and a
         confirmed one could not even resolve a form to hold. The id is OURS and is handed
         to the rows, which require it. -#}
-    <form id="dns-records-list-form" method="post" action={% listUrl %}>
+    <form id="dns-records-list-form" method="post" action={% listUrl %} data-hwk-retry-field={% Cms.invocationField() %}>
         {% csrf() %}
         <cms-list-table {% table %} listKey={% "cms-child:" + resourceSlug %} {% hasRowActions %}>
             {% each table.rows as row %}

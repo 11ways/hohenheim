@@ -118,7 +118,7 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
                             runtimes.getOrDefault(appId, app).get(InstanceModel.STATUS))
                         ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_use_waits_machine").withArg("machine", machine)
                         : null,
-                takeAway == null ? null : CmsSupport.relabelled(takeAway, takeAwayLabel),
+                takeAway == null ? null : takeAway.withLabel(takeAwayLabel),
                 waits && app != null ? restarts.apply(app) : null));
         }
         Map<Integer, StorageAreas.Area> areas = SharedFolders.areasOf(List.of(folder));

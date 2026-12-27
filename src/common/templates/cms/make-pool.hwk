@@ -33,7 +33,7 @@
         <div class="flex flex-wrap items-center gap-md" data-hh-pool-reading>
             <span class="text-muted" data-hh-pool-reading-line>{{ view.drives.reading }}</span>
             {% if view.drives.read != null %}
-            <form id="hh-pool-read-form" method="post" hidden>{% csrf() %}</form>
+            <form id="hh-pool-read-form" method="post" hidden data-hwk-retry-field={% Cms.invocationField() %}>{% csrf() %}</form>
             {% render "zenitcms:action/invoke-button" var:action=view.drives.read var:formId="hh-pool-read-form" var:size="sm" %}
             {% /if %}
         </div>

@@ -320,10 +320,8 @@ final class BackupFilesTab {
                                                         @NonNull Microcopy confirm, @NonNull Microcopy body,
                                                         @NonNull List<Microcopy> points) {
         ActionState.ConfirmationState declared = Objects.requireNonNull(offered.confirmation());
-        return new InvokeActionState(offered.id(), offered.label(), offered.icon(), offered.style(), offered.target(),
-            new ActionState.ConfirmationState(title, body, confirm, declared.cancelLabel(), declared.style(), null,
-                declared.input(), declared.confirmIcon(), points),
-            offered.description(), offered.disabledReason(), offered.menuGroup());
+        return offered.withConfirmation(new ActionState.ConfirmationState(title, body, confirm, declared.cancelLabel(),
+            declared.style(), null, declared.input(), declared.confirmIcon(), points));
     }
 
     /** @return one step per folder of the backup, the one holding the directory browsed marked */

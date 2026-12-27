@@ -30,7 +30,7 @@
         </pl-card-header>
         <pl-card-content>
             {% if connections.connected %}
-            <form id="hh-app-connections-form" method="post" hidden>
+            <form id="hh-app-connections-form" method="post" hidden data-hwk-retry-field={% Cms.invocationField() %}>
                 {% csrf() %}
             </form>
             <ul class="hh-connection-lines" data-hh-app-connected>
@@ -60,7 +60,7 @@
             {% if connections.caution != null %}
             <pl-alert variant="warning" data-hh-app-reach-caution><pl-alert-description>{{ connections.caution }}</pl-alert-description></pl-alert>
             {% /if %}
-            <form id="hh-app-reaching-form" method="post" hidden>
+            <form id="hh-app-reaching-form" method="post" hidden data-hwk-retry-field={% Cms.invocationField() %}>
                 {% csrf() %}
             </form>
             {% if connections.onlyListed != null %}
@@ -189,7 +189,7 @@
         </pl-section-header>
         {% if certificates %}
         {#- The carrier form every line's Take back submits through by form=, so its gate comes with it. -#}
-        <form id="hh-certificate-actions-form" method="post" hidden>
+        <form id="hh-certificate-actions-form" method="post" hidden data-hwk-retry-field={% Cms.invocationField() %}>
             {% csrf() %}
         </form>
         <pl-list variant="card">

@@ -113,7 +113,7 @@ public final class LocalNetworkPage implements RecordTab.Rendered<Row> {
                 app.address() != null ? null : HohenheimMicrocopy.INSTANCE_OVERVIEW.of(
                     Objects.requireNonNullElse(app.missing(), "network_no_address")),
                 GuestNameServers.wordsOf(reading, network, server),
-                set == null ? null : CmsSupport.relabelled(set, HohenheimMicrocopy.LOCAL_NETWORK.of("ln_guest_set")
+                set == null ? null : set.withLabel(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_guest_set")
                     .withArg("server", server))));
         }
 
@@ -146,7 +146,7 @@ public final class LocalNetworkPage implements RecordTab.Rendered<Row> {
                         HohenheimMicrocopy.LOCAL_NETWORK.of(hand.at() == null ? "ln_because_added"
                                 : "ln_because_added_on")
                             .withArg("at", Objects.requireNonNullElse(hand.at(), Instant.EPOCH)),
-                        null, "", null, remove == null ? null : CmsSupport.relabelled(remove, removeLabel));
+                        null, "", null, remove == null ? null : remove.withLabel(removeLabel));
                 }
             });
         }
@@ -164,9 +164,9 @@ public final class LocalNetworkPage implements RecordTab.Rendered<Row> {
             on && offered ? RecordSwitch.of(request.panel(), CmsSupport.rowEntry(request.panel(),
                 HohenheimSlugs.LOCAL_NETWORKS), network, LocalNetworkModel.NAMES_ON.getName(),
                 HohenheimMicrocopy.LOCAL_NETWORK.of("ln_names_on"), false, access) : null,
-            !on && answer != null ? CmsSupport.relabelled(answer, HohenheimMicrocopy.LOCAL_NETWORK.of("ln_turn_on"))
+            !on && answer != null ? answer.withLabel(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_turn_on"))
                 : null,
-            on && answer != null ? CmsSupport.relabelled(answer, HohenheimMicrocopy.LOCAL_NETWORK.of("ln_change"))
+            on && answer != null ? answer.withLabel(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_change"))
                 : null,
             on ? HohenheimMicrocopy.LOCAL_NETWORK.of("ln_answers_at").withArg("server", server)
                 .withArg("address", Objects.requireNonNullElse(address, ""))

@@ -878,7 +878,7 @@ public final class ServerScreenActions {
 
         /** @return an offered action named by that word, null where it is not offered */
         private static @Nullable InvokeActionState relabel(@Nullable InvokeActionState action, @NonNull String key) {
-            return action == null ? null : CmsSupport.relabelled(action, HohenheimMicrocopy.SERVER_OVERVIEW.of(key));
+            return action == null ? null : action.withLabel(HohenheimMicrocopy.SERVER_OVERVIEW.of(key));
         }
 
         /**

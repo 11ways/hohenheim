@@ -36,7 +36,7 @@
         </pl-section-header>
         {% if view.uses %}
         {#- The carrier form every row's Take away submits through by form=, so its confirmation and gate come with it. -#}
-        <form id="hh-shared-folder-uses-form" method="post" hidden>
+        <form id="hh-shared-folder-uses-form" method="post" hidden data-hwk-retry-field={% Cms.invocationField() %}>
             {% csrf() %}
         </form>
         <pl-scroll-area class="cms-table-scroll">
@@ -74,7 +74,7 @@
         <pl-section-header>
             <h2>{{ t("sf_from_title") }}</h2>
         </pl-section-header>
-        <form id="hh-shared-folder-computers-form" method="post" hidden>
+        <form id="hh-shared-folder-computers-form" method="post" hidden data-hwk-retry-field={% Cms.invocationField() %}>
             {% csrf() %}
         </form>
         <pl-property-list variant="grid" data-hh-shared-folder-ways>

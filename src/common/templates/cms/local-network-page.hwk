@@ -29,7 +29,7 @@
         </pl-section-header>
         {#- The carrier form every app's Set it to and the names' Change submit through by form=, so each stands inline
             in its sentence as a link with its confirmation and gate. -#}
-        <form id="hh-local-network-actions-form" method="post" hidden>
+        <form id="hh-local-network-actions-form" method="post" hidden data-hwk-retry-field={% Cms.invocationField() %}>
             {% csrf() %}
         </form>
         {% if view.apps %}

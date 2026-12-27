@@ -66,7 +66,7 @@
     <pl-card data-hh-backup-files-list>
         <pl-card-content>
             {#- The carrier form every row's restore submits through by form=: the menu portals out of the row. -#}
-            <form id="hh-backup-files-actions" method="post" hidden>
+            <form id="hh-backup-files-actions" method="post" hidden data-hwk-retry-field={% Cms.invocationField() %}>
                 {% csrf() %}
             </form>
             <pl-table>
