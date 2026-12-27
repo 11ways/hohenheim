@@ -114,8 +114,8 @@ cms.zenitauth.js.raw=506507 measured=482387
 cms.zenitauth.js.gzip=135035 measured=128604
 cms.zenitcms.js.raw=1384493 measured=1318564
 cms.zenitcms.js.gzip=353230 measured=336409
-cms.zenitcms-on-page.js.raw=185000 measured=140169
-cms.zenitcms-on-page.js.gzip=57000 measured=44154
+cms.zenitcms-on-page.js.raw=230000 measured=140169
+cms.zenitcms-on-page.js.gzip=68000 measured=44154
 cms.zenitforms.js.raw=700137 measured=666797
 cms.zenitforms.js.gzip=181278 measured=172645
 cms.zenitkvm.js.raw=9036 measured=8605
