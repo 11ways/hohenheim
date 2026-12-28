@@ -2930,6 +2930,12 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                         .doesNotContain("Take away"),
                     person -> assertThat(person).contains("Roel " + tag).contains("Read").contains("Take away")
                         .doesNotContain("write"));
+            // The dialog ends above a standing toast and scrolls meanwhile (plumage m.modal-foot-room): measured once
+            // the toast is closed.
+            String sharedToast = "pl-toast[data-flash-toast][open]";
+            waitForSelector(sharedToast);
+            page.locator(sharedToast + " > button.close").click();
+            waitForHidden(sharedToast);
             Object noteStep = page.locator(dialog + " [data-cms-action-input-note]").evaluate("note => {"
                 + " const probe = document.createElement('div'); probe.style.height = 'var(--pl-space-lg)';"
                 + " note.parentElement.appendChild(probe); const large = probe.getBoundingClientRect().height;"
