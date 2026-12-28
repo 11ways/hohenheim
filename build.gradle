@@ -327,15 +327,6 @@ tasks.named('processServerResources') {
 // The assembly doctrine comes from the protoblast plugin's fat-jar lane; only hohenheim's own
 // content and assertions live here.
 tasks.named('serverJar') {
-    // sqlite-jdbc loads its native library through System.load; JDK 24+ prints a
-    // four-line "restricted method" warning for that on EVERY offline command
-    // (--rehearse-migrations, --run-migrations, --build-info) unless native access is
-    // granted, and the executable-jar manifest is the one place that grants it for a
-    // plain `java -jar` with no flags to remember on the boxes.
-    manifest {
-        attributes 'Enable-Native-Access': 'ALL-UNNAMED'
-    }
-
     // Captured at configuration time: Task.project read while the task runs is refused from Gradle 10.
     def spamserviceDistribution = project.configurations.spamserviceDistributionPath
     from({ spamserviceDistribution.singleFile }) {
@@ -348,10 +339,6 @@ tasks.named('serverJar') {
         def jarFile = archiveFile.get().asFile
         def jar = new java.util.jar.JarFile(jarFile)
         try {
-            def nativeAccess = jar.manifest?.mainAttributes?.getValue('Enable-Native-Access')
-            if (nativeAccess != 'ALL-UNNAMED') {
-                throw new GradleException("${jarFile.name} manifest lacks Enable-Native-Access: ALL-UNNAMED -- every offline command would print the JDK native-access warning again")
-            }
             def resolver = 'META-INF/versions/18/org/xbill/DNS/spi/DnsjavaInetAddressResolverProvider.class'
             if (jar.getEntry(resolver) == null) {
                 throw new GradleException("${jarFile.name} is missing dnsjava's Java 18 resolver provider")
