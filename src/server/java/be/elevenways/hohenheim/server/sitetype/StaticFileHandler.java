@@ -7,6 +7,7 @@ import be.elevenways.protoblast.common.i18n.wording.Wording;
 import be.elevenways.protoblast.common.text.HtmlEscape;
 import be.elevenways.protoblast.common.util.Closeables;
 import be.elevenways.zenit.common.setting.ContentLocales;
+import be.elevenways.zenit.server.content.FilePaths;
 import be.elevenways.zenit.server.http.AssetVersions;
 import be.elevenways.zenit.server.http.ConditionalRequest;
 import be.elevenways.zenit.server.http.HttpDate;
@@ -115,7 +116,7 @@ public class StaticFileHandler implements SiteRequestHandler {
     }
 
     private void serve(@NonNull HttpServerExchange exchange) {
-        String target = normalize(exchange.getRelativePath());
+        String target = FilePaths.below(exchange.getRelativePath());
         if (target == null || (!this.showHidden && hidden(target))) {
             plain(exchange, 403, "Forbidden");
             return;
@@ -147,10 +148,10 @@ public class StaticFileHandler implements SiteRequestHandler {
             String target = found;
             int status = 200;
             if (target == null && this.fallbackFile != null && !this.fallbackFile.isBlank()) {
-                target = normalize(this.fallbackFile);
+                target = FilePaths.below(this.fallbackFile);
             }
             if (target == null || this.files.kindOf(target) != Kind.FILE) {
-                target = normalize(this.notFoundFile == null || this.notFoundFile.isBlank()
+                target = FilePaths.below(this.notFoundFile == null || this.notFoundFile.isBlank()
                     ? DEFAULT_NOT_FOUND_PAGE : this.notFoundFile.strip());
                 status = 404;
             }
@@ -265,29 +266,6 @@ public class StaticFileHandler implements SiteRequestHandler {
     private static void plain(@NonNull HttpServerExchange exchange, int status, @NonNull String text) {
         exchange.setStatusCode(status);
         exchange.getResponseSender().send(text);
-    }
-
-    /**
-     * The request path as a path below the top: segments joined by "/", "" for the top itself.
-     *
-     * @return null for a path that climbs above the top
-     */
-    static @Nullable String normalize(@NonNull String requested) {
-        List<String> segments = new ArrayList<>();
-        for (String segment : requested.split("/")) {
-            if (segment.isEmpty() || ".".equals(segment)) {
-                continue;
-            }
-            if ("..".equals(segment)) {
-                if (segments.isEmpty()) {
-                    return null;
-                }
-                segments.removeLast();
-                continue;
-            }
-            segments.add(segment);
-        }
-        return String.join("/", segments);
     }
 
     private static @NonNull String join(@NonNull String folder, @NonNull String name) {
