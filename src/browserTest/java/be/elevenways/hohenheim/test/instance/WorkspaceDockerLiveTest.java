@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.OperationStatus;
@@ -51,6 +53,7 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The workspace kind against a REAL remote Docker daemon: the runtime image BUILT on that
@@ -87,6 +90,9 @@ class WorkspaceDockerLiveTest {
 
     /** A tiny public repository: the clone is the subject, its content is not. */
     private static final String REPOSITORY = "https://github.com/octocat/Hello-World.git";
+
+    /** The runtime image of the replacement journey, its version left out. */
+    private static final String IBS_IMAGE = "hohenheim/ibs-debian-13:";
 
     private static SqlDatasource datasource;
     private static LiveIncusHost remote;
@@ -163,6 +169,9 @@ class WorkspaceDockerLiveTest {
             shell.run("rm -rf " + HostShell.quote(dataPath));
             shell.run("docker rmi " + HostShell.quote(dockerReference())
                 + " >/dev/null 2>&1; true", 120);
+            for (int version = 1; version <= 5; version++) {
+                shell.run("docker rmi " + IBS_IMAGE + version + " >/dev/null 2>&1; true", 120);
+            }
         }
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT,
             savedDataPath);
@@ -239,6 +248,131 @@ class WorkspaceDockerLiveTest {
                 .as("step 4: the restored home is gone").isFalse();
             backups.delete(backupId);
         });
+    }
+
+    /**
+     * What a restart and a deploy cost the visitors of a workspace whose runtime image has a newer version its server
+     * never built: a loop on the server asks it five times a second, and no unanswered request falls in a build.
+     */
+    @Test
+    void aWorkspaceIsAwayOnlyWhileItsContainerIsReplaced() {
+        Db.run(datasource, () -> {
+            InstanceService service = new InstanceService();
+            Row image = Models.get(RuntimeImageModel.class).createEmptyRow();
+            image.set(RuntimeImageModel.NAME, "ibs-image");
+            image.set(RuntimeImageModel.DOCKER_IMAGE, IBS_IMAGE + "1");
+            image.set(RuntimeImageModel.BUILD_CONTEXT, "images/debian-13");
+            image.set(RuntimeImageModel.ENABLED, true);
+            Models.get(RuntimeImageModel.class).save(image);
+            Map<String, Object> settings = new LinkedHashMap<>();
+            settings.put("memory_limit_mb", 512);
+            settings.put("home_quota_mb", 256);
+            settings.put("container_port", 8080);
+            settings.put("start_command", "exec busybox httpd -f -p 8080 -h /etc");
+            int id = workspaceRecord(image.get(RuntimeImageModel.ID), settings, "ibs-workspace",
+                Models.get(HostModel.class).findByName(HOST).get(HostModel.ID));
+            travelled.add(id);
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            service.deploy(id);
+            String first = imageRunBy(handle);
+
+            // 1. A newer version nobody built yet: a restart and a deploy of the workspace, then a deploy that also
+            //    checks out and builds its source.
+            tag(image, "2");
+            Away restart = away(handle, IBS_IMAGE + "2", () -> service.restart(id, DeployTrigger.MANUAL));
+            String restarted = imageRunBy(handle);
+            tag(image, "3");
+            Away deploy = away(handle, IBS_IMAGE + "3", () -> service.deploy(id, DeployTrigger.MANUAL));
+            String deployed = imageRunBy(handle);
+            tag(image, "4");
+            Row sourced = Models.get(InstanceModel.class).findById(id);
+            settings.put("repository_url", REPOSITORY);
+            settings.put("branch", "master");
+            settings.put("build_command", "true");
+            sourced.set(InstanceModel.SETTINGS, settings);
+            Models.get(InstanceModel.class).save(sourced);
+            Away source = away(handle, IBS_IMAGE + "4", () -> service.deploy(id, DeployTrigger.MANUAL));
+            System.out.println("=== ibs away: restart " + restart + "; deploy " + deploy + "; source deploy " + source);
+
+            // 2. The restart kept the image it had, and built nothing; each deploy took the newer one.
+            assertThat(restarted).as("step 2: the restart keeps its image").isEqualTo(first);
+            assertThat(restart.built()).as("step 2: and builds nothing").isFalse();
+            assertThat(deployed).as("step 2: the deploy took the newer one").isEqualTo(imageId(IBS_IMAGE + "3"));
+            assertThat(imageRunBy(handle)).as("step 2: the source deploy too").isEqualTo(imageId(IBS_IMAGE + "4"));
+
+            // 3. THE ASSERTION: no request went unanswered before the image was there.
+            assertThat(deploy.beforeImage()).as("step 3: unanswered while the deploy built").isZero();
+            assertThat(source.beforeImage()).as("step 3: unanswered while the source deploy built").isZero();
+
+            // 4. A version that cannot be built: the deploy is refused and the same container answers on.
+            String container = shell.run("docker inspect -f '{{.Id}}' " + handle).text().trim();
+            image.set(RuntimeImageModel.BUILD_CONTEXT, "images/ibs-not-packaged");
+            tag(image, "5");
+            Away refused = away(handle, IBS_IMAGE + "5", () -> assertThatThrownBy(
+                () -> service.deploy(id, DeployTrigger.MANUAL)).as("step 4: refused").isInstanceOf(Violations.class));
+            assertThat(refused.unanswered()).as("step 4: every request was answered").isZero();
+            assertThat(shell.run("docker inspect -f '{{.Id}}' " + handle).text().trim())
+                .as("step 4: by the container it had").isEqualTo(container);
+            service.destroyWithData(id);
+            travelled.remove((Integer) id);
+        });
+    }
+
+    /** What a loop on the server saw of a workspace during one verb: requests a fifth of a second apart. */
+    private record Away(long milliseconds, int unanswered, int beforeImage, boolean built, long tookMs) {
+    }
+
+    /**
+     * Runs {@code verb} while the server asks the workspace over its published port, five times a second.
+     *
+     * @param image the runtime image the workspace names now, which each request looks for on the daemon too
+     */
+    private static Away away(String handle, String image, Runnable verb) {
+        String log = dataPath + "/ibs-probe";
+        shell.run("rm -f " + log + " " + log + ".stop; nohup sh -c 'while [ ! -e " + log + ".stop ]; do"
+            + " now=$(date +%s%3N); port=$(docker port " + handle + " 8080 2>/dev/null | head -n1 | sed s/.*://);"
+            + " if [ -n \"$port\" ] && curl -sf -m 1 -o /dev/null http://127.0.0.1:$port/hostname; then up=up;"
+            + " else up=down; fi;"
+            + " if docker image inspect " + image + " >/dev/null 2>&1; then held=held; else held=absent; fi;"
+            + " echo $now $up $held >> " + log + "; sleep 0.2; done' >/dev/null 2>&1 &");
+        long began = Now.millis();
+        verb.run();
+        long took = Now.millis() - began;
+        // The loop goes on until it saw the workspace answer again, a while at most.
+        shell.run("for i in $(seq 1 100); do [ \"$(tail -n1 " + log + " | cut -d\" \" -f2)\" = up ] && break;"
+            + " sleep 0.2; done; sleep 1; touch " + log + ".stop; sleep 1", 60);
+        long down = 0;
+        long since = 0;
+        int unanswered = 0;
+        int beforeImage = 0;
+        boolean built = false;
+        for (String line : shell.run("cat " + log).text().lines().toList()) {
+            String[] seen = line.split(" ");
+            long at = Long.parseLong(seen[0]);
+            built = "held".equals(seen[2]);
+            if ("up".equals(seen[1])) {
+                down += since == 0 ? 0 : at - since;
+                since = 0;
+                continue;
+            }
+            since = since == 0 ? at : since;
+            unanswered++;
+            beforeImage += built ? 0 : 1;
+        }
+        return new Away(down, unanswered, beforeImage, built, took);
+    }
+
+    private static void tag(Row image, String version) {
+        image.set(RuntimeImageModel.DOCKER_IMAGE, IBS_IMAGE + version);
+        Models.get(RuntimeImageModel.class).save(image);
+    }
+
+    private static String imageRunBy(String handle) {
+        return shell.run("docker inspect -f '{{.Image}}' " + handle).text().trim();
+    }
+
+    private static String imageId(String reference) {
+        return shell.run("docker image inspect -f '{{.Id}}' " + reference).text().trim();
     }
 
     @Test

@@ -38,6 +38,15 @@ public interface InstanceRuntime {
         return create(spec);
     }
 
+    /**
+     * Makes the spec's image present as {@link #create} would, so that a workload is stopped only once it is; a driver
+     * whose create replaces nothing has no such work.
+     *
+     * @throws IOException when the image could not be fetched
+     */
+    default void fetchImage(@NonNull InstanceSpec spec) throws IOException {
+    }
+
     /** @throws IOException when the daemon did not confirm the start */
     void start(@NonNull String handle) throws IOException;
 

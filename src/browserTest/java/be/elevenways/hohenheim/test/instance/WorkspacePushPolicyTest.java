@@ -1,17 +1,22 @@
 package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.RuntimeImages;
 import be.elevenways.hohenheim.server.instance.WorkspaceBuilds;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.testsupport.text.InOrder;
 import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
@@ -21,6 +26,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.hohenheim.server.ControllerScope;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -339,6 +345,90 @@ class WorkspacePushPolicyTest {
                 daemon.buildExitCode = 0;
             }
         });
+    }
+
+    /**
+     * A workspace stops only once all its deploy can make ready is ready, and a deploy whose image cannot be built
+     * leaves it running as it was; a restart keeps the image and the checkout it has (Robbedoes, 2026-12-28: a site
+     * was down for two minutes while its restart built the runtime image).
+     */
+    @Test
+    void aWorkspaceStopsOnlyOnceWhatItsDeployNeedsIsReady() {
+        Db.run(datasource, () -> {
+            InstanceService service = new InstanceService();
+            int id = FakeWorkspaceDaemon.sourceWorkspace("ready-first", hostId, "make");
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            try {
+                service.deploy(id, DeployTrigger.MANUAL);
+                String first = daemon.lastCreated().image();
+
+                // 1. Its runtime image has a newer version this host never built. A restart keeps the image and the
+                //    checkout it has, and says that the newer one waits. Red on 78b839256: stopped, built, deployed.
+                String second = runtimeImageVersion(id, 2);
+                daemon.lifecycle.clear();
+                int execs = daemon.execs.size();
+                List<Microcopy> told = OperationTold.around(() -> {
+                    service.restart(id, DeployTrigger.MANUAL);
+                    return null;
+                }).told();
+                assertThat(daemon.lifecycle).as("step 1: THE ASSERTION, away for the stop, the create and the start")
+                    .containsExactly("stop", "create:" + first, "start");
+                assertThat(daemon.execs).as("step 1: nothing was checked out or built").hasSize(execs);
+                assertThat(told).as("step 1: and the person reads what waits").extracting(Microcopy::key)
+                    .containsExactly("container_kept_its_image");
+
+                // 2. A deploy takes it: built while the workspace runs, then the checkout and the build inside it, then
+                //    the stop. Its log names them in that order.
+                daemon.lifecycle.clear();
+                service.deploy(id, DeployTrigger.MANUAL);
+                assertThat(daemon.lifecycle).as("step 2: THE ASSERTION, ready before it stopped")
+                    .containsExactly("build:" + second, "stop", "create:" + second, "start");
+                InOrder.assertThat((String) lastOperation(id).get(BuildOperationModel.LOG))
+                    .as("step 2: said in that order").contains("building the runtime image",
+                        "built the runtime image", "build output",
+                        "restarting on what was deployed");
+
+                // 3. The next version cannot be built: the deploy is refused in the build's words and nothing of the
+                //    workspace was touched, its checkout included.
+                String third = runtimeImageVersion(id, 3);
+                daemon.lifecycle.clear();
+                int before = daemon.execs.size();
+                daemon.failImageBuild = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("runtime_image_build_failed")
+                    .withArg("name", "node-22").withArg("reason", "the disk is full"));
+                assertThat(catchThrowable(() -> service.deploy(id, DeployTrigger.MANUAL))).as("step 3: refused")
+                    .isInstanceOf(Violations.class).hasMessageContaining("runtime_image_build_failed");
+                assertThat(daemon.lifecycle).as("step 3: THE ASSERTION, it never stopped")
+                    .containsExactly("build:" + third);
+                assertThat(daemon.isRunning(handle)).as("step 3: it runs").isTrue();
+                assertThat(daemon.execs).as("step 3: its checkout is as it was").hasSize(before);
+                assertThat((String) Models.get(InstanceModel.class).findById(id).get(InstanceModel.STATUS))
+                    .as("step 3: and reads so").isEqualTo(InstanceModel.STATUS_RUNNING);
+                Row refused = lastOperation(id);
+                assertThat((String) refused.get(BuildOperationModel.STATUS)).as("step 3: the deploy reads failed")
+                    .isEqualTo(BuildOperationModel.LIFECYCLE.stored(OperationStatus.FAILED));
+                assertThat((String) refused.get(BuildOperationModel.FAILURE_REASON)).as("step 3: and why")
+                    .contains("the disk is full");
+
+                // 4. Stopped, it starts from the image it has: no build is tried.
+                service.stop(id);
+                daemon.lifecycle.clear();
+                assertThat(service.start(id, DeployTrigger.MANUAL).running()).as("step 4: it runs again").isTrue();
+                assertThat(daemon.lifecycle).as("step 4: on the image it has")
+                    .containsExactly("create:" + second, "start");
+            } finally {
+                daemon.failImageBuild = null;
+                runtimeImageVersion(id, 1);
+            }
+        });
+    }
+
+    /** Gives the workspace's runtime image another version's tag. @return the reference its host runs it as */
+    private static String runtimeImageVersion(int instanceId, int version) {
+        Row image = RuntimeImages.declaredBy(Models.get(InstanceModel.class).findById(instanceId));
+        image.set(RuntimeImageModel.DOCKER_IMAGE, "hohenheim/node-22:" + version);
+        image.set(RuntimeImageModel.INCUS_IMAGE, "hohenheim/node-22" + (version == 1 ? "" : "-" + version));
+        Models.get(RuntimeImageModel.class).save(image);
+        return new InstanceService().resolve(instanceId).spec().image();
     }
 
     private static int operationCount(int instanceId) {

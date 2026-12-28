@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * THE base of every test fake wrapping a real kind: each kind fact is the wrapped kind's answer, so a fake overrides
@@ -119,8 +120,9 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     }
 
     @Override
-    public void prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings) {
-        this.real.prepareImage(instanceId, serverName, settings);
+    public boolean prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings,
+                                @NonNull Consumer<Microcopy> said) {
+        return this.real.prepareImage(instanceId, serverName, settings, said);
     }
 
     @Override

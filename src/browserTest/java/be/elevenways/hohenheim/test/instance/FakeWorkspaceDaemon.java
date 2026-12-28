@@ -2,7 +2,9 @@ package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.server.instance.HostPreparation;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.RuntimeImages;
 import be.elevenways.hohenheim.server.instance.WorkspaceKind;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.ExecSupport;
@@ -13,6 +15,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
 import be.elevenways.hohenheim.source.GitSourceSchema;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -22,9 +25,12 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * A hermetic WORKSPACE: the real {@link WorkspaceKind} with two things swapped out -- the
@@ -65,6 +71,15 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
      * so {@code prepareForDeploy} must land before every {@code create}.
      */
     final List<String> events = new ArrayList<>();
+
+    /** What a bring-up asked of the host and its daemon, in order: a build, a stop, a create and a start. */
+    final List<String> lifecycle = new ArrayList<>();
+
+    /** The runtime images this host holds; a workspace on any other has it built first. */
+    private final Set<String> images = new HashSet<>();
+
+    /** Every build of a runtime image fails with this. */
+    @Nullable RuntimeException failImageBuild;
 
     /** The commit the scripted checkout lands on. */
     static final String COMMIT = "cafebabecafebabecafebabecafebabecafebabe";
@@ -164,6 +179,7 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
         this.created.add(spec);
         this.definitions.put(spec.handle(), spec);
         this.events.add("create:" + spec.handle());
+        this.lifecycle.add("create:" + spec.image());
         this.workloads.putIfAbsent(spec.handle(), false);
         return spec.handle();
     }
@@ -183,12 +199,14 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
             throw new IOException("scripted start failure");
         }
         this.starts++;
+        this.lifecycle.add("start");
         this.workloads.put(handle, true);
     }
 
     @Override
     public void stop(@NonNull String handle, int graceSeconds) throws IOException {
         requireReachable();
+        this.lifecycle.add("stop");
         stop(handle);
     }
 
@@ -291,6 +309,13 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
         return new ImageIdentity(spec.image(), "sha256:" + "b".repeat(64));
     }
 
+    @Override
+    public @Nullable String ownImage(@NonNull InstanceSpec spec) throws IOException {
+        requireReachable();
+        InstanceSpec held = this.definitions.get(spec.handle());
+        return held == null ? null : held.image();
+    }
+
     /** The real workspace kind, delegating everything but its runtime and host prep. */
     private static final class FakeWorkspaceKind extends ForwardingKindHandler {
 
@@ -323,9 +348,26 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
             return Map.of();
         }
 
-        /** No image is built: the build needs a real machine too. */
-        @Override public void prepareImage(int instanceId, @NonNull String serverName,
-                                           @NonNull Map<String, Object> settings) {
+        /** The build itself is scripted, as it needs a real machine too: what it says and when it ran is real. */
+        @Override public boolean prepareImage(int instanceId, @NonNull String serverName,
+                                              @NonNull Map<String, Object> settings,
+                                              @NonNull Consumer<Microcopy> said) {
+            Row image = RuntimeImages.declaredBy(Models.get(InstanceModel.class).findById(instanceId));
+            String reference = specFor(instanceId, settings).image();
+            if (this.daemon.images.contains(reference)) {
+                return true;
+            }
+            HostPreparation build = RuntimeImages.building(image, serverName, () -> {
+                this.daemon.lifecycle.add("build:" + reference);
+                if (this.daemon.failImageBuild != null) {
+                    throw this.daemon.failImageBuild;
+                }
+                this.daemon.images.add(reference);
+            });
+            said.accept(build.doing());
+            build.make();
+            said.accept(build.done());
+            return true;
         }
     }
 }

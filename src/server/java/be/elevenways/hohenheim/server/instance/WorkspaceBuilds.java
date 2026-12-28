@@ -198,6 +198,10 @@ public final class WorkspaceBuilds {
                 DeployStatuses.report(settings, pushedSha, GitProviderClient.StatusState.PENDING,
                     DeployStatuses.CONTEXT_DEPLOY, "Deploying", null);
                 log.line("[hohenheim] deploying " + branch);
+                // Before the checkout, which lands in the home of the workspace that runs: an image that cannot be
+                // built refuses the deploy over a workspace that runs on as it was.
+                InstanceService.prepareImage(resolved, instanceId,
+                    words -> log.line("[hohenheim] " + HohenheimViolations.textOf(words)));
                 ensureRunning(instanceId, state);
                 commitSha = checkout(resolved, branch, settings, log);
                 boolean built = build(resolved, settings, log);
@@ -205,6 +209,7 @@ public final class WorkspaceBuilds {
                 // the uid it comes back as, so there is no window where a live process reads a
                 // half-written checkout. restartWorkload and not restart: restart re-enters
                 // InstanceService.deploy, whose workspace branch is THIS method.
+                log.line("[hohenheim] restarting on what was deployed");
                 InstanceStatus status = this.instances.restartWorkload(instanceId);
                 History.event(Models.get(InstanceModel.class), instanceId,
                     Change.fact(HohenheimActivityAction.DEPLOYED,

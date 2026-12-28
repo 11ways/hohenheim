@@ -76,6 +76,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.Objects;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -224,13 +225,12 @@ public final class InstanceService {
     public enum Bring {
 
         /**
-         * Up as it is declared: made anew, or, when its image cannot be made or fetched, in the container it has
-         * ({@link #standing}), which its caller is told. An unmoved app's own container is started; refused, before
-         * anything stops, when it is gone.
+         * Up with its settings as they are now, made anew from the image its container has ({@link #imageAtHand}). An
+         * unmoved app's own container is started; refused, before anything stops, when it is gone.
          */
         START,
 
-        /** Made anew from its spec: refused for an unmoved app before anything changes. */
+        /** Made anew from its spec, its declared image included: refused for an unmoved app before anything changes. */
         RENEW,
 
         /**
@@ -317,12 +317,12 @@ public final class InstanceService {
             Row row = liveRow(instanceId);
             // An app in a move starts only as that move's step (the landing's first start).
             MoveWork.require(row);
-            if (row == null || !WorkspaceBuilds.deploysSource(row)) {
+            if (!WorkspaceBuilds.deploysSource(row)) {
                 return deployNow(instanceId, trigger, Bring.START).status();
             }
-            if (!InstanceModel.STATUS_CREATED.equals(row.get(InstanceModel.STATUS))) {
+            if (!deploysSourceFirst(row)) {
                 admitDeploy(instanceId, trigger, Bring.START);
-                return deployWorkloadNow(instanceId, trigger, null, false, Bring.START);
+                return deployWorkloadNow(instanceId, trigger, null, Halt.NONE, Bring.START);
             }
             try {
                 return deployNow(instanceId, trigger, Bring.START).status();
@@ -333,6 +333,12 @@ public final class InstanceService {
                 throw failed;
             }
         });
+    }
+
+    /** @return whether the record is a workspace that never ran, whose first bring-up deploys its source */
+    private static boolean deploysSourceFirst(@Nullable Row row) {
+        return row != null && InstanceModel.STATUS_CREATED.equals(row.get(InstanceModel.STATUS))
+            && WorkspaceBuilds.deploysSource(row);
     }
 
     /**
@@ -353,7 +359,7 @@ public final class InstanceService {
     /** {@link Bring#RESUME} on the system's trigger, after every gate a start asks; the caller holds the lock. */
     private @NonNull InstanceStatus resumeNow(int instanceId) {
         admitDeploy(instanceId, DeployTrigger.SYSTEM, Bring.RESUME);
-        return deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, null, false, Bring.RESUME);
+        return deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, null, Halt.NONE, Bring.RESUME);
     }
 
     /**
@@ -424,7 +430,7 @@ public final class InstanceService {
         if (row != null && bring == Bring.RENEW) {
             RuntimeImages.requireDeployable(row);
         }
-        return new Deployed(deployWorkloadNow(instanceId, trigger, null, false, bring), null);
+        return new Deployed(deployWorkloadNow(instanceId, trigger, null, Halt.NONE, bring), null);
     }
 
     /**
@@ -511,7 +517,7 @@ public final class InstanceService {
                                                   @NonNull RestoreVolumes restoreVolumes) {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.CONFIG);
         return operation(instanceId,
-            () -> deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, restoreVolumes, false, Bring.RENEW));
+            () -> deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, restoreVolumes, Halt.NONE, Bring.RENEW));
     }
 
     /**
@@ -581,13 +587,24 @@ public final class InstanceService {
      * @throws IOException when the driver could not lay the image's files in
      */
     static void prepareHost(@NonNull Resolved resolved, int instanceId, boolean firstUse) throws IOException {
-        prepareImage(resolved, instanceId);
+        prepareImage(resolved, instanceId, words -> { });
         prepareFolders(resolved, instanceId, resolved.spec(), firstUse);
     }
 
-    /** The image the kind builds on the host itself, made present there ({@link InstanceKindHandler#prepareImage}). */
-    private static void prepareImage(@NonNull Resolved resolved, int instanceId) {
-        resolved.handler().prepareImage(instanceId, HostModel.nameOf(resolved.serverId()), resolved.settings());
+    /**
+     * The image the kind builds on the host itself, made present there ({@link InstanceKindHandler#prepareImage}).
+     *
+     * @param said hears what is being built and what was, while the workload it is for may still run
+     * @return false for an image Hohenheim does not build, which the runtime fetches
+     */
+    static boolean prepareImage(@NonNull Resolved resolved, int instanceId, @NonNull Consumer<Microcopy> said) {
+        return resolved.handler().prepareImage(instanceId, HostModel.nameOf(resolved.serverId()),
+            resolved.settings(), said);
+    }
+
+    /** Says on the run this service reports to what its bring-up does now. */
+    private void say(@NonNull Microcopy words) {
+        this.progress.reportProgressMessage(HohenheimViolations.textOf(words));
     }
 
     /** {@link #prepareHost} without the image: a new folder takes its first files from {@code spec}'s. */
@@ -647,26 +664,37 @@ public final class InstanceService {
      * @throws Violations naming the failure; the record is stamped {@code error}
      */
     @NonNull InstanceStatus deployWorkload(int instanceId) {
-        return deployWorkload(instanceId, DeployTrigger.SYSTEM);
+        return operation(instanceId,
+            () -> deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, null, Halt.NONE, Bring.RENEW));
     }
 
-    /** {@link #deployWorkload(int)} on a named trigger; the workload half enforces it too. */
-    @NonNull InstanceStatus deployWorkload(int instanceId, @NonNull DeployTrigger trigger) {
-        return operation(instanceId, () -> deployWorkloadNow(instanceId, trigger, null, false, Bring.RENEW));
+    /** Whether, and after what, a bring-up halts the workload that runs. */
+    private enum Halt {
+
+        /** Not asked for: the create replaces what runs. Only a container started again as it is, is halted first. */
+        NONE,
+
+        /**
+         * Once all it is made from is at hand: the restart of a record that owns its container, which never writes
+         * {@code stopped}.
+         */
+        WHEN_READY,
+
+        /** As {@link #WHEN_READY}, its caller having made its image present ({@link #prepareImage}) already. */
+        IMAGE_READY
     }
 
     /**
      * {@link #deployWorkload}'s body; the operation lock is the wrapper's job.
      *
-     * @param haltFirst whether the running workload is halted after the whole admission and before the create: the
-     *                  restart of a record that owns its container, which never writes {@code stopped}
-     * @param bring     whether an app whose named volumes are not moved starts the container it has or is refused
+     * @param halt  whether the workload that runs is halted between what can be made ready and the create
+     * @param bring whether an app whose named volumes are not moved starts the container it has or is refused
      */
     private @NonNull InstanceStatus deployWorkloadNow(int instanceId,
                                                       @NonNull DeployTrigger trigger,
                                                       @Nullable RestoreVolumes restoreVolumes,
-                                                      boolean haltFirst, @NonNull Bring bring) {
-        return Objects.requireNonNull(deployWorkloadNow(instanceId, trigger, restoreVolumes, haltFirst, bring, null));
+                                                      @NonNull Halt halt, @NonNull Bring bring) {
+        return Objects.requireNonNull(deployWorkloadNow(instanceId, trigger, restoreVolumes, halt, bring, null));
     }
 
     /** Recovery admits only the owned running workload, never a build, create or replacement. */
@@ -676,12 +704,13 @@ public final class InstanceService {
             if (row == null || InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))
                     || MoveWork.waitsOut(row, DeployTrigger.SYSTEM)) return false;
             requireDeployAdmitted(instanceId);
-            return deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, null, true, Bring.START, admitHalt) != null;
+            return deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, null, Halt.WHEN_READY, Bring.START, admitHalt)
+                != null;
         });
     }
 
     private @Nullable InstanceStatus deployWorkloadNow(int instanceId, @NonNull DeployTrigger trigger,
-                                                       @Nullable RestoreVolumes restoreVolumes, boolean haltFirst,
+                                                       @Nullable RestoreVolumes restoreVolumes, @NonNull Halt halt,
                                                        @NonNull Bring bring,
                                                        @Nullable Predicate<InstanceStatus> admitHalt) {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.POWER);
@@ -750,11 +779,6 @@ public final class InstanceService {
                 held = heldSpec;
             }
         }
-        // A restart's stop half: after every gate above, so a refused restart leaves the workload running. Its own
-        // container running is halted too: started again, it runs anew as a deploy would have made it.
-        if (haltFirst || (existing != null && existing.running())) {
-            haltForRestart(resolved, instanceId, held == null);
-        }
         // What the workload's claims are before this deploy claims its spec's ports: a failure while the former
         // workload still runs gives back exactly what the attempt changed (PortPublications.undoAttempt).
         Map<Integer, String> claimsBefore = PortPublications.claimsBefore(instanceId);
@@ -762,16 +786,34 @@ public final class InstanceService {
         boolean started = false;
         // Whether this deploy made the container, so its environment is the one resolved now.
         boolean made = false;
+        // Whether the workload this one replaces was let go of: until then it runs watched, as it was.
+        boolean letGo = false;
         try {
+            // AIDEV-NOTE: found 2026-12-28 on Robbedoes: a restart stopped a live site and only then built its runtime
+            // image, two minutes it was down for. All that can be made ready is ready before the halt below, and one
+            // that fails leaves the workload running; the time away is the halt, the create and the start alone.
+            Ready ready = held != null || existing != null ? new Ready(resolved.spec().image(), existing, null)
+                : ready(resolved, instanceId, bring, halt, restoreVolumes == null);
+            existing = ready.standing();
+            // Pre-allocation honesty: a UDP/public/fixed-port publication claims its host
+            // port in the ledger BEFORE the container exists; record-after specs pass unchanged.
+            InstanceSpec spec = held != null ? held
+                : PortPublications.ensureClaimed(resolved, instanceId).withImage(ready.image());
+            // A restart's stop half. A container of its own that runs is halted too: started again, it runs anew as a
+            // deploy would have made it.
+            if (halt != Halt.NONE || (existing != null && existing.running())) {
+                say(HohenheimMicrocopy.INSTANCE.of("bring_stopping")
+                    .withArg("name", InstanceModel.nameOf(resolved.row())));
+                haltForRestart(resolved, instanceId, held == null);
+                say(HohenheimMicrocopy.INSTANCE.of("bring_starting")
+                    .withArg("name", InstanceModel.nameOf(resolved.row())));
+            }
             // A previous run's console session (if any) watches a container this
             // deploy is about to replace, and a shell's process lives in it: end both
             // before the daemon work starts.
+            letGo = true;
             InstanceConsoles.closeSession(instanceId);
             InstanceShell.closeSessionsOf(instanceId, InstanceShell.EndReason.WORKLOAD_ENDED);
-            // Pre-allocation honesty: a UDP/public/fixed-port publication claims its host
-            // port in the ledger BEFORE the container exists (and before the image pull
-            // that sits inside the create window); record-after specs pass unchanged.
-            InstanceSpec spec = held != null ? held : PortPublications.ensureClaimed(resolved, instanceId);
             String handle;
             if (held != null) {
                 handle = held.handle();
@@ -780,10 +822,13 @@ public final class InstanceService {
                 }
             } else {
                 Prepared prepared = existing == null
-                    ? madeAnew(resolved, instanceId, spec, restoreVolumes == null, bring)
+                    ? madeAnew(resolved, instanceId, spec, bring)
                     : standing(resolved, instanceId, spec);
                 handle = prepared.handle();
                 made = prepared.made();
+                if (ready.noImage() != null) {
+                    tellWithoutNewImage(instanceId, ready.noImage());
+                }
             }
             if (restoreVolumes != null) {
                 restoreVolumes.restore(resolved);
@@ -836,11 +881,16 @@ public final class InstanceService {
             recordPower(instanceId, HohenheimActivityAction.DEPLOYED, resolved);
             return status;
         } catch (IOException e) {
+            if (letGo) {
+                InstanceConsoles.closeSession(instanceId);
+            }
             throw failedDeploy(resolved, instanceId, e, claimsBefore, bring);
         } catch (Violations | DomainRefusal refused) {
             // stampGuarded (fenced out) or the console's own named refusal: never
             // leave a console session attached to a deploy this controller lost.
-            InstanceConsoles.closeSession(instanceId);
+            if (letGo) {
+                InstanceConsoles.closeSession(instanceId);
+            }
             throw refused;
         } catch (RuntimeException failed) {
             // A failure Hohenheim recognises before the start was stamped is a failed deploy in its own words (the
@@ -848,6 +898,9 @@ public final class InstanceService {
             // it, and the run it ends says it is unknown (DeployFailure.inRun).
             if (started || DeployFailure.of(failed) == DeployFailure.UNKNOWN) {
                 throw failed;
+            }
+            if (letGo) {
+                InstanceConsoles.closeSession(instanceId);
             }
             throw failedDeploy(resolved, instanceId, failed, claimsBefore, bring);
         }
@@ -905,52 +958,109 @@ public final class InstanceService {
     }
 
     /**
-     * The workload's container made anew as it is declared: its host prepared first (volume directories with their
-     * quota and ownership, the runtime image built if the host lacks it), because a bind whose source does not exist
-     * is silently created root-owned by the daemon.
+     * What a workload is brought up from, at hand on its server while the one it replaces may still run.
      *
-     * AIDEV-NOTE: a start whose image cannot be made or fetched falls back to the container the app has, on the image
-     * it has, and tells its caller what was not taken up: the image is asked for before the old container is replaced,
-     * so that still stands. A {@link Bring#RENEW} asked for the new one and stays refused.
+     * @param image    the image its container is made of
+     * @param standing the container it has, which is started instead of a new one; null when it is made anew
+     * @param noImage  why the image it asked for could not be had, so that {@code standing} is started; null when it is
+     */
+    private record Ready(@NonNull String image, @Nullable InstanceStatus standing, @Nullable Exception noImage) {
+    }
+
+    /**
+     * Makes ready all a workload made anew needs that can be made while the one it replaces runs: its image, then its
+     * host prepared (volume directories with their quota and ownership), because a bind whose source does not exist is
+     * silently created root-owned by the daemon.
      *
      * @param firstUse whether a folder never filled takes the image's files; a restore's folders take its own only
      */
-    private @NonNull Prepared madeAnew(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec,
-                                       boolean firstUse, @NonNull Bring bring) throws IOException {
-        Exception noImage = null;
+    private @NonNull Ready ready(@NonNull Resolved resolved, int instanceId, @NonNull Bring bring, @NonNull Halt halt,
+                                 boolean firstUse) throws IOException {
+        String image;
         try {
-            prepareImage(resolved, instanceId);
-        } catch (RuntimeException unmade) {
-            noImage = unmade;
+            image = imageAtHand(resolved, instanceId, bring, halt);
+        } catch (IOException | RuntimeException noImage) {
+            InstanceStatus stands = standsWithoutImage(resolved, bring, noImage);
+            if (stands == null) {
+                throw noImage;
+            }
+            return new Ready(resolved.spec().image(), stands, noImage);
         }
-        if (noImage == null) {
-            try {
-                prepareFolders(resolved, instanceId, resolved.spec(), firstUse);
-                return new Prepared(createPrepared(resolved, instanceId, spec), true);
-            } catch (IOException refused) {
-                if (DeployFailure.of(refused) != DeployFailure.IMAGE_UNAVAILABLE) {
-                    throw refused;
+        prepareFolders(resolved, instanceId, resolved.spec().withImage(image), firstUse);
+        return new Ready(image, null, null);
+    }
+
+    /**
+     * The image a workload is made anew from, held by its server: for a {@link Bring#START} the one its container has,
+     * else the declared one, built there when Hohenheim builds it; one its runtime fetches is fetched by the create,
+     * and before that only where the workload is halted first.
+     *
+     * AIDEV-NOTE: THE rule of an app's image: its deploy takes a changed or newer one; its start and its restart keep
+     * the one it has, and say so where another waits. So do an application's release, a system container and a machine,
+     * and so does {@link Bring#RESUME}. A container that takes its image from an app is deployed by that app's
+     * releases: every bring-up of it takes what that app serves (AppImageFollowers).
+     */
+    private @NonNull String imageAtHand(@NonNull Resolved resolved, int instanceId, @NonNull Bring bring,
+                                        @NonNull Halt halt) throws IOException {
+        String declared = resolved.spec().image();
+        if (bring == Bring.START && resolved.row().get(InstanceModel.IMAGE_APP_ID) == null
+                && resolved.runtime() instanceof ImageIdentitySupport support) {
+            String own = support.ownImage(resolved.spec());
+            if (own != null) {
+                if (!own.equals(declared)) {
+                    OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("container_kept_its_image"));
                 }
-                noImage = refused;
+                return own;
             }
         }
-        InstanceStatus stands = bring == Bring.START ? resumable(resolved) : null;
-        if (stands == null) {
-            if (noImage instanceof IOException refused) {
-                throw refused;
-            }
-            throw (RuntimeException) noImage;
+        boolean built = halt == Halt.IMAGE_READY || prepareImage(resolved, instanceId, this::say);
+        if (!built && halt != Halt.NONE) {
+            resolved.runtime().fetchImage(resolved.spec());
         }
-        if (stands.running()) {
-            // As any start of a container that runs under a record that says otherwise: it runs anew.
-            haltForRestart(resolved, instanceId, false);
-        }
-        Prepared prepared = standing(resolved, instanceId, spec);
+        return declared;
+    }
+
+    /**
+     * The stopped container a start falls back to when its image cannot be had, on the image it has.
+     *
+     * AIDEV-NOTE: a {@link Bring#RENEW} asked for the new image and stays refused, and so does any bring-up of a
+     * workload that runs: it runs on as it was, never halted for a start of the same container.
+     *
+     * @return its status; null where it has none or it runs, or {@code failure} is no want of an image
+     */
+    private static @Nullable InstanceStatus standsWithoutImage(@NonNull Resolved resolved, @NonNull Bring bring,
+                                                               @NonNull Exception failure) {
+        boolean noImage = !(failure instanceof IOException)
+            || DeployFailure.of(failure) == DeployFailure.IMAGE_UNAVAILABLE;
+        InstanceStatus stands = noImage && bring == Bring.START ? resumable(resolved) : null;
+        return stands == null || stands.running() ? null : stands;
+    }
+
+    /** Tells the caller of a start which image was not taken up, and why. */
+    private static void tellWithoutNewImage(int instanceId, @NonNull Exception noImage) {
         Blast.log("INSTANCE: the image of instance", instanceId, "could not be had; its own container is started -",
             noImage.getMessage());
         OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("container_started_without_new_image")
             .withArg("reason", HohenheimViolations.reasonOf(noImage)));
-        return prepared;
+    }
+
+    /**
+     * The workload's container made anew from {@code spec}, all it needs made ready ({@link #ready}). The image is
+     * asked for before the old container is replaced, so a start whose image its create cannot fetch still has that.
+     */
+    private @NonNull Prepared madeAnew(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec,
+                                       @NonNull Bring bring) throws IOException {
+        try {
+            return new Prepared(createPrepared(resolved, instanceId, spec), true);
+        } catch (IOException refused) {
+            InstanceStatus stands = standsWithoutImage(resolved, bring, refused);
+            if (stands == null) {
+                throw refused;
+            }
+            Prepared prepared = standing(resolved, instanceId, spec);
+            tellWithoutNewImage(instanceId, refused);
+            return prepared;
+        }
     }
 
     /**
@@ -1029,7 +1139,6 @@ public final class InstanceService {
      */
     private @NonNull Violations failedDeploy(@NonNull Resolved resolved, int instanceId, @NonNull Exception failure,
                                              @Nullable Map<Integer, String> claimsBefore, @NonNull Bring bring) {
-        InstanceConsoles.closeSession(instanceId);
         Violations refused = DeployFailure.refusal(resolved.row(), failure);
         InstanceStatus still = runningStill(resolved);
         if (still != null) {
@@ -1043,6 +1152,7 @@ public final class InstanceService {
             }
             return refused;
         }
+        InstanceConsoles.closeSession(instanceId);
         if (ServerStarts.stopping()) {
             return refused;
         }
@@ -1291,9 +1401,9 @@ public final class InstanceService {
             throws IOException {
         InstanceSpec spec = ContainerVolumeMoves.namedVolumeSpec(resolved.row(), claimed);
         if (resolved.runtime() instanceof ImageIdentitySupport support) {
-            String running = support.imageIdentity(spec).id();
-            if (running != null && !running.isBlank()) {
-                spec = spec.withImage(running);
+            String own = support.ownImage(spec);
+            if (own != null) {
+                spec = spec.withImage(own);
             }
         }
         if (!ContainerVolumeMoves.unmoved(resolved.row())) {
@@ -2599,15 +2709,13 @@ public final class InstanceService {
     /**
      * {@link #restart(int)} on a named trigger, for the surfaces where a person asked.
      *
-     * AIDEV-NOTE: a record that owns its container (not release-managed, not a source-deploying workspace) restarts
-     * HALT-THEN-DEPLOY since 2026-11-23: every gate of the deploy first, then the halt, then the create, and no
-     * {@code stopped} is written in between. Its stop and its deploy are still recorded, so a person's Restart reads
-     * the same; what changed is that a controller stopped or killed between the two halves leaves a record that
-     * claims {@code running} over a container that is gone, which the status sweep corrects and restarts (or reports),
-     * instead of a {@code stopped} no boot could tell from an operator's Stop. A source-deploying workspace keeps
-     * stop-then-deploy: its stop and its deploy are a build's, and its deploy half runs AFTER a stop that stamped
-     * {@code stopped}, so a restart on a trigger that may not start a stopped workload would refuse its own second
-     * half there. No such surface exists -- a forge push never restarts.
+     * AIDEV-NOTE: a record that owns its container restarts HALT-THEN-DEPLOY since 2026-11-23: every gate of the
+     * deploy first, then the halt, then the create, and no {@code stopped} is written in between. Its stop and its
+     * deploy are still recorded, so a person's Restart reads the same; what changed is that a controller stopped or
+     * killed between the two halves leaves a record that claims {@code running} over a container that is gone, which
+     * the status sweep corrects and restarts (or reports), instead of a {@code stopped} no boot could tell from an
+     * operator's Stop. A workspace that deploys its source restarts so too since 2026-12-28, on the checkout it has as
+     * its {@link #start} does: stopped and deployed, it was down for its whole checkout and build.
      *
      * AIDEV-NOTE: a release-managed app RELEASES FIRST, while its live release still serves: a changed variable or
      * source is a new health-gated release, and one refused (its image cannot be made, its candidate is unhealthy)
@@ -2634,11 +2742,7 @@ public final class InstanceService {
         // and the start and find the workload down for a reason nobody recorded.
         operation(instanceId, () -> {
             Row row = liveRow(instanceId);
-            if (row != null && !InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))
-                    && !WorkspaceBuilds.deploysSource(row)) {
-                admitDeploy(instanceId, trigger, bring);
-                deployWorkloadNow(instanceId, trigger, null, true, bring);
-            } else if (row != null && InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))) {
+            if (row != null && InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))) {
                 // Unchanged: its serving release restarts as a container of its own does, every gate before the halt.
                 Row serving = deployNow(instanceId, trigger, Bring.RENEW).unchanged() == null ? null
                     : ApplicationReleases.ownedServing(instanceId);
@@ -2647,9 +2751,11 @@ public final class InstanceService {
                     ApplicationReleases.inScopeUnchecked(instanceId, () -> restart(servingId, trigger, Bring.START));
                     ApplicationUpstreams.invalidate(instanceId);
                 }
+            } else if (deploysSourceFirst(row)) {
+                start(instanceId, trigger);
             } else {
-                stop(instanceId);
-                deploy(instanceId, trigger);
+                admitDeploy(instanceId, trigger, bring);
+                deployWorkloadNow(instanceId, trigger, null, Halt.WHEN_READY, bring);
             }
             return null;
         });
@@ -2763,15 +2869,14 @@ public final class InstanceService {
 
     /**
      * {@link #restart} without the kind folds, for the source-deploying lane that IS one
-     * of those folds -- see {@link #deployWorkload}.
+     * of those folds -- see {@link #deployWorkload}. It is a deploy, so the workload comes back on its declared image,
+     * which the caller made present ({@link #prepareImage}).
      *
      * @return the status the workload came back with
      */
     @NonNull InstanceStatus restartWorkload(int instanceId) {
-        return operation(instanceId, () -> {
-            stop(instanceId);
-            return deployWorkload(instanceId);
-        });
+        return operation(instanceId, () -> deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, null,
+            Halt.IMAGE_READY, Bring.RENEW));
     }
 
     /**

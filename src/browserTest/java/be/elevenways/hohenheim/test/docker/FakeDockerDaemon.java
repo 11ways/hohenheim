@@ -1408,6 +1408,22 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             return new ImageIdentity(workload.image, digestOf(workload.image));
         }
 
+        /** As the Docker driver answers it, from the same daemon-side identity. */
+        @Override
+        public @Nullable String ownImage(@NonNull InstanceSpec spec) {
+            Workload workload = FakeDockerDaemon.this.workloads.get(spec.handle());
+            if (workload == null) {
+                return null;
+            }
+            String own = digestOf(workload.image);
+            return own.equals(digestOf(spec.image())) ? spec.image() : own;
+        }
+
+        @Override
+        public void fetchImage(@NonNull InstanceSpec spec) throws IOException {
+            new DockerClient(FakeDockerDaemon.this).ensureImage(spec.image(), null);
+        }
+
         /**
          * The one-shot runs through the REAL Docker driver over this daemon's API face, so its container body (the
          * release's spec, the command replaced, no port, no health check) is the production one; the shared bridge

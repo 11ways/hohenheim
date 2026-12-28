@@ -39,6 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Server-side half of an instance kind: builds the driver and the driver-facing spec
@@ -376,9 +377,13 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      * Makes the image this kind's container is created from present on the host where Hohenheim builds it there itself;
      * nothing for a kind whose image its create pulls. A container made again from the image it has never asks this.
      *
+     * @param said hears what is being built, then what was; nothing when the host holds it
+     * @return whether Hohenheim builds this image, which the host then holds; false for one its runtime fetches
      * @throws Violations when the image could not be built
      */
-    default void prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings) {
+    default boolean prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings,
+                                 @NonNull Consumer<Microcopy> said) {
+        return false;
     }
 
     /**

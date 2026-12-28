@@ -291,6 +291,11 @@ public final class DockerInstanceRuntime
     }
 
     @Override
+    public void fetchImage(@NonNull InstanceSpec spec) throws IOException {
+        this.docker.ensureImage(spec.image(), null);
+    }
+
+    @Override
     public void start(@NonNull String handle) throws IOException {
         // Docker networks survive a host reboot; nftables rules do not. Re-verifying here
         // is what stops a reboot from turning every stopped instance into an unisolated one.
@@ -1711,6 +1716,30 @@ public final class DockerInstanceRuntime
             ? ref : spec.image();
         String id = inspect.get("Image") instanceof String imageId ? imageId : null;
         return new ImageIdentity(reference, id);
+    }
+
+    @Override
+    public @Nullable String ownImage(@NonNull InstanceSpec spec) throws IOException {
+        String own;
+        try {
+            own = imageIdentity(spec).id();
+        } catch (DockerClient.ApiException answered) {
+            if (!answered.isNotFound()) {
+                throw answered;
+            }
+            return null;
+        }
+        if (own == null || own.isBlank() || own.equals(spec.image())) {
+            return own == null || own.isBlank() ? null : own;
+        }
+        try {
+            return own.equals(this.docker.inspectImage(spec.image()).get("Id")) ? spec.image() : own;
+        } catch (DockerClient.ApiException answered) {
+            if (!answered.isNotFound()) {
+                throw answered;
+            }
+            return own;
+        }
     }
 
     /** The container's {@code HostConfig.PortBindings}, a blank host port read as 0 (the daemon's pick). */

@@ -74,6 +74,7 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.instance.ForwardingKindHandler;
 import be.elevenways.hohenheim.traffic.ActivityAsk;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.auth.CapabilityScopes;
@@ -1980,7 +1981,9 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
             return Map.of();
         }
 
-        @Override public void prepareImage(int instanceId, String serverName, Map<String, Object> settings) {
+        @Override public boolean prepareImage(int instanceId, String serverName, Map<String, Object> settings,
+                                              Consumer<Microcopy> said) {
+            return false;
         }
     }
 

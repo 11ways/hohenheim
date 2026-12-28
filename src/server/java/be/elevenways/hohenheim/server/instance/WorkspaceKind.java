@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
@@ -51,6 +52,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -382,9 +384,11 @@ public final class WorkspaceKind implements InstanceKindHandler {
 
     /** Its runtime image built on the host when that lacks it. */
     @Override
-    public void prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings) {
+    public boolean prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings,
+                                @NonNull Consumer<Microcopy> said) {
         RuntimeImages.ensurePresent(RuntimeImages.declaredBy(requireInstance(instanceId)), serverName,
-            runtimeOf(serverName));
+            runtimeOf(serverName), said);
+        return true;
     }
 
     /** Its runtime image built on the host, as {@link #prepareImage} builds it there, when the host lacks it. */

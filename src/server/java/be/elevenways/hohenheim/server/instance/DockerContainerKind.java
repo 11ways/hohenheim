@@ -45,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -345,11 +346,13 @@ public final class DockerContainerKind implements InstanceKindHandler {
 
     /** Its image built there when it names a built-in runtime image this Hohenheim packages. */
     @Override
-    public void prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings) {
+    public boolean prepareImage(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings,
+                                @NonNull Consumer<Microcopy> said) {
         Row builtin = RuntimeImages.builtinFor(ContainerSettings.imageReference(settings));
         if (builtin != null) {
-            RuntimeImages.ensurePresent(builtin, serverName, HostModel.RUNTIME_DOCKER);
+            RuntimeImages.ensurePresent(builtin, serverName, HostModel.RUNTIME_DOCKER, said);
         }
+        return builtin != null;
     }
 
     /**

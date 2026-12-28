@@ -2106,6 +2106,13 @@ public final class IncusInstanceRuntime
             baseImageOf(this.incus.instance(spec.handle())));
     }
 
+    /** The spec's own reference for a guest that stands: a converge never reads it, so the guest keeps its image. */
+    @Override
+    public @Nullable String ownImage(@NonNull InstanceSpec spec) throws IOException {
+        OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
+        return owner == null || ownedExisting(spec.handle(), owner) == null ? null : spec.image();
+    }
+
     /**
      * The image fingerprint a daemon instance object says it was created from.
      *

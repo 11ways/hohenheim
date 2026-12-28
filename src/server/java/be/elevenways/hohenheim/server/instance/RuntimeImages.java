@@ -38,6 +38,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -201,16 +202,19 @@ public final class RuntimeImages {
      * Idempotent and cheap on the common path: an image the host already has costs one
      * inspect (Docker) or one {@code incus image info} (Incus).
      *
+     * @param said hears the build's words before and after it, never for an image the host has
      * @throws Violations naming the failure; a workspace must never start from an image
      *         nobody built
      */
     public static void ensurePresent(@NonNull Row image, @NonNull String serverName,
-                                     @NonNull String runtime) {
+                                     @NonNull String runtime, @NonNull Consumer<Microcopy> said) {
 
         HostPreparation missing = missingOn(image, serverName, runtime);
 
         if (missing != null) {
+            said.accept(missing.doing());
             missing.make();
+            said.accept(missing.done());
         }
     }
 

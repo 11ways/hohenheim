@@ -926,8 +926,8 @@ class InstanceStatusReconcileTest {
 
     /**
      * An app that went down by itself comes back in the container it has, whatever became of its image: a sweep never
-     * builds or pulls, and a person's Start falls back to it and says so (Robbedoes 2026-12-21: two sites whose base
-     * image had a new version that could not be built stayed down).
+     * builds or pulls, and a person's Start or Restart keeps its image and says so (Robbedoes 2026-12-21: two sites
+     * whose base image had a new version that could not be built stayed down).
      */
     @Test
     void anAppThatWentDownComesBackInTheContainerItHas() throws Exception {
@@ -1010,8 +1010,8 @@ class InstanceStatusReconcileTest {
         assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).isTrue();
         assertThat(daemon.callCount("start:" + handle)).as("step 3: nothing started it").isEqualTo(starts);
 
-        // 4. A person's Start cannot have the new image either: it starts the container it has and says what was not
-        //    taken up. Red on 536bfd3b1: refused, the app down.
+        // 4. A person's Start keeps the image it has too, and says that the changed one waits for a deploy; so does a
+        //    Restart. Red on 536bfd3b1: refused, the app down.
         List<Microcopy> told = OperationTold.around(() -> {
             service.start(id, DeployTrigger.MANUAL);
             return null;
@@ -1019,7 +1019,9 @@ class InstanceStatusReconcileTest {
         assertThat(statusOf(id)).as("step 4: it runs").isEqualTo(InstanceModel.STATUS_RUNNING);
         assertThat(daemon.imageOf(handle)).as("step 4: on the image it had").isEqualTo(own);
         assertThat(told).as("step 4: THE ASSERTION, and the person reads that its image was not taken up")
-            .extracting(Microcopy::key).containsExactly("container_started_without_new_image");
+            .extracting(Microcopy::key).containsExactly("container_kept_its_image");
+        service.restart(id, DeployTrigger.MANUAL);
+        assertThat(daemon.imageOf(handle)).as("step 4: restarted on it").isEqualTo(own);
 
         // 5. A deploy asks for the new image itself: refused, and the app goes on running.
         int containers = daemon.callCount(made);

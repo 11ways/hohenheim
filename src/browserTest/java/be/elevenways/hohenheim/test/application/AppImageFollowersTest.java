@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.application;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
@@ -12,6 +13,7 @@ import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.cluster.ClusterNudge;
+import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -39,6 +41,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -235,9 +239,36 @@ class AppImageFollowersTest {
             // 13. THE GUARANTEE, at the daemon: never two containers of the record at once.
             assertThat(daemon.peakContainersOf(worker)).as("step 13: at most one container ever").isEqualTo(1);
 
+            // 14. Its server lost the served image: the restart that must run it is refused before the halt.
+            int halts = daemon.callCount("stop:" + handle);
+            forgetImage(servingImage(app));
+            for (InstanceService.Bring bring : List.of(InstanceService.Bring.RENEW, InstanceService.Bring.START)) {
+                assertThat(catchThrowable(() -> service.restart(worker, DeployTrigger.SYSTEM, bring)))
+                    .as("step 14: refused, %s", bring).isInstanceOf(Violations.class);
+            }
+            assertThat(daemon.callCount("stop:" + handle)).as("step 14: THE ASSERTION, never halted")
+                .isEqualTo(halts);
+            assertThat(daemon.isRunning(handle)).as("step 14: it runs on").isTrue();
+            assertThat((String) row(worker).get(InstanceModel.STATUS)).as("step 14: and reads so")
+                .isEqualTo(InstanceModel.STATUS_RUNNING);
+
             service.destroy(worker);
             ApplicationReleases.destroyFor(app);
         });
+    }
+
+    /** Takes every name of the image with this id off the daemon. */
+    private static void forgetImage(String id) {
+        try {
+            DockerClient docker = new DockerClient(daemon);
+            for (Object listed : docker.listImages()) {
+                if (listed instanceof Map<?, ?> image && id.equals(image.get("Id"))) {
+                    docker.removeImage(String.valueOf(RawValues.list(image.get("RepoTags")).getFirst()), true);
+                }
+            }
+        } catch (IOException impossible) {
+            throw new UncheckedIOException(impossible);
+        }
     }
 
     /**

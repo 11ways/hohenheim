@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 
@@ -22,4 +23,15 @@ public interface ImageIdentitySupport {
      * @throws IOException when the workload is absent or the daemon unreachable
      */
     @NonNull ImageIdentity imageIdentity(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
+     * The image the workload is made again from to stay on the one it has: the spec's own reference while that still
+     * names it, or while its driver never remakes a workload that stands; else the image's id.
+     *
+     * @return null where no workload stands, or its driver cannot tell
+     * @throws IOException when the daemon did not answer
+     */
+    default @Nullable String ownImage(@NonNull InstanceSpec spec) throws IOException {
+        return null;
+    }
 }
