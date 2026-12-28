@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.security;
 
+import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.spamservice.client.Reputation;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -48,6 +49,20 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
 
         public Reported {
             types = Map.copyOf(types);
+        }
+
+        /**
+         * AIDEV-NOTE: this score bans from the sites, and a server that banned an address from its SSH said nothing of
+         * those ({@link BanScope}); {@link ReputationScore#bannedOverSsh} reads that verdict.
+         */
+        @NonNull Reported withoutSshVerdicts() {
+            Long verdicts = this.types.get(BanScope.SSH_ATTACKER_BANNED);
+            if (verdicts == null) {
+                return this;
+            }
+            Map<String, Long> others = new LinkedHashMap<>(this.types);
+            others.remove(BanScope.SSH_ATTACKER_BANNED);
+            return new Reported(Math.max(0, this.count - verdicts), others);
         }
 
         /** @return what they weigh together: one each, but for the types {@link ThreatScorer#reportedWeightOf} weighs more */
@@ -99,11 +114,17 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
                                                       @NonNull Settings settings) {
         Map<String, Reported> negative = new LinkedHashMap<>();
         reputation.events().forEach((category, events) -> negative.put(category, events == null
-            ? new Reported(0, Map.of()) : new Reported(events.count(), events.types())));
+            ? new Reported(0, Map.of()) : new Reported(events.count(), events.types()).withoutSshVerdicts()));
         Map<String, Long> positive = new LinkedHashMap<>();
         reputation.positive().forEach((category, events) ->
             positive.put(category, events != null ? events.count() : 0));
         return weigh(negative, positive, settings);
+    }
+
+    /** @return whether a server banned the address from its SSH, which refuses it SSH here and nothing else */
+    static boolean bannedOverSsh(@NonNull Reputation reputation) {
+        return reputation.events().values().stream().anyMatch(events -> events != null
+            && events.types().getOrDefault(BanScope.SSH_ATTACKER_BANNED, 0L) > 0);
     }
 
     public static @NonNull ReputationScore weigh(@NonNull Map<String, Reported> negative,

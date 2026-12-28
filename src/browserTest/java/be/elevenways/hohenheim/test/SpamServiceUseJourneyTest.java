@@ -433,7 +433,6 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
         FakeSpamservice.forget();
     }
 
-    /** @return the Access cluster's tabs as the operator sees them */
     /** A person's lift is told to the servers sharing the spam service, and theirs ends a ban made here over them. */
     @Test
     void aLiftReachesTheServersSharingTheSpamService() throws Exception {
@@ -443,25 +442,33 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         Duration start = Now.offset();
         try (FakeSpamservice shared = FakeSpamservice.start(Map.of())) {
-            // 1. The last ban of an address lifted, the spam service hears at once from when on nothing said here
-            //    counts any more; an IPv6 /64 is named by its first address.
+            // 1. A lift is told at once, up to its moment and of its own scope alone; an IPv6 /64 is named by its first
+            //    address.
             ban("203.0.113.80", BanScope.WEB, "proxy.probe");
             ban("203.0.113.80", BanScope.SSH, "ssh.password_failed");
             ban("2001:db8:80:80::1", BanScope.WEB, "proxy.probe");
             long before = Now.millis();
-            BanService.INSTANCE.lift(BanService.INSTANCE.blockingNow("203.0.113.80").getFirst(), "Test Admin");
+            BanService.INSTANCE.lift(banIn("203.0.113.80", BanScope.WEB), "Test Admin");
             for (String ip : List.of("203.0.113.80", "2001:db8:80:80::1")) {
                 McpHttpSession.Answer lifted = admin.call("ban_set", Map.of("ip", ip, "remove", true));
                 assertThat(lifted.error()).as("step 1: " + lifted.text()).isFalse();
             }
-            untilTold(shared, 2);
-            assertThat(shared.takenBack()).as("step 1: each address once, not while a ban of it stayed")
-                .extracting(Map.Entry::getKey).containsExactly("203.0.113.80", "2001:db8:80:80::");
-            assertThat(shared.takenBack()).as("step 1: up to its lift").allMatch(told -> told.getValue() >= before
-                && told.getValue() <= Now.millis());
+            untilTold(shared, 3);
+            assertThat(shared.takenBack()).as("step 1").extracting(told -> told.ip() + " " + told.verdict())
+                .containsExactly("203.0.113.80 proxy.attacker_banned", "203.0.113.80 ssh.attacker_banned",
+                    "2001:db8:80:80:: proxy.attacker_banned");
+            assertThat(shared.takenBack()).as("step 1: up to its lift").allMatch(told -> told.at() >= before
+                && told.at() <= Now.millis());
 
             // 2. What the spam service did not confirm is said again by the hourly sweep, once; the lift of a ban a
-            //    person made anew is not said, one before a new automatic ban is.
+            //    person made anew is not said, one before a new automatic ban is. One that takes back everything or
+            //    nothing is told so of a lift of the sites' ban, where nothing else held the address, never of SSH's.
+            shared.takenBack().clear();
+            shared.knowsVerdicts(false);
+            ban("203.0.113.88", BanScope.SSH, "ssh.invalid_user");
+            BanService.INSTANCE.lift(banIn("203.0.113.88", BanScope.SSH), "Test Admin");
+            Poll.until("the SSH lift was refused", Duration.ofSeconds(5), Duration.ofMillis(10),
+                () -> shared.verdictsRefused() == 1);
             shared.knowsWithdrawals(false);
             ban("203.0.113.81", BanScope.WEB, "proxy.probe");
             ban("203.0.113.82", BanScope.WEB, "proxy.probe");
@@ -475,12 +482,18 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
             Poll.until("the spam service was asked at once", Duration.ofSeconds(5), Duration.ofMillis(10),
                 () -> shared.withdrawalsUnknown() == 3);
             SecuritySweep.sweep();
-            assertThat(shared.takenBack()).as("step 2: an older spam service takes none").hasSize(2);
+            assertThat(shared.takenBack()).as("step 2: an older spam service takes none").isEmpty();
             shared.knowsWithdrawals(true);
-            shared.takenBack().clear();
             SecuritySweep.sweep();
-            assertThat(shared.takenBack()).as("step 2: said again").extracting(Map.Entry::getKey)
-                .contains("203.0.113.81", "203.0.113.87").doesNotContain("203.0.113.82");
+            assertThat(shared.takenBack()).as("step 2: not the SSH lift, which would take back everything")
+                .extracting(FakeSpamservice.TakenBack::ip).contains("203.0.113.81", "203.0.113.87")
+                .doesNotContain("203.0.113.88");
+            shared.knowsVerdicts(true);
+            SecuritySweep.sweep();
+            assertThat(shared.takenBack()).as("step 2: said again")
+                .extracting(told -> told.ip() + " " + told.verdict())
+                .contains("203.0.113.81 null", "203.0.113.87 null", "203.0.113.88 ssh.attacker_banned")
+                .noneMatch(told -> told.startsWith("203.0.113.82"));
             shared.takenBack().clear();
             SecuritySweep.sweep();
             assertThat(shared.takenBack()).as("step 2: confirmed is not said again").isEmpty();
@@ -503,6 +516,15 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
             for (String ip : List.of("203.0.113.84", "203.0.113.85", "203.0.113.86")) {
                 assertThat(BanService.INSTANCE.isBanned(ip)).as("step 3: %s", ip).isTrue();
             }
+
+            // 3b. One verdict taken back elsewhere ends the ban of its own scope alone.
+            ban("203.0.113.89", BanScope.WEB, "reputation");
+            ban("203.0.113.89", BanScope.SSH, "reputation");
+            shared.reports("203.0.113.89", 0);
+            shared.takenBackElsewhere("203.0.113.89", BanScope.SSH.verdictType());
+            SecuritySweep.sweep();
+            assertThat(BanService.INSTANCE.blockingNow("203.0.113.89")).as("step 3b").singleElement()
+                .satisfies(left -> assertThat(left.get(BanModel.SCOPE)).isEqualTo(BanScope.WEB.token()));
 
             // 4. The unanswered one is asked about again by a later sweep, however long ago it was said.
             shared.reports("203.0.113.85", 0);
@@ -596,7 +618,7 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
                 "\"detail\":{\"signal\":\"hohenheim:wordpress_login\"}");
             // Said until the spam service confirmed it, so once or twice; the sweep also tells the lifts another journey
             // of this world left untold, which are not this one's.
-            assertThat(shared.takenBack()).as("step 4").extracting(Map.Entry::getKey)
+            assertThat(shared.takenBack()).as("step 4").extracting(FakeSpamservice.TakenBack::ip)
                 .filteredOn(ip -> ip.startsWith("203.0.113.9")).containsOnly("203.0.113.93");
 
             // 6. Switched on again it is as before.
@@ -755,11 +777,17 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
         BanService.INSTANCE.createBan(ip, "seen", BanModel.SOURCE_AUTO, eventType, scope, Duration.ofDays(30));
     }
 
+    private static Row banIn(String ip, BanScope scope) {
+        return BanService.INSTANCE.blockingNow(ip).stream()
+            .filter(ban -> scope.token().equals(ban.get(BanModel.SCOPE))).findFirst().orElseThrow();
+    }
+
     private static void untilTold(FakeSpamservice shared, int times) {
         Poll.until("the spam service is told", Duration.ofSeconds(5), Duration.ofMillis(10),
             () -> shared.takenBack().size() >= times);
     }
 
+    /** @return the Access cluster's tabs as the operator sees them */
     private static List<String> accessTabs(AccessContext operator) {
         Panel admin = PanelRegistry.getBySlug("admin");
         PanelCluster access = (PanelCluster) admin.entryBySlug(HohenheimSlugs.Cluster.ACCESS);

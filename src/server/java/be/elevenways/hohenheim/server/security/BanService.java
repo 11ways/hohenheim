@@ -23,6 +23,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
+import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.server.security.SecurityEvents;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -32,6 +33,7 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -91,9 +93,12 @@ public final class BanService {
     private final SecurityNotifier notifier;
     private final Executor writer;
 
-    /** Where a person's lift goes once no ban of the address is left: to the servers sharing the reputation. */
+    /**
+     * Where a person's lift goes once no ban of the address is left in its scope: to the servers sharing the reputation
+     * ({@link SharedLifts#lifted}).
+     */
     interface LiftSink {
-        void lifted(int banId, @NonNull String address, @NonNull Instant at);
+        void lifted(int banId, @NonNull String address, @NonNull BanScope scope, boolean alone, @NonNull Instant at);
     }
 
     private final LiftSink lifts;
@@ -134,9 +139,48 @@ public final class BanService {
     // of all visitors: the budget turns that into a bounded incident with a
     // loud log signal. Manual admin bans go through createBan directly and
     // are deliberately never budget-limited.
-    private final ArrayDeque<Long> completedAutoBans = new ArrayDeque<>();
-    private long budgetSuppressed;
-    private boolean budgetWarned;
+    //
+    // AIDEV-NOTE: two budgets, never one: a busy hour on another server must not use up what this server may ban over
+    // what it sees itself, and its own attackers must not hold up what the others found.
+    private final HourlyBudget own = new HourlyBudget(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR, "auto_ban");
+    private final HourlyBudget shared = new HourlyBudget(HohenheimSettings.Security.SHARED_BAN_BUDGET_PER_HOUR,
+        "shared_ban");
+
+    /** One sliding hour of automatic bans; guarded by the ban service's monitor. */
+    private static final class HourlyBudget {
+
+        private final SettingDefinition<Integer> setting;
+
+        /** What its log line and its alert's copy keys begin with. */
+        private final String name;
+        private final ArrayDeque<Long> made = new ArrayDeque<>();
+        private long suppressed;
+        private boolean warned;
+
+        private HourlyBudget(@NonNull SettingDefinition<Integer> setting, @NonNull String name) {
+            this.setting = setting;
+            this.name = name;
+        }
+
+        private int allowed() {
+            return Math.max(1, Zenit.SETTINGS_VALUES.getValue(this.setting));
+        }
+
+        private void prune(long now) {
+            long cutoff = now - AUTO_BAN_WINDOW_MS;
+            while (!this.made.isEmpty() && this.made.peekFirst() <= cutoff) {
+                this.made.removeFirst();
+            }
+            if (this.made.size() < this.allowed() && this.warned) {
+                if (this.suppressed > 0) {
+                    Blast.log("BANS: the budget", this.name, "is available again -", this.suppressed,
+                        "automatic ban(s) were suppressed");
+                }
+                this.suppressed = 0;
+                this.warned = false;
+            }
+        }
+    }
 
     /**
      * Whether a firewall call failed since the last full resync, so the kernel sets may lack a stored ban or hold a
@@ -147,7 +191,7 @@ public final class BanService {
     /** The production shape: the real clock, operator alerts and the background ban writer. */
     BanService(@NonNull NftService nft) {
         this(nft, Now::millis, SecurityNotifier.ALERTS, backgroundWriter(), BanService::otherServersSawASignIn,
-            (banId, address, at) -> SharedLifts.INSTANCE.lifted(banId, address, at));
+            (banId, address, scope, alone, at) -> SharedLifts.INSTANCE.lifted(banId, address, scope, alone, at));
     }
 
     /** Test constructor: inject the clock the auto-ban budget window uses; writes run inline. */
@@ -164,7 +208,7 @@ public final class BanService {
     /** Test constructor: additionally inject where automatic bans run; no other server is asked or told. */
     BanService(@NonNull NftService nft, @NonNull LongSupplier clock,
                @NonNull SecurityNotifier notifier, @NonNull Executor writer) {
-        this(nft, clock, notifier, writer, address -> false, (banId, address, at) -> { });
+        this(nft, clock, notifier, writer, address -> false, (banId, address, scope, alone, at) -> { });
     }
 
     /**
@@ -316,7 +360,7 @@ public final class BanService {
      */
     public void autoBan(@NonNull String ip, @Nullable String eventType, BanLadder.@NonNull Suspect suspect,
                         @NonNull String reason) {
-        this.queueAutoBan(ip, eventType, suspect, LIFT_HOLDS, reason);
+        this.queueAutoBan(ip, eventType, BanScope.forEventType(eventType), suspect, LIFT_HOLDS, reason);
     }
 
     /**
@@ -329,13 +373,58 @@ public final class BanService {
      *
      * @param counted over how long the shared database counts reports, as its answer said
      */
-    void reputationBan(@NonNull String ip, BanLadder.@NonNull Suspect suspect, @NonNull Duration counted,
-                       @NonNull String reason) {
-        this.queueAutoBan(ip, REPUTATION, suspect, counted.compareTo(LIFT_HOLDS) > 0 ? counted : LIFT_HOLDS, reason);
+    void reputationBan(@NonNull String ip, @NonNull BanScope scope, BanLadder.@NonNull Suspect suspect,
+                       @NonNull Duration counted, @NonNull String reason) {
+        this.queueAutoBan(ip, REPUTATION, scope, suspect, heldOffOver(counted), reason);
     }
 
-    private void queueAutoBan(@NonNull String ip, @Nullable String eventType, BanLadder.@NonNull Suspect suspect,
-                              @NonNull Duration liftHolds, @NonNull String reason) {
+    private static @NonNull Duration heldOffOver(@NonNull Duration counted) {
+        return counted.compareTo(LIFT_HOLDS) > 0 ? counted : LIFT_HOLDS;
+    }
+
+    /**
+     * {@link #reputationBan} over one server's verdict, for an address that never came here ({@link SharedVerdicts});
+     * done when this returns.
+     *
+     * AIDEV-NOTE: a firewall that refuses it leaves the stored ban standing for the sweep to program, where an automatic
+     * ban over a visitor is rolled back: that visitor keeps scoring and is banned again, this one is told of once.
+     *
+     * @return false when the hour's budget for such bans is spent, so this one is still to be made
+     */
+    boolean verdictBan(@NonNull String ip, @NonNull BanScope scope, @NonNull Duration counted, @NonNull String reason) {
+        String problem = protectionProblem(ip);
+        if (problem != null) {
+            logRefusalThrottled(ip, problem);
+            return true;
+        }
+        return writeAutoBan(ip, bannableTarget(ip), REPUTATION, scope, BanLadder.Suspect.PROGRAM, heldOffOver(counted),
+            reason, false);
+    }
+
+    /** An address banned in one scope, as a ban stores it. */
+    record Held(@NonNull String ip, @NonNull BanScope scope) {
+    }
+
+    /** @return which of the addresses are banned now, in which scope, in one read */
+    @NonNull Set<Held> heldAmong(@NonNull List<String> addresses) {
+        List<String> keys = addresses.stream().map(BanService::normalizeBanTarget).filter(Objects::nonNull).distinct()
+            .toList();
+        Set<Held> held = new HashSet<>();
+        if (!keys.isEmpty()) {
+            for (Row row : Models.get(BanModel.class).find().noCache().where(BanModel.IP.in(keys))
+                    .where(BanModel.ACTIVE.eq(true)).all()) {
+                BanScope scope = BanScope.fromToken(row.get(BanModel.SCOPE));
+                if (scope != null && BanModel.blockedNow(row, Now.instant())) {
+                    held.add(new Held(row.get(BanModel.IP), scope));
+                }
+            }
+        }
+        return held;
+    }
+
+    private void queueAutoBan(@NonNull String ip, @Nullable String eventType, @NonNull BanScope scope,
+                              BanLadder.@NonNull Suspect suspect, @NonNull Duration liftHolds,
+                              @NonNull String reason) {
         if (!HohenheimSettings.isOn(HohenheimSettings.Security.BANS_ENABLED)) {
             return;
         }
@@ -352,7 +441,6 @@ public final class BanService {
             logRefusalThrottled(ip, "not a literal IP address");
             return;
         }
-        BanScope scope = BanScope.forEventType(eventType);
         String queueKey = scope.token() + " " + normalized;
         if (!this.queuedAutoBans.add(queueKey)) {
             return;   // this actor's ban in this scope is already on its way
@@ -360,7 +448,7 @@ public final class BanService {
         try {
             this.writer.execute(() -> {
                 try {
-                    writeAutoBan(ip, normalized, eventType, scope, suspect, liftHolds, reason);
+                    writeAutoBan(ip, normalized, eventType, scope, suspect, liftHolds, reason, true);
                 } catch (RuntimeException failure) {
                     Blast.log("BANS: auto-ban failed for", ip, "-", failure.getMessage());
                 } finally {
@@ -373,46 +461,54 @@ public final class BanService {
         }
     }
 
-    /** The writer half of {@link #autoBan}: dedupe per scope, spend the budget, create the row. */
-    private void writeAutoBan(@NonNull String ip, @NonNull String normalized,
+    /**
+     * The writer half of {@link #autoBan}: dedupe per scope, spend the budget, create the row.
+     *
+     * @param rollbackOnNftFailure whether a ban the firewall refuses is forgotten again
+     * @return false when the budget is spent, so nothing was decided about the address
+     */
+    private boolean writeAutoBan(@NonNull String ip, @NonNull String normalized,
                               @Nullable String eventType, @NonNull BanScope scope,
                               BanLadder.@NonNull Suspect suspect, @NonNull Duration liftHolds,
-                              @NonNull String reason) {
+                              @NonNull String reason, boolean rollbackOnNftFailure) {
         BanModel bans = Models.get(BanModel.class);
+        HourlyBudget hour = REPUTATION.equals(eventType) ? this.shared : this.own;
         if (findActiveBan(bans, normalized, scope) != null) {
-            return;
+            return true;
         }
         // Outside the monitor: another server may be asked, and an administrator's ban must not wait for its answer.
         String known = whoIsKnownAt(normalized, suspect);
         if (known != null) {
             logRefusalThrottled(ip, known);
-            return;
+            return true;
         }
         int exhaustedBudget = 0;
         boolean banned = false;
+        boolean room = true;
         synchronized (this) {
             // AIDEV-NOTE: the dedupe is PER SCOPE. It used to find any active row for the
             // address, so a web ban from hostname scanning silently suppressed the SSH ban
             // for the same actor's brute force (and vice versa) -- the kernel set for the
             // other scope never got the element.
             if (findActiveBan(bans, normalized, scope) != null) {
-                return;
+                return true;
             }
             if (isLiftedWithin(liftHolds, bans, normalized, scope)) {
                 logRefusalThrottled(ip, "a person lifted its last ban within the last " + liftHolds.toHours() + " h");
-                return;
+                return true;
             }
 
             long now = this.clock.getAsLong();
-            int budget = configuredAutoBanBudget();
-            pruneAutoBanBudget(now, budget);
-            if (this.completedAutoBans.size() >= budget) {
-                this.budgetSuppressed++;
-                if (!this.budgetWarned) {
-                    this.budgetWarned = true;
+            int budget = hour.allowed();
+            hour.prune(now);
+            if (hour.made.size() >= budget) {
+                room = false;
+                hour.suppressed++;
+                if (!hour.warned) {
+                    hour.warned = true;
                     exhaustedBudget = budget;
-                    Blast.slog("security.auto_ban_budget_exceeded", Map.of("budget", budget));
-                    Blast.log("BANS: global auto-ban budget of", budget,
+                    Blast.slog("security." + hour.name + "_budget_exceeded", Map.of("budget", budget));
+                    Blast.log("BANS: the budget", hour.name, "of", budget,
                         "per sliding hour EXHAUSTED; further automatic bans are SUPPRESSED"
                             + " (possible trigger runaway or event poisoning)");
                 }
@@ -422,20 +518,24 @@ public final class BanService {
                     int step = REPUTATION.equals(eventType) ? BanLadder.reportedStep(suspect)
                         : BanLadder.stepOf(suspect, earlier.step(), earlier.count());
                     createBanNormalized(bans, normalized, reasonOf(reason, earlier.count() + 1), BanModel.SOURCE_AUTO,
-                        eventType, scope, BanLadder.lengthOf(suspect, step), step, true);
-                    this.completedAutoBans.addLast(now);
+                        eventType, scope, BanLadder.lengthOf(suspect, step), step, rollbackOnNftFailure);
+                    hour.made.addLast(now);
                     banned = true;
                 } catch (RuntimeException e) {
+                    if (!rollbackOnNftFailure) {
+                        throw e;
+                    }
                     Blast.log("BANS: auto-ban failed for", ip, "-", e.getMessage());
                 }
             }
         }
         if (exhaustedBudget > 0) {
-            notifyBudgetExhausted(exhaustedBudget);
+            notifyBudgetExhausted(hour.name, exhaustedBudget);
         }
         if (banned) {
             tellOtherServers(normalized, eventType, scope, suspect);
         }
+        return room;
     }
 
     /**
@@ -453,17 +553,18 @@ public final class BanService {
 
     /**
      * Reports a ban over what only a program does as one event of its own, so the servers sharing the reputation ban
-     * the address at its next request there.
+     * the address before it comes there ({@link SharedVerdicts}).
      *
-     * AIDEV-NOTE: web bans alone, as a reputation ban refuses traffic to the proxy: who hammered SSH was never declared
-     * unwelcome at a site ({@link BanScope}). A ban another server's evidence made is never reported: two servers would
-     * keep each other's bans alive. A person's lift takes the event back ({@link SharedLifts}).
+     * AIDEV-NOTE: each scope has its own event type ({@link BanScope#verdictType}), and the others ban in that scope
+     * alone: who hammered SSH was never declared unwelcome at a site ({@link BanScope}). A ban another server's
+     * evidence made is never reported: two servers would keep each other's bans alive. A person's lift takes the event
+     * back ({@link SharedLifts}).
      */
     private static void tellOtherServers(@NonNull String normalized, @Nullable String eventType,
                                          @NonNull BanScope scope, BanLadder.@NonNull Suspect suspect) {
-        if (suspect == BanLadder.Suspect.PROGRAM && scope == BanScope.WEB && eventType != null
+        if (suspect == BanLadder.Suspect.PROGRAM && eventType != null
                 && !REPUTATION.equals(eventType)) {
-            SecurityEvents.report(SecurityEventTypes.ATTACKER_BANNED, addressOf(normalized),
+            SecurityEvents.report(scope.verdictType(), addressOf(normalized),
                 Map.of(SharedReports.EVIDENCE_DETAIL, eventType));
         }
     }
@@ -555,15 +656,6 @@ public final class BanService {
     }
 
     /**
-     * Global sliding-hour auto-ban budget over successfully completed unique rows.
-     */
-    private int configuredAutoBanBudget() {
-        Integer configured = Zenit.SETTINGS_VALUES.getValue(
-            HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR);
-        return Math.max(1, configured != null ? configured : 50);
-    }
-
-    /**
      * The automatic-ban budget as it stands now: whether the last hour spent it and how many bans it skipped since.
      *
      * @param budget  the most automatic bans one sliding hour may make
@@ -579,33 +671,25 @@ public final class BanService {
     }
 
     /** @return the budget now, the window pruned to the last hour first (AUTO_BAN_BUDGET_EXHAUSTED's condition) */
-    public synchronized @NonNull AutoBanBudget autoBanBudget() {
-        int budget = configuredAutoBanBudget();
-        pruneAutoBanBudget(this.clock.getAsLong(), budget);
-        return new AutoBanBudget(budget, this.completedAutoBans.size(), this.budgetSuppressed);
+    public @NonNull AutoBanBudget autoBanBudget() {
+        return this.stateOf(this.own);
     }
 
-    private void pruneAutoBanBudget(long now, int budget) {
-        long cutoff = now - AUTO_BAN_WINDOW_MS;
-        while (!this.completedAutoBans.isEmpty()
-                && this.completedAutoBans.peekFirst() <= cutoff) {
-            this.completedAutoBans.removeFirst();
-        }
-        if (this.completedAutoBans.size() < budget && this.budgetWarned) {
-            if (this.budgetSuppressed > 0) {
-                Blast.log("BANS: auto-ban budget available again -",
-                    this.budgetSuppressed, "automatic ban(s) were suppressed");
-            }
-            this.budgetSuppressed = 0;
-            this.budgetWarned = false;
-        }
+    /** @return {@link #autoBanBudget} of the bans over other servers' reports */
+    public @NonNull AutoBanBudget sharedBanBudget() {
+        return this.stateOf(this.shared);
     }
 
-    private void notifyBudgetExhausted(int budget) {
+    private synchronized @NonNull AutoBanBudget stateOf(@NonNull HourlyBudget hour) {
+        hour.prune(this.clock.getAsLong());
+        return new AutoBanBudget(hour.allowed(), hour.made.size(), hour.suppressed);
+    }
+
+    private void notifyBudgetExhausted(@NonNull String name, int budget) {
         try {
             this.notifier.send(NotificationEvents.AUTO_BAN_BUDGET_EXHAUSTED,
-                HohenheimMicrocopy.ALERT.of("auto_ban_budget_subject"),
-                HohenheimMicrocopy.ALERT.of("auto_ban_budget_body").withArg("budget", budget));
+                HohenheimMicrocopy.ALERT.of(name + "_budget_subject"),
+                HohenheimMicrocopy.ALERT.of(name + "_budget_body").withArg("budget", budget));
         } catch (RuntimeException e) {
             Blast.log("BANS: could not send budget-exhaustion notification -",
                 e.getMessage());
@@ -779,7 +863,7 @@ public final class BanService {
 
     /**
      * Lift an active ban: stamps the lift columns on the ban row and removes the kernel
-     * element. The last ban of an address lifted, the servers sharing the reputation are told.
+     * element. The address's last ban in its scope lifted, the servers sharing the reputation are told of that scope.
      *
      * AIDEV-NOTE: the ban row's lift columns are the trail (BanParts declares no update or
      * delete writer), and their targeted update records one change for the ban, as every
@@ -794,9 +878,15 @@ public final class BanService {
         Instant at = stampLifted(bans, ban, liftedBy);
         noLongerRefused(bans, ban);
         String ip = ban.get(BanModel.IP);
-        if (ip != null && blockingNow(ip).isEmpty()) {
+        BanScope scope = BanScope.fromToken(ban.get(BanModel.SCOPE));
+        if (ip == null || scope == null) {
+            return;
+        }
+        List<Row> left = blockingNow(ip);
+        if (left.stream().noneMatch(row -> BanScope.fromToken(row.get(BanModel.SCOPE)) == scope)) {
             int id = ban.get(BanModel.ID);
-            bans.getResolvedDatasource().afterCommit(() -> this.lifts.lifted(id, addressOf(ip), at));
+            boolean alone = left.isEmpty();
+            bans.getResolvedDatasource().afterCommit(() -> this.lifts.lifted(id, addressOf(ip), scope, alone, at));
         }
     }
 

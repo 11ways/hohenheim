@@ -11,6 +11,7 @@ import be.elevenways.zenit.common.security.AccessContext;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -54,13 +55,14 @@ class HohenheimSpamRecordToolsTest extends HohenheimHttpTestBase {
             assertThat(unnamed.text()).as("step 2: names what a create needs")
                 .contains("To create a spam client, give name.");
             McpHttpSession.Answer made = admin.call("spam_client_set", Map.of("name", "mail " + tag,
-                "allowed_languages", "nld,eng", "spam_threshold", 60));
+                "allowed_languages", "nld,eng", "spam_threshold", 60, "reputation_limit", 9_000));
             assertThat(made.error()).as("step 2: " + made.text()).isFalse();
             String client = codeIn(made.text(), "SPC");
             Map<String, Object> stored = record(fake.clients(), client);
             assertThat(stored).as("step 2: the service holds it")
                 .containsEntry("name", "mail " + tag).containsEntry("allowed_languages", "nld,eng")
-                .containsEntry("spam_threshold", 60).containsEntry("enabled", true).containsEntry("trusted", false);
+                .containsEntry("spam_threshold", 60).containsEntry("enabled", true).containsEntry("trusted", false)
+                .containsEntry("reputation_limit", 9_000);
 
             // 3. Changed by what is sent alone; a wrong value and an argument it does not take refused by their names;
             //    a code naming nothing read as the tools' not-found.
@@ -72,7 +74,13 @@ class HohenheimSpamRecordToolsTest extends HohenheimHttpTestBase {
             assertThat(record(fake.clients(), client)).as("step 3: the rest stays")
                 .containsEntry("trusted", true).containsEntry("spam_threshold", 70)
                 .containsEntry("name", "mail " + tag).containsEntry("allowed_languages", "nld,eng")
-                .containsEntry("enabled", true);
+                .containsEntry("enabled", true).containsEntry("reputation_limit", 9_000);
+            Map<String, Object> emptied = new LinkedHashMap<>(Map.of("code", client));
+            emptied.put("reputation_limit", null);
+            McpHttpSession.Answer unlimited = admin.call("spam_client_set", emptied);
+            assertThat(unlimited.error()).as("step 3: " + unlimited.text()).isFalse();
+            assertThat(record(fake.clients(), client)).as("step 3: back to the service's default")
+                .containsEntry("reputation_limit", null).containsEntry("trusted", true);
             McpHttpSession.Answer wrong = admin.call("spam_client_set", Map.of("code", client,
                 "spam_threshold", "high"));
             assertThat(wrong.error()).as("step 3: " + wrong.text()).isTrue();

@@ -382,7 +382,8 @@ that wrapper):
         "auto_ban_ttl_hours":         720,
         "auto_ban_person_hours":      1,
         "auto_ban_repeat_days":       365,
-        "auto_ban_budget_per_hour":   50,  // global cap on automatic bans per sliding hour
+        "auto_ban_budget_per_hour":   50,  // cap per sliding hour on bans over what this server sees
+        "shared_ban_budget_per_hour": 3000, // the same for bans over what the other servers reported
         "default_event_weight":       1,
         "reputation_ban_event_categories": "spam,auth,proxy",
         "reputation_ban_threshold":   25,
@@ -929,17 +930,31 @@ event type is declared beside its weight in `ThreatScorer`; an address is a prog
 when more than half of its points are of what only a program does. The ban's reason says
 what was seen and which time this is.
 
-**One server's verdict holds on all.** A web ban over what only a program does is
-reported to the spam service as one `proxy.attacker_banned` event, which reaches the
-others' threshold alone. A ban over other servers' reports is never reported again, an
-SSH ban neither (the others refuse traffic to the proxy).
+**One server's verdict holds on all.** A ban over what only a program does is reported to
+the spam service as one event: `proxy.attacker_banned` for one from the sites,
+`ssh.attacker_banned` for one from SSH. Every 30 seconds each Hohenheim asks which were
+reported since (`SharedVerdicts`, `GET /v1/verdicts`) and bans those addresses in that same
+scope before they come, its own left out; the first question after a start or over a new
+connection goes back as far as the spam service counts reports. Who guessed SSH passwords is
+never refused at a site for it. A ban over other servers' reports is never reported again.
+A spam service that does not know the question (404) is asked again every ten minutes;
+until then the look-up of a visitor still finds the verdict.
 
-**A lift reaches the others.** When a person lifts the last ban of an address, the spam
-service is told that what this server and its apps reported of it up to then no longer
-counts (`SharedLifts`, `POST /v1/withdrawals`); the hourly security sweep says it again for
-a week until it is confirmed. The same sweep asks what the others took back, and ends this
-server's own ban over the shared reputation when what is left no longer reaches the
-threshold. What other servers saw themselves stays, and so do their own bans over it.
+**A look-up without an answer is asked again.** A refused, failed or dropped look-up says
+nothing of the visitor: he is looked up again at his next request, after one second and
+doubling up to a minute (or as long as `Retry-After` says), while a spam service that does
+not answer gets one question at a time.
+
+**A lift reaches the others.** When a person lifts the last ban of an address in a scope, the
+spam service is told that what this server and its apps reported of it up to then no longer
+counts there (`SharedLifts`, `POST /v1/withdrawals`): an address let back in to SSH stays
+refused at the sites over what it did there, and the other way round. The hourly security
+sweep says it again for a week until it is confirmed. A spam service that knows no scopes
+refuses a lift of one: it is told of everything only when the sites' ban was lifted and no
+other ban held the address, and of the rest once it is updated. The same sweep asks what the others
+took back, and ends this server's own ban over the shared reputation when what is left no
+longer reaches the threshold. What other servers saw themselves stays, and so do their own
+bans over it.
 
 **People we know.** An address (IPv6: its /64) from which somebody signed in used this
 Hohenheim's panel or tools within the last 30 days is never banned automatically, and only
@@ -969,12 +984,14 @@ hourly -- never on a request or ban path); a failed resolution keeps the last
 successfully resolved addresses protected, and a resolved IPv6 address protects
 its whole /64. Because v6
 bans cover a /64, a protected address ANYWHERE inside a /64 vetoes banning
-that entire range. Finally, ALL automatic
-bans share a global budget of `auto_ban_budget_per_hour` (default 50) per
-sliding hour, enforced at the ban-service funnel so every trigger -- the
-threat scorer, the spamservice reputation policy, and anything added later --
-is covered: a compromised trusted reporter or a spamservice bug cannot
-convert into a mass ban of every visitor. Exhausting the budget suppresses
+that entire range. Finally, automatic
+bans have a budget per sliding hour, enforced at the ban-service funnel so
+every trigger is covered: `auto_ban_budget_per_hour` (default 50) for what this
+server sees itself, and `shared_ban_budget_per_hour` (default 3000) for what the
+other servers reported, so neither uses up the other's and a compromised trusted
+reporter or a spamservice bug cannot convert into a mass ban of every visitor.
+Bans taken over from the other servers wait for room and are made later; for the
+others, the next applies. Exhausting the budget suppresses
 further automatic bans until the window resets and is logged loudly (slog
 `security.auto_ban_budget_exceeded`, once per window, plus a tally of the
 suppressed attempts) -- and, once per window, notified to the configured
@@ -985,7 +1002,9 @@ admin are never budget-limited.
 degradation is notified instead: sustained spamservice failure (reputation
 lookups or per-site report provisioning failing >= 5 consecutive times over
 >= 5 minutes) sends ONE `spamservice_outage` notification and ONE
-`spamservice_recovered` when calls succeed again -- never a stream.
+`spamservice_recovered` when calls succeed again -- never a stream. So does a
+spam service that answers most and leaves a tenth or more of at least 100
+look-ups within 15 minutes without an answer, over once at most a twentieth is.
 
 **Enforcement.** Banned IPs are refused at the proxy (HTTP 403; HTTPS is
 refused at the TLS handshake, before a certificate is served; a TCP stream's

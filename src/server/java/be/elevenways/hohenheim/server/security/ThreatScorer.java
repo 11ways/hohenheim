@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.proxy.VisitorLimit;
 import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthThrottle;
 import be.elevenways.hohenheim.server.source.BuildHookHandler;
@@ -146,6 +147,7 @@ public final class ThreatScorer {
         Map.entry(SecurityEventTypes.SITE_LOGIN_ATTEMPT, new Weighing(2, Doer.PROGRAM)),
         // This server's own verdict, already a ban here: worth nothing more here, everything to the others.
         Map.entry(SecurityEventTypes.ATTACKER_BANNED, new Weighing(0, Doer.PROGRAM)),
+        Map.entry(BanScope.SSH_ATTACKER_BANNED, new Weighing(0, Doer.PROGRAM)),
         Map.entry(SecurityEventTypes.SSH_INVALID_USER, new Weighing(4, Doer.PROGRAM)),
         Map.entry(SecurityEventTypes.SSH_PASSWORD_FAILED, new Weighing(3, Doer.PERHAPS_A_PERSON)),
         Map.entry(SecurityEventTypes.SSH_PUBLICKEY_FAILED, new Weighing(1, Doer.PERHAPS_A_PERSON)),

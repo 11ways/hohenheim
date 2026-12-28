@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.security;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.spamservice.client.Reputation;
+import be.elevenways.spamservice.client.SpamserviceApiException;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import org.junit.jupiter.api.Test;
 
@@ -87,6 +88,61 @@ class ReputationBanPolicyTest {
                 (ip, score, suspect, counted) -> scores.add(score), Runnable::run).noteRequest("203.0.113.62");
         }
         assertThat(scores).as("step 3: only the first").hasSize(1);
+    }
+
+    @Test
+    void aLookUpWithoutAnAnswerIsAskedAgainAndThenBans() {
+        List<String> asked = new ArrayList<>();
+        List<RuntimeException> refusals = new ArrayList<>(List.of(
+            new SpamserviceApiException(429, "rate_limited", "Too many", Duration.ofSeconds(7)),
+            new SpamserviceApiException(0, "transport_error", "Timed out")));
+        Reputation verdicts = new Reputation("203.0.113.63", CLEAN, Map.of(), Map.of(
+            "proxy", new Reputation.CategoryEvents(1, 0L, Map.of("proxy.attacker_banned", 1L)),
+            "ssh", new Reputation.CategoryEvents(1, 0L, Map.of("ssh.attacker_banned", 1L))), Map.of(), 7);
+        ReputationBanPolicy policy = new ReputationBanPolicy(now::get, () -> true, () -> "proxy,ssh", () -> 25, () -> 10,
+            ip -> {
+                asked.add(ip);
+                if (!refusals.isEmpty()) {
+                    throw refusals.removeFirst();
+                }
+                return ip.equals("203.0.113.63") ? verdicts : new Reputation(ip, CLEAN, Map.of(),
+                    Map.of("ssh", verdicts.events().get("ssh")), Map.of(), 7);
+            }, new ReputationBanPolicy.BanSink() {
+                @Override
+                public void ban(String ip, ReputationScore score, BanLadder.Suspect suspect, Duration counted) {
+                    bans.add("web " + ip + " " + score.net());
+                }
+
+                @Override
+                public void banFromSsh(String ip, Duration counted) {
+                    bans.add("ssh " + ip);
+                }
+            }, Runnable::run);
+
+        // 1. Refused with a wait of seven seconds: nobody is asked about before it passed, however often they come.
+        policy.noteRequest("203.0.113.63");
+        now.addAndGet(6_000);
+        policy.noteRequest("203.0.113.63");
+        policy.noteRequest("203.0.113.64");
+        assertThat(asked).as("step 1").containsExactly("203.0.113.63");
+
+        // 2. Asked again after it, unanswered again: the next question waits two seconds, not a minute.
+        now.addAndGet(1_000);
+        policy.noteRequest("203.0.113.63");
+        now.addAndGet(1_900);
+        policy.noteRequest("203.0.113.63");
+        assertThat(asked).as("step 2").hasSize(2);
+
+        // 3. Then the answer bans, from the sites and from SSH, each over its own verdict.
+        now.addAndGet(100);
+        policy.noteRequest("203.0.113.63");
+        assertThat(bans).as("step 3").containsExactly("ssh 203.0.113.63", "web 203.0.113.63 25");
+
+        // 4. An answer holds for a minute; who was banned from SSH alone stays welcome at the sites.
+        policy.noteRequest("203.0.113.63");
+        policy.noteRequest("203.0.113.64");
+        assertThat(asked).as("step 4").hasSize(4);
+        assertThat(bans).as("step 4").hasSize(3).last().isEqualTo("ssh 203.0.113.64");
     }
 
     /** One server's verdict bans on the others alone, and how sure other servers' evidence is follows from its types. */
@@ -236,7 +292,7 @@ class ReputationBanPolicyTest {
         ReputationBanPolicy policy = newPolicy("https://spam.example.com", "key", "spam", 1000,
             ip -> {
                 lookups.incrementAndGet();
-                return null;
+                return reputation(ip, CLEAN, Map.of());
             });
 
         policy.noteRequest("203.0.113.11");

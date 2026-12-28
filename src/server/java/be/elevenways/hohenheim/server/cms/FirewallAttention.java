@@ -36,12 +36,21 @@ public final class FirewallAttention {
      * oldest is an hour old. AUTO_BAN_BUDGET_EXHAUSTED's condition, in the alert's own words, for as long as it lasts.
      */
     static @Nullable AttentionItem autoBanBudget(BanService.@NonNull AutoBanBudget budget) {
+        return budgetSpent(budget, "auto_ban");
+    }
+
+    /** {@link #autoBanBudget} of the bans taken over from the other servers. */
+    static @Nullable AttentionItem sharedBanBudget(BanService.@NonNull AutoBanBudget budget) {
+        return budgetSpent(budget, "shared_ban");
+    }
+
+    private static @Nullable AttentionItem budgetSpent(BanService.@NonNull AutoBanBudget budget, @NonNull String name) {
         if (!budget.exhausted()) {
             return null;
         }
         return item(AttentionSeverity.WARNING, "shield",
-            HohenheimMicrocopy.ALERT.of("auto_ban_budget_subject"),
-            HohenheimMicrocopy.ALERT.of("auto_ban_budget_body").withArg("budget", budget.budget()),
+            HohenheimMicrocopy.ALERT.of(name + "_budget_subject"),
+            HohenheimMicrocopy.ALERT.of(name + "_budget_body").withArg("budget", budget.budget()),
             CmsRoutes.list(ADMIN, HohenheimSlugs.BANS),
             HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_bans"));
     }

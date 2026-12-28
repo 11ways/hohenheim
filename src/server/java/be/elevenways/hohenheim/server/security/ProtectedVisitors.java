@@ -115,6 +115,15 @@ public final class ProtectedVisitors {
     }
 
     /**
+     * Resolves the hostnames this guard protects where no run did within the hour, for background work that bans many
+     * addresses at once; may take as long as a resolver does.
+     */
+    static void resolveNames() {
+        NeverBanHostnames.INSTANCE.keys();
+        LinkedServerHostnames.INSTANCE.keys();
+    }
+
+    /**
      * The same answer as address ranges, each as wide as the ban it vetoes (an IPv4 address alone, an IPv6 range never
      * narrower than /64: ::1 is ::/64). What a server's sshd exempts from its per-source penalties (SshPenalties).
      *

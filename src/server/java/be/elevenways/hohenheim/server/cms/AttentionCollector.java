@@ -164,6 +164,10 @@ public final class AttentionCollector {
             if (budget != null) {
                 items.add(budget);
             }
+            AttentionItem shared = FirewallAttention.sharedBanBudget(BanService.INSTANCE.sharedBanBudget());
+            if (shared != null) {
+                items.add(shared);
+            }
             AttentionItem sshWatch = FirewallAttention.sshWatchIssue(SshAuthWatcher.INSTANCE.snapshot());
             if (sshWatch != null) {
                 items.add(sshWatch);

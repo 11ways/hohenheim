@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.spamservice.client.ClientLimit;
 import be.elevenways.spamservice.client.ManagedClient;
 import be.elevenways.spamservice.client.ManagedClientInput;
 import be.elevenways.spamservice.client.SpamserviceApiException;
@@ -107,18 +108,21 @@ public final class SpamserviceClientsResource {
     private static final IntegerField SPAM_THRESHOLD = IntegerField.builder("spam_threshold")
         .defaultValue(50).label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("spam_threshold"))
         .help(HohenheimMicrocopy.HELP.of("spam_client_spam_threshold")).build();
+    private static final IntegerField REPUTATION_LIMIT = IntegerField.builder("reputation_limit").nullable(true)
+        .label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("reputation_limit"))
+        .help(HohenheimMicrocopy.HELP.of("spam_client_reputation_limit")).build();
     private static final TextField NOTES = TextField.builder("notes")
         .label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("notes"))
         .help(HohenheimMicrocopy.HELP.of("spam_client_notes")).build();
 
     /** The fields the management API answers for one client. */
     private static final List<Field<?, ?>> FIELDS = List.of(NAME, ENABLED, TRUSTED, PROVISIONER, MANAGER, EXTERNAL_ID,
-        OWNER_ID, ALLOWED_LANGUAGES, SPAM_THRESHOLD, NOTES);
+        OWNER_ID, ALLOWED_LANGUAGES, SPAM_THRESHOLD, REPUTATION_LIMIT, NOTES);
 
     /** What a create or a change writes, in the form's order; the external id and owner are the provisioner's. */
     private static final FormSpec WRITTEN = FormSpec.builder()
         .add(NAME).add(ENABLED).add(TRUSTED).add(PROVISIONER).add(MANAGER)
-        .add(ALLOWED_LANGUAGES).add(SPAM_THRESHOLD).add(NOTES).build();
+        .add(ALLOWED_LANGUAGES).add(SPAM_THRESHOLD).add(REPUTATION_LIMIT).add(NOTES).build();
 
     /**
      * Creates a client at the spam service, as the clients list's form does, and answers its id.
@@ -210,7 +214,8 @@ public final class SpamserviceClientsResource {
             .build();
         FormSpec form = FormSpec.builder()
             .add(NAME).add(ENABLED).add(TRUSTED).add(PROVISIONER).add(MANAGER)
-            .add(EXTERNAL_ID).add(OWNER_ID).add(ALLOWED_LANGUAGES).add(SPAM_THRESHOLD).add(NOTES).build();
+            .add(EXTERNAL_ID).add(OWNER_ID).add(ALLOWED_LANGUAGES).add(SPAM_THRESHOLD).add(REPUTATION_LIMIT)
+            .add(NOTES).build();
         return PanelResource.builder(ID, HohenheimSlugs.SPAMSERVICE_CLIENTS, CLIENT)
             .label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("plural"))
             .recordLabel(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("singular"))
@@ -341,6 +346,7 @@ public final class SpamserviceClientsResource {
         values.put("manager", row.manager());
         values.put("allowed_languages", Objects.requireNonNullElse(row.allowedLanguages(), ""));
         values.put("spam_threshold", row.spamThreshold());
+        values.put("reputation_limit", row.reputationLimit());
         values.put("notes", Objects.requireNonNullElse(row.notes(), ""));
         return values;
     }
@@ -352,7 +358,14 @@ public final class SpamserviceClientsResource {
             bool(values, ENABLED), bool(values, TRUSTED), bool(values, PROVISIONER), bool(values, MANAGER),
             nullable(values, ALLOWED_LANGUAGES),
             RawValues.intOr(values.get(SPAM_THRESHOLD.getName()), 50),
-            nullable(values, NOTES));
+            nullable(values, NOTES), null, null, null, null, null,
+            limit(values.get(REPUTATION_LIMIT.getName())));
+    }
+
+    /** @return the limit asked for; an empty one takes the client's own off, so it follows the service's default */
+    private static @NonNull ClientLimit limit(@Nullable Object value) {
+        return value == null || value.toString().isBlank() ? ClientLimit.DEFAULT
+            : new ClientLimit(RawValues.intOr(value, 0));
     }
 
     /** @return the flag as sent, its field's default when a create leaves it out */

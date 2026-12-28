@@ -16052,7 +16052,7 @@
   "settings.hohenheim.roles.stacks.label": "Stacks role",
   "settings.hohenheim.roles.stacks.help": "Runs managed Docker stacks and requires a reachable Docker daemon, which is probed at boot.",
   "settings.hohenheim.security.auto_ban_budget_per_hour.label": "Automatic ban budget",
-  "settings.hohenheim.security.auto_ban_budget_per_hour.help": "Maximum automatic bans from any trigger within a sliding hour, after which further automatic bans are suppressed and logged; minimum 1, and manual bans are never limited.",
+  "settings.hohenheim.security.auto_ban_budget_per_hour.help": "Maximum automatic bans within a sliding hour over what this server sees itself, after which further ones are suppressed and logged; minimum 1. Bans over what the other servers reported have a budget of their own, and manual bans are never limited.",
   "settings.hohenheim.security.auto_ban_ttl_hours.label": "First ban of a program",
   "settings.hohenheim.security.auto_ban_ttl_hours.help": "How long the first automatic ban of an address lasts when only a program does what it did: ask for password files, try sign-in names, fail to sign in faster than a person types.",
   "settings.hohenheim.security.auto_ban_person_hours.label": "First ban of what may be a person",
@@ -28317,5 +28317,54 @@
   "rolled_back_unnamed_detail": {"text": "This app was rolled back: the version from before its last deploy runs. A deploy brings the newer one back.", "scope": "app_health"},
   "back_up_waits_wind_down": {"text": "Waits until the previous version of {$app} finished its last requests and stopped", "scope": "instance"},
   "instance_backup_winding_down": {"text": "No backup of {$name} was made: it changed to another version a moment ago and the previous one has not stopped yet. Try again in a few minutes.", "scope": "violations"},
-  "instance_backup_former_runs": {"text": "No backup of {$name} was made: an earlier version of it still runs beside the one that serves, so its files could change under the backup. Stop {$name} and start it again, then back it up.", "scope": "violations"}
+  "instance_backup_former_runs": {"text": "No backup of {$name} was made: an earlier version of it still runs beside the one that serves, so its files could change under the backup. Stop {$name} and start it again, then back it up.", "scope": "violations"},
+  "settings.hohenheim.security.shared_ban_budget_per_hour.label": "Budget for bans of the other servers",
+  "settings.hohenheim.security.shared_ban_budget_per_hour.help": "Maximum bans within a sliding hour over what your other servers reported, apart from the bans over what this server sees itself. The rest waits for room, so a server that reports wildly cannot ban everybody here.",
+  "other_server": {
+    "text": "Banned by another of your servers: {$cause}",
+    "scope": "ban_cause"
+  },
+  "other_server_ssh": {
+    "text": "Banned from SSH by another of your servers: {$cause}",
+    "scope": "ban_cause"
+  },
+  "shared_ban_budget_subject": {
+    "text": "Bans from the other servers are waiting",
+    "scope": "alert"
+  },
+  "shared_ban_budget_body": {
+    "text": "{$budget :integer} bans were made in the last hour over what your other servers reported, the most allowed, so the rest waits until there is room. One of them may be reporting wildly, or this server is catching up after being away. Bans over what this server sees itself go on.",
+    "scope": "alert"
+  },
+  "spamservice_share_subject": {
+    "text": "Spamservice leaves many questions unanswered",
+    "scope": "alert"
+  },
+  "spamservice_share_body": {
+    "text": "In the last {$minutes :integer} minutes {$percent :integer}% of the {$source} calls got no answer, so visitors your other servers banned may get in for a while. They are asked about again. Last failure: {$detail}",
+    "scope": "alert"
+  },
+  "reputation_limit": {
+    "text": "Reputation requests a minute",
+    "scope": "spamservice_client"
+  },
+  "spam_client_reputation_limit": {
+    "text": "How often a minute this client may ask about an address, and as often report events, take reports back and ask for other servers' bans, each counted on its own. Leave empty for the default: 6,000 for a trusted client, 120 for another.",
+    "scope": "help"
+  },
+  "ssh_attacker_banned": [
+    {
+      "text": "Banned from SSH as an attacker",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Banned from SSH as an attacker by 1 server}}\n* {{Banned from SSH as an attacker {$count :integer} times}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Banned from SSH as an attacker",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ]
 }

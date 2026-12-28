@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.model.BanModel;
+import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
@@ -18,18 +19,19 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A person's lift reaches the servers sharing the spam service. The spam service is told at once that what this server
- * and its apps reported of the address up to then no longer counts, and the hourly sweep both says again what was not
- * confirmed and ends this server's own reputation bans whose reports another server took back.
+ * and its apps reported of the address up to then no longer counts, in the scope that was lifted alone,
+ * and the hourly sweep both says again what was not confirmed and ends this server's own reputation bans whose reports
+ * another server took back.
  *
  * AIDEV-NOTE: a banned visitor is never looked up, so a reputation ban made here could not notice by itself that its
  * reports are gone: that is why the sweep asks. Other servers' own evidence stays, so a ban ends only when what is left
  * no longer reaches the threshold. A question left unanswered changes nothing and is asked again an hour later. What
- * was told and how far the list was read is kept in memory only: after a restart both start over, which the spam
  * service takes without a second effect.
  *
  * @author Jelle De Loecker
@@ -65,12 +67,16 @@ public final class SharedLifts {
     private SharedLifts() {
     }
 
-    /** Tells the spam service of a lift just made, in the background. */
-    void lifted(int banId, @NonNull String address, @NonNull Instant at) {
+    /**
+     * Tells the spam service of a lift just made, in the background.
+     *
+     * @param alone whether no other ban of the address was in force, in whichever scope
+     */
+    void lifted(int banId, @NonNull String address, @NonNull BanScope scope, boolean alone, @NonNull Instant at) {
         this.lane.fireAndForget(() -> {
             SpamserviceClient client = SpamserviceConnection.get().client();
             if (client != null) {
-                tell(client, banId, address, at);
+                tell(client, banId, address, scope, alone, at);
             }
         });
     }
@@ -98,15 +104,31 @@ public final class SharedLifts {
     /**
      * Tells of a lift, unless nothing may be said of its address ({@link SharedReports#keepsHome}).
      *
+     * AIDEV-NOTE: a service from before verdicts takes back everything or nothing, and refuses a lift of one scope with
+     * 400. It is told of everything, as it always was, only where that is a lift of the sites' ban and nothing else held
+     * the address; any other lift is said again until the service can take back that scope alone.
+     *
      * @return whether a next lift may be told: false once the service did not answer, or knows no withdrawals
      */
-    private boolean tell(@NonNull SpamserviceClient client, int banId, @NonNull String address, @NonNull Instant at) {
+    private boolean tell(@NonNull SpamserviceClient client, int banId, @NonNull String address, @NonNull BanScope scope,
+                         boolean alone, @NonNull Instant at) {
         if (SharedReports.keepsHome(address)) {
             return true;
         }
         settleOn(client);
         try {
-            client.withdrawReports(address, at.toEpochMilli());
+            try {
+                client.withdrawVerdict(address, scope.verdictType(), at.toEpochMilli());
+            } catch (SpamserviceApiException refused) {
+                boolean welcome = switch (scope) {
+                    case WEB -> alone;
+                    case SSH -> false;
+                };
+                if (refused.status() != 400 || !welcome) {
+                    throw refused;
+                }
+                client.withdrawReports(address, at.toEpochMilli());
+            }
         } catch (SpamserviceApiException unconfirmed) {
             return unconfirmed.status() == 400;
         }
@@ -131,30 +153,45 @@ public final class SharedLifts {
         }
         int said = 0;
         for (Row lift : untold) {
-            if (!stands(lift, bans.getOrDefault(lift.get(BanModel.IP), List.of()))) {
+            BanScope scope = BanScope.fromToken(lift.get(BanModel.SCOPE));
+            List<Row> ofAddress = bans.getOrDefault(lift.get(BanModel.IP), List.of());
+            if (scope == null || !stands(lift, scope, ofAddress)) {
                 continue;
             }
             if (said++ >= MOST_PER_SWEEP || !tell(client, lift.get(BanModel.ID),
-                    BanService.addressOf(lift.get(BanModel.IP)), lift.get(BanModel.LIFTED_AT))) {
+                    BanService.addressOf(lift.get(BanModel.IP)), scope,
+                    ofAddress.stream().noneMatch(ban -> heldBeside(lift, ban)),
+                    lift.get(BanModel.LIFTED_AT))) {
                 return;
             }
         }
     }
 
     /**
-     * @return whether a lift said the address is welcome and still does: it left no older ban of it in force, and no
-     *         person banned it since. An automatic ban since is over newer evidence, which the lift says nothing of
+     * @return whether a lift said the address is welcome in its scope and still does: it left no older ban of it there
+     *         in force, and no person banned it there since. An automatic ban since is over newer evidence, which the
+     *         lift says nothing of
      */
-    private static boolean stands(@NonNull Row lift, @NonNull List<Row> bans) {
-        return bans.stream().noneMatch(ban -> ban.get(BanModel.ID) > lift.get(BanModel.ID)
-            ? BanModel.SOURCE_MANUAL.equals(ban.get(BanModel.SOURCE)) : BanModel.blockedNow(ban, Now.instant()));
+    private static boolean stands(@NonNull Row lift, @NonNull BanScope scope, @NonNull List<Row> bans) {
+        return bans.stream().filter(ban -> BanScope.fromToken(ban.get(BanModel.SCOPE)) == scope)
+            .noneMatch(ban -> ban.get(BanModel.ID) > lift.get(BanModel.ID)
+                ? BanModel.SOURCE_MANUAL.equals(ban.get(BanModel.SOURCE)) : BanModel.blockedNow(ban, Now.instant()));
+    }
+
+    /** @return whether another ban of the address was in force at the moment of a lift, however it ended since */
+    private static boolean heldBeside(@NonNull Row lift, @NonNull Row ban) {
+        Instant at = lift.get(BanModel.LIFTED_AT);
+        Instant expires = ban.get(BanModel.EXPIRES_AT);
+        Instant lifted = ban.get(BanModel.LIFTED_AT);
+        return !lift.get(BanModel.ID).equals(ban.get(BanModel.ID)) && !ban.get(BanModel.CREATED_AT).isAfter(at)
+            && (expires == null || expires.isAfter(at)) && (lifted == null || lifted.isAfter(at));
     }
 
     private void endTakenBack(@NonNull SpamserviceClient client) {
-        Map<String, Row> held = new HashMap<>();
+        Map<String, List<Row>> held = new HashMap<>();
         long oldest = Long.MAX_VALUE;
         for (Row ban : BanService.INSTANCE.reputationBans()) {
-            held.put(ban.get(BanModel.IP), ban);
+            held.computeIfAbsent(ban.get(BanModel.IP), ip -> new ArrayList<>()).add(ban);
             oldest = Math.min(oldest, ban.get(BanModel.CREATED_AT).toEpochMilli());
         }
         if (held.isEmpty()) {
@@ -172,24 +209,35 @@ public final class SharedLifts {
         int judged = 0;
         int unanswered = 0;
         for (SpamserviceClient.Withdrawal withdrawal : takenBack) {
-            Row ban = held.get(BanService.normalizeBanTarget(withdrawal.ip()));
-            if (ban == null) {
+            // An address may be banned from the sites and from SSH, each over its own reports, and either taken back
+            // alone. A ban of a scope this build does not know is neither earned nor lost here.
+            List<Row> bans = held.getOrDefault(BanService.normalizeBanTarget(withdrawal.ip()), List.of()).stream()
+                .filter(ban -> concerns(withdrawal, BanScope.fromToken(ban.get(BanModel.SCOPE)))).toList();
+            if (bans.isEmpty()) {
                 continue;
             }
             if (judged++ >= MOST_PER_SWEEP || unanswered >= MOST_UNANSWERED) {
                 next = Math.min(next, withdrawal.at());
                 break;
             }
-            Boolean earned = ReputationBanPolicy.INSTANCE.stillEarnsBan(client, withdrawal.ip(), daysSince(ban));
-            if (earned == null) {
-                unanswered++;
-                next = Math.min(next, withdrawal.at());
-            } else if (!earned) {
-                BanService.INSTANCE.endReputationBan(ban);
-                held.remove(ban.get(BanModel.IP));
+            for (Row ban : bans) {
+                Boolean earned = ReputationBanPolicy.INSTANCE.stillEarnsBan(client, withdrawal.ip(), daysSince(ban),
+                    Objects.requireNonNull(BanScope.fromToken(ban.get(BanModel.SCOPE)), "a known scope"));
+                if (earned == null) {
+                    unanswered++;
+                    next = Math.min(next, withdrawal.at());
+                } else if (!earned) {
+                    BanService.INSTANCE.endReputationBan(ban);
+                    held.get(ban.get(BanModel.IP)).remove(ban);
+                }
             }
         }
         this.askFrom = next;
+    }
+
+    /** @return whether a withdrawal may have taken a ban of the scope its reports */
+    private static boolean concerns(SpamserviceClient.@NonNull Withdrawal withdrawal, @Nullable BanScope scope) {
+        return scope != null && (withdrawal.verdict() == null || withdrawal.verdict().equals(scope.verdictType()));
     }
 
     /** @return how many days ago a ban was made, a begun one included: its reports are that much older */

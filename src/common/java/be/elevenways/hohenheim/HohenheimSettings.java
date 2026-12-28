@@ -1158,10 +1158,21 @@ public class HohenheimSettings {
         public static final SettingDefinition<Integer> AUTO_BAN_BUDGET_PER_HOUR =
                 GROUP.buildSetting("auto_ban_budget_per_hour", Integer.class)
             .defaultValue(50)
-            .description("Maximum automatic bans (any trigger: threat scorer, reputation) in a "
+            .description("Maximum automatic bans over what this server sees itself in a "
                 + "sliding hour; when exhausted further auto-bans are suppressed and logged "
                 + "loudly, so a runaway trigger becomes a bounded incident instead of a mass "
                 + "ban of all visitors (minimum 1; manual bans are never limited)")
+            .build();
+
+        // A normal hour brings some 17 over seven servers. A server that was away, or starts anew, catches up on a week
+        // of them, some 2,800: that is no incident, so it fits. A reporter running away is told of within the hour, and
+        // fills the 25,000 addresses the kernel sets were proven with only after eight of them.
+        public static final SettingDefinition<Integer> SHARED_BAN_BUDGET_PER_HOUR =
+                GROUP.buildSetting("shared_ban_budget_per_hour", Integer.class)
+            .defaultValue(3000)
+            .description("Maximum automatic bans over what the other servers reported in a sliding hour, apart from "
+                + "the bans over what this server sees itself; the rest of the other servers' bans waits for room, so "
+                + "a server that reports wildly cannot ban everybody here (minimum 1)")
             .build();
 
         public static final SettingDefinition<Integer> DEFAULT_EVENT_WEIGHT = GROUP.buildSetting("default_event_weight",

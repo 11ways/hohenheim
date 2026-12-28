@@ -690,6 +690,11 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
                 .as("step 3: a budget with room raises nothing").isNull();
             assertThat(BanService.INSTANCE.autoBanBudget().exhausted()).as("step 3: the live budget has room here")
                 .isFalse();
+            AttentionItem waiting = FirewallAttention.sharedBanBudget(new BanService.AutoBanBudget(50, 50, 1));
+            assertThat(waiting).as("step 3: the bans of the other servers have a budget of their own").isNotNull();
+            assertThat(say(waiting.title())).as("step 3").isEqualTo("Bans from the other servers are waiting");
+            assertThat(say(waiting.detail())).as("step 3").startsWith("50 bans were made in the last hour over what"
+                + " your other servers reported");
 
             // 4. A database moved to a shared engine whose old engine could not be removed (DATABASE_MOVE_LEFTOVER):
             //    an item naming the leftover and its host for as long as it lives, leading to the database; none while

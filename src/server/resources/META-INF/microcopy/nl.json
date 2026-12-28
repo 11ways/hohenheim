@@ -16052,7 +16052,7 @@
   "settings.hohenheim.roles.stacks.label": "Stacksrol",
   "settings.hohenheim.roles.stacks.help": "Draait beheerde Docker-stacks en vereist een bereikbare Docker-daemon, die bij het opstarten gecontroleerd wordt.",
   "settings.hohenheim.security.auto_ban_budget_per_hour.label": "Auto-banbudget",
-  "settings.hohenheim.security.auto_ban_budget_per_hour.help": "Maximaal aantal automatische verbanningen, door welke trigger ook, binnen een schuivend uur, waarna verdere automatische verbanningen onderdrukt en gelogd worden; minimaal 1, en handmatige verbanningen worden nooit beperkt.",
+  "settings.hohenheim.security.auto_ban_budget_per_hour.help": "Maximaal aantal automatische blokkades binnen een schuivend uur over wat deze server zelf ziet, waarna verdere onderdrukt en gelogd worden; minimaal 1. Blokkades over wat de andere servers meldden, hebben een eigen budget, en handmatige blokkades worden nooit beperkt.",
   "settings.hohenheim.security.auto_ban_ttl_hours.label": "Eerste verbanning van een programma",
   "settings.hohenheim.security.auto_ban_ttl_hours.help": "Hoe lang de eerste automatische verbanning van een adres duurt wanneer alleen een programma doet wat het deed: wachtwoordbestanden opvragen, gebruikersnamen proberen, sneller fout aanmelden dan iemand typt.",
   "settings.hohenheim.security.auto_ban_person_hours.label": "Eerste verbanning van wie een persoon kan zijn",
@@ -28317,5 +28317,54 @@
   "rolled_back_unnamed_detail": {"text": "Deze app is teruggedraaid: de versie van voor de laatste uitrol draait. Een uitrol brengt de nieuwere terug.", "scope": "app_health"},
   "back_up_waits_wind_down": {"text": "Wacht tot de vorige versie van {$app} haar laatste verzoeken heeft afgehandeld en gestopt is", "scope": "instance"},
   "instance_backup_winding_down": {"text": "Er is geen back-up van {$name} gemaakt: er kwam net een andere versie live en de vorige is nog niet gestopt. Probeer het over enkele minuten opnieuw.", "scope": "violations"},
-  "instance_backup_former_runs": {"text": "Er is geen back-up van {$name} gemaakt: een eerdere versie draait nog naast de versie die bezoekers bedient, waardoor bestanden tijdens de back-up kunnen veranderen. Stop {$name}, start opnieuw en maak dan een back-up.", "scope": "violations"}
+  "instance_backup_former_runs": {"text": "Er is geen back-up van {$name} gemaakt: een eerdere versie draait nog naast de versie die bezoekers bedient, waardoor bestanden tijdens de back-up kunnen veranderen. Stop {$name}, start opnieuw en maak dan een back-up.", "scope": "violations"},
+  "settings.hohenheim.security.shared_ban_budget_per_hour.label": "Budget voor blokkades van de andere servers",
+  "settings.hohenheim.security.shared_ban_budget_per_hour.help": "Maximaal aantal blokkades binnen een schuivend uur over wat uw andere servers meldden, los van de blokkades over wat deze server zelf ziet. De rest wacht op plaats, zodat een server die op hol slaat hier niet iedereen kan blokkeren.",
+  "other_server": {
+    "text": "Geblokkeerd door een andere server van u: {$cause}",
+    "scope": "ban_cause"
+  },
+  "other_server_ssh": {
+    "text": "Geblokkeerd voor SSH door een andere server van u: {$cause}",
+    "scope": "ban_cause"
+  },
+  "shared_ban_budget_subject": {
+    "text": "Blokkades van de andere servers wachten",
+    "scope": "alert"
+  },
+  "shared_ban_budget_body": {
+    "text": "Er zijn het voorbije uur {$budget :integer} blokkades gemaakt over wat uw andere servers meldden, het maximum, dus de rest wacht tot er plaats is. Een van die servers kan op hol geslagen zijn, of deze server haalt in wat hij miste. Blokkades over wat deze server zelf ziet, gaan door.",
+    "scope": "alert"
+  },
+  "spamservice_share_subject": {
+    "text": "Spamservice laat veel vragen onbeantwoord",
+    "scope": "alert"
+  },
+  "spamservice_share_body": {
+    "text": "In de laatste {$minutes :integer} minuten kreeg {$percent :integer}% van de aanroepen voor {$source} geen antwoord, dus bezoekers die uw andere servers blokkeerden, kunnen even binnenraken. Er wordt opnieuw naar hen gevraagd. Laatste fout: {$detail}",
+    "scope": "alert"
+  },
+  "reputation_limit": {
+    "text": "Reputatieverzoeken per minuut",
+    "scope": "spamservice_client"
+  },
+  "spam_client_reputation_limit": {
+    "text": "Hoe vaak per minuut deze client naar een adres mag vragen, en even vaak gebeurtenissen mag melden, meldingen mag terugnemen en de blokkades van andere servers mag opvragen, elk apart geteld. Laat leeg voor de standaard: 6.000 voor een vertrouwde client, 120 voor een andere.",
+    "scope": "help"
+  },
+  "ssh_attacker_banned": [
+    {
+      "text": "Geblokkeerd voor SSH als aanvaller",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Door 1 server geblokkeerd voor SSH als aanvaller}}\n* {{{$count :integer} keer geblokkeerd voor SSH als aanvaller}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Geblokkeerd voor SSH als aanvaller",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ]
 }

@@ -2,11 +2,14 @@ package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
+import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.spamservice.client.Reputation;
+import be.elevenways.spamservice.client.SpamserviceApiException;
 import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.zenit.common.Zenit;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -15,6 +18,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -51,9 +55,25 @@ public final class ReputationBanPolicy {
      * cheap, but without this every request would still queue a job.
      */
     private static final long RECHECK_TTL_MS = 60_000;
+
+    /**
+     * How long a question that got no answer waits, the visitor's own and all of them alike.
+     *
+     * AIDEV-NOTE: no answer says nothing of the visitor, so he is asked about again at his next request once this
+     * passed, never let through for a minute. The wait of all grows with each question in a row left unanswered, so a
+     * spam service that is down gets one question at a time.
+     */
+    private static final Backoff ASK_AGAIN = Backoff.exponential(Duration.ofSeconds(1), 2, Duration.ofMinutes(1))
+        .honouringUpTo(Duration.ofMinutes(5));
+
+    /** What {@link SpamserviceHealth} calls these questions. */
+    private static final String HEALTH_CAPABILITY = "reputation lookup";
     static final int MAX_TRACKED = 50_000;
 
-    /** Reputation lookup seam (the real one wraps {@link SpamserviceClient}). */
+    /**
+     * Reputation lookup seam (the real one is {@link SpamserviceClient#requireReputation}): null, or a
+     * {@link SpamserviceApiException}, for no answer.
+     */
     interface ReputationLookup {
         @Nullable Reputation lookup(@NonNull String ip);
     }
@@ -65,6 +85,18 @@ public final class ReputationBanPolicy {
     interface BanSink {
         void ban(@NonNull String ip, @NonNull ReputationScore score, BanLadder.@NonNull Suspect suspect,
                  @NonNull Duration counted);
+
+        /** Bans the address from SSH alone, over another server's verdict there. */
+        default void banFromSsh(@NonNull String ip, @NonNull Duration counted) {
+        }
+    }
+
+    /**
+     * When an actor may be asked about again.
+     *
+     * @param unanswered how many questions about it in a row got no answer
+     */
+    private record Asked(long again, int unanswered) {
     }
 
     private final LongSupplier clock;
@@ -85,7 +117,7 @@ public final class ReputationBanPolicy {
     private volatile ReputationScore.Settings settings =
         new ReputationScore.Settings(Set.of(), 25, 10, false);
 
-    private final ConcurrentHashMap<String, Long> recentlyChecked = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Asked> recentlyChecked = new ConcurrentHashMap<>();
 
     // AIDEV-NOTE: ONE named daemon platform thread (a serial lane, named exactly
     // "reputation-lookup") runs the lookups in order. Each lookup can block up to the
@@ -103,6 +135,13 @@ public final class ReputationBanPolicy {
     private final AtomicLong droppedLookups = new AtomicLong();
     private volatile long lastDropLogMs = 0;
 
+    /** Until when nobody is asked about, after a question that got no answer. */
+    private volatile long pausedUntil;
+    private final AtomicInteger unansweredInARow = new AtomicInteger();
+
+    /** The visitors nobody was asked about since the last question: the lane tells the health, never a request. */
+    private final AtomicInteger notAsked = new AtomicInteger();
+
     private ReputationBanPolicy() {
         this.clock = Now::millis;
         this.availabilitySource = () -> SpamserviceConnection.get().client() != null;
@@ -114,12 +153,28 @@ public final class ReputationBanPolicy {
         this.positiveWeightSource = () -> Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Security.REPUTATION_POSITIVE_EVENT_WEIGHT);
         this.lookupOverride = null;
-        this.banSink = (ip, score, suspect, counted) -> BanService.INSTANCE.reputationBan(ip, suspect, counted,
-            HohenheimSecurity.reputationCause(score, HohenheimViolations::textOf));
+        this.banSink = new BanSink() {
+            @Override
+            public void ban(@NonNull String ip, @NonNull ReputationScore score, BanLadder.@NonNull Suspect suspect,
+                            @NonNull Duration counted) {
+                BanService.INSTANCE.reputationBan(ip, BanScope.WEB, suspect, counted,
+                    HohenheimSecurity.reputationCause(score, HohenheimViolations::textOf));
+            }
+
+            @Override
+            public void banFromSsh(@NonNull String ip, @NonNull Duration counted) {
+                BanService.INSTANCE.reputationBan(ip, BanScope.SSH, BanLadder.Suspect.PROGRAM, counted,
+                    HohenheimSecurity.verdictCause(BanScope.SSH, BanScope.SSH.verdictType()));
+            }
+        };
         this.executor = this::enqueueLookup;
     }
 
-    /** Offer the lookup to the bounded lane, dropping on overflow. */
+    /**
+     * Offer the lookup to the bounded lane.
+     *
+     * @throws RejectedExecutionException when it is full, so the visitor is asked about at a later request
+     */
     private void enqueueLookup(@NonNull Runnable task) {
         if (this.pendingLookups.incrementAndGet() <= LOOKUP_QUEUE_CAPACITY) {
             this.lookups.fireAndForget(() -> runLookup(task));
@@ -133,6 +188,7 @@ public final class ReputationBanPolicy {
             Blast.log("SECURITY: reputation lookup queue full -",
                 this.droppedLookups.getAndSet(0), "lookup(s) dropped (fail-open)");
         }
+        throw new RejectedExecutionException("the reputation lookup queue is full");
     }
 
     private void runLookup(@NonNull Runnable task) {
@@ -188,11 +244,13 @@ public final class ReputationBanPolicy {
         if (actorKey == null) {
             return;
         }
-        Long last = this.recentlyChecked.putIfAbsent(actorKey, now);
-        if (last != null && now - last < RECHECK_TTL_MS) {
+        Asked last = this.recentlyChecked.get(actorKey);
+        if (last != null && now < last.again()) {
             return;
         }
-        if (last != null && !this.recentlyChecked.replace(actorKey, last, now)) {
+        Asked asking = new Asked(now + RECHECK_TTL_MS, last == null ? 0 : last.unanswered());
+        if (last == null ? this.recentlyChecked.putIfAbsent(actorKey, asking) != null
+                : !this.recentlyChecked.replace(actorKey, last, asking)) {
             return;
         }
         if (this.recentlyChecked.size() > MAX_TRACKED) {
@@ -204,7 +262,39 @@ public final class ReputationBanPolicy {
             this.recentlyChecked.clear();
         }
 
-        this.executor.accept(() -> evaluate(ip, snapshot));
+        if (now < this.pausedUntil) {
+            this.notAsked(actorKey, asking);
+            return;
+        }
+        try {
+            this.executor.accept(() -> evaluate(ip, actorKey, asking, snapshot));
+        } catch (RejectedExecutionException full) {
+            this.notAsked(actorKey, asking);
+        }
+    }
+
+    /** Lets a visitor nobody asked about be asked about soon, and counts him as one without an answer. */
+    private void notAsked(@NonNull String actorKey, @NonNull Asked asking) {
+        this.notAsked.incrementAndGet();
+        this.recentlyChecked.replace(actorKey, asking, new Asked(Math.max(this.pausedUntil,
+            this.clock.getAsLong() + ASK_AGAIN.delayAfter(1).toMillis()), asking.unanswered()));
+    }
+
+    /** No answer came: the visitor is asked about again soon, and nobody at all for a moment. */
+    private void unanswered(@NonNull String actorKey, @NonNull Asked asking, @Nullable String detail,
+                            @Nullable Duration named) {
+        long now = this.clock.getAsLong();
+        this.pausedUntil = now + ASK_AGAIN.delayAfter(this.unansweredInARow.incrementAndGet(), named).toMillis();
+        int times = asking.unanswered() + 1;
+        this.recentlyChecked.replace(actorKey, asking, new Asked(Math.max(this.pausedUntil,
+            now + ASK_AGAIN.delayAfter(times).toMillis()), times));
+        SpamserviceHealth.active().recordFailure(HEALTH_CAPABILITY, detail);
+    }
+
+    private void answered() {
+        this.unansweredInARow.set(0);
+        this.pausedUntil = 0;
+        SpamserviceHealth.active().recordSuccess(HEALTH_CAPABILITY);
     }
 
     /** {@link #noteRequest} for a visitor nobody asked {@link ProtectedVisitors} about yet: one of ours is not noted. */
@@ -215,30 +305,53 @@ public final class ReputationBanPolicy {
     }
 
     /** The async part: pull reputation, keep its facts, and ban when the category sum crosses the threshold. */
-    private void evaluate(@NonNull String ip, ReputationScore.@NonNull Settings settings) {
+    private void evaluate(@NonNull String ip, @NonNull String actorKey, @NonNull Asked asking,
+                          ReputationScore.@NonNull Settings settings) {
         try {
+            SpamserviceHealth.active().recordNotAsked(HEALTH_CAPABILITY, this.notAsked.getAndSet(0));
+            if (this.clock.getAsLong() < this.pausedUntil) {
+                // Queued before the service stopped answering.
+                this.notAsked(actorKey, asking);
+                return;
+            }
             ReputationLookup lookup = resolveLookup();
             if (lookup == null) {
                 return;
             }
-            Reputation reputation = lookup.lookup(ip);
-            if (reputation == null) {
-                // Fail-open: no data (down, unknown, refused) is never a ban
-                // signal -- but sustained failure must not stay silent.
-                SpamserviceHealth.active().recordFailure("reputation lookup", null);
+            Reputation reputation;
+            try {
+                reputation = lookup.lookup(ip);
+            } catch (SpamserviceApiException refused) {
+                if (refused.status() == 400) {
+                    // An answer: it knows nothing of what it cannot read as an address.
+                    this.answered();
+                } else {
+                    this.unanswered(actorKey, asking, refused.getMessage(), refused.retryAfter());
+                }
                 return;
             }
-            SpamserviceHealth.active().recordSuccess("reputation lookup");
+            if (reputation == null) {
+                // Fail-open: no data (down, refused) is never a ban
+                // signal -- but sustained failure must not stay silent.
+                this.unanswered(actorKey, asking, null, null);
+                return;
+            }
+            this.answered();
+            this.recentlyChecked.replace(actorKey, asking, new Asked(asking.again(), 0));
             VisitorFacts.INSTANCE.learn(ip, reputation);
             if (!settings.enabled()) {
                 return;
             }
 
+            Duration counted = Duration.ofDays(reputation.windowDays());
+            if (ReputationScore.bannedOverSsh(reputation)) {
+                this.banSink.banFromSsh(ip, counted);
+            }
             ReputationScore score = ReputationScore.calculate(reputation, settings);
             if (!score.reaches(settings)) {
                 return;
             }
-            this.banSink.ban(ip, score, score.suspect(settings), Duration.ofDays(reputation.windowDays()));
+            this.banSink.ban(ip, score, score.suspect(settings), counted);
         } catch (RuntimeException e) {
             // The lookup contract is fail-open; anything else must not kill the job runner.
             Blast.log("SECURITY: reputation evaluation failed for", ip, "-", e.getMessage());
@@ -246,16 +359,26 @@ public final class ReputationBanPolicy {
     }
 
     /**
-     * Asks anew, past every cache, whether what is reported of an address still earns a ban.
+     * Asks anew, past every cache, whether what is reported of an address still earns a ban in a scope.
      *
      * @param extraDays how many days older than usual a report may be and count, for a ban made that long ago
      * @return null when the service does not answer or no reputation bans anybody here
      */
-    @Nullable Boolean stillEarnsBan(@NonNull SpamserviceClient client, @NonNull String ip, int extraDays) {
+    @Nullable Boolean stillEarnsBan(@NonNull SpamserviceClient client, @NonNull String ip, int extraDays,
+                                  @NonNull BanScope scope) {
         refreshSettings();
         ReputationScore.Settings snapshot = this.settings;
         Reputation reputation = snapshot.enabled() ? client.reputationNow(ip, extraDays) : null;
-        return reputation == null ? null : ReputationScore.calculate(reputation, snapshot).reaches(snapshot);
+        return reputation == null ? null : switch (scope) {
+            case WEB -> ReputationScore.calculate(reputation, snapshot).reaches(snapshot);
+            case SSH -> ReputationScore.bannedOverSsh(reputation);
+        };
+    }
+
+    /** @return what bans over other servers' reports go by now; no categories where nobody is banned over them */
+    ReputationScore.@NonNull Settings settings() {
+        refreshSettings();
+        return this.settings;
     }
 
     private @Nullable ReputationLookup resolveLookup() {
@@ -263,7 +386,7 @@ public final class ReputationBanPolicy {
             return this.lookupOverride;
         }
         SpamserviceClient current = this.clientSource.get();
-        return current != null ? current::reputation : null;
+        return current != null ? current::requireReputation : null;
     }
 
     private void refreshSettings() {
@@ -285,6 +408,9 @@ public final class ReputationBanPolicy {
     /** Test seam: forget throttle state and force a settings re-read. */
     void resetForTests() {
         this.recentlyChecked.clear();
+        this.pausedUntil = 0;
+        this.unansweredInARow.set(0);
+        this.notAsked.set(0);
         this.settingsReadAt = 0;
     }
 }

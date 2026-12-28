@@ -134,4 +134,40 @@ class SpamserviceHealthTest {
         health.recordSuccess("reputation lookup");
         // Reaching here without an exception is the assertion.
     }
+
+    @Test
+    void aServiceThatLeavesATenthUnansweredIsToldOnceAndThatItIsOverOnce() {
+        SpamserviceHealth health = newHealth();
+        // 1. Nine of 99 unanswered, never two in a row: too few questions to say anything.
+        ask(health, 90, 9);
+        assertThat(sent).as("step 1").isEmpty();
+        // 2. The hundredth question and more: a tenth is told, once.
+        ask(health, 10, 3);
+        assertThat(sent).as("step 2").containsExactly("spamservice_outage");
+        ask(health, 10, 5);
+        assertThat(sent).as("step 2: once").hasSize(1);
+        // 3. Over once at most a twentieth of the last fifteen minutes is left without an answer.
+        ask(health, 200, 0);
+        assertThat(sent).as("step 3: 17 of 327 is over a twentieth").hasSize(1);
+        ask(health, 40, 0);
+        assertThat(sent).as("step 3").containsExactly("spamservice_outage", "spamservice_recovered");
+        // 4. Questions nobody was asked count as unanswered ones; what is older than fifteen minutes does not.
+        now.addAndGet(16 * 60_000);
+        ask(health, 95, 0);
+        health.recordNotAsked("reputation lookup", 20);
+        ask(health, 1, 1);
+        assertThat(sent).as("step 4").hasSize(3).last().isEqualTo("spamservice_outage");
+    }
+
+    /** Asks in turns, so no two questions in a row stay unanswered. */
+    private static void ask(SpamserviceHealth health, int answered, int unanswered) {
+        for (int i = 0; i < Math.max(answered, unanswered); i++) {
+            if (i < unanswered) {
+                health.recordFailure("reputation lookup", "429");
+            }
+            if (i < answered) {
+                health.recordSuccess("reputation lookup");
+            }
+        }
+    }
 }

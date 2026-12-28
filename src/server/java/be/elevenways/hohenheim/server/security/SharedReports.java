@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.spamservice.client.ReportedVerdicts;
 import be.elevenways.zenit.server.security.SecurityEvent;
 import be.elevenways.zenit.server.security.SecurityEventDisclosure;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -30,7 +31,7 @@ public final class SharedReports implements SecurityEventDisclosure {
     public static final String SIGNAL_DETAIL = "signal";
 
     /** The detail of a ban that says which event type earned it. */
-    static final String EVIDENCE_DETAIL = "evidence";
+    static final String EVIDENCE_DETAIL = ReportedVerdicts.EVIDENCE_DETAIL;
 
     /** The details that name no site, path, server or person. */
     private static final Set<String> NAMELESS_DETAILS = Set.of(SIGNAL_DETAIL, EVIDENCE_DETAIL);

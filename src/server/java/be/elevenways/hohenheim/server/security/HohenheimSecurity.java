@@ -96,6 +96,7 @@ public final class HohenheimSecurity {
         if (HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL)) {
             KnownPeople.INSTANCE.boot();
             BanService.INSTANCE.boot();
+            SharedVerdicts.INSTANCE.start();
             // The sshd tail is ENFORCEMENT-tier too: it exists to produce bans, and a
             // node that does not enforce them has no reason to read another daemon's log.
             if (HohenheimSettings.isOn(HohenheimSettings.Security.SSH_WATCH_ENABLED)) {
@@ -161,6 +162,7 @@ public final class HohenheimSecurity {
         keys.put(SecurityEventTypes.SITE_LOGIN_FAILED, "site_login_failed");
         keys.put(SecurityEventTypes.SITE_LOGIN_ATTEMPT, "site_login_attempt");
         keys.put(SecurityEventTypes.ATTACKER_BANNED, "attacker_banned");
+        keys.put(BanScope.SSH_ATTACKER_BANNED, "ssh_attacker_banned");
         keys.put(SecurityEventTypes.AUTH_LOGIN_FAILED, "login_failed");
         keys.put(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, "login_succeeded");
         keys.put(SecurityEventTypes.AUTH_LOCKOUT, "lockout");
@@ -226,6 +228,19 @@ public final class HohenheimSecurity {
         }
         return words.apply(HohenheimMicrocopy.BAN_CAUSE.of("reputation").withArg("count", events)
             .withArg("kinds", String.join(", ", kinds)));
+    }
+
+    /**
+     * The reason of a ban another of our servers made first, in words: from what, and over what it did there.
+     *
+     * @param evidence the event type that earned it there
+     */
+    static @NonNull String verdictCause(@NonNull BanScope scope, @NonNull String evidence) {
+        Microcopy cause = switch (scope) {
+            case WEB -> HohenheimMicrocopy.BAN_CAUSE.of("other_server");
+            case SSH -> HohenheimMicrocopy.BAN_CAUSE.of("other_server_ssh");
+        };
+        return HohenheimViolations.textOf(cause.withArg("cause", HohenheimViolations.textOf(labelOf(evidence))));
     }
 
     /** @return the event type in words: this application's label, else a description registered for it, else itself */
@@ -304,8 +319,9 @@ public final class HohenheimSecurity {
      * What sshd told of a visitor that failed to sign in: scored, and its shared reputation looked up as a web
      * visitor's is.
      *
-     * AIDEV-NOTE: a ban over that reputation refuses the address at the sites ({@link BanScope#WEB}); its SSH is
-     * refused by the score of what it does there alone.
+     * AIDEV-NOTE: over that reputation the sites refuse the address ({@link BanScope#WEB}) and its SSH is refused only
+     * where another server banned it from its SSH ({@link ReputationScore#bannedOverSsh}), whichever door it was looked
+     * up at.
      */
     public static void failedAtSsh(@NonNull String type, @NonNull String ip) {
         ReputationBanPolicy.INSTANCE.noteVisitor(ip);

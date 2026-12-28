@@ -73,6 +73,7 @@ class BanServiceTest {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.BANS_ENABLED, true);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of());
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR, 50);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SHARED_BAN_BUDGET_PER_HOUR, 3000);
     }
 
     private final List<String> notifications = new ArrayList<>();
@@ -400,13 +401,13 @@ class BanServiceTest {
 
     @Test
     void ipv6RotationsInOneSlash64ConsumeOneAutoBanSlot() {
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR, 2);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SHARED_BAN_BUDGET_PER_HOUR, 2);
         BanService service = newService(false);
 
-        service.reputationBan("2001:db8:55:66::1", PROGRAM, REPORTS_COUNT, "first address");
-        service.reputationBan("2001:db8:55:66::ffff", PROGRAM, REPORTS_COUNT, "same actor");
-        service.reputationBan("192.0.2.65", PROGRAM, REPORTS_COUNT, "second unique");
-        service.reputationBan("192.0.2.66", PROGRAM, REPORTS_COUNT, "over budget");
+        service.reputationBan("2001:db8:55:66::1", BanScope.WEB, PROGRAM, REPORTS_COUNT, "first address");
+        service.reputationBan("2001:db8:55:66::ffff", BanScope.WEB, PROGRAM, REPORTS_COUNT, "same actor");
+        service.reputationBan("192.0.2.65", BanScope.WEB, PROGRAM, REPORTS_COUNT, "second unique");
+        service.reputationBan("192.0.2.66", BanScope.WEB, PROGRAM, REPORTS_COUNT, "over budget");
 
         BanModel bans = Models.get(BanModel.class);
         assertThat(bans.find().where(BanModel.IP.eq("2001:db8:55:66::/64")).count()).isEqualTo(1);
@@ -416,18 +417,18 @@ class BanServiceTest {
 
     @Test
     void concurrentIpv6RotationsSerializeIntoOneCompletedSlot() throws Exception {
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR, 2);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SHARED_BAN_BUDGET_PER_HOUR, 2);
         BanService service = newService(false);
         int workers = 12;
         // Racers.values() fails with a rotation's own failure: every rotation completed.
         Racers.race("twelve concurrent IPv6 rotations", Duration.ofSeconds(30), workers, slot -> {
-            service.reputationBan("2001:db8:77:88::" + Integer.toHexString(slot + 1), PROGRAM, REPORTS_COUNT,
-                "concurrent rotation");
+            service.reputationBan("2001:db8:77:88::" + Integer.toHexString(slot + 1), BanScope.WEB, PROGRAM,
+                REPORTS_COUNT, "concurrent rotation");
             return null;
         }).values();
 
-        service.reputationBan("192.0.2.71", PROGRAM, REPORTS_COUNT, "second unique");
-        service.reputationBan("192.0.2.72", PROGRAM, REPORTS_COUNT, "over budget");
+        service.reputationBan("192.0.2.71", BanScope.WEB, PROGRAM, REPORTS_COUNT, "second unique");
+        service.reputationBan("192.0.2.72", BanScope.WEB, PROGRAM, REPORTS_COUNT, "over budget");
         BanModel bans = Models.get(BanModel.class);
         assertThat(bans.find().where(BanModel.IP.eq("2001:db8:77:88::/64")).count()).isEqualTo(1);
         assertThat(bans.find().where(BanModel.IP.eq("192.0.2.71")).count()).isEqualTo(1);
@@ -436,7 +437,7 @@ class BanServiceTest {
 
     @Test
     void nftFailureRollsBackTheRowAndDoesNotConsumeABudgetSlot() {
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR, 1);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SHARED_BAN_BUDGET_PER_HOUR, 1);
         java.util.concurrent.atomic.AtomicBoolean fail = new java.util.concurrent.atomic.AtomicBoolean(true);
         NftService nft = new NftService((args, stdin) -> fail.get()
             ? new NftRunner.Result(1, "", "injected failure")
@@ -444,13 +445,13 @@ class BanServiceTest {
         BanService service = new BanService(nft, Now::millis,
             (event, subject, message) -> notifications.add(event.token()));
 
-        service.reputationBan("192.0.2.67", PROGRAM, REPORTS_COUNT, "nft fails");
+        service.reputationBan("192.0.2.67", BanScope.WEB, PROGRAM, REPORTS_COUNT, "nft fails");
         assertThat(Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("192.0.2.67")).count()).isZero();
 
         fail.set(false);
-        service.reputationBan("192.0.2.68", PROGRAM, REPORTS_COUNT, "completed");
-        service.reputationBan("192.0.2.69", PROGRAM, REPORTS_COUNT, "over budget");
+        service.reputationBan("192.0.2.68", BanScope.WEB, PROGRAM, REPORTS_COUNT, "completed");
+        service.reputationBan("192.0.2.69", BanScope.WEB, PROGRAM, REPORTS_COUNT, "over budget");
         assertThat(Models.get(BanModel.class).find()
             .where(BanModel.IP.eq("192.0.2.68")).count()).isEqualTo(1);
         assertThat(Models.get(BanModel.class).find()
@@ -544,14 +545,14 @@ class BanServiceTest {
         service.autoBan(ip, "proxy.probe", PROGRAM, "first");
         service.lift(service.blockingNow(ip).getFirst(), "Test Admin");
         service.autoBan(ip, "proxy.probe", PROGRAM, "scorer");
-        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "reputation");
+        service.reputationBan(ip, BanScope.WEB, PROGRAM, REPORTS_COUNT, "reputation");
         assertThat(service.blockingNow(ip)).as("step 1").isEmpty();
 
         // 2. A person's new ban works, and its own lift holds the same way.
         Row manual = service.createBan(ip, "again", BanModel.SOURCE_MANUAL, null, null);
         assertThat(service.isBanned(ip)).as("step 2: banned").isTrue();
         service.lift(manual, "Test Admin");
-        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "reputation");
+        service.reputationBan(ip, BanScope.WEB, PROGRAM, REPORTS_COUNT, "reputation");
         assertThat(service.blockingNow(ip)).as("step 2: lifted holds").isEmpty();
 
         // 3. A ban a person made and that ran out ends the hold: the next automatic ban is made.
@@ -559,14 +560,14 @@ class BanServiceTest {
         Models.get(BanModel.class).find().where(BanModel.ID.eq(brief.get(BanModel.ID)))
             .assign(BanModel.EXPIRES_AT, Now.instant().minusSeconds(1)).updateAll();
         service.deactivateExpired();
-        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "after");
+        service.reputationBan(ip, BanScope.WEB, PROGRAM, REPORTS_COUNT, "after");
         assertThat(service.blockingNow(ip)).as("step 3").singleElement()
             .satisfies(ban -> assertThat(ban.get(BanModel.REASON)).isEqualTo("after"));
 
         // 4. A lift over a day old holds off nothing this server sees anew, but still what the shared database counts.
         Row late = service.blockingNow(ip).getFirst();
         liftAgo(service, late, Duration.ofHours(25));
-        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "still counted");
+        service.reputationBan(ip, BanScope.WEB, PROGRAM, REPORTS_COUNT, "still counted");
         assertThat(service.blockingNow(ip)).as("step 4: the reports of before the lift").isEmpty();
         service.autoBan(ip, "proxy.probe", PROGRAM, "a day later");
         assertThat(service.blockingNow(ip)).as("step 4: new evidence").singleElement()
@@ -575,13 +576,13 @@ class BanServiceTest {
         // 5. It holds the reputation off for the 7 days its answer counts, and never less than a day.
         Row last = service.blockingNow(ip).getFirst();
         liftAgo(service, last, Duration.ofDays(7).minusHours(1));
-        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "still counted");
+        service.reputationBan(ip, BanScope.WEB, PROGRAM, REPORTS_COUNT, "still counted");
         assertThat(service.blockingNow(ip)).as("step 5: the seventh day").isEmpty();
         liftAgo(service, last, Duration.ofHours(23));
-        service.reputationBan(ip, PROGRAM, Duration.ZERO, "no window told");
+        service.reputationBan(ip, BanScope.WEB, PROGRAM, Duration.ZERO, "no window told");
         assertThat(service.blockingNow(ip)).as("step 5: an answer without its window").isEmpty();
         liftAgo(service, last, Duration.ofDays(7).plusHours(1));
-        service.reputationBan(ip, PROGRAM, REPORTS_COUNT, "reported since");
+        service.reputationBan(ip, BanScope.WEB, PROGRAM, REPORTS_COUNT, "reported since");
         assertThat(service.blockingNow(ip)).as("step 5: past the window").singleElement()
             .satisfies(ban -> assertThat(ban.get(BanModel.REASON)).startsWith("reported since"));
     }
@@ -637,9 +638,9 @@ class BanServiceTest {
 
             // 5. Another server's evidence never climbs: 30 days for a program's, a day for the rest, every time.
             for (int time = 0; time < 3; time++) {
-                service.reputationBan("192.0.2.84", PROGRAM, REPORTS_COUNT, "reported");
+                service.reputationBan("192.0.2.84", BanScope.WEB, PROGRAM, REPORTS_COUNT, "reported");
                 requireLength(service, "192.0.2.84", Duration.ofDays(30));
-                service.reputationBan("192.0.2.85", PERSON, REPORTS_COUNT, "reported");
+                service.reputationBan("192.0.2.85", BanScope.WEB, PERSON, REPORTS_COUNT, "reported");
                 requireLength(service, "192.0.2.85", Duration.ofDays(1));
                 pass(Duration.ofDays(30));
             }
@@ -728,7 +729,7 @@ class BanServiceTest {
             () -> false), Now::millis, (event, subject, message) -> { }, Runnable::run, address -> {
                 asked.add(address);
                 return address.equals("192.0.2.92") || address.equals("2001:db8:92:1::");
-            }, (banId, address, at) -> { });
+            }, (banId, address, scope, alone, at) -> { });
         List<SecurityEvent> reported = new CopyOnWriteArrayList<>();
         SecurityEventSink sink = reported::add;
         SecurityEvents.addSink(sink);
@@ -767,16 +768,16 @@ class BanServiceTest {
             service.autoBan("192.0.2.93", "auth.login_failed", PERSON, "nobody knows it");
             requireLength(service, "192.0.2.93", Duration.ofHours(1));
 
-            // 5. A web ban over what only a program does is told to the other servers once, an IPv6 one by an address;
-            //    what a person could have done, a ban over their own reports and an SSH ban are not.
+            // 5. A ban over what only a program does is told to the other servers once, an IPv6 one by an address, one
+            //    from SSH as such; what a person could have done and a ban over their own reports are not.
             service.autoBan("2001:db8:94:1::8", "proxy.probe", PROGRAM, "scanned");
             service.autoBan("2001:db8:94:1::9", "proxy.probe", PROGRAM, "scanned");
-            service.reputationBan("192.0.2.95", PROGRAM, REPORTS_COUNT, "reported");
+            service.reputationBan("192.0.2.95", BanScope.WEB, PROGRAM, REPORTS_COUNT, "reported");
             service.autoBan("192.0.2.96", SecurityEventTypes.SSH_INVALID_USER, PROGRAM, "tried names");
             requireLength(service, "192.0.2.96", Duration.ofDays(30));
-            assertThat(reported).as("step 5").allMatch(event ->
-                event.type().equals(SecurityEventTypes.ATTACKER_BANNED)).extracting(SecurityEvent::remoteIp)
-                .containsExactly("192.0.2.90", "192.0.2.92", "2001:db8:94:1::");
+            assertThat(reported).as("step 5").extracting(event -> event.type() + " " + event.remoteIp())
+                .containsExactly("proxy.attacker_banned 192.0.2.90", "proxy.attacker_banned 192.0.2.92",
+                    "proxy.attacker_banned 2001:db8:94:1::", "ssh.attacker_banned 192.0.2.96");
 
             // 6. A restart still knows them; 31 days later nobody does, and the row is gone.
             pass(Duration.ofDays(30));

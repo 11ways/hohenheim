@@ -70,16 +70,19 @@ public final class FakeSpamservice implements AutoCloseable {
     private final List<String> received = new CopyOnWriteArrayList<>();
     /** Per sample, the score a rescore gives it. */
     private final Map<String, Integer> rescores = new ConcurrentHashMap<>();
-    /** Every report this Hohenheim took back, in order: the address and up to when. */
-    private final List<Map.Entry<String, Long>> takenBack = new CopyOnWriteArrayList<>();
+    /** Every report this Hohenheim took back, in order. */
+    private final List<TakenBack> takenBack = new CopyOnWriteArrayList<>();
     /** The addresses other servers took their reports back about, each with when they said so, in that order. */
-    private final List<Map.Entry<String, Long>> takenBackElsewhere = new CopyOnWriteArrayList<>();
+    private final List<TakenBack> takenBackElsewhere = new CopyOnWriteArrayList<>();
     /** What other servers still report of an address, by address; a count below zero answers 503 about it. */
     private final Map<String, Reported> reported = new ConcurrentHashMap<>();
     /** Every address whose reputation was asked, in order. */
     private final List<String> asked = new CopyOnWriteArrayList<>();
     private volatile CountDownLatch answersReputationAfter = new CountDownLatch(0);
     private volatile boolean knowsWithdrawals = true;
+    private volatile boolean knowsVerdicts = true;
+    /** How often it refused to take back one verdict alone. */
+    private final AtomicInteger verdictsRefused = new AtomicInteger();
     /** How often it answered that it knows no withdrawals. */
     private final AtomicInteger withdrawalsUnknown = new AtomicInteger();
     /** The keys it accepts: {@link #KEY}, and an own app's it stands in for. */
@@ -91,6 +94,15 @@ public final class FakeSpamservice implements AutoCloseable {
 
     /** So many events of one type. */
     private record Reported(String type, int count) {
+    }
+
+    /**
+     * Reports taken back.
+     *
+     * @param verdict the one verdict they were of, null for everything reported of the address
+     * @param at      up to when, or when another server said so
+     */
+    public record TakenBack(String ip, @Nullable String verdict, long at) {
     }
 
     private FakeSpamservice(Map<String, HttpHandler> own) throws IOException {
@@ -124,11 +136,21 @@ public final class FakeSpamservice implements AutoCloseable {
             } else if ("GET".equals(exchange.getRequestMethod())) {
                 long since = Long.parseLong(query(exchange).getOrDefault("since", "0"));
                 answer(exchange, 200, Map.of("withdrawals", this.takenBackElsewhere.stream()
-                    .filter(told -> told.getValue() >= since)
-                    .map(told -> Map.of("ip", told.getKey(), "at", told.getValue())).toList()));
+                    .filter(told -> told.at() >= since).map(told -> told.verdict() == null
+                        ? Map.of("ip", told.ip(), "at", told.at())
+                        : Map.of("ip", told.ip(), "at", told.at(), "verdict", told.verdict())).toList()));
             } else {
                 String body = body(exchange);
-                this.takenBack.add(Map.entry(String.valueOf(field(body, "ip")), Long.valueOf(field(body, "up_to"))));
+                String verdict = field(body, "verdict");
+                if (verdict != null && !this.knowsVerdicts) {
+                    // The service from before verdicts looks for the moment beside the address, and finds none.
+                    this.verdictsRefused.incrementAndGet();
+                    answer(exchange, 400, Map.of("error", Map.of("code", "invalid_request", "message",
+                        "ip (a literal address) and up_to are required")));
+                    return;
+                }
+                this.takenBack.add(new TakenBack(String.valueOf(field(body, "ip")), verdict,
+                    Long.parseLong(field(body, "up_to"))));
                 answer(exchange, 200, Map.of("withdrawn", true));
             }
         });
@@ -226,14 +248,24 @@ public final class FakeSpamservice implements AutoCloseable {
         this.accepted.add(key);
     }
 
-    /** @return every report this Hohenheim took back, in order: the address and up to when */
-    public List<Map.Entry<String, Long>> takenBack() {
+    /** @return every report this Hohenheim took back, in order */
+    public List<TakenBack> takenBack() {
         return this.takenBack;
     }
 
     /** Has it know withdrawals, or answer 404 as one from before them does. */
     public void knowsWithdrawals(boolean knows) {
         this.knowsWithdrawals = knows;
+    }
+
+    /** Has it take back one verdict alone, or refuse that as one from before verdicts does. */
+    public void knowsVerdicts(boolean knows) {
+        this.knowsVerdicts = knows;
+    }
+
+    /** @return how often it refused to take back one verdict alone */
+    public int verdictsRefused() {
+        return this.verdictsRefused.get();
     }
 
     /** @return how often it answered that it knows no withdrawals */
@@ -243,8 +275,13 @@ public final class FakeSpamservice implements AutoCloseable {
 
     /** Says another server took its reports about an address back; {@code left} probes are still reported by others. */
     public void takenBackElsewhere(String ip, int left) {
-        this.takenBackElsewhere.add(Map.entry(ip, Now.millis()));
+        this.takenBackElsewhere.add(new TakenBack(ip, null, Now.millis()));
         this.reports(ip, left);
+    }
+
+    /** Says another server took one verdict about an address back; nothing is said of what is still reported. */
+    public void takenBackElsewhere(String ip, String verdict) {
+        this.takenBackElsewhere.add(new TakenBack(ip, verdict, Now.millis()));
     }
 
     /** Has it answer that others report so many probes of an address; 503 for a number below zero. */
@@ -557,6 +594,8 @@ public final class FakeSpamservice implements AutoCloseable {
         }
         client.put("allowed_languages", field(body, "allowed_languages"));
         client.put("spam_threshold", Integer.valueOf(field(body, "spam_threshold")));
+        String limit = field(body, "reputation_limit");
+        client.put("reputation_limit", limit == null ? null : Integer.valueOf(limit));
         client.put("notes", field(body, "notes"));
         client.put("revision", "r" + revision);
     }

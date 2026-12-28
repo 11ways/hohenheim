@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.security;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.ui.BadgeColor;
@@ -40,6 +41,14 @@ public enum BanScope {
     SSH("ssh", "SSH", "terminal", ColorHue.PURPLE);
 
     /**
+     * What a server reports of an address it banned from its SSH over what only a program does.
+     *
+     * AIDEV-NOTE: a type of its own beside core's {@link SecurityEventTypes#ATTACKER_BANNED}, never that one with a
+     * detail: a Hohenheim that does not know the difference bans the address of THAT one from every site.
+     */
+    public static final String SSH_ATTACKER_BANNED = "ssh.attacker_banned";
+
+    /**
      * The event types whose crossing means the actor was attacking SSH, derived from core's
      * own constants rather than re-spelled here.
      */
@@ -49,7 +58,8 @@ public enum BanScope {
         SecurityEventTypes.SSH_PUBLICKEY_FAILED,
         SecurityEventTypes.SSH_PREAUTH_ABORT,
         SecurityEventTypes.SSH_MAX_ATTEMPTS,
-        SecurityEventTypes.SSH_PROTOCOL_ABUSE);
+        SecurityEventTypes.SSH_PROTOCOL_ABUSE,
+        SSH_ATTACKER_BANNED);
 
     private final String token;
     private final String displayName;
@@ -86,6 +96,19 @@ public enum BanScope {
     /** The localized label an operator reads. */
     public @NonNull Microcopy label() {
         return HohenheimMicrocopy.BAN_SCOPE.of(this.token);
+    }
+
+    /** @return the event type a ban in this scope is told to the other servers with */
+    public @NonNull String verdictType() {
+        return switch (this) {
+            case WEB -> SecurityEventTypes.ATTACKER_BANNED;
+            case SSH -> SSH_ATTACKER_BANNED;
+        };
+    }
+
+    /** @return the scope another server's verdict bans in, null for one this build does not know: it bans nowhere */
+    public static @Nullable BanScope ofVerdict(@NonNull String eventType) {
+        return BlastCollection.first(values(), scope -> scope.verdictType().equals(eventType));
     }
 
     /** Every token, in declaration order, for surfaces that enumerate the vocabulary. */
