@@ -378,7 +378,7 @@ public final class BanParts {
     private static @NonNull Object create(@NonNull RowWriteCall call) {
         Map<String, Object> values = call.values();
         String ip = values.get(BanModel.IP.getName()) instanceof String text ? text.trim() : "";
-        requireBannable(ip);
+        requireBannable(ip, values.get(REFUSES.getName()));
         Row ban = banManually(ip, values.get(BanModel.REASON.getName()), values.get(DURATION_NAME),
             values.get(REFUSES.getName()));
         return Objects.requireNonNull(ban.get(BanModel.ID), "Ban save did not populate the id");
@@ -386,12 +386,13 @@ public final class BanParts {
 
     /**
      * Refuses an address no manual ban may block (this installation's own, a private one, one on the never-ban list),
-     * naming the ip, as the panel's form does.
+     * and a delivery network's server from everything, naming the ip, as the panel's form does.
      *
+     * @param refuses the scope's token as the form or the tool has it, null for its default
      * @throws Violations on the ip, saying why
      */
-    static void requireBannable(@NonNull String ip) {
-        Microcopy problem = BanService.protection(ip);
+    static void requireBannable(@NonNull String ip, @Nullable Object refuses) {
+        Microcopy problem = BanService.INSTANCE.refusalOf(ip, scopeOf(refuses));
         if (problem != null) {
             throw Violations.ofField(BanModel.IP.getName(), ip,
                 HohenheimMicrocopy.VIOLATIONS.of("ban_ip_refused").withArg("reason", problem));

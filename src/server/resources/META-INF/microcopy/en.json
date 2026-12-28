@@ -4973,6 +4973,9 @@
   "ban_refusal_linked_range": {"text": "contains the address of a linked server", "scope": "violations"},
   "ban_refusal_needed": {"text": "an address this server needs itself, such as its name server", "scope": "violations"},
   "ban_refusal_needed_range": {"text": "contains an address this server needs itself, such as its name server", "scope": "violations"},
+  "ban_refusal_edge": {"text": "the address of a delivery network such as Cloudflare or Fastly: this server fetches its own downloads from there. Block it from the websites or SSH alone", "scope": "violations"},
+  "shared_exit": {"text": "{$cause}. Many people share this address, so the ban is short and only where it was seen", "scope": "ban_cause"},
+  "delivery_network": {"text": "{$cause}. This is a server of a delivery network such as Cloudflare, so the ban is short and only where it was seen", "scope": "ban_cause"},
   "ban_ip_refused": {
     "text": "This IP cannot be banned: {$reason}",
     "scope": "violations"

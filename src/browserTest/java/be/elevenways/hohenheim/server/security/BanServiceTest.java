@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.model.KnownAddressModel;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
+import be.elevenways.hohenheim.security.AddressUse;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.testsupport.thread.Racers;
@@ -31,7 +32,9 @@ import org.junit.jupiter.api.Test;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -58,7 +61,7 @@ class BanServiceTest {
     private static final BanLadder.Suspect PERSON = BanLadder.Suspect.PERHAPS_A_PERSON;
 
     /** Over how long the shared database counts reports in these tests, as its answer says. */
-    private static final Duration REPORTS_COUNT = Duration.ofDays(7);
+    private static final BanService.Reports REPORTS_COUNT = new BanService.Reports(Duration.ofDays(7), null);
 
     private static boolean initialized = false;
 
@@ -581,7 +584,7 @@ class BanServiceTest {
         service.reputationBan(ip, BanScope.WEB, PROGRAM, REPORTS_COUNT, "still counted");
         assertThat(service.blockingNow(ip)).as("step 5: the seventh day").isEmpty();
         liftAgo(service, last, Duration.ofHours(23));
-        service.reputationBan(ip, BanScope.WEB, PROGRAM, Duration.ZERO, "no window told");
+        service.reputationBan(ip, BanScope.WEB, PROGRAM, new BanService.Reports(Duration.ZERO, null), "no window told");
         assertThat(service.blockingNow(ip)).as("step 5: an answer without its window").isEmpty();
         liftAgo(service, last, Duration.ofDays(7).plusHours(1));
         service.reputationBan(ip, BanScope.WEB, PROGRAM, REPORTS_COUNT, "reported since");
@@ -1000,6 +1003,115 @@ class BanServiceTest {
         } finally {
             Now.setOffset(start);
         }
+    }
+
+    /**
+     * An address many people come through is refused one place alone, for an hour and a day when it comes back, whoever
+     * banned it; what was reported before its last ban ended bans nobody again.
+     */
+    @Test
+    void anAddressManyPeopleShareIsBannedBrieflyAndFromOnePlace() {
+        Map<String, AddressUse> uses = new HashMap<>();
+        AddressUses told = new AddressUses() {
+            @Override
+            public AddressUse known(String address) {
+                return uses.get(address) == AddressUse.DELIVERY_NETWORK ? AddressUse.DELIVERY_NETWORK : null;
+            }
+
+            @Override
+            public AddressUse ask(String address) {
+                // Null is "nobody can say yet", which ends a sweep's asking, so it is said of the named ones alone.
+                return uses.getOrDefault(address, AddressUse.ONE_VISITOR);
+            }
+        };
+        BanService service = new BanService(new NftService((args, stdin) -> {
+            nftCommands.addAll(NftCommands.of(args, stdin));
+            return new NftRunner.Result(0, "", "");
+        }, () -> true), Now::millis, (event, subject, message) -> { }, Runnable::run, address -> false,
+            (banId, address, scope, alone, at) -> { }, told);
+        String table = NftService.table();
+        String exit = "198.51.100.150";
+        String late = "198.51.100.151";
+        String edge = "198.51.100.152";
+        uses.put(exit, AddressUse.SHARED_EXIT);
+        uses.put(edge, AddressUse.DELIVERY_NETWORK);
+        uses.put(late, null);
+        Duration start = Now.offset();
+        try {
+            // 1. Over what only a program does: an hour, the sites alone, and the ban says why.
+            service.autoBan(exit, "proxy.probe", PROGRAM, "probed");
+            Row first = service.blockingNow(exit).getFirst();
+            assertThat(scopes(service, exit)).as("step 1").containsExactly(BanScope.WEB);
+            assertThat(lengthOf(first)).as("step 1").isEqualTo(Duration.ofHours(1));
+            assertThat(first.get(BanModel.REASON)).as("step 1").startsWith("probed. ").contains("Many people share");
+
+            // 2. Two hours on, what was reported before that ban ended bans nobody; something newer does, for a day from
+            // the moment it was seen.
+            pass(Duration.ofHours(2));
+            Instant answered = Now.instant().minus(Duration.ofMinutes(90));
+            service.reputationBan(exit, BanScope.WEB, PROGRAM, new BanService.Reports(Duration.ofDays(7), answered), "old");
+            assertThat(service.blockingNow(exit)).as("step 2: answered already").isEmpty();
+            Instant newer = Now.instant().minus(Duration.ofMinutes(30));
+            service.verdictBan(exit, BanScope.WEB, new BanService.Reports(Duration.ofDays(7), newer), "a verdict");
+            assertThat(scopes(service, exit)).as("step 2").containsExactly(BanScope.WEB);
+            assertThat(lengthOf(service.blockingNow(exit).getFirst())).as("step 2: a day from when it was seen")
+                .isBetween(Duration.ofMinutes(23 * 60 + 29), Duration.ofMinutes(23 * 60 + 30));
+
+            // 3. A login guessed from there closes SSH alone.
+            service.autoBan(exit, "ssh.invalid_user", PROGRAM, "guessed");
+            assertThat(scopes(service, exit)).as("step 3").containsExactlyInAnyOrder(BanScope.WEB, BanScope.SSH);
+
+            // 4. Learned after the ban: over everything first, then the sites alone, in the kernel too.
+            service.autoBan(late, "proxy.probe", PROGRAM, "probed");
+            assertThat(scopes(service, late)).as("step 4").containsExactly(BanScope.EVERYTHING);
+            service.learnUses();
+            assertThat(scopes(service, late)).as("step 4: nobody can say yet").containsExactly(BanScope.EVERYTHING);
+            uses.put(late, AddressUse.SHARED_EXIT);
+            nftCommands.clear();
+            service.learnUses();
+            Row narrowed = service.blockingNow(late).getFirst();
+            assertThat(scopes(service, late)).as("step 4").containsExactly(BanScope.WEB);
+            assertThat(lengthOf(narrowed)).as("step 4").isEqualTo(Duration.ofHours(1));
+            assertThat(narrowed.get(BanModel.REASON)).as("step 4").contains("Many people share");
+            assertThat(nftCommands).as("step 4: the kernel")
+                .anyMatch(command -> command.startsWith("add element inet " + table + " banned_v4 { " + late))
+                .contains("delete element inet " + table + " banned_all_v4 { " + late + " }");
+
+            // 5. A delivery network's server is never refused everything, by hand neither.
+            service.autoBan(edge, "proxy.probe", PROGRAM, "probed");
+            assertThat(scopes(service, edge)).as("step 5").containsExactly(BanScope.WEB);
+            assertThatThrownBy(() -> service.banAgain(edge, "by hand", BanModel.SOURCE_MANUAL, BanScope.EVERYTHING, null,
+                "test")).as("step 5: by hand").isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("delivery network");
+
+            // 6. Banned from everything by a version that did not know them: at the start the kernel never gets such a
+            // ban, that of whoever else is one stays, and the program's own list knows them before any download.
+            String old = "198.51.100.153";
+            String plain = "198.51.100.154";
+            uses.put(old, null);
+            service.autoBan(old, "proxy.probe", PROGRAM, "probed");
+            service.autoBan(plain, "proxy.probe", PROGRAM, "probed");
+            assertThat(scopes(service, old)).as("step 6: before").containsExactly(BanScope.EVERYTHING);
+            uses.put(old, AddressUse.DELIVERY_NETWORK);
+            nftCommands.clear();
+            service.enforcementChanged();
+            assertThat(scopes(service, old)).as("step 6").containsExactly(BanScope.WEB);
+            assertThat(nftCommands).as("step 6: the kernel")
+                .anyMatch(command -> command.contains(" banned_v4 { " + old))
+                .noneMatch(command -> command.contains(" banned_all_v4 { " + old))
+                .anyMatch(command -> command.contains(" banned_all_v4 { " + plain));
+            assertThat(AddressUses.PUBLISHED.known("104.16.1.1")).as("step 6: Cloudflare")
+                .isEqualTo(AddressUse.DELIVERY_NETWORK);
+            assertThat(AddressUses.PUBLISHED.known(plain)).as("step 6: a stranger").isNull();
+        } finally {
+            Now.setOffset(start);
+        }
+    }
+
+    /** @return how long a ban lasts, to the second: its end is reckoned a moment before the row is stamped */
+    static Duration lengthOf(Row ban) {
+        return Duration.ofSeconds(Math.round(Duration.between(ban.get(BanModel.CREATED_AT),
+            ban.get(BanModel.EXPIRES_AT)).toMillis() / 1000.0));
     }
 
     private static List<BanScope> scopes(BanService service, String ip) {

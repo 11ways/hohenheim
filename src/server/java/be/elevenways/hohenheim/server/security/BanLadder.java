@@ -1,10 +1,12 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.security.AddressUse;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.util.List;
@@ -44,6 +46,11 @@ public final class BanLadder {
         @NonNull String token() {
             return this.token;
         }
+
+        /** @return the suspect a ban stored, a person for a ban from before it was stored */
+        static @NonNull Suspect ofBan(@Nullable String token) {
+            return PROGRAM.token.equals(token) ? PROGRAM : PERHAPS_A_PERSON;
+        }
     }
 
     /**
@@ -57,22 +64,35 @@ public final class BanLadder {
 
     /**
      * THE decision how wide and how long an automatic ban is, over what this server saw and over what others reported
-     * alike: everything over what only a program does, else the place it was seen at alone.
+     * alike: everything over what only a program does, else the place it was seen at alone. An address many people come
+     * through is never refused more than that place, for an hour and a day when it comes back, whoever did it.
      *
      * AIDEV-NOTE: every such ban is written from this answer and stores what it was given ({@code BanModel.SUSPECT},
      * {@code SEEN_AT}, {@code STEP}), so whatever is learned of an address later is one more fact here and the bans in
      * force follow through {@link BanService#judgeAgain}.
      *
-     * @param address as the ban stores it
+     * @param use     who comes through the address, null where that is not known
      * @param seenAt  where what earned it was seen
      * @param step    its step on the ladder
      */
-    static @NonNull Sentence sentenceOf(@NonNull String address, @NonNull Suspect suspect, @NonNull BanScope seenAt,
+    static @NonNull Sentence sentenceOf(@Nullable AddressUse use, @NonNull Suspect suspect, @NonNull BanScope seenAt,
                                         int step) {
+        if (isShared(use)) {
+            return new Sentence(seenAt, lengthOf(Suspect.PERHAPS_A_PERSON, Math.min(step, DAY)));
+        }
         return new Sentence(switch (suspect) {
             case PROGRAM -> BanScope.EVERYTHING;
             case PERHAPS_A_PERSON -> seenAt;
         }, lengthOf(suspect, step));
+    }
+
+    static boolean isShared(@Nullable AddressUse use) {
+        return use != null && use.shared();
+    }
+
+    /** @return the step of a ban of an address many people come through: a program's too starts at the lowest */
+    static int sharedStep(boolean cameBack) {
+        return cameBack ? DAY : 0;
     }
 
     /** How long a ban that ended still counts as an earlier one. */

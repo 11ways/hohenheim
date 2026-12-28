@@ -4973,6 +4973,9 @@
   "ban_refusal_linked_range": {"text": "bevat het adres van een gekoppelde server", "scope": "violations"},
   "ban_refusal_needed": {"text": "een adres dat deze server zelf nodig heeft, zoals dat van zijn naamserver", "scope": "violations"},
   "ban_refusal_needed_range": {"text": "bevat een adres dat deze server zelf nodig heeft, zoals dat van zijn naamserver", "scope": "violations"},
+  "ban_refusal_edge": {"text": "het adres van een distributienetwerk zoals Cloudflare of Fastly: deze server haalt er zijn eigen downloads op. Blokkeer het alleen voor de websites of voor SSH", "scope": "violations"},
+  "shared_exit": {"text": "{$cause}. Veel mensen delen dit adres, dus de blokkade is kort en geldt alleen waar het gezien werd", "scope": "ban_cause"},
+  "delivery_network": {"text": "{$cause}. Dit is een server van een distributienetwerk zoals Cloudflare, dus de blokkade is kort en geldt alleen waar het gezien werd", "scope": "ban_cause"},
   "ban_ip_refused": {
     "text": "Dit IP-adres kan niet verbannen worden: {$reason}",
     "scope": "violations"

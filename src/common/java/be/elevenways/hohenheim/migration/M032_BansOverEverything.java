@@ -62,10 +62,15 @@ public final class M032_BansOverEverything extends HohenheimMigration {
         });
         builder.data("make every program's ban in force one over everything, one for each address", "1",
             M032_BansOverEverything::widen);
+        // Who comes through a banned address (lane hh-bans, 2026-12-29); null, so each ban in force is looked at once.
+        builder.alterTable("bans", table ->
+            table.addColumn("used_by", ColumnType.STRING, column -> column.nullable(true).maxLength(16)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Who comes through a banned address (lane hh-bans, 2026-12-29).
+        builder.alterTable("bans", table -> table.dropColumn("used_by"));
         // Bans over everything (lane hh-bans, 2026-12-28).
         builder.data("give every ban over everything the place it was seen at", "1", M032_BansOverEverything::narrow);
         builder.alterTable("bans", table -> {

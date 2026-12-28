@@ -16,6 +16,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
@@ -80,14 +81,14 @@ public final class ReputationBanPolicy {
 
     /**
      * Ban seam: receives the IP, the score that reached the threshold, who may be behind it and over how long the
-     * shared database counted the reports.
+     * shared database counted the reports, the newest of them with it.
      */
     interface BanSink {
         void ban(@NonNull String ip, @NonNull ReputationScore score, BanLadder.@NonNull Suspect suspect,
-                 @NonNull Duration counted);
+                 BanService.@NonNull Reports reports);
 
         /** Bans the address over another server's verdict on what it did at SSH there. */
-        default void banFromSsh(@NonNull String ip, @NonNull Duration counted) {
+        default void banFromSsh(@NonNull String ip, BanService.@NonNull Reports reports) {
         }
     }
 
@@ -156,14 +157,14 @@ public final class ReputationBanPolicy {
         this.banSink = new BanSink() {
             @Override
             public void ban(@NonNull String ip, @NonNull ReputationScore score, BanLadder.@NonNull Suspect suspect,
-                            @NonNull Duration counted) {
-                BanService.INSTANCE.reputationBan(ip, BanScope.WEB, suspect, counted,
+                            BanService.@NonNull Reports reports) {
+                BanService.INSTANCE.reputationBan(ip, BanScope.WEB, suspect, reports,
                     HohenheimSecurity.reputationCause(score, HohenheimViolations::textOf));
             }
 
             @Override
-            public void banFromSsh(@NonNull String ip, @NonNull Duration counted) {
-                BanService.INSTANCE.reputationBan(ip, BanScope.SSH, BanLadder.Suspect.PROGRAM, counted,
+            public void banFromSsh(@NonNull String ip, BanService.@NonNull Reports reports) {
+                BanService.INSTANCE.reputationBan(ip, BanScope.SSH, BanLadder.Suspect.PROGRAM, reports,
                     HohenheimSecurity.verdictCause(BanScope.SSH_ATTACKER_BANNED, BanScope.SSH_ATTACKER_BANNED));
             }
         };
@@ -343,19 +344,30 @@ public final class ReputationBanPolicy {
                 return;
             }
 
-            Duration counted = Duration.ofDays(reputation.windowDays());
+            BanService.Reports reports = reportsOf(reputation, settings);
             if (ReputationScore.bannedOverSsh(reputation)) {
-                this.banSink.banFromSsh(ip, counted);
+                this.banSink.banFromSsh(ip, reports);
             }
             ReputationScore score = ReputationScore.calculate(reputation, settings);
             if (!score.reaches(settings)) {
                 return;
             }
-            this.banSink.ban(ip, score, score.suspect(settings), counted);
+            this.banSink.ban(ip, score, score.suspect(settings), reports);
         } catch (RuntimeException e) {
             // The lookup contract is fail-open; anything else must not kill the job runner.
             Blast.log("SECURITY: reputation evaluation failed for", ip, "-", e.getMessage());
         }
+    }
+
+    /** @return over how long reports count, and when the newest in a category that bans here was seen */
+    private static BanService.@NonNull Reports reportsOf(@NonNull Reputation reputation,
+                                                         ReputationScore.@NonNull Settings settings) {
+        long newest = reputation.events().entrySet().stream().filter(events -> events.getValue() != null
+                && (settings.categories().contains(events.getKey())
+                    || events.getValue().types().containsKey(BanScope.SSH_ATTACKER_BANNED)))
+            .mapToLong(events -> events.getValue().lastAt()).max().orElse(0);
+        return new BanService.Reports(Duration.ofDays(reputation.windowDays()),
+            newest > 0 ? Instant.ofEpochMilli(newest) : null);
     }
 
     /**

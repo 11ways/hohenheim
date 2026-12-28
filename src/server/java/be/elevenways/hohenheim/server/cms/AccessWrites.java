@@ -535,7 +535,7 @@ public final class AccessWrites {
                 .withArg("ip", ip);
         }
         // Refused before anything is written, so a refused ban leaves the address as it was.
-        BanParts.requireBannable(ip);
+        BanParts.requireBannable(ip, input.get(BanParts.REFUSES.getName()));
         Row ban = BanParts.banAgain(ip, input.get(BanModel.REASON.getName()), input.get(BanParts.DURATION.getName()),
             input.get(BanParts.REFUSES.getName()), who);
         Instant ends = ban.get(BanModel.EXPIRES_AT);

@@ -109,12 +109,12 @@ class ReputationBanPolicyTest {
                     Map.of("ssh", verdicts.events().get("ssh")), Map.of(), 7);
             }, new ReputationBanPolicy.BanSink() {
                 @Override
-                public void ban(String ip, ReputationScore score, BanLadder.Suspect suspect, Duration counted) {
+                public void ban(String ip, ReputationScore score, BanLadder.Suspect suspect, BanService.Reports reports) {
                     bans.add("web " + ip + " " + score.net());
                 }
 
                 @Override
-                public void banFromSsh(String ip, Duration counted) {
+                public void banFromSsh(String ip, BanService.Reports reports) {
                     bans.add("ssh " + ip);
                 }
             }, Runnable::run);
@@ -170,7 +170,7 @@ class ReputationBanPolicyTest {
                 ip -> new Reputation(ip, CLEAN, Map.of(), row.events(), Map.of(), 9),
                 (ip, score, suspect, counted) -> {
                     banned.add(suspect);
-                    windows.add(counted);
+                    windows.add(counted.counted());
                 }, Runnable::run).noteRequest("203.0.113.63");
             assertThat(banned).as(row.what()).containsExactly(row.banned());
             assertThat(windows).as("%s: over how long the answer counts", row.what())

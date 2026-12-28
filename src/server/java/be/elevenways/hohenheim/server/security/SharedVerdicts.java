@@ -16,6 +16,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -145,7 +146,8 @@ public final class SharedVerdicts {
                 continue;
             }
             String evidence = verdict.evidence() == null ? verdict.type() : verdict.evidence();
-            if (!this.bans.verdictBan(verdict.ip(), seenAt, counted,
+            BanService.Reports reports = new BanService.Reports(counted, Instant.ofEpochMilli(verdict.at()));
+            if (!this.bans.verdictBan(verdict.ip(), seenAt, reports,
                     HohenheimSecurity.verdictCause(verdict.type(), evidence))) {
                 return false;
             }

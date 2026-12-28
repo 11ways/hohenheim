@@ -286,7 +286,7 @@ class AccessPagesJourneyTest extends HohenheimHttpTestBase {
 
     /** @return what refuses a ban by hand of that address, as a reader of that language reads it */
     private static String refusedToBan(String ip, String language) {
-        Violations refused = catchThrowableOfType(Violations.class, () -> BanParts.requireBannable(ip));
+        Violations refused = catchThrowableOfType(Violations.class, () -> BanParts.requireBannable(ip, null));
         return refused.all().getFirst().message().resolve(LocaleChain.ofTags(language), Zenit.getMessageResolver());
     }
 

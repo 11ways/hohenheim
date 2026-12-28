@@ -68,6 +68,7 @@ public class SecuritySweep extends ScheduledTask {
         NeverBanHostnames.INSTANCE.refresh();
         LinkedServerHostnames.INSTANCE.refresh();
         NeededServers.INSTANCE.refresh();
+        BanService.refreshDeliveryNetworks();
         int expired = BanService.INSTANCE.deactivateExpired();
         if (expired > 0) {
             Blast.log("TASK: SecuritySweep deactivated", expired, "expired bans");
@@ -79,5 +80,6 @@ public class SecuritySweep extends ScheduledTask {
         }
         KnownPeople.INSTANCE.forget();
         SharedLifts.INSTANCE.sweep();
+        BanService.INSTANCE.learnUses();
     }
 }

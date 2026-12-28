@@ -908,6 +908,15 @@ How wide and how long an automatic ban is, over this server's own events or anot
 decided in one place (`BanLadder.sentenceOf`); a ban stores what that was decided from, so one
 in force can be judged again when more is learned of its address (`BanService.judgeAgain`).
 
+**Addresses many people share.** The exits of a relay or VPN (the spam service marks them from
+Apple's and Cloudflare's published lists) and the servers of a delivery network (Cloudflare's and
+Fastly's own lists: a copy comes with the program, and where `nftables_enabled` is on a newer one
+is fetched every day and kept in `data/delivery-networks.txt`) are banned for an hour, and a day
+when they come back, from the websites or from SSH alone, whoever's evidence it is. A ban of the
+websites names only the ports visitors come in on, so downloads this server fetches through such a
+network keep working. A ban in force is narrowed when the address turns out to be one of these, and
+its reason says so. By hand, everything is refused for a delivery network's server.
+
 **Reputation-informed banning.** While the spam service this Hohenheim uses
 (Settings, Abuse protection) answers, every client IP the proxy sees that is
 neither banned nor this installation's own (below), at a web request or at a TCP

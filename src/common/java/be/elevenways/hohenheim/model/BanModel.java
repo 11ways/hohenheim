@@ -5,6 +5,7 @@ import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.security.AddressUse;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
@@ -97,6 +98,12 @@ public class BanModel extends Model {
         StringField.builder().name("suspect").nullable(true).build());
     public static final StringField SEEN_AT = SCHEMA.addField(
         StringField.builder().name("seen_at").nullable(true).build());
+    /**
+     * Who comes through the address of an automatic ban, as was known of it ({@link AddressUse}): one many people share
+     * is banned briefly and from one place alone. Null while nobody could say.
+     */
+    public static final StringField USED_BY = SCHEMA.addField(
+        StringField.builder().name("used_by").nullable(true).build());
     public static final DateTimeField EXPIRES_AT = SCHEMA.addField(
         DateTimeField.builder().name("expires_at")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("expires_at"))

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BanModel;
+import be.elevenways.hohenheim.security.AddressUse;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
@@ -10,6 +11,7 @@ import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Tag;
@@ -25,10 +27,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A ban over everything on a real kernel, through the real privileged helper: one throwaway Debian 13 container on the
- * test server, with a port published by its own Docker and a guest on a bridge of its network card, asked by two
- * addresses of a network namespace that stands for the world outside.
+ * test server, with a port published by its own Docker and a guest on a bridge of its network card, asked by the
+ * addresses of a network namespace that stands for the world outside, and pulling an image from Docker's own registry.
  *
- * AIDEV-NOTE: every address is inside that container's own network, never one of the test server's. The namespace's end
+ * AIDEV-NOTE: every address that asks is inside that container's own network, never one of the test server's. The namespace's end
  * of the wire is {@code up0}, a port of the bridge {@code lan0} the server's own address is on, as an office's server
  * with guests on its network is wired.
  *
@@ -43,6 +45,8 @@ class BansOverEverythingLiveTest {
 
     private static final String BANNED = "45.155.205.1";
     private static final String OTHER = "45.155.205.2";
+    private static final String SHARED = "45.155.205.3";
+    private static final String ATTACKER = "45.155.205.4";
     private static final String SERVER = "45.155.205.6";
     private static final String GUEST = "45.155.205.5";
     private static final String BANNED_V6 = "2a0e:97c0:45:1::1";
@@ -71,7 +75,7 @@ class BansOverEverythingLiveTest {
             ip addr add 45.155.205.6/29 dev lan0 && ip addr add 2a0e:97c0:45:2::6/48 dev lan0 nodad
             ip -n lan addr add 45.155.205.5/29 dev eth0 && ip -n lan link set eth0 up
             ip -n out link set lo up && ip -n out link set eth0 up
-            for a in 45.155.205.1/29 45.155.205.2/29; do ip -n out addr add $a dev eth0; done
+            for a in 45.155.205.1/29 45.155.205.2/29 45.155.205.3/29 45.155.205.4/29; do ip -n out addr add $a dev eth0; done
             ip -n out addr add 2a0e:97c0:45:1::1/48 dev eth0 nodad
             mkdir -p /tmp/image/bin && cp /bin/busybox /tmp/image/bin/busybox
             tar -C /tmp/image -c . | docker import - hhb:1 >/dev/null
@@ -80,6 +84,7 @@ class BansOverEverythingLiveTest {
             serve() { systemd-run -q "$@"; }
             serve socat TCP6-LISTEN:7000,fork,reuseaddr,ipv6only=0 SYSTEM:'echo ok; cat'
             serve socat UDP6-RECVFROM:7001,fork,reuseaddr,ipv6only=0 SYSTEM:'echo ok'
+            for p in 80 443 22; do serve socat TCP6-LISTEN:$p,fork,reuseaddr,ipv6only=0 SYSTEM:'echo ok'; done
             serve ip netns exec lan socat TCP-LISTEN:7000,fork,reuseaddr SYSTEM:'echo ok'
             cat > /usr/local/bin/ask <<'ASK'
             #!/bin/bash
@@ -93,7 +98,25 @@ class BansOverEverythingLiveTest {
             [ -z "$3" ] || { q docker $out socat -u TCP:$to:8080,bind=$from,connect-timeout=1 -
               q guest $out socat -u TCP:$3:7000,bind=$from,connect-timeout=1 -; }
             ASK
-            chmod +x /usr/local/bin/ask
+            cat > /usr/local/bin/doors <<'DOORS'
+            #!/bin/bash
+            # Which of the server's ports an address of the outside reaches: doors FROM SERVER.
+            for p in 80 443 22 7000; do
+              if [ "$(timeout 2 ip netns exec out socat -u TCP:$2:$p,bind=$1,connect-timeout=1 - 2>/dev/null | head -c 2)" = ok ]
+              then echo -n "$p+ "; else echo -n "$p- "; fi
+            done
+            DOORS
+            cat > /usr/local/bin/pull <<'PULL'
+            #!/bin/bash
+            # Whether the server can fetch an image from Docker's registry now.
+            docker rmi -f hello-world >/dev/null 2>&1
+            if timeout $1 docker pull -q hello-world >/dev/null 2>&1; then echo pulled; else echo not pulled; fi
+            PULL
+            chmod +x /usr/local/bin/ask /usr/local/bin/doors /usr/local/bin/pull
+            # One address of each of the registry's servers on Cloudflare: its sign-in, which every pull needs, and a store.
+            for h in auth.docker.io production.cloudflare.docker.com; do
+              echo "$(getent ahostsv4 $h | awk '{print $1; exit}') $h" >> /etc/hosts
+            done
             """, 900);
         daystrom.installHelper(guest, "--volume-root /srv/hoh-volumes");
         NftRunner kernel = BansOverEverythingLiveTest::throughTheHelper;
@@ -114,6 +137,7 @@ class BansOverEverythingLiveTest {
         service.autoBan(BANNED, "proxy.probe", BanLadder.Suspect.PROGRAM, "scanned");
         assertThat(ask(BANNED)).as("step 2: before routing").isEqualTo(NOTHING + "guest+");
         service = new BanService(new NftService(kernel, () -> true, () -> List.of("up0")), Now::millis);
+        BanService earlier = service;
         service.nft().setup(List.of(80), List.of(22));
         service.nft().setup(List.of(80), List.of(22));
         assertThat(ask(BANNED)).as("step 2: at the card too").isEqualTo(NOTHING + "guest-");
@@ -147,10 +171,73 @@ class BansOverEverythingLiveTest {
         assertThat(service.reconcileKernel()).as("step 6").isTrue();
         assertThat(ask(BANNED)).as("step 6: protected").isEqualTo(ALL + "guest+");
 
-        // 7. Switched off, nothing of it is left in the kernel.
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of());
+        service.blockingNow(BANNED).forEach(ban -> earlier.lift(ban, "test"));
+
+        // 7. Docker's registry stands behind Cloudflare. A version that did not know that banned two of its servers from
+        //    everything, and no image comes in any more.
+        List<String> registry = daystrom.guestRun(guest, "awk '/docker/ {print $1}' /etc/hosts", 30).lines().toList();
+        assertThat(registry).as("step 7").hasSize(2)
+            .allMatch(ip -> AddressUses.PUBLISHED.known(ip) == AddressUse.DELIVERY_NETWORK);
+        assertThat(pull(90)).as("step 7: before").isEqualTo("pulled");
+        registry.forEach(ip -> earlier.autoBan(ip, "proxy.probe", BanLadder.Suspect.PROGRAM, "scanned"));
+        assertThat(pull(20)).as("step 7: from everything").isEqualTo("not pulled");
+
+        // 8. This version starts and nothing was ever downloaded: the list it carries names them, their bans become the
+        //    websites' alone in the kernel too, and the image comes in while they last. A new ban there is no wider.
+        new BanService(new NftService(kernel, () -> true, () -> List.of("up0"))).enforcementChanged();
+        BanService now = new BanService(new NftService(kernel, () -> true, () -> List.of("up0")), Now::millis,
+            (event, subject, message) -> { }, Runnable::run, address -> false,
+            (banId, address, scope, alone, at) -> { }, new AddressUses() {
+                @Override
+                public AddressUse known(String address) {
+                    return AddressUses.PUBLISHED.known(address);
+                }
+
+                @Override
+                public AddressUse ask(String address) {
+                    return address.equals(SHARED) ? AddressUse.SHARED_EXIT : this.known(address);
+                }
+            });
+        for (String ip : registry) {
+            assertThat(scopes(now, ip)).as("step 8: " + ip).containsExactly(BanScope.WEB);
+            assertThat(kernelSet("banned_v4")).as("step 8: " + ip).contains(ip);
+            assertThat(kernelSet("banned_all_v4")).as("step 8: " + ip).doesNotContain(ip);
+        }
+        assertThat(pull(90)).as("step 8").isEqualTo("pulled");
+        registry.forEach(ip -> {
+            now.blockingNow(ip).forEach(ban -> now.endReputationBan(ban));
+            now.autoBan(ip, "proxy.probe", BanLadder.Suspect.PROGRAM, "scanned again");
+            assertThat(scopes(now, ip)).as("step 8: again " + ip).containsExactly(BanScope.WEB);
+        });
+        assertThat(pull(90)).as("step 8: banned again").isEqualTo("pulled");
+
+        // 9. The same probe from an exit many people share closes the websites' ports for an hour and SSH stays open; from
+        //    any other address it closes everything; an address nobody banned reaches all.
+        assertThat(doors(SHARED)).as("step 9: before").isEqualTo("80+ 443+ 22+ 7000+");
+        now.autoBan(SHARED, "proxy.probe", BanLadder.Suspect.PROGRAM, "scanned");
+        now.autoBan(ATTACKER, "proxy.probe", BanLadder.Suspect.PROGRAM, "scanned");
+        assertThat(doors(SHARED)).as("step 9: shared").isEqualTo("80- 443- 22+ 7000+");
+        assertThat(doors(ATTACKER)).as("step 9: an attacker").isEqualTo("80- 443- 22- 7000-");
+        assertThat(ask(ATTACKER)).as("step 9: an attacker").isEqualTo(NOTHING + "guest-");
+        assertThat(doors(BANNED)).as("step 9: nobody's ban").isEqualTo("80+ 443+ 22+ 7000+");
+        Row hour = now.blockingNow(SHARED).getFirst();
+        assertThat(BanServiceTest.lengthOf(hour)).as("step 9").isEqualTo(Duration.ofHours(1));
+
+        // 10. Its hour over (the stored end moved to seconds from now), it is free by itself, and the attacker is not.
+        Models.get(BanModel.class).find().where(BanModel.ID.eq(hour.get(BanModel.ID)))
+            .assign(BanModel.EXPIRES_AT, Now.instant().plusSeconds(5)).updateAll();
+        now.resyncNftables();
+        assertThat(kernelSet("banned_v4")).as("step 10: still").contains(SHARED);
+        daystrom.guestRun(guest, "sleep 6", 30);
+        assertThat(now.blockingNow(SHARED)).as("step 10").isEmpty();
+        assertThat(doors(SHARED)).as("step 10").isEqualTo("80+ 443+ 22+ 7000+");
+        assertThat(doors(ATTACKER)).as("step 10: an attacker").isEqualTo("80- 443- 22- 7000-");
+
+        // 11. Switched off, nothing of it is left in the kernel.
         service.nft().takeDown();
         assertThat(daystrom.guestRun(guest, "nft list tables | grep -c hohenheim_ || true", 30).trim())
-            .as("step 7").isEqualTo("0");
+            .as("step 11").isEqualTo("0");
     }
 
     /** One firewall call as the service makes it: its own account, sudo and the installed helper. */
@@ -164,6 +251,22 @@ class BansOverEverythingLiveTest {
 
     private static String ask(String from) throws Exception {
         return daystrom.guestRun(guest, "ask " + from + " " + SERVER + " " + GUEST, 60).trim();
+    }
+
+    private static String doors(String from) throws Exception {
+        return daystrom.guestRun(guest, "doors " + from + " " + SERVER, 60).trim();
+    }
+
+    private static String pull(int seconds) throws Exception {
+        return daystrom.guestRun(guest, "pull " + seconds, seconds + 30).trim();
+    }
+
+    private static String kernelSet(String name) throws Exception {
+        return daystrom.guestRun(guest, "nft list set inet " + NftService.table() + " " + name, 30);
+    }
+
+    private static List<BanScope> scopes(BanService service, String ip) {
+        return service.blockingNow(ip).stream().map(ban -> BanScope.fromToken(ban.get(BanModel.SCOPE))).toList();
     }
 
     private static String askV6() throws Exception {
