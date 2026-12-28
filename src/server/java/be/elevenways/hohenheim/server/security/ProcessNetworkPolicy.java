@@ -7,7 +7,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -266,24 +265,10 @@ public final class ProcessNetworkPolicy {
      * one file could not be read would trade the whole boundary for DNS convenience.
      */
     public @NonNull List<InetAddress> resolvers() {
-        List<String> lines;
-        try {
-            lines = Files.readAllLines(this.resolvConf);
-        } catch (IOException | RuntimeException unreadable) {
-            return List.of();
-        }
         Set<String> seen = new LinkedHashSet<>();
         List<InetAddress> carved = new ArrayList<>();
-        for (String line : lines) {
-            String text = line.trim();
-            if (text.startsWith("#") || text.startsWith(";") || !text.startsWith("nameserver")) {
-                continue;
-            }
-            String[] parts = text.split("\\s+");
-            if (parts.length < 2) {
-                continue;
-            }
-            InetAddress address = TenantNetworkRanges.parseLiteral(parts[1]);
+        for (String named : NeededServers.nameServersIn(this.resolvConf)) {
+            InetAddress address = TenantNetworkRanges.parseLiteral(named);
             if (address == null || !TenantNetworkRanges.denies(address)) {
                 continue;   // absent, not a literal, or already reachable: no hole needed
             }

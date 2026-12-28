@@ -86,7 +86,7 @@ public final class ReputationBanPolicy {
         void ban(@NonNull String ip, @NonNull ReputationScore score, BanLadder.@NonNull Suspect suspect,
                  @NonNull Duration counted);
 
-        /** Bans the address from SSH alone, over another server's verdict there. */
+        /** Bans the address over another server's verdict on what it did at SSH there. */
         default void banFromSsh(@NonNull String ip, @NonNull Duration counted) {
         }
     }
@@ -164,7 +164,7 @@ public final class ReputationBanPolicy {
             @Override
             public void banFromSsh(@NonNull String ip, @NonNull Duration counted) {
                 BanService.INSTANCE.reputationBan(ip, BanScope.SSH, BanLadder.Suspect.PROGRAM, counted,
-                    HohenheimSecurity.verdictCause(BanScope.SSH, BanScope.SSH.verdictType()));
+                    HohenheimSecurity.verdictCause(BanScope.SSH_ATTACKER_BANNED, BanScope.SSH_ATTACKER_BANNED));
             }
         };
         this.executor = this::enqueueLookup;
@@ -372,7 +372,14 @@ public final class ReputationBanPolicy {
         return reputation == null ? null : switch (scope) {
             case WEB -> ReputationScore.calculate(reputation, snapshot).reaches(snapshot);
             case SSH -> ReputationScore.bannedOverSsh(reputation);
+            case EVERYTHING -> ReputationScore.bannedOverSsh(reputation) || earnsEverything(reputation, snapshot);
         };
+    }
+
+    /** @return whether what only a program does earns the ban by itself: a server's verdict on the sites is such */
+    private static boolean earnsEverything(@NonNull Reputation reputation, ReputationScore.@NonNull Settings settings) {
+        ReputationScore score = ReputationScore.calculate(reputation, settings);
+        return score.reaches(settings) && score.suspect(settings) == BanLadder.Suspect.PROGRAM;
     }
 
     /** @return what bans over other servers' reports go by now; no categories where nobody is banned over them */

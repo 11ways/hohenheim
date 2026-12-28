@@ -23,7 +23,8 @@ import java.util.Set;
 
 /**
  * THE answer to "is this address this installation's own": this host and every local network, the server's own
- * addresses, the {@code security.never_ban} entries (literal and resolved) and every linked server. Such a visitor is
+ * addresses, the {@code security.never_ban} entries (literal and resolved), every linked server and the servers this
+ * one cannot do without ({@link NeededServers}). Such a visitor is
  * never looked up, scored, judged or banned, and a server's sshd exempts it from its penalties.
  *
  * AIDEV-NOTE: the answer is compiled into one sorted table and compiled again by the first reader that finds a source
@@ -49,6 +50,9 @@ public final class ProtectedVisitors {
         HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_never_ban_name_range"));
     private static final Source LINKED = new Source(HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_linked"),
         HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_linked_range"));
+
+    private static final Source NEEDED = new Source(HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_needed"),
+        HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_needed_range"));
 
     private static volatile @Nullable Table table;
 
@@ -121,6 +125,14 @@ public final class ProtectedVisitors {
     static void resolveNames() {
         NeverBanHostnames.INSTANCE.keys();
         LinkedServerHostnames.INSTANCE.keys();
+        // A spam service set or moved within the hour is another host already.
+        NeededServers.INSTANCE.refreshIfChanged();
+        NeededServers.INSTANCE.keys();
+    }
+
+    /** @return what stands for the protections as they are now: the same object for as long as none of them changed */
+    static @NonNull Object version() {
+        return current();
     }
 
     /**
@@ -147,15 +159,12 @@ public final class ProtectedVisitors {
             }
         }
         List<String> known = new ArrayList<>();
-        for (String own : UpdateSystemIpAddresses.ensureDiscovered().stream().sorted().toList()) {
-            byte[] address = IpLiterals.parse(own);
-            if (address != null && reachProblem(AddressScope.of(address).reach()) == null) {
-                known.add(own);
-            }
-        }
+        UpdateSystemIpAddresses.ensureDiscovered().stream().filter(ProtectedVisitors::outside).sorted()
+            .forEach(known::add);
         known.addAll(neverBan());
         known.addAll(NeverBanHostnames.INSTANCE.keys().stream().sorted().toList());
         known.addAll(LinkedServerHostnames.INSTANCE.keys().stream().sorted().toList());
+        NeededServers.INSTANCE.keys().stream().filter(ProtectedVisitors::outside).sorted().forEach(known::add);
         for (String entry : known) {
             IpRanges.Range range = IpLiterals.entryRange(entry.trim());
             if (range != null) {
@@ -163,6 +172,12 @@ public final class ProtectedVisitors {
             }
         }
         return List.copyOf(ranges);
+    }
+
+    /** @return whether an address, or the first of a range, is in none of the local networks listed as a whole */
+    private static boolean outside(@NonNull String address) {
+        IpRanges.Range range = IpLiterals.entryRange(address);
+        return range != null && reachProblem(AddressScope.of(range.network()).reach()) == null;
     }
 
     /** Why no automatic ban is made of an address another server saw somebody sign in from. */
@@ -225,9 +240,10 @@ public final class ProtectedVisitors {
         List<String> neverBan = neverBan();
         Set<String> names = NeverBanHostnames.INSTANCE.resolved();
         Set<String> linked = LinkedServerHostnames.INSTANCE.resolved();
+        Set<String> needed = NeededServers.INSTANCE.resolved();
         Table compiled = table;
-        if (compiled == null || !compiled.isOf(own, neverBan, names, linked)) {
-            compiled = Table.of(own, neverBan, names, linked);
+        if (compiled == null || !compiled.isOf(own, neverBan, names, linked, needed)) {
+            compiled = Table.of(own, neverBan, names, linked, needed);
             table = compiled;
         }
         return compiled;
@@ -239,11 +255,12 @@ public final class ProtectedVisitors {
      * @param named4 the IPv4 ranges the operator named, which are among {@code v4} too; {@code named6} the IPv6 ones
      */
     private record Table(@NonNull List<String> own, @NonNull List<String> neverBan, @NonNull Set<String> names,
-                         @NonNull Set<String> linked, @NonNull Family v4, @NonNull Family v6,
+                         @NonNull Set<String> linked, @NonNull Set<String> needed, @NonNull Family v4, @NonNull Family v6,
                          @NonNull Family named4, @NonNull Family named6) {
 
         static @NonNull Table of(@NonNull List<String> own, @NonNull List<String> neverBan,
-                                 @NonNull Set<String> names, @NonNull Set<String> linked) {
+                                 @NonNull Set<String> names, @NonNull Set<String> linked,
+                                 @NonNull Set<String> needed) {
             List<Held> named4 = new ArrayList<>();
             List<Held> named6 = new ArrayList<>();
             hold(NEVER_BAN, neverBan, named4, named6);
@@ -254,7 +271,8 @@ public final class ProtectedVisitors {
             v4.addAll(named4);
             v6.addAll(named6);
             hold(LINKED, linked, v4, v6);
-            return new Table(own, List.copyOf(neverBan), names, linked, Family.of(v4), Family.of(v6),
+            hold(NEEDED, needed, v4, v6);
+            return new Table(own, List.copyOf(neverBan), names, linked, needed, Family.of(v4), Family.of(v6),
                 Family.of(named4), Family.of(named6));
         }
 
@@ -278,9 +296,9 @@ public final class ProtectedVisitors {
         }
 
         boolean isOf(@NonNull List<String> own, @NonNull List<String> neverBan, @NonNull Set<String> names,
-                     @NonNull Set<String> linked) {
+                     @NonNull Set<String> linked, @NonNull Set<String> needed) {
             return this.own.equals(own) && this.neverBan.equals(neverBan) && this.names.equals(names)
-                && this.linked.equals(linked);
+                && this.linked.equals(linked) && this.needed.equals(needed);
         }
 
         @Nullable Source holding(byte @NonNull [] network) {

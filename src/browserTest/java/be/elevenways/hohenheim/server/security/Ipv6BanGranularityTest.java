@@ -136,7 +136,7 @@ class Ipv6BanGranularityTest {
         // Only that ONE row was created for the whole flood.
         assertThat(bans.find().where(BanModel.IP.like("2001:db8:77:88%")).count()).isEqualTo(1);
         assertThat(nftCommands).anySatisfy(cmd -> assertThat(cmd)
-            .startsWith("add element inet " + NftService.table() + " banned_v6 { 2001:db8:77:88::/64 timeout "));
+            .startsWith("add element inet " + NftService.table() + " banned_all_v6 { 2001:db8:77:88::/64 timeout "));
 
         // The neighboring /64 is unaffected.
         assertThat(service.isBanned("2001:db8:77:89::1")).isFalse();

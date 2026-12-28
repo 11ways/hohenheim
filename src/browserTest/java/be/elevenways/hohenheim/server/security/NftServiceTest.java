@@ -3,12 +3,14 @@ package be.elevenways.hohenheim.server.security;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.security.BanScope;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -56,11 +58,71 @@ class NftServiceTest {
             "add set inet " + NftService.table() + " banned_v6 { type ipv6_addr ; flags interval, timeout ; }",
             "add set inet " + NftService.table() + " banned_ssh_v4 { type ipv4_addr ; flags timeout ; }",
             "add set inet " + NftService.table() + " banned_ssh_v6 { type ipv6_addr ; flags interval, timeout ; }",
+            "add set inet " + NftService.table() + " banned_all_v4 { type ipv4_addr ; flags timeout ; }",
+            "add set inet " + NftService.table() + " banned_all_v6 { type ipv6_addr ; flags interval, timeout ; }",
             "flush chain inet " + NftService.table() + " banned",
             "add rule inet " + NftService.table() + " banned tcp dport { 80, 443 } ip saddr @banned_v4 drop",
             "add rule inet " + NftService.table() + " banned tcp dport { 80, 443 } ip6 saddr @banned_v6 drop",
             "add rule inet " + NftService.table() + " banned tcp dport { 22 } ip saddr @banned_ssh_v4 drop",
-            "add rule inet " + NftService.table() + " banned tcp dport { 22 } ip6 saddr @banned_ssh_v6 drop");
+            "add rule inet " + NftService.table() + " banned tcp dport { 22 } ip6 saddr @banned_ssh_v6 drop",
+            "add chain inet " + NftService.table()
+            + " banned_all { type filter hook prerouting priority -300 ; policy accept ; }",
+            "flush chain inet " + NftService.table() + " banned_all",
+            "add rule inet " + NftService.table() + " banned_all ip saddr @banned_all_v4 drop",
+            "add rule inet " + NftService.table() + " banned_all ip6 saddr @banned_all_v6 drop");
+    }
+
+    /**
+     * A ban over everything stands before routing and at each network card, names no port, and leaves the kernel with
+     * the switch; a kernel without the card's hook keeps the rest.
+     */
+    @Test
+    void aBanOverEverythingNamesNoPortAndGoesWithTheSwitch() throws Exception {
+        RecordingRunner recorder = new RecordingRunner();
+        AtomicBoolean on = new AtomicBoolean(true);
+        NftService nft = new NftService(recorder, on::get, () -> List.of("enp3s0"));
+        String table = NftService.table();
+
+        // 1. Switched off on a host whose kernel holds no such table: nothing is changed.
+        List<String> asked = new ArrayList<>();
+        new NftService((args, stdin) -> {
+            asked.addAll(NftCommands.of(args, stdin));
+            return new NftRunner.Result(1, "", "No such file or directory");
+        }, () -> false).takeDown();
+        assertThat(asked).as("step 1").containsExactly("list table inet " + table);
+
+        // 2. The card's own chain carries the same two rules, and the privileged helper takes every line.
+        nft.setup(List.of(80), List.of(22));
+        assertThat(recorder.commands).as("step 2").endsWith(
+            "add chain inet " + table
+            + " banned_card_enp3s0 { type filter hook ingress device enp3s0 priority -500 ; policy accept ; }",
+            "flush chain inet " + table + " banned_card_enp3s0",
+            "add rule inet " + table + " banned_card_enp3s0 ip saddr @banned_all_v4 drop",
+            "add rule inet " + table + " banned_card_enp3s0 ip6 saddr @banned_all_v6 drop");
+        nft.addBan(BanScope.EVERYTHING, "203.0.113.9", 60L);
+        nft.addBan(BanScope.EVERYTHING, "2001:db8::/64", null);
+        assertThat(recorder.commands).as("step 2: its own sets").endsWith(
+            "add element inet " + table + " banned_all_v4 { 203.0.113.9 timeout 60s }",
+            "add element inet " + table + " banned_all_v6 { 2001:db8::/64 }");
+        assertThat(HostFixtures.helperApplies(String.join("\n", recorder.commands) + "\n").failureText())
+            .as("step 2: judged by the helper").doesNotContain("refused").doesNotContain("not a command");
+
+        // 3. Switched off, the table goes with every set, whatever the switch says by then.
+        recorder.commands.clear();
+        on.set(false);
+        nft.takeDown();
+        assertThat(recorder.commands).as("step 3").containsExactly("list table inet " + table,
+            "delete table inet " + table);
+
+        // 4. A kernel that knows no ingress hook gets no rule for a chain it does not have.
+        List<String> taken = new ArrayList<>();
+        new NftService((args, stdin) -> {
+            boolean known = args.stream().noneMatch(word -> word.contains("ingress"));
+            if (known) taken.addAll(NftCommands.of(args, stdin));
+            return new NftRunner.Result(known ? 0 : 1, "", known ? "" : "Operation not supported");
+        }, () -> true, () -> List.of("eth0")).setup(List.of(), List.of());
+        assertThat(taken).as("step 4").noneMatch(command -> command.contains("banned_card_"))
+            .contains("add rule inet " + table + " banned_all ip saddr @banned_all_v4 drop");
     }
 
     /**
@@ -88,7 +150,7 @@ class NftServiceTest {
             .containsExactly(
                 "delete element inet " + NftService.table() + " banned_ssh_v4 { 203.0.113.9 }");
 
-        // 3. A resync flushes all four sets and re-files every ban by its own scope.
+        // 3. A resync flushes every set and re-files every ban by its own scope.
         runner.commands.clear();
         nft.resync(List.of(
             new NftService.ActiveBan(BanScope.WEB, "203.0.113.1", null),
@@ -100,6 +162,8 @@ class NftServiceTest {
                 "flush set inet " + NftService.table() + " banned_v6",
                 "flush set inet " + NftService.table() + " banned_ssh_v4",
                 "flush set inet " + NftService.table() + " banned_ssh_v6",
+                "flush set inet " + NftService.table() + " banned_all_v4",
+                "flush set inet " + NftService.table() + " banned_all_v6",
                 "add element inet " + NftService.table() + " banned_v4 { 203.0.113.1 }",
                 "add element inet " + NftService.table() + " banned_ssh_v4 { 203.0.113.2 timeout 60s }");
 
@@ -146,7 +210,7 @@ class NftServiceTest {
     }
 
     @Test
-    void resyncFlushesBothSetsAndReaddsActiveBans() {
+    void resyncFlushesEverySetAndReaddsActiveBans() {
         NftService nft = enabledService();
         nft.resync(List.of(
             new NftService.ActiveBan(BanScope.WEB, "203.0.113.1", 3600L),
@@ -158,6 +222,8 @@ class NftServiceTest {
             "flush set inet " + NftService.table() + " banned_v6",
             "flush set inet " + NftService.table() + " banned_ssh_v4",
             "flush set inet " + NftService.table() + " banned_ssh_v6",
+            "flush set inet " + NftService.table() + " banned_all_v4",
+            "flush set inet " + NftService.table() + " banned_all_v6",
             "add element inet " + NftService.table() + " banned_v4 { 203.0.113.1 timeout 3600s }",
             "add element inet " + NftService.table() + " banned_v4 { 203.0.113.2 }",
             "add element inet " + NftService.table() + " banned_v6 { 2001:db8::/64 timeout 60s }");

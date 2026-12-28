@@ -334,22 +334,24 @@ class SshAuthWatchTest {
         Row ban = activeBan(service, "198.51.100.210");
         assertThat(ban).as("step 2: the ban exists").isNotNull();
         assertThat(ban.get(BanModel.SCOPE))
-            .as("step 2: and it carries the ssh scope")
-            .isEqualTo(BanScope.SSH.token());
+            .as("step 2: a program is refused everything")
+            .isEqualTo(BanScope.EVERYTHING.token());
 
-        // 3. It is programmed into the SSH set only.
+        // 3. It is programmed into the set whose rules name no port, and there alone.
         assertThat(nftCommands)
-            .as("step 3: the ssh set is the one that got the element")
-            .anyMatch(command -> command.contains("banned_ssh_v4")
+            .as("step 3: that set got the element")
+            .anyMatch(command -> command.contains("banned_all_v4")
                 && command.contains("198.51.100.210"))
-            .noneMatch(command -> command.contains(" banned_v4 ")
+            .noneMatch(command -> command.contains("banned_ssh_v4")
                 && command.contains("198.51.100.210"));
 
-        // 4. And the proxy's app-level refusal is untouched: an SSH brute-forcer was never
-        //    declared unwelcome on a customer's website.
-        assertThat(service.isBanned("198.51.100.210"))
-            .as("step 4: an ssh ban does not refuse HTTP")
-            .isFalse();
+        // 4. The proxy refuses it too; one who only mistyped a password at SSH keeps the websites.
+        assertThat(service.isBanned("198.51.100.210")).as("step 4: a program").isTrue();
+        service.autoBan("198.51.100.212", SecurityEventTypes.SSH_PASSWORD_FAILED,
+            BanLadder.Suspect.PERHAPS_A_PERSON, "forgot");
+        Row mistyped = activeBan(service, "198.51.100.212");
+        assertThat(mistyped.get(BanModel.SCOPE)).as("step 4: a person").isEqualTo(BanScope.SSH.token());
+        assertThat(service.isBanned("198.51.100.212")).as("step 4: the websites stay open").isFalse();
 
         // 5. A web-scoped ban still does everything it always did.
         nftCommands.clear();
@@ -364,7 +366,7 @@ class SshAuthWatchTest {
 
         // 6. Lifting the ssh ban deletes from the ssh set, not the web one.
         nftCommands.clear();
-        service.lift(ban, "test");
+        service.lift(mistyped, "test");
         assertThat(nftCommands)
             .as("step 6: the lift addresses the set the ban was filed in")
             .anyMatch(command -> command.startsWith("delete element")

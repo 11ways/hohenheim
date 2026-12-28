@@ -52,8 +52,8 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
         }
 
         /**
-         * AIDEV-NOTE: this score bans from the sites, and a server that banned an address from its SSH said nothing of
-         * those ({@link BanScope}); {@link ReputationScore#bannedOverSsh} reads that verdict.
+         * AIDEV-NOTE: this score weighs what was seen at sites; a server's verdict on what an address did at its SSH
+         * bans by itself, over everything ({@link ReputationScore#bannedOverSsh}).
          */
         @NonNull Reported withoutSshVerdicts() {
             Long verdicts = this.types.get(BanScope.SSH_ATTACKER_BANNED);
@@ -121,7 +121,7 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
         return weigh(negative, positive, settings);
     }
 
-    /** @return whether a server banned the address from its SSH, which refuses it SSH here and nothing else */
+    /** @return whether a server banned the address over what only a program does at its SSH */
     static boolean bannedOverSsh(@NonNull Reputation reputation) {
         return reputation.events().values().stream().anyMatch(events -> events != null
             && events.types().getOrDefault(BanScope.SSH_ATTACKER_BANNED, 0L) > 0);

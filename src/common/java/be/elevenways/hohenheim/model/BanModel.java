@@ -62,16 +62,20 @@ public class BanModel extends Model {
      * WHICH traffic this ban refuses; the vocabulary lives on {@link BanScope}, never as a
      * second list of tokens here.
      */
-    public static final EnumField SCOPE = SCHEMA.addField(scopeField());
+    public static final EnumField SCOPE = SCHEMA.addField(scopeField(BanScope.WEB));
 
-    /** The scope field, one value per {@link BanScope} member and nothing else. */
-    private static EnumField scopeField() {
+    /**
+     * The scope field, one value per {@link BanScope} member and nothing else.
+     *
+     * @param unsaid what it holds where nobody said it
+     */
+    public static @NonNull EnumField scopeField(@NonNull BanScope unsaid) {
         EnumField.Builder builder = EnumField.builder("scope");
         for (BanScope scope : BanScope.values()) {
             builder.value(scope.token(), v -> v.displayName(scope.displayName())
                 .label(scope.label()).icon(scope.icon()).color(scope.color()));
         }
-        return builder.defaultValue(BanScope.WEB.token())
+        return builder.defaultValue(unsaid.token())
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("ban_scope"))
             .build();
     }
@@ -84,6 +88,15 @@ public class BanModel extends Model {
      * many there are.
      */
     public static final IntegerField STEP = SCHEMA.addField(IntegerField.builder().name("step").nullable(true).build());
+    /**
+     * Who may be behind what earned an automatic ban ("program" or "person", BanLadder.Suspect) and where that was seen
+     * (a {@link BanScope}'s token): what its scope and length were decided from, so they can be decided again. Null for a
+     * ban a person made and for one from before they were stored.
+     */
+    public static final StringField SUSPECT = SCHEMA.addField(
+        StringField.builder().name("suspect").nullable(true).build());
+    public static final StringField SEEN_AT = SCHEMA.addField(
+        StringField.builder().name("seen_at").nullable(true).build());
     public static final DateTimeField EXPIRES_AT = SCHEMA.addField(
         DateTimeField.builder().name("expires_at")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("expires_at"))

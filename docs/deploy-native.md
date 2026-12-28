@@ -713,11 +713,13 @@ Two prerequisites, both handled by the installer:
   watcher reports itself unavailable on the dashboard's attention list and in
   the log, and bans nobody -- it never fails silently, but it also never works.
   By hand: `usermod -aG systemd-journal hohenheim && systemctl restart hohenheim`.
-- SSH bans land in a SECOND nftables set scoped to `security.nftables_ssh_ports`
-  (default `22`), never in the `security.nftables_ports` rule. That separation
-  is the point: a web ban must not start refusing SSH, and an SSH brute-forcer
-  must not be dropped off a customer's website. Which set a ban is in is the
-  `scope` column on the ban row, shown as a column and a filter on the Bans list.
+- A ban over what only a program does drops every packet of the address, on every
+  port and to every app and guest behind the server; no port setting narrows it.
+  A ban over what a person may have done (a forgotten password) lands in a set of
+  its own: one from SSH closes `security.nftables_ssh_ports` (default `22`), one
+  from the sites `security.nftables_ports`, and neither closes the other. Which
+  set a ban is in is the `scope` column on the ban row, a column and a filter
+  ("Refuses") on the Bans list.
 
 The setting is `restartRequired`: the watcher starts at boot, behind the
 firewall role.

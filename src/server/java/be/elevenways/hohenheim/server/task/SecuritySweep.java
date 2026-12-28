@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.KnownPeople;
 import be.elevenways.hohenheim.server.security.LinkedServerHostnames;
+import be.elevenways.hohenheim.server.security.NeededServers;
 import be.elevenways.hohenheim.server.security.NeverBanHostnames;
 import be.elevenways.hohenheim.server.security.SharedLifts;
 import be.elevenways.protoblast.common.Blast;
@@ -66,13 +67,15 @@ public class SecuritySweep extends ScheduledTask {
         // First: a failed expiry sweep must not delay hostname protection.
         NeverBanHostnames.INSTANCE.refresh();
         LinkedServerHostnames.INSTANCE.refresh();
+        NeededServers.INSTANCE.refresh();
         int expired = BanService.INSTANCE.deactivateExpired();
         if (expired > 0) {
             Blast.log("TASK: SecuritySweep deactivated", expired, "expired bans");
         }
-        // A stored ban the firewall refused (or a lift it missed) reaches the kernel here at the latest.
+        // A stored ban the firewall refused (or a lift it missed) reaches the kernel here at the latest, and an address
+        // protected since its ban leaves it.
         if (BanService.INSTANCE.reconcileKernel()) {
-            Blast.log("TASK: SecuritySweep resynced the firewall's ban sets after a failed firewall call");
+            Blast.log("TASK: SecuritySweep resynced the firewall's ban sets: a firewall call failed or a protection changed");
         }
         KnownPeople.INSTANCE.forget();
         SharedLifts.INSTANCE.sweep();

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.security.BanScope;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.Blast;
@@ -28,6 +29,8 @@ import be.elevenways.zenit.server.security.SecurityEvents;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -49,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
@@ -123,11 +127,35 @@ public final class BanService {
      * and after a failure only, since it grows to tens of thousands of rows. The end is kept, so a ban of an hour ends
      * after an hour here too, not at the next sweep.
      *
-     * AIDEV-NOTE: the set belongs to that datasource, never to the JVM: a check against another one reloads (the
+     * AIDEV-NOTE: the map belongs to that datasource, never to the JVM: a check against another one reloads (the
      * core datasource-derived binding). A suite that swaps the default datasource per class used
      * to enforce the bans of whichever class loaded the cache first.
      */
-    private final DatasourceDerived<Map<String, Long>> cache = new DatasourceDerived<>(this);
+    private final DatasourceDerived<Map<String, Refused>> cache = new DatasourceDerived<>(this);
+
+    /**
+     * When an address banned at the proxy is free again, null where nothing bans it so.
+     *
+     * @param sites      from the sites, over a ban of them or of everything
+     * @param everything from everything, UDP included
+     */
+    private record Refused(@Nullable Long sites, @Nullable Long everything) {
+
+        static final Refused NOTHING = new Refused(null, null);
+
+        @NonNull Refused with(@NonNull Row ban) {
+            BanScope scope = BanScope.fromToken(ban.get(BanModel.SCOPE));
+            if (scope == null) {
+                return this;
+            }
+            return new Refused(scope.covers(BanScope.WEB) ? later(this.sites, endOf(ban)) : this.sites,
+                scope == BanScope.EVERYTHING ? later(this.everything, endOf(ban)) : this.everything);
+        }
+
+        private static @NonNull Long later(@Nullable Long known, @NonNull Long end) {
+            return known == null ? end : Math.max(known, end);
+        }
+    }
 
     /** The end of a ban without one, in {@link #cache}. */
     private static final long FOR_GOOD = Long.MAX_VALUE;
@@ -187,6 +215,13 @@ public final class BanService {
      * lifted one; guarded by this object's monitor, where every mutation runs.
      */
     private boolean kernelBehind;
+
+    /**
+     * The stored bans the last resync left out of the kernel, by id, because their address is protected by now, and
+     * which protections it went by; both guarded by this object's monitor.
+     */
+    private Set<Integer> spared = Set.of();
+    private @Nullable Object protections;
 
     /** The production shape: the real clock, operator alerts and the background ban writer. */
     BanService(@NonNull NftService nft) {
@@ -282,22 +317,63 @@ public final class BanService {
      * Warm the app-level ban cache synchronously, then reconcile nftables off
      * the critical server boot path. The proxy can enforce from the cache as
      * soon as this method returns even when sudo/nft is unusually slow.
+     * Switched off, what an earlier process left in the kernel goes.
      */
     public void boot() {
         refreshCache();
+        if (!nft.isEnabled()) {
+            leaveKernel();
+        }
         if (nft.isEnabled() && this.nftBootStarted.compareAndSet(false, true)) {
             // Its own daemon lane, named exactly "nft-resync": a sudo nft call can be slow, and nothing waits for it.
             this.nftBoot = JobRunner.createDaemonSerial("nft-resync").runAsync(() ->
                 ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.NFT_RESYNC, () -> {
                     Blast.log("NFT: background boot reconciliation started");
-                    nft.setup(NftService.configuredPorts(), NftService.configuredSshPorts());
-                    resyncNftables();
+                    programKernel();
                     Blast.log("NFT: background boot reconciliation finished");
                 })).whenComplete((done, failure) -> {
                     if (failure != null) {
                         Blast.log("NFT: background boot reconciliation failed -", failure);
                     }
                 });
+        }
+    }
+
+    /**
+     * Takes what an earlier process left in the kernel out of it, in the background, on a server that enforces no bans:
+     * the table outlives the process, and its rules would go on dropping addresses nobody can lift here.
+     */
+    void leaveKernel() {
+        // Without the helper there is no way to root here, and so nothing an installed server left.
+        if (Files.exists(Path.of(PrivilegedHelper.PATH))) {
+            JobRunner.createDaemonSerial("nft-leave").runAsync(() -> ExecutionIdentity.runDetachedAsSystem(
+                HohenheimSystemPurposes.NFT_RESYNC, this.nft::takeDown)).whenComplete((done, failure) -> {
+                    if (failure != null) {
+                        Blast.log("NFT: the ban table of before could not be taken down -", failure);
+                    }
+                });
+        }
+    }
+
+    /** Puts every rule and stored ban in the kernel, the protected addresses known first: names are resolved here. */
+    private void programKernel() {
+        ProtectedVisitors.resolveNames();
+        this.nft.setup(NftService.configuredPorts(), NftService.configuredSshPorts());
+        this.resyncNftables();
+    }
+
+    /**
+     * Follows the switches of bans and of the firewall at runtime: on, the kernel gets every rule and stored ban; off,
+     * nothing of them is left in it.
+     *
+     * AIDEV-NOTE: what is off must refuse nobody at once. The kernel keeps a table until it is deleted, past a restart
+     * of this server too, and whoever switches this off may be the one a ban over everything keeps out.
+     */
+    void enforcementChanged() {
+        if (this.nft.isEnabled()) {
+            this.programKernel();
+        } else {
+            this.nft.takeDown();
         }
     }
 
@@ -318,23 +394,33 @@ public final class BanService {
     /**
      * O(1) check against the cached active-ban set (app-level enforcement
      * only): v4 addresses match exactly, v6 addresses match their /64 key.
+     *
+     * @return whether a ban of the sites or of everything refuses the address
      */
     public boolean isBanned(@NonNull String ip) {
+        return this.refuses(ip, Refused::sites);
+    }
+
+    /** @return {@link #isBanned} of a ban over everything alone, for traffic no narrower ban refuses */
+    public boolean isBannedFromEverything(@NonNull String ip) {
+        return this.refuses(ip, Refused::everything);
+    }
+
+    /** AIDEV-NOTE: the protections are asked only of an address with a ban: one protected after it is free at once. */
+    private boolean refuses(@NonNull String ip, @NonNull Function<Refused, @Nullable Long> until) {
         if (!HohenheimSettings.isOn(HohenheimSettings.Security.BANS_ENABLED)) {
             return false;
         }
-        Map<String, Long> bans = this.currentCache();
+        Map<String, Refused> bans = this.currentCache();
         if (bans == null) {
             // Boot warms the cache; this is the early-datasource (or swapped-datasource) retry, and it
             // never runs the query on the caller's (I/O) thread.
             queueCacheLoad();
             return false;
         }
-        if (ip.indexOf(':') >= 0) {
-            String key = IpLiterals.subnetKey(ip);
-            return key != null && stillBanned(bans.get(key));
-        }
-        return stillBanned(bans.get(ip));
+        String key = ip.indexOf(':') >= 0 ? IpLiterals.subnetKey(ip) : ip;
+        Refused refused = key == null ? null : bans.get(key);
+        return refused != null && stillBanned(until.apply(refused)) && !ProtectedVisitors.protects(ip);
     }
 
     private static boolean stillBanned(@Nullable Long until) {
@@ -347,8 +433,8 @@ public final class BanService {
 
     /**
      * Automatic-ban entry point of what THIS server saw (threat scorer): create a ban that lasts as {@link BanLadder}
-     * says, for the caller's reason, in the scope the event type names. Idempotent
-     * for an actor already banned IN THAT SCOPE, a no-op when bans are disabled, and subject
+     * says, for the caller's reason, as wide as {@link BanLadder#sentenceOf} says. Idempotent
+     * for an actor a ban as wide refuses already, a no-op when bans are disabled, and subject
      * to the global {@code security.auto_ban_budget_per_hour} budget.
      *
      * Returns before the ban exists: the lookup, the row and the kernel element are the ban
@@ -371,11 +457,12 @@ public final class BanService {
      * it holds these bans off for as long as the reports of before the lift still count; a day would let another
      * server's verdict ban the lifted address again.
      *
+     * @param seenAt  where what was reported was seen: all a ban refuses that a person may have earned
      * @param counted over how long the shared database counts reports, as its answer said
      */
-    void reputationBan(@NonNull String ip, @NonNull BanScope scope, BanLadder.@NonNull Suspect suspect,
+    void reputationBan(@NonNull String ip, @NonNull BanScope seenAt, BanLadder.@NonNull Suspect suspect,
                        @NonNull Duration counted, @NonNull String reason) {
-        this.queueAutoBan(ip, REPUTATION, scope, suspect, heldOffOver(counted), reason);
+        this.queueAutoBan(ip, REPUTATION, seenAt, suspect, heldOffOver(counted), reason);
     }
 
     private static @NonNull Duration heldOffOver(@NonNull Duration counted) {
@@ -389,40 +476,36 @@ public final class BanService {
      * AIDEV-NOTE: a firewall that refuses it leaves the stored ban standing for the sweep to program, where an automatic
      * ban over a visitor is rolled back: that visitor keeps scoring and is banned again, this one is told of once.
      *
+     * @param seenAt where the other server saw what earned it; the ban is over everything wherever that was
      * @return false when the hour's budget for such bans is spent, so this one is still to be made
      */
-    boolean verdictBan(@NonNull String ip, @NonNull BanScope scope, @NonNull Duration counted, @NonNull String reason) {
+    boolean verdictBan(@NonNull String ip, @NonNull BanScope seenAt, @NonNull Duration counted, @NonNull String reason) {
         String problem = protectionProblem(ip);
         if (problem != null) {
             logRefusalThrottled(ip, problem);
             return true;
         }
-        return writeAutoBan(ip, bannableTarget(ip), REPUTATION, scope, BanLadder.Suspect.PROGRAM, heldOffOver(counted),
+        return writeAutoBan(ip, bannableTarget(ip), REPUTATION, seenAt, BanLadder.Suspect.PROGRAM, heldOffOver(counted),
             reason, false);
     }
 
-    /** An address banned in one scope, as a ban stores it. */
-    record Held(@NonNull String ip, @NonNull BanScope scope) {
-    }
-
-    /** @return which of the addresses are banned now, in which scope, in one read */
-    @NonNull Set<Held> heldAmong(@NonNull List<String> addresses) {
+    /** @return which of the addresses are banned from everything now, as a ban stores them, in one read */
+    @NonNull Set<String> heldAmong(@NonNull List<String> addresses) {
         List<String> keys = addresses.stream().map(BanService::normalizeBanTarget).filter(Objects::nonNull).distinct()
             .toList();
-        Set<Held> held = new HashSet<>();
+        Set<String> held = new HashSet<>();
         if (!keys.isEmpty()) {
             for (Row row : Models.get(BanModel.class).find().noCache().where(BanModel.IP.in(keys))
                     .where(BanModel.ACTIVE.eq(true)).all()) {
-                BanScope scope = BanScope.fromToken(row.get(BanModel.SCOPE));
-                if (scope != null && BanModel.blockedNow(row, Now.instant())) {
-                    held.add(new Held(row.get(BanModel.IP), scope));
+                if (covers(row, BanScope.EVERYTHING) && BanModel.blockedNow(row, Now.instant())) {
+                    held.add(row.get(BanModel.IP));
                 }
             }
         }
         return held;
     }
 
-    private void queueAutoBan(@NonNull String ip, @Nullable String eventType, @NonNull BanScope scope,
+    private void queueAutoBan(@NonNull String ip, @Nullable String eventType, @NonNull BanScope seenAt,
                               BanLadder.@NonNull Suspect suspect, @NonNull Duration liftHolds,
                               @NonNull String reason) {
         if (!HohenheimSettings.isOn(HohenheimSettings.Security.BANS_ENABLED)) {
@@ -441,14 +524,14 @@ public final class BanService {
             logRefusalThrottled(ip, "not a literal IP address");
             return;
         }
-        String queueKey = scope.token() + " " + normalized;
+        String queueKey = suspect.token() + " " + seenAt.token() + " " + normalized;
         if (!this.queuedAutoBans.add(queueKey)) {
             return;   // this actor's ban in this scope is already on its way
         }
         try {
             this.writer.execute(() -> {
                 try {
-                    writeAutoBan(ip, normalized, eventType, scope, suspect, liftHolds, reason, true);
+                    writeAutoBan(ip, normalized, eventType, seenAt, suspect, liftHolds, reason, true);
                 } catch (RuntimeException failure) {
                     Blast.log("BANS: auto-ban failed for", ip, "-", failure.getMessage());
                 } finally {
@@ -464,16 +547,19 @@ public final class BanService {
     /**
      * The writer half of {@link #autoBan}: dedupe per scope, spend the budget, create the row.
      *
+     * AIDEV-NOTE: how wide the ban is says who is behind it; whether a person's lift holds it off and which time it is
+     * go by the place it was seen at, so a lift about the sites never excuses an attack on SSH.
+     *
      * @param rollbackOnNftFailure whether a ban the firewall refuses is forgotten again
      * @return false when the budget is spent, so nothing was decided about the address
      */
     private boolean writeAutoBan(@NonNull String ip, @NonNull String normalized,
-                              @Nullable String eventType, @NonNull BanScope scope,
+                              @Nullable String eventType, @NonNull BanScope seenAt,
                               BanLadder.@NonNull Suspect suspect, @NonNull Duration liftHolds,
                               @NonNull String reason, boolean rollbackOnNftFailure) {
         BanModel bans = Models.get(BanModel.class);
         HourlyBudget hour = REPUTATION.equals(eventType) ? this.shared : this.own;
-        if (findActiveBan(bans, normalized, scope) != null) {
+        if (findActiveBan(bans, normalized, verdictOn(bans, normalized, eventType, seenAt, suspect).scope()) != null) {
             return true;
         }
         // Outside the monitor: another server may be asked, and an administrator's ban must not wait for its answer.
@@ -486,14 +572,14 @@ public final class BanService {
         boolean banned = false;
         boolean room = true;
         synchronized (this) {
-            // AIDEV-NOTE: the dedupe is PER SCOPE. It used to find any active row for the
-            // address, so a web ban from hostname scanning silently suppressed the SSH ban
-            // for the same actor's brute force (and vice versa) -- the kernel set for the
-            // other scope never got the element.
-            if (findActiveBan(bans, normalized, scope) != null) {
+            // AIDEV-NOTE: the dedupe asks for a ban at least as wide. It used to find any active row for the
+            // address, so a web ban silently suppressed the SSH ban for the same actor's brute force (and
+            // vice versa) -- the kernel set for the other scope never got the element.
+            Verdict verdict = verdictOn(bans, normalized, eventType, seenAt, suspect);
+            if (findActiveBan(bans, normalized, verdict.scope()) != null) {
                 return true;
             }
-            if (isLiftedWithin(liftHolds, bans, normalized, scope)) {
+            if (isLiftedWithin(liftHolds, bans, normalized, seenAt)) {
                 logRefusalThrottled(ip, "a person lifted its last ban within the last " + liftHolds.toHours() + " h");
                 return true;
             }
@@ -514,11 +600,8 @@ public final class BanService {
                 }
             } else {
                 try {
-                    Earlier earlier = earlierBans(bans, normalized, scope);
-                    int step = REPUTATION.equals(eventType) ? BanLadder.reportedStep(suspect)
-                        : BanLadder.stepOf(suspect, earlier.step(), earlier.count());
-                    createBanNormalized(bans, normalized, reasonOf(reason, earlier.count() + 1), BanModel.SOURCE_AUTO,
-                        eventType, scope, BanLadder.lengthOf(suspect, step), step, rollbackOnNftFailure);
+                    createBanNormalized(bans, normalized, reasonOf(reason, verdict.time()), BanModel.SOURCE_AUTO,
+                        eventType, verdict.scope(), verdict.sentence().length(), verdict, rollbackOnNftFailure);
                     hour.made.addLast(now);
                     banned = true;
                 } catch (RuntimeException e) {
@@ -533,7 +616,7 @@ public final class BanService {
             notifyBudgetExhausted(hour.name, exhaustedBudget);
         }
         if (banned) {
-            tellOtherServers(normalized, eventType, scope, suspect);
+            tellOtherServers(normalized, eventType, suspect);
         }
         return room;
     }
@@ -555,16 +638,16 @@ public final class BanService {
      * Reports a ban over what only a program does as one event of its own, so the servers sharing the reputation ban
      * the address before it comes there ({@link SharedVerdicts}).
      *
-     * AIDEV-NOTE: each scope has its own event type ({@link BanScope#verdictType}), and the others ban in that scope
-     * alone: who hammered SSH was never declared unwelcome at a site ({@link BanScope}). A ban another server's
-     * evidence made is never reported: two servers would keep each other's bans alive. A person's lift takes the event
-     * back ({@link SharedLifts}).
+     * AIDEV-NOTE: the event type says where it was earned ({@link BanScope#verdictTypeOver}): the others ban over either
+     * from everything, one from before that ban in that place alone. A ban another server's evidence made is never
+     * reported: two servers would keep each other's bans alive. A person's lift takes the event back
+     * ({@link SharedLifts}).
      */
     private static void tellOtherServers(@NonNull String normalized, @Nullable String eventType,
-                                         @NonNull BanScope scope, BanLadder.@NonNull Suspect suspect) {
+                                         BanLadder.@NonNull Suspect suspect) {
         if (suspect == BanLadder.Suspect.PROGRAM && eventType != null
                 && !REPUTATION.equals(eventType)) {
-            SecurityEvents.report(scope.verdictType(), addressOf(normalized),
+            SecurityEvents.report(BanScope.verdictTypeOver(eventType), addressOf(normalized),
                 Map.of(SharedReports.EVIDENCE_DETAIL, eventType));
         }
     }
@@ -576,7 +659,75 @@ public final class BanService {
     }
 
     /**
-     * The automatic bans of an actor in a scope that still count against it.
+     * What an automatic ban made now would be, and what that was decided from.
+     *
+     * @param time which ban of the address this is, 1 for the first that counts
+     */
+    private record Verdict(BanLadder.@NonNull Suspect suspect, @NonNull BanScope seenAt, int step, int time,
+                           BanLadder.@NonNull Sentence sentence) {
+
+        private @NonNull BanScope scope() {
+            return this.sentence.scope();
+        }
+    }
+
+    private static @NonNull Verdict verdictOn(@NonNull BanModel bans, @NonNull String normalized,
+                                              @Nullable String eventType, @NonNull BanScope seenAt,
+                                              BanLadder.@NonNull Suspect suspect) {
+        Earlier earlier = earlierBans(bans, normalized, seenAt);
+        int step = REPUTATION.equals(eventType) ? BanLadder.reportedStep(suspect)
+            : BanLadder.stepOf(suspect, earlier.step(), earlier.count());
+        return new Verdict(suspect, seenAt, step, earlier.count() + 1,
+            BanLadder.sentenceOf(normalized, suspect, seenAt, step));
+    }
+
+    /**
+     * Decides an automatic ban in force again, over what is known of its address by now: its scope and its end, from
+     * its making on, become what {@link BanLadder#sentenceOf} answers, and it runs out now where that end is past.
+     * A ban by hand stands as the person made it.
+     *
+     * @param suspect who is behind it by now
+     * @param seenAt  where what still earns it was seen
+     */
+    synchronized void judgeAgain(@NonNull Row ban, BanLadder.@NonNull Suspect suspect, @NonNull BanScope seenAt) {
+        BanModel bans = Models.get(BanModel.class);
+        Row stored = bans.find().where(BanModel.ID.eq(ban.get(BanModel.ID))).first();
+        if (stored == null || !BanModel.SOURCE_AUTO.equals(stored.get(BanModel.SOURCE))
+                || !BanModel.blockedNow(stored, Now.instant())) {
+            return;
+        }
+        String ip = stored.get(BanModel.IP);
+        int step = REPUTATION.equals(stored.get(BanModel.EVENT_TYPE)) ? BanLadder.reportedStep(suspect)
+            : Objects.requireNonNullElse(stored.get(BanModel.STEP), 0);
+        BanLadder.Sentence sentence = BanLadder.sentenceOf(ip, suspect, seenAt, step);
+        Instant now = Now.instant();
+        Instant end = stored.get(BanModel.CREATED_AT).plus(sentence.length());
+        boolean over = !end.isAfter(now);
+        bans.find().where(BanModel.ID.eq(stored.get(BanModel.ID)))
+            .assign(BanModel.SCOPE, sentence.scope().token())
+            .assign(BanModel.SUSPECT, suspect.token())
+            .assign(BanModel.SEEN_AT, seenAt.token())
+            .assign(BanModel.STEP, step)
+            .assign(BanModel.ACTIVE, !over)
+            .assign(BanModel.EXPIRES_AT, over ? now : end)
+            .updateAll();
+        // The kernel keeps an element's first timeout, so the old one goes also where the scope stayed.
+        BanScope before = scopeOf(stored);
+        if (!over) {
+            replaceElement(sentence.scope(), ip, Duration.between(now, end),
+                before == null ? Set.of() : Set.of(before));
+        } else if (before != null) {
+            this.kernelBehind |= !nft.removeBan(before, ip);
+        }
+        // Another ban of the same scopes may have lost its element with this one's: the sweep puts it back.
+        this.kernelBehind |= !blockingNow(ip).stream().allMatch(row -> row.get(BanModel.ID).equals(
+            stored.get(BanModel.ID)));
+        recache(ip);
+        Blast.log("BANS: the ban of", ip, "was judged again:", over ? "over" : sentence.scope().token() + " until " + end);
+    }
+
+    /**
+     * The automatic bans of an actor over what was seen in one place that still count against it.
      *
      * @param count how many ended within {@link BanLadder#REMEMBERED}
      * @param step  the highest step among them, -1 for none
@@ -590,13 +741,13 @@ public final class BanService {
      * ladder counts as its lowest step, how sure it was not being stored; their number still counts (BanLadder.stepOf).
      */
     private static @NonNull Earlier earlierBans(@NonNull BanModel bans, @NonNull String normalized,
-                                                @NonNull BanScope scope) {
+                                                @NonNull BanScope seenAt) {
         int count = 0;
         int step = -1;
         for (Row row : bans.find().where(BanModel.IP.eq(normalized)).where(BanModel.SOURCE.eq(BanModel.SOURCE_AUTO))
                 .where(BanModel.LIFTED_AT.isNull())
                 .where(BanModel.EXPIRES_AT.gt(Now.instant().minus(BanLadder.REMEMBERED))).all()) {
-            if (BanScope.fromToken(row.get(BanModel.SCOPE)) == scope
+            if (BanScope.forEventType(row.get(BanModel.EVENT_TYPE)) == seenAt
                     && !REPUTATION.equals(row.get(BanModel.EVENT_TYPE))) {
                 count++;
                 step = Math.max(step, Objects.requireNonNullElse(row.get(BanModel.STEP), 0));
@@ -612,18 +763,24 @@ public final class BanService {
     }
 
     /**
-     * @return whether this actor's newest ban in the scope was lifted within {@code holds}; only a person lifts,
+     * @return whether this actor's newest ban at the place was lifted within {@code holds}; only a person lifts,
      *         and a ban a person made since is the newer one, which ends the hold
      */
     private static boolean isLiftedWithin(@NonNull Duration holds, @NonNull BanModel bans, @NonNull String normalized,
-                                          @NonNull BanScope scope) {
+                                          @NonNull BanScope seenAt) {
         Row lifted = bans.find().where(BanModel.IP.eq(normalized))
             .where(BanModel.LIFTED_AT.gt(Now.instant().minus(holds)))
-            .all().stream().filter(row -> BanScope.fromToken(row.get(BanModel.SCOPE)) == scope)
+            .all().stream().filter(row -> covers(row, seenAt))
             .max(Comparator.comparingInt(row -> row.get(BanModel.ID))).orElse(null);
         return lifted != null && bans.find().where(BanModel.IP.eq(normalized))
             .where(BanModel.ID.gt(lifted.get(BanModel.ID))).all().stream()
-            .noneMatch(row -> BanScope.fromToken(row.get(BanModel.SCOPE)) == scope);
+            .noneMatch(row -> covers(row, seenAt));
+    }
+
+    /** @return whether a stored ban refuses all a ban of the scope would; a pre-scope row is WEB */
+    private static boolean covers(@NonNull Row ban, @NonNull BanScope scope) {
+        BanScope own = BanScope.fromToken(ban.get(BanModel.SCOPE));
+        return own != null && own.covers(scope);
     }
 
     /** A full writer queue drops the ban (the actor keeps scoring and retries) and says so. */
@@ -712,9 +869,8 @@ public final class BanService {
 
     /**
      * Create a ban in an explicit enforcement scope (null ttl = permanent). Returns the
-     * existing active row when the IP is already banned IN THAT SCOPE: the two scopes are two
-     * kernel sets and two refusals, so a web ban never stands in for an SSH one or the other
-     * way around, and each is lifted on its own.
+     * existing active row when a ban at least as wide holds the IP already: a web ban never
+     * stands in for an SSH one or the other way around, and each is lifted on its own.
      *
      * @throws IllegalArgumentException when the IP is unparseable or protected
      */
@@ -751,9 +907,9 @@ public final class BanService {
     private @NonNull Row createBanNormalized(@NonNull BanModel bans, @NonNull String normalized,
                                              @Nullable String reason, @NonNull String source,
                                              @Nullable String eventType, @NonNull BanScope scope,
-                                             @Nullable Duration ttl, @Nullable Integer step,
+                                             @Nullable Duration ttl, @Nullable Verdict verdict,
                                              boolean rollbackOnNftFailure) {
-        Row row = savedBan(bans, normalized, reason, source, eventType, scope, ttl, step);
+        Row row = savedBan(bans, normalized, reason, source, eventType, scope, ttl, verdict);
         boolean nftApplied = nft.addBan(scope, normalized, ttlSeconds(ttl));
         if (!nftApplied && rollbackOnNftFailure) {
             if (!bans.delete(row)) {
@@ -772,7 +928,7 @@ public final class BanService {
     /** @return the new active ban row, saved; the kernel is not told */
     private static @NonNull Row savedBan(@NonNull BanModel bans, @NonNull String normalized, @Nullable String reason,
                                          @NonNull String source, @Nullable String eventType, @NonNull BanScope scope,
-                                         @Nullable Duration ttl, @Nullable Integer step) {
+                                         @Nullable Duration ttl, @Nullable Verdict verdict) {
         Instant now = Now.instant();
         Row row = bans.createEmptyRow();
         row.set(BanModel.IP, normalized);
@@ -781,7 +937,11 @@ public final class BanService {
         row.set(BanModel.EVENT_TYPE, eventType);
         row.set(BanModel.SCOPE, scope.token());
         row.set(BanModel.EXPIRES_AT, ttl != null ? now.plus(ttl) : null);
-        row.set(BanModel.STEP, step);
+        if (verdict != null) {
+            row.set(BanModel.STEP, verdict.step());
+            row.set(BanModel.SUSPECT, verdict.suspect().token());
+            row.set(BanModel.SEEN_AT, verdict.seenAt().token());
+        }
         row.set(BanModel.ACTIVE, true);
         bans.save(row);
         return row;
@@ -792,8 +952,8 @@ public final class BanService {
     }
 
     /**
-     * Bans an address in a scope anew (null ttl = permanent): every ban of it in force there is lifted and the new one
-     * written in ONE transaction, so the stored bans never pass through a moment without one; the kernel element is
+     * Bans an address in a scope anew (null ttl = permanent): every ban of it in force that refuses any of the same
+     * traffic is lifted, a wider one too, and the new one written in ONE transaction, so the stored bans never pass through a moment without one; the kernel element is
      * replaced after the commit.
      *
      * AIDEV-NOTE: the kernel keeps an element's first timeout when it is added again, so a replaced ban's element is
@@ -811,10 +971,13 @@ public final class BanService {
         Datasource datasource = bans.getResolvedDatasource();
         Row[] made = new Row[1];
         datasource.withTransaction(transaction -> {
-            List<Row> replaced = activeBans(bans, normalized, scope);
+            List<Row> replaced = activeBans(bans, normalized, scope::overlaps);
+            Instant at = Now.instant();
             for (Row ban : replaced) {
-                stampLifted(bans, ban, liftedBy);
+                stampLifted(bans, ban, liftedBy, at);
             }
+            Set<BanScope> scopes = new HashSet<>();
+            replaced.forEach(ban -> scopes.add(BanScope.fromToken(ban.get(BanModel.SCOPE))));
             made[0] = savedBan(bans, normalized, reason, source, null, scope, ttl, null);
             datasource.afterTransactionDecision(decision -> {
                 if (decision == Truth.FALSE) return;
@@ -822,7 +985,7 @@ public final class BanService {
                     // A lost reply can hide a durable ban. Only the table may tell the sweep what to program.
                     if (decision == Truth.UNDECIDED) this.kernelBehind = true;
                     recache(normalized);
-                    if (decision == Truth.TRUE) replaceElement(scope, normalized, ttl, !replaced.isEmpty());
+                    if (decision == Truth.TRUE) replaceElement(scope, normalized, ttl, scopes);
                 }
             });
         });
@@ -831,30 +994,38 @@ public final class BanService {
         return made[0];
     }
 
-    /** Programs the kernel for a ban written anew, deleting the element of the bans it replaced first. */
+    /**
+     * Programs the kernel for a ban written anew: its own scope's old element goes first, those of others after it.
+     *
+     * @param replaced the scopes of the bans it replaced
+     */
     private synchronized void replaceElement(@NonNull BanScope scope, @NonNull String normalized,
-                                             @Nullable Duration ttl, boolean replaced) {
-        boolean removed = !replaced || nft.removeBan(scope, normalized);
-        boolean added = nft.addBan(scope, normalized, ttlSeconds(ttl));
-        this.kernelBehind |= !(removed && added);
+                                             @Nullable Duration ttl, @NonNull Set<BanScope> replaced) {
+        boolean applied = !replaced.contains(scope) || nft.removeBan(scope, normalized);
+        applied &= nft.addBan(scope, normalized, ttlSeconds(ttl));
+        for (BanScope other : replaced) {
+            applied &= other == scope || nft.removeBan(other, normalized);
+        }
+        this.kernelBehind |= !applied;
     }
 
-    /** The active, unexpired row banning this key in this scope (a pre-scope row is WEB). */
+    /** The active, unexpired row that refuses this key all a ban of the scope would. */
     private static @Nullable Row findActiveBan(@NonNull BanModel bans, @NonNull String normalized,
                                                @NonNull BanScope scope) {
-        List<Row> active = activeBans(bans, normalized, scope);
+        List<Row> active = activeBans(bans, normalized, own -> own.covers(scope));
         return active.isEmpty() ? null : active.getFirst();
     }
 
-    /** @return every active, unexpired row banning this key in this scope (a pre-scope row is WEB) */
+    /** @return every active, unexpired row banning this key in such a scope (a pre-scope row is WEB) */
     private static @NonNull List<Row> activeBans(@NonNull BanModel bans, @NonNull String normalized,
-                                                 @NonNull BanScope scope) {
+                                                 @NonNull Predicate<BanScope> scopes) {
         List<Row> active = new ArrayList<>();
         for (Row row : bans.find()
                 .where(BanModel.IP.eq(normalized))
                 .where(BanModel.ACTIVE.eq(true))
                 .all()) {
-            if (BanModel.blockedNow(row, Now.instant()) && BanScope.fromToken(row.get(BanModel.SCOPE)) == scope) {
+            BanScope scope = BanScope.fromToken(row.get(BanModel.SCOPE));
+            if (scope != null && scopes.test(scope) && BanModel.blockedNow(row, Now.instant())) {
                 active.add(row);
             }
         }
@@ -863,7 +1034,8 @@ public final class BanService {
 
     /**
      * Lift an active ban: stamps the lift columns on the ban row and removes the kernel
-     * element. The address's last ban in its scope lifted, the servers sharing the reputation are told of that scope.
+     * element. One over everything ends every ban of the address: whoever lifts it says the address is welcome. The
+     * address's last ban in its scope lifted, the servers sharing the reputation are told of that scope.
      *
      * AIDEV-NOTE: the ban row's lift columns are the trail (BanParts declares no update or
      * delete writer), and their targeted update records one change for the ban, as every
@@ -875,15 +1047,20 @@ public final class BanService {
         if (ban.get(BanModel.ID) == null) {
             return;
         }
-        Instant at = stampLifted(bans, ban, liftedBy);
+        Instant at = Now.instant();
+        stampLifted(bans, ban, liftedBy, at);
         noLongerRefused(bans, ban);
         String ip = ban.get(BanModel.IP);
         BanScope scope = BanScope.fromToken(ban.get(BanModel.SCOPE));
         if (ip == null || scope == null) {
             return;
         }
+        for (Row narrower : activeBans(bans, ip, own -> own != scope && scope.covers(own))) {
+            stampLifted(bans, narrower, liftedBy, at);
+            noLongerRefused(bans, narrower);
+        }
         List<Row> left = blockingNow(ip);
-        if (left.stream().noneMatch(row -> BanScope.fromToken(row.get(BanModel.SCOPE)) == scope)) {
+        if (left.stream().noneMatch(row -> covers(row, scope))) {
             int id = ban.get(BanModel.ID);
             boolean alone = left.isEmpty();
             bans.getResolvedDatasource().afterCommit(() -> this.lifts.lifted(id, addressOf(ip), scope, alone, at));
@@ -897,25 +1074,21 @@ public final class BanService {
             return;
         }
         BanScope scope = scopeOf(ban);
-        if (scope != null && findActiveBan(bans, ip, scope) == null) {
+        // A set holds the bans of one scope alone, so only another of the very same keeps the element.
+        if (scope != null && activeBans(bans, ip, own -> own == scope).isEmpty()) {
             this.kernelBehind |= !nft.removeBan(scope, ip);
         }
         recache(ip);
     }
 
-    /**
-     * Stamps the lift columns on the stored ban by its id; the kernel is not told.
-     *
-     * @return when it was lifted
-     */
-    private static @NonNull Instant stampLifted(@NonNull BanModel bans, @NonNull Row ban, @Nullable String liftedBy) {
-        Instant at = Now.instant();
+    /** Stamps the lift columns on the stored ban by its id; the kernel is not told. */
+    private static void stampLifted(@NonNull BanModel bans, @NonNull Row ban, @Nullable String liftedBy,
+                                    @NonNull Instant at) {
         bans.find().where(BanModel.ID.eq(Objects.requireNonNull(ban.get(BanModel.ID), "a stored ban")))
             .assign(BanModel.ACTIVE, false)
             .assign(BanModel.LIFTED_AT, at)
             .assign(BanModel.LIFTED_BY, truncate(liftedBy, 200))
             .updateAll();
-        return at;
     }
 
     /** @return the bans in force over the shared reputation */
@@ -987,16 +1160,22 @@ public final class BanService {
             .where(BanModel.EXPIRES_AT.lte(Now.instant()))
             .assign(BanModel.ACTIVE, false)
             .updateAll();
-        Map<String, Long> cached = this.currentCache();
+        Map<String, Refused> cached = this.currentCache();
         if (cached != null) {
-            cached.values().removeIf(until -> !stillBanned(until));
+            // The sites' end is never before that of everything, which includes them.
+            cached.values().removeIf(refused -> !stillBanned(refused.sites()));
         }
         return updated;
     }
 
-    /** Flush both kernel sets and re-add every active DB ban with its remaining ttl. */
+    /**
+     * Flush every kernel set and re-add every active DB ban with its remaining ttl, but for an address that became
+     * protected after its ban: dropped, it could not even be answered, so the stored ban waits outside the kernel.
+     */
     public synchronized void resyncNftables() {
         List<NftService.ActiveBan> active = new ArrayList<>();
+        Set<Integer> left = new HashSet<>();
+        this.protections = ProtectedVisitors.version();
         Instant now = Now.instant();
         for (Row row : listActive()) {
             String ip = row.get(BanModel.IP);
@@ -1004,25 +1183,49 @@ public final class BanService {
             if (ip == null || scope == null) {
                 continue;
             }
+            if (protection(ip) != null) {
+                left.add(row.get(BanModel.ID));
+                continue;
+            }
             Instant expires = row.get(BanModel.EXPIRES_AT);
             Long ttl = expires != null ? Math.max(1, Duration.between(now, expires).toSeconds()) : null;
             active.add(new NftService.ActiveBan(scope, ip, ttl));
         }
+        this.spared = left;
         this.kernelBehind = !nft.resync(active);
     }
 
     /**
-     * Resyncs the kernel sets when a firewall call failed since the last resync, so they end holding every stored ban
-     * and no lifted one. Called by the security sweep.
+     * Resyncs the kernel sets when a firewall call failed since the last resync, or when an address with a ban became
+     * protected or is no longer, so they end holding every stored ban and no lifted or protected one. Called by the
+     * security sweep and after every change of what is protected.
      *
      * @return whether it resynced
      */
     public synchronized boolean reconcileKernel() {
-        if (!this.kernelBehind) {
+        if (!this.kernelBehind && !this.sparesOthers()) {
             return false;
         }
         resyncNftables();
         return true;
+    }
+
+    /** @return whether other bans than at the last resync are of a protected address; the table is read only on a change */
+    private boolean sparesOthers() {
+        Object now = ProtectedVisitors.version();
+        if (!this.nft.isEnabled() || this.protections == null || this.protections == now) {
+            return false;
+        }
+        Set<Integer> spare = new HashSet<>();
+        for (Row row : listActive()) {
+            if (row.get(BanModel.IP) != null && protection(row.get(BanModel.IP)) != null) {
+                spare.add(row.get(BanModel.ID));
+            }
+        }
+        this.protections = now;
+        // One lifted or ended meanwhile is in no kernel set either way.
+        return !this.spared.containsAll(spare) || this.spared.stream().anyMatch(id -> !spare.contains(id)
+            && Models.get(BanModel.class).find().where(BanModel.ID.eq(id)).where(BanModel.ACTIVE.eq(true)).count() > 0);
     }
 
     /**
@@ -1061,21 +1264,21 @@ public final class BanService {
     // Cache
     // -----------------------------------------------------------------------
 
-    /** Reads every active web ban into the memory anew: at boot, and where nothing is loaded. */
+    /** Reads every active ban the proxy refuses into the memory anew: at boot, and where nothing is loaded. */
     public synchronized void refreshCache() {
         try {
-            // WEB scope only: this cache IS the proxy's HTTP/TLS refusal, and an SSH
-            // brute-forcer was never declared unwelcome on a customer's website.
+            // Never an SSH ban: this cache IS the proxy's refusal, and whoever forgot a
+            // password at SSH was never declared unwelcome on a customer's website.
             this.cache.refresh(Models.get(BanModel.class).getResolvedDatasource(), resolved ->
                 Db.supply(resolved, () -> {
-                    Map<String, Long> ends = new ConcurrentHashMap<>();
+                    Map<String, Refused> refused = new ConcurrentHashMap<>();
                     for (Row row : listActive()) {
                         String ip = row.get(BanModel.IP);
-                        if (ip != null && BanScope.WEB == BanScope.fromToken(row.get(BanModel.SCOPE))) {
-                            ends.merge(ip, endOf(row), Math::max);
+                        if (ip != null && covers(row, BanScope.WEB)) {
+                            refused.put(ip, refused.getOrDefault(ip, Refused.NOTHING).with(row));
                         }
                     }
-                    return ends;
+                    return refused;
                 }));
         } catch (RuntimeException e) {
             Blast.log("BANS: cache refresh failed -", e.getMessage());
@@ -1083,24 +1286,26 @@ public final class BanService {
     }
 
     /**
-     * Rereads one address's web bans after a write of one, whatever the table holds beside it. A read that fails
+     * Rereads one address's bans at the proxy after a write of one, whatever the table holds beside it. A read that fails
      * forgets everything, since the write may be durable: the next check loads it all again.
      */
     private void recache(@NonNull String normalized) {
-        Map<String, Long> cached = this.currentCache();
+        Map<String, Refused> cached = this.currentCache();
         if (cached == null) {
             refreshCache();
             return;
         }
         try {
             BanModel bans = Models.get(BanModel.class);
-            Long until = Db.supply(bans.getResolvedDatasource(), () ->
-                activeBans(bans, normalized, BanScope.WEB).stream().map(BanService::endOf).max(Long::compare)
-                    .orElse(null));
-            if (until == null) {
+            Refused refused = Refused.NOTHING;
+            for (Row ban : Db.supply(bans.getResolvedDatasource(), () ->
+                    activeBans(bans, normalized, own -> own.covers(BanScope.WEB)))) {
+                refused = refused.with(ban);
+            }
+            if (refused.sites() == null) {
                 cached.remove(normalized);
             } else {
-                cached.put(normalized, until);
+                cached.put(normalized, refused);
             }
         } catch (RuntimeException e) {
             this.cache.clear();
@@ -1139,7 +1344,7 @@ public final class BanService {
     }
 
     /** @return the loaded bans when it was read from the datasource BanModel resolves to now, else null */
-    private @Nullable Map<String, Long> currentCache() {
+    private @Nullable Map<String, Refused> currentCache() {
         BanModel model = Models.get(BanModel.class);
         return model.resolvesDatasource() ? this.cache.peek(model.getResolvedDatasource()) : null;
     }

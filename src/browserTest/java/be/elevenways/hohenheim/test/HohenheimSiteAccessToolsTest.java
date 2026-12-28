@@ -6,6 +6,8 @@ import be.elevenways.hohenheim.model.DevHandleModel;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.BanModel;
+import be.elevenways.hohenheim.security.BanScope;
+import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteModel;
@@ -350,6 +352,11 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             assertThat(forGood.text()).as("step 11: for good").contains("for good");
             assertThat(Models.get(BanModel.class).find().where(BanModel.IP.eq(BANNED)).where(BanModel.ACTIVE.eq(true))
                 .count()).as("step 11: one ban in force").isEqualTo(1);
+            assertThat(BanService.INSTANCE.isBannedFromEverything(BANNED)).as("step 11: everything, unasked").isTrue();
+            McpHttpSession.Answer narrower = admin.call("ban_set", Map.of("ip", BANNED, "scope", "ssh"));
+            assertThat(narrower.error()).as("step 11: " + narrower.text()).isFalse();
+            assertThat(BanService.INSTANCE.blockingNow(BANNED)).as("step 11: SSH alone").singleElement()
+                .satisfies(ban -> assertThat(ban.get(BanModel.SCOPE)).isEqualTo(BanScope.SSH.token()));
             assertThat(admin.call("ban_set", Map.of("ip", BANNED, "remove", true)).text()).as("step 11: lifted")
                 .contains("lifted");
             assertThat(admin.call("ban_set", Map.of("ip", BANNED, "remove", true)).text()).as("step 11: nothing")

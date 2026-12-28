@@ -680,3 +680,10 @@ table migration:be.elevenways.hohenheim@2026_12_24_000001
   class be.elevenways.hohenheim.migration.M031_UploadRefusals
   name upload_refusals
   op add_column:artifact_operations:release_operation_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+table migration:be.elevenways.hohenheim@2026_12_28_000001
+  checksum 9fea758e7dae9e1364d779955a05da51b6e99222782fe4402f3ae26f564d77e6
+  class be.elevenways.hohenheim.migration.M032_BansOverEverything
+  name bans_over_everything
+  op add_column:bans:seen_at|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
+  op add_column:bans:suspect|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
+  op data:make every program's ban in force one over everything, one for each address@1

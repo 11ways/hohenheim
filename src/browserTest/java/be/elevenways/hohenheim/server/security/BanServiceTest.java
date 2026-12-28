@@ -29,6 +29,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -648,14 +650,15 @@ class BanServiceTest {
             requireBanned(service, "192.0.2.84", PERSON, Duration.ofHours(1), "seen");
 
             // 6. Bans from before the ladder stored no step: their number says how high the address stands, two of them
-            //    a person's third length and fifteen the top; lifted ones and other servers' still count for nothing.
+            //    a person's third length and fifteen the top; lifted ones, other servers' and those over SSH count for
+            //    nothing at the sites.
             earlierWithoutAStep("192.0.2.88", 2, "auth.lockout", false);
             requireBanned(service, "192.0.2.88", PERSON, Duration.ofDays(30),
                 "seen; the third ban of this address in a year");
             earlierWithoutAStep("192.0.2.89", 15, "ssh.password_failed", false);
             earlierWithoutAStep("192.0.2.89", 15, "proxy.probe", false);
             requireBanned(service, "192.0.2.89", PERSON, Duration.ofDays(365),
-                "seen; ban number 31 of this address in a year");
+                "seen; ban number 16 of this address in a year");
             earlierWithoutAStep("192.0.2.79", 15, "proxy.probe", true);
             earlierWithoutAStep("192.0.2.79", 15, "reputation", false);
             requireBanned(service, "192.0.2.79", PERSON, Duration.ofHours(1), "seen");
@@ -799,7 +802,7 @@ class BanServiceTest {
         List<Integer> calls = new ArrayList<>();
         List<Integer> taken = new ArrayList<>();
         NftService nft = new NftService((args, stdin) -> {
-            boolean refused = stdin != null && stdin.contains("100.64.7.7 ");
+            boolean refused = stdin != null && stdin.contains("100.0.7.7 ");
             if (stdin != null) {
                 int bans = NftCommands.of(args, stdin).size();
                 calls.add(bans);
@@ -892,48 +895,176 @@ class BanServiceTest {
     }
 
     /**
-     * The two scopes are two enforcement decisions: an existing ban in one never suppresses
-     * an automatic ban in the other, and lifting one leaves the other's kernel element alone.
+     * What a person may have done is refused where it was seen, what only a program does everywhere: a ban in one place
+     * never stands in for the other, one over everything stands in for both, and lifting that one frees the address.
      */
     @Test
-    void aBanInOneScopeNeverSuppressesTheOther() {
+    void aPersonsMistakeStaysWhereItWasMadeAndAProgramIsRefusedEverything() {
         BanService service = newService(true);
+        String ip = "198.51.100.120";
+        String table = NftService.table();
 
-        // 1. The actor is web-banned for scanning hostnames.
-        Row web = service.createBan("198.51.100.120", "scanning", BanModel.SOURCE_MANUAL, null,
-            Duration.ofHours(1));
+        // 1. Passwords forgotten at a site and at SSH are two bans, each in its own kernel set; no UDP is closed.
+        service.autoBan(ip, "auth.site_login_failed", PERSON, "forgot");
+        service.autoBan(ip, SecurityEventTypes.SSH_PASSWORD_FAILED, PERSON, "forgot");
+        assertThat(scopes(service, ip)).as("step 1").containsExactlyInAnyOrder(BanScope.WEB, BanScope.SSH);
+        assertThat(String.join("\n", nftCommands)).as("step 1: the kernel").contains(" banned_v4 { " + ip)
+            .contains(" banned_ssh_v4 { " + ip).doesNotContain("banned_all_v4 {");
+        assertThat(service.isBannedFromEverything(ip)).as("step 1").isFalse();
 
-        // 2. Then it brute-forces SSH: the ssh-scoped auto-ban is created all the same.
-        service.autoBan("198.51.100.120", SecurityEventTypes.SSH_PASSWORD_FAILED, PROGRAM,
-            "score 30 over threshold");
-        List<Row> rows = Models.get(BanModel.class).find()
-            .where(BanModel.IP.eq("198.51.100.120"))
-            .where(BanModel.ACTIVE.eq(true)).all();
-        assertThat(rows).as("step 2: one active row per scope").hasSize(2);
-        assertThat(rows).extracting(row -> (String) row.get(BanModel.SCOPE))
-            .as("step 2: a web row and an ssh row")
-            .containsExactlyInAnyOrder(BanScope.WEB.token(), BanScope.SSH.token());
-        assertThat(nftCommands)
-            .as("step 2: the port-22 set got the element")
-            .anySatisfy(command -> assertThat(command).startsWith("add element inet "
-                + NftService.table() + " banned_ssh_v4 { 198.51.100.120 timeout "));
+        // 2. Then it does what only a program does, at SSH: everything is refused, once whatever it does next.
+        service.autoBan(ip, SecurityEventTypes.SSH_INVALID_USER, PROGRAM, "tried names");
+        service.autoBan(ip, "proxy.probe", PROGRAM, "scanned");
+        service.autoBan(ip, "auth.site_login_failed", PERSON, "again");
+        assertThat(scopes(service, ip)).as("step 2")
+            .containsExactlyInAnyOrder(BanScope.WEB, BanScope.SSH, BanScope.EVERYTHING);
+        assertThat(nftCommands).as("step 2: the kernel").anyMatch(command ->
+            command.startsWith("add element inet " + table + " banned_all_v4 { " + ip + " timeout "));
+        assertThat(service.isBannedFromEverything(ip)).as("step 2").isTrue();
 
-        // 3. A repeat trigger in the SAME scope is still a no-op.
-        service.autoBan("198.51.100.120", SecurityEventTypes.SSH_INVALID_USER, PROGRAM, "again");
-        assertThat(Models.get(BanModel.class).find()
-            .where(BanModel.IP.eq("198.51.100.120"))
-            .where(BanModel.ACTIVE.eq(true)).count())
-            .as("step 3: no third row").isEqualTo(2);
-
-        // 4. Lifting the web ban removes the web element only; the ssh one stays enforced.
+        // 3. A narrower ban lifted changes nothing; the one over everything lifted ends every ban of the address.
+        service.lift(inScope(service, ip, BanScope.WEB), "test");
+        assertThat(service.isBanned(ip)).as("step 3: still refused").isTrue();
         nftCommands.clear();
-        service.lift(web, "test");
-        assertThat(nftCommands)
-            .as("step 4: the web element is deleted")
-            .contains("delete element inet " + NftService.table() + " banned_v4 { 198.51.100.120 }")
-            .noneMatch(command -> command.contains("banned_ssh_v4"));
-        assertThat(service.isBanned("198.51.100.120"))
-            .as("step 4: the proxy no longer refuses it").isFalse();
+        service.lift(inScope(service, ip, BanScope.EVERYTHING), "test");
+        assertThat(service.blockingNow(ip)).as("step 3").isEmpty();
+        assertThat(nftCommands).as("step 3: the kernel").containsExactlyInAnyOrder(
+            "delete element inet " + table + " banned_all_v4 { " + ip + " }",
+            "delete element inet " + table + " banned_ssh_v4 { " + ip + " }");
+
+        // 4. The lift holds off both places; one about the sites alone leaves an attack on SSH to be banned.
+        service.autoBan(ip, "proxy.probe", PROGRAM, "scanned");
+        service.autoBan(ip, SecurityEventTypes.SSH_INVALID_USER, PROGRAM, "tried names");
+        assertThat(service.blockingNow(ip)).as("step 4: held off").isEmpty();
+        String other = "198.51.100.121";
+        service.autoBan(other, "auth.site_login_failed", PERSON, "forgot");
+        service.lift(inScope(service, other, BanScope.WEB), "test");
+        service.autoBan(other, "proxy.probe", PROGRAM, "scanned");
+        assertThat(service.blockingNow(other)).as("step 4: a lift about the sites").isEmpty();
+        service.autoBan(other, SecurityEventTypes.SSH_INVALID_USER, PROGRAM, "tried names");
+        assertThat(scopes(service, other)).as("step 4: over SSH").containsExactly(BanScope.EVERYTHING);
+
+        // 5. A person narrows it: one ban is left, and the wider kernel element goes after the new one stands.
+        nftCommands.clear();
+        service.banAgain(other, "sites only", BanModel.SOURCE_MANUAL, BanScope.WEB, null, "test");
+        assertThat(scopes(service, other)).as("step 5").containsExactly(BanScope.WEB);
+        assertThat(nftCommands).as("step 5: the kernel").containsExactly(
+            "add element inet " + table + " banned_v4 { " + other + " }",
+            "delete element inet " + table + " banned_all_v4 { " + other + " }");
+    }
+
+    /**
+     * A ban stores what it was decided from, so it is decided again through the same place once more is known: one a
+     * program earned becomes a person's, its kernel element with it, and one whose shorter length is over runs out.
+     */
+    @Test
+    void aBanInForceIsJudgedAgainOverWhatIsLearnedLater() {
+        BanService service = newService(true);
+        String ip = "198.51.100.140";
+        String table = NftService.table();
+        Duration start = Now.offset();
+        try {
+            // 1. Banned over another server's verdict, for everything and thirty days.
+            service.verdictBan(ip, BanScope.SSH, REPORTS_COUNT, "a verdict");
+            Row ban = service.blockingNow(ip).getFirst();
+            assertThat(List.of(ban.get(BanModel.SCOPE), ban.get(BanModel.SUSPECT), ban.get(BanModel.SEEN_AT)))
+                .as("step 1").containsExactly("everything", "program", "ssh");
+
+            // 2. Judged as perhaps a person's at the sites: those alone, for the day such a ban lasts from its making.
+            nftCommands.clear();
+            service.judgeAgain(ban, PERSON, BanScope.WEB);
+            Row narrowed = service.blockingNow(ip).getFirst();
+            assertThat(List.of(narrowed.get(BanModel.SCOPE), narrowed.get(BanModel.SUSPECT),
+                narrowed.get(BanModel.SEEN_AT))).as("step 2").containsExactly("web", "person", "web");
+            assertThat(Duration.between(narrowed.get(BanModel.CREATED_AT), narrowed.get(BanModel.EXPIRES_AT)))
+                .as("step 2").isEqualTo(Duration.ofDays(1));
+            assertThat(nftCommands).as("step 2: the kernel").hasSize(2)
+                .anyMatch(command -> command.startsWith("add element inet " + table + " banned_v4 { " + ip))
+                .contains("delete element inet " + table + " banned_all_v4 { " + ip + " }");
+            assertThat(service.isBanned(ip)).as("step 2").isTrue();
+            assertThat(service.isBannedFromEverything(ip)).as("step 2").isFalse();
+
+            // 3. Judged the other way it is over everything again; three days on, a person's day is over.
+            service.judgeAgain(narrowed, PROGRAM, BanScope.SSH);
+            assertThat(scopes(service, ip)).as("step 3").containsExactly(BanScope.EVERYTHING);
+            pass(Duration.ofDays(3));
+            service.judgeAgain(ban, PERSON, BanScope.WEB);
+            assertThat(service.blockingNow(ip)).as("step 3: run out").isEmpty();
+            assertThat(service.isBanned(ip)).as("step 3").isFalse();
+
+            // 4. A ban by hand stands as the person made it.
+            Row byHand = service.createBan("198.51.100.141", "by hand", BanModel.SOURCE_MANUAL, null,
+                BanScope.EVERYTHING, null);
+            service.judgeAgain(byHand, PERSON, BanScope.WEB);
+            assertThat(scopes(service, "198.51.100.141")).as("step 4").containsExactly(BanScope.EVERYTHING);
+        } finally {
+            Now.setOffset(start);
+        }
+    }
+
+    private static List<BanScope> scopes(BanService service, String ip) {
+        return service.blockingNow(ip).stream().map(ban -> BanScope.fromToken(ban.get(BanModel.SCOPE))).toList();
+    }
+
+    private static Row inScope(BanService service, String ip, BanScope scope) {
+        return service.blockingNow(ip).stream()
+            .filter(ban -> scope.token().equals(ban.get(BanModel.SCOPE))).findFirst().orElseThrow();
+    }
+
+    /**
+     * Every rail holds for a ban over everything, by hand and automatic, and an address that became protected after its
+     * ban leaves the kernel and the proxy at once and stays out of a resync until it is no longer protected.
+     */
+    @Test
+    void nobodyThisServerNeedsIsRefusedEverythingAlsoWhenProtectedAfterwards() throws Exception {
+        BanService service = newService(true);
+        String ip = "198.51.100.133";
+        Path resolver = Files.writeString(Files.createTempFile("resolv", ".conf"),
+            "# nameserver 198.51.100.132\nnameserver 198.51.100.131\nnameserver 2001:db8:131:1::53\n");
+        NeededServers.INSTANCE.readFrom(List.of(resolver));
+        try {
+            // 1. This host, local networks, link-local ones and a carrier's own, IPv4 and IPv6.
+            for (String local : List.of("127.0.0.1", "10.0.0.1", "172.17.0.1", "192.168.1.1", "169.254.1.1",
+                    "100.64.0.1", "::1", "fe80::1", "fd00::1")) {
+                assertThatThrownBy(() -> service.createBan(local, "by hand", BanModel.SOURCE_MANUAL, null,
+                    BanScope.EVERYTHING, null)).as("step 1: " + local).isInstanceOf(IllegalArgumentException.class);
+                service.autoBan(local, "proxy.probe", PROGRAM, "scanned");
+                assertThat(service.blockingNow(local)).as("step 1: " + local).isEmpty();
+            }
+
+            //    And the name servers this host asks, which nobody named.
+            ProtectedVisitors.resolveNames();
+            for (String needed : List.of("198.51.100.131", "2001:db8:131:1::9")) {
+                service.autoBan(needed, "proxy.probe", PROGRAM, "scanned");
+                assertThat(service.blockingNow(needed)).as("step 1: " + needed).isEmpty();
+            }
+            assertThat(ProtectedVisitors.protects("198.51.100.132")).as("step 1: a comment").isFalse();
+
+            // 2. Banned from everything first and named as one's own later: free at the proxy and out of the kernel.
+            service.autoBan(ip, "proxy.probe", PROGRAM, "scanned");
+            service.resyncNftables();
+            assertThat(nftCommands).as("step 2").anyMatch(command -> command.contains("banned_all_v4 { " + ip));
+            assertThat(service.reconcileKernel()).as("step 2: nothing changed").isFalse();
+            nftCommands.clear();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of(ip));
+            assertThat(service.isBanned(ip)).as("step 2: at once").isFalse();
+            assertThat(service.reconcileKernel()).as("step 2: the kernel follows").isTrue();
+            assertThat(nftCommands).as("step 2: emptied").contains("flush set inet " + NftService.table()
+                + " banned_all_v4").noneMatch(command -> command.contains(ip));
+            assertThat(service.reconcileKernel()).as("step 2: once").isFalse();
+
+            // 3. Off the list again, its stored ban is in force again.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of());
+            assertThat(service.reconcileKernel()).as("step 3").isTrue();
+            assertThat(nftCommands).as("step 3").anyMatch(command -> command.contains("banned_all_v4 { " + ip));
+            assertThat(service.isBanned(ip)).as("step 3").isTrue();
+        } finally {
+            NeededServers.INSTANCE.readFrom(null);
+            NeverBanHostnames.INSTANCE.resetForTests();
+            NeededServers.INSTANCE.refresh();
+            Files.delete(resolver);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of());
+        }
     }
 
     /**

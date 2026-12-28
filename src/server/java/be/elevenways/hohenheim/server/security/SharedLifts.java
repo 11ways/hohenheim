@@ -105,8 +105,8 @@ public final class SharedLifts {
      * Tells of a lift, unless nothing may be said of its address ({@link SharedReports#keepsHome}).
      *
      * AIDEV-NOTE: a service from before verdicts takes back everything or nothing, and refuses a lift of one scope with
-     * 400. It is told of everything, as it always was, only where that is a lift of the sites' ban and nothing else held
-     * the address; any other lift is said again until the service can take back that scope alone.
+     * 400. It is told of everything, as it always was, only where the lift is of a ban of the sites or of everything and
+     * nothing else held the address; any other lift is said again until the service can take back that scope alone.
      *
      * @return whether a next lift may be told: false once the service did not answer, or knows no withdrawals
      */
@@ -118,10 +118,12 @@ public final class SharedLifts {
         settleOn(client);
         try {
             try {
-                client.withdrawVerdict(address, scope.verdictType(), at.toEpochMilli());
+                for (String verdict : scope.verdictTypes()) {
+                    client.withdrawVerdict(address, verdict, at.toEpochMilli());
+                }
             } catch (SpamserviceApiException refused) {
                 boolean welcome = switch (scope) {
-                    case WEB -> alone;
+                    case WEB, EVERYTHING -> alone;
                     case SSH -> false;
                 };
                 if (refused.status() != 400 || !welcome) {
@@ -173,7 +175,8 @@ public final class SharedLifts {
      *         lift says nothing of
      */
     private static boolean stands(@NonNull Row lift, @NonNull BanScope scope, @NonNull List<Row> bans) {
-        return bans.stream().filter(ban -> BanScope.fromToken(ban.get(BanModel.SCOPE)) == scope)
+        return bans.stream().filter(ban -> BanScope.fromToken(ban.get(BanModel.SCOPE)) instanceof BanScope own
+                && own.overlaps(scope))
             .noneMatch(ban -> ban.get(BanModel.ID) > lift.get(BanModel.ID)
                 ? BanModel.SOURCE_MANUAL.equals(ban.get(BanModel.SOURCE)) : BanModel.blockedNow(ban, Now.instant()));
     }
@@ -209,8 +212,8 @@ public final class SharedLifts {
         int judged = 0;
         int unanswered = 0;
         for (SpamserviceClient.Withdrawal withdrawal : takenBack) {
-            // An address may be banned from the sites and from SSH, each over its own reports, and either taken back
-            // alone. A ban of a scope this build does not know is neither earned nor lost here.
+            // An address may be banned over what was reported of the sites and of SSH, and either taken back alone: a
+            // ban over everything asks whether the other still earns it. A ban of a scope this build does not know is neither earned nor lost here.
             List<Row> bans = held.getOrDefault(BanService.normalizeBanTarget(withdrawal.ip()), List.of()).stream()
                 .filter(ban -> concerns(withdrawal, BanScope.fromToken(ban.get(BanModel.SCOPE)))).toList();
             if (bans.isEmpty()) {
@@ -227,7 +230,14 @@ public final class SharedLifts {
                     unanswered++;
                     next = Math.min(next, withdrawal.at());
                 } else if (!earned) {
-                    BanService.INSTANCE.endReputationBan(ban);
+                    // What is left may still be what a person could have done, which earns a narrower and shorter ban.
+                    if (BanScope.EVERYTHING.token().equals(ban.get(BanModel.SCOPE))
+                            && Boolean.TRUE.equals(ReputationBanPolicy.INSTANCE.stillEarnsBan(client, withdrawal.ip(),
+                                daysSince(ban), BanScope.WEB))) {
+                        BanService.INSTANCE.judgeAgain(ban, BanLadder.Suspect.PERHAPS_A_PERSON, BanScope.WEB);
+                    } else {
+                        BanService.INSTANCE.endReputationBan(ban);
+                    }
                     held.get(ban.get(BanModel.IP)).remove(ban);
                 }
             }
@@ -237,7 +247,7 @@ public final class SharedLifts {
 
     /** @return whether a withdrawal may have taken a ban of the scope its reports */
     private static boolean concerns(SpamserviceClient.@NonNull Withdrawal withdrawal, @Nullable BanScope scope) {
-        return scope != null && (withdrawal.verdict() == null || withdrawal.verdict().equals(scope.verdictType()));
+        return scope != null && (withdrawal.verdict() == null || scope.verdictTypes().contains(withdrawal.verdict()));
     }
 
     /** @return how many days ago a ban was made, a begun one included: its reports are that much older */

@@ -16,12 +16,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Kernel-level ban enforcement via nftables: Hohenheim owns the
- * {@code inet hohenheim} table with per-protocol timeout sets and ONE drop
- * rule per family scoped to the configured TCP ports (never every port --
- * the unscoped-fail2ban-jail incident is the reason this scoping exists).
+ * {@code inet hohenheim} table with timeout sets per scope and family. A ban
+ * over everything is dropped before routing by a rule that names no port; a
+ * narrower one, which a person may have earned, only on the configured TCP
+ * ports (the unscoped-fail2ban-jail incident is the reason for that scoping).
  * Auto-bans get per-element timeouts so the KERNEL expires them; the bans
  * table stays the source of truth via {@link #resync}.
  *
@@ -66,26 +68,58 @@ public class NftService {
      *
      * AIDEV-NOTE: a SECOND set rather than more ports on the first, and that is the
      * design, not an implementation detail. {@code security.nftables_ports} exists to keep
-     * the web drop rule off ports other services depend on, so an SSH brute-forcer cannot
-     * be added to it without locking every one of ITS members out of port 22 as well.
+     * the web drop rule off ports other services depend on: whoever forgot a password at SSH
+     * cannot be added to it without locking every one of ITS members out of port 22 as well.
      * Which set a ban lands in is the {@code bans.scope} column, decided once at creation
      * and switched on exhaustively here -- see {@link BanScope}.
      */
     static final String SET_SSH_V4 = "banned_ssh_v4";
     static final String SET_SSH_V6 = "banned_ssh_v6";
 
+    /**
+     * The sets of the addresses refused everything, and the chain that drops them.
+     *
+     * AIDEV-NOTE: hooked before routing and before connection tracking (-300 is raw's priority, tracking is at -200),
+     * never at {@code input}: that hook sees no packet for a container's published port or a guest's own address, which
+     * are forwarded. Before tracking, a connection already open stops too and a flood of them fills no table.
+     */
+    static final String SET_ALL_V4 = "banned_all_v4";
+    static final String SET_ALL_V6 = "banned_all_v6";
+    static final String CHAIN_ALL = "banned_all";
+    private static final int BEFORE_TRACKING = -300;
+
+    /**
+     * What the name of the same chain at one network card begins with.
+     *
+     * AIDEV-NOTE: a guest on the office's own network (GuestNetworkMode, bridged or macvlan) gets its frames from the
+     * card without this host routing them, so no inet prerouting hook sees them; the card's ingress sees every one. A
+     * kernel without that hook (before 5.10) refuses these chains, which leaves the one before routing in force.
+     */
+    static final String CHAIN_CARD = "banned_card_";
+    private static final int AT_THE_CARD = -500;
+
+    /** Every set, in the order a resync empties them. */
+    private static final List<String> SETS = List.of(SET_V4, SET_V6, SET_SSH_V4, SET_SSH_V6, SET_ALL_V4, SET_ALL_V6);
+
     private final NftRunner runner;
     private final BooleanSupplier enabled;
+    private final Supplier<List<String>> cards;
 
     public NftService() {
-        this(new NftRunner.Sudo(),
-            () -> HohenheimSettings.isOn(HohenheimSettings.Security.NFTABLES_ENABLED));
+        this(new NftRunner.Sudo(), () -> HohenheimSettings.isOn(HohenheimSettings.Security.NFTABLES_ENABLED)
+            && HohenheimSettings.isOn(HohenheimSettings.Security.BANS_ENABLED), Uplinks::names);
     }
 
-    /** Test constructor: inject the executor and the enable gate. */
+    /** Test constructor: inject the executor and the enable gate, for a host without a network card. */
     public NftService(@NonNull NftRunner runner, @NonNull BooleanSupplier enabled) {
+        this(runner, enabled, List::of);
+    }
+
+    /** @param cards the network cards of the host the runner programs */
+    NftService(@NonNull NftRunner runner, @NonNull BooleanSupplier enabled, @NonNull Supplier<List<String>> cards) {
         this.runner = runner;
         this.enabled = enabled;
+        this.cards = cards;
     }
 
     public boolean isEnabled() {
@@ -93,8 +127,8 @@ public class NftService {
     }
 
     /**
-     * Idempotent boot setup: create the owned table, chain and timeout sets,
-     * then flush the chain and re-add the two port-scoped drop rules.
+     * Idempotent boot setup: create the owned table, chains and timeout sets,
+     * then flush each chain and re-add its drop rules.
      */
     public synchronized void setup(@NonNull List<Integer> ports, @NonNull List<Integer> sshPorts) {
         if (!isEnabled()) {
@@ -114,6 +148,10 @@ public class NftService {
             "{ type ipv4_addr ; flags timeout ; }"));
         run(List.of("add", "set", "inet", table(), SET_SSH_V6,
             "{ type ipv6_addr ; flags interval, timeout ; }"));
+        run(List.of("add", "set", "inet", table(), SET_ALL_V4,
+            "{ type ipv4_addr ; flags timeout ; }"));
+        run(List.of("add", "set", "inet", table(), SET_ALL_V6,
+            "{ type ipv6_addr ; flags interval, timeout ; }"));
         run(List.of("flush", "chain", "inet", table(), CHAIN));
         run(List.of("add", "rule", "inet", table(), CHAIN,
             "tcp", "dport", portSet, "ip", "saddr", "@" + SET_V4, "drop"));
@@ -123,6 +161,32 @@ public class NftService {
             "tcp", "dport", sshPortSet, "ip", "saddr", "@" + SET_SSH_V4, "drop"));
         run(List.of("add", "rule", "inet", table(), CHAIN,
             "tcp", "dport", sshPortSet, "ip6", "saddr", "@" + SET_SSH_V6, "drop"));
+        this.dropEverythingAt(CHAIN_ALL, "prerouting priority " + BEFORE_TRACKING);
+        for (String card : this.cards.get()) {
+            this.dropEverythingAt(CHAIN_CARD + card, "ingress device " + card + " priority " + AT_THE_CARD);
+        }
+    }
+
+    /** Hooks a chain that drops every packet of the addresses refused everything, whatever it is for. */
+    private void dropEverythingAt(@NonNull String chain, @NonNull String hook) {
+        if (!run(List.of("add", "chain", "inet", table(), chain,
+                "{ type filter hook " + hook + " ; policy accept ; }"))) {
+            return;
+        }
+        run(List.of("flush", "chain", "inet", table(), chain));
+        run(List.of("add", "rule", "inet", table(), chain, "ip", "saddr", "@" + SET_ALL_V4, "drop"));
+        run(List.of("add", "rule", "inet", table(), chain, "ip6", "saddr", "@" + SET_ALL_V6, "drop"));
+    }
+
+    /**
+     * Deletes the table, its sets and rules with it, where the kernel holds one, this process's or an earlier one's;
+     * asks nothing about the switch.
+     */
+    public synchronized void takeDown() {
+        // Listed through the runner itself: a host that never enforced a ban has none, which is no failure to log.
+        if (this.runner.run(List.of("list", "table", "inet", table()), null).ok()) {
+            run(List.of("delete", "table", "inet", table()));
+        }
     }
 
     /** Add a banned IP element; a null ttl means permanent (no kernel timeout).
@@ -163,7 +227,7 @@ public class NftService {
     private static final int REFUSALS_PER_RESYNC = 64;
 
     /**
-     * Full resync (used at boot): flush all four sets and re-add every active DB
+     * Full resync (used at boot): flush every set and re-add every active DB
      * ban into the set its scope names, so the database stays the source of truth
      * over kernel state. The bans go in by the thousand; a call the kernel refuses is halved until the ban it refuses
      * stands alone, so one bad ban never keeps the others out.
@@ -175,7 +239,7 @@ public class NftService {
             return true;
         }
         boolean applied = true;
-        for (String set : List.of(SET_V4, SET_V6, SET_SSH_V4, SET_SSH_V6)) {
+        for (String set : SETS) {
             applied &= run(List.of("flush", "set", "inet", table(), set));
         }
         if (!applied) {
@@ -230,6 +294,7 @@ public class NftService {
         return switch (scope) {
             case WEB -> v6 ? SET_V6 : SET_V4;
             case SSH -> v6 ? SET_SSH_V6 : SET_SSH_V4;
+            case EVERYTHING -> v6 ? SET_ALL_V6 : SET_ALL_V4;
         };
     }
 

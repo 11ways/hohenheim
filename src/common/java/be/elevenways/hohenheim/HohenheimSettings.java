@@ -1106,18 +1106,19 @@ public class HohenheimSettings {
                 String.class)
             .hostOnly()
             .defaultValue(DefaultPorts.of("http") + "," + DefaultPorts.of("https"))
-            .description("Comma-separated TCP ports the nftables ban rule is scoped to; "
-                + "never widen this to ports like 22 or 53 that other services depend on")
+            .description("Comma-separated TCP ports a ban of the websites alone closes, one over what a person may "
+                + "have done, such as a forgotten password; never widen this to ports like 22 or 53 that other "
+                + "services depend on. A ban over a clear attack closes every port and does not read this")
             .build();
 
         public static final SettingDefinition<String> NFTABLES_SSH_PORTS = GROUP.buildSetting("nftables_ssh_ports",
                 String.class)
             .hostOnly()
             .defaultValue("22")
-            .description("Comma-separated TCP ports the SECOND nftables ban rule is scoped to, "
-                + "the one SSH brute-force bans land in. It is a separate set from "
-                + "nftables_ports on purpose: an IP that hammered sshd must not be dropped "
-                + "off a customer's website, and a web scanner must not be locked out of SSH")
+            .description("Comma-separated TCP ports a ban of SSH alone closes, one over what a person may have done, "
+                + "such as a wrong key. It is a separate set from nftables_ports on purpose: whoever mistyped a "
+                + "password at SSH keeps the websites, and the other way around. A ban over a clear attack closes "
+                + "every port and does not read this")
             .build();
 
         public static final SettingDefinition<Boolean> SSH_WATCH_ENABLED = GROUP.buildSetting("ssh_watch_enabled",

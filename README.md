@@ -890,8 +890,23 @@ Every entry point (threat scorer, reputation policy, manual admin bans)
 normalizes a v6 target to its `<network>/64` key -- that CIDR string is what
 the ban row stores, what the proxy/TLS checks match (O(1), the incoming v6
 address is normalized to the same key), and what the kernel gets as a prefix
-element (`banned_v6` carries `flags interval`). Spamservice mirrors this by
+element (the v6 sets carry `flags interval`). Spamservice mirrors this by
 rolling reputation up per /64 server-side.
+
+**How much a ban refuses.** A ban over what only a program does refuses everything,
+wherever it was seen: with `nftables_enabled` the kernel drops every packet of the address
+(TCP, UDP and ICMP, IPv4 and IPv6), to the server itself and to what stands behind it
+(published container ports, guests, forwarded ports), connections already open included. The
+rules stand before routing and at each network card, so a guest on the office's own network
+is covered too. Dropping an address also drops the answers to connections this server opens to
+it. Without nftables the proxy refuses it at every site and stream, UDP included. A ban over
+what a person could have done stays where it was seen: one from the sites closes the proxy and
+`nftables_ports`, one from SSH closes `nftables_ssh_ports`, and neither closes the other. A ban
+by hand refuses everything unless you choose less. Switching `bans_enabled` or
+`nftables_enabled` off takes every rule out of the kernel at once.
+How wide and how long an automatic ban is, over this server's own events or another's, is
+decided in one place (`BanLadder.sentenceOf`); a ban stores what that was decided from, so one
+in force can be judged again when more is learned of its address (`BanService.judgeAgain`).
 
 **Reputation-informed banning.** While the spam service this Hohenheim uses
 (Settings, Abuse protection) answers, every client IP the proxy sees that is
@@ -920,9 +935,9 @@ up: its source can be forged.
 (`auto_ban_person_hours`), a day, 30 days (`auto_ban_ttl_hours`), a year
 (`auto_ban_repeat_days`). What a person could have done (failed sign-ins, SSH passwords
 and keys, rate limits, anything nobody judged) starts at the bottom; what only a program
-does (file probes, names this server does not serve, XML-RPC calls, SSH user sweeps, or
-failed sign-ins on average under three seconds apart) starts at 30 days. Banned again in
-the same scope within a year after its last automatic ban ended, an address climbs one
+does (a ban over everything: file probes, names this server does not serve, XML-RPC calls, SSH user sweeps, or
+failed sign-ins on average under three seconds apart) starts at 30 days. Banned again over
+what was seen at the same place (the sites or SSH) within a year after its last automatic ban ended, an address climbs one
 step, and it never stands lower than its number of earlier bans would have put it. A ban
 over other servers' reports never climbs and is no earlier ban either: 30 days when what
 only a program does reaches the threshold by itself, else a day. Who may be behind an
@@ -933,10 +948,10 @@ what was seen and which time this is.
 **One server's verdict holds on all.** A ban over what only a program does is reported to
 the spam service as one event: `proxy.attacker_banned` for one from the sites,
 `ssh.attacker_banned` for one from SSH. Every 30 seconds each Hohenheim asks which were
-reported since (`SharedVerdicts`, `GET /v1/verdicts`) and bans those addresses in that same
-scope before they come, its own left out; the first question after a start or over a new
-connection goes back as far as the spam service counts reports. Who guessed SSH passwords is
-never refused at a site for it. A ban over other servers' reports is never reported again.
+reported since (`SharedVerdicts`, `GET /v1/verdicts`) and bans those addresses from
+everything before they come, its own left out; the first question after a start or over a new
+connection goes back as far as the spam service counts reports. Spam or failed sign-ins
+reported without a verdict close the sites alone: such an address can be a real mail provider. A ban over other servers' reports is never reported again.
 A spam service that does not know the question (404) is asked again every ten minutes;
 until then the look-up of a visitor still finds the verdict.
 
@@ -947,13 +962,14 @@ not answer gets one question at a time.
 
 **A lift reaches the others.** When a person lifts the last ban of an address in a scope, the
 spam service is told that what this server and its apps reported of it up to then no longer
-counts there (`SharedLifts`, `POST /v1/withdrawals`): an address let back in to SSH stays
-refused at the sites over what it did there, and the other way round. The hourly security
+counts there (`SharedLifts`, `POST /v1/withdrawals`). Lifting a ban over everything ends every
+ban of the address and takes both verdicts back. The hourly security
 sweep says it again for a week until it is confirmed. A spam service that knows no scopes
-refuses a lift of one: it is told of everything only when the sites' ban was lifted and no
-other ban held the address, and of the rest once it is updated. The same sweep asks what the others
+refuses a lift of one: it is told of everything only when a ban of the sites or of everything
+was lifted and no other ban held the address, and of the rest once it is updated. The same sweep asks what the others
 took back, and ends this server's own ban over the shared reputation when what is left no
-longer reaches the threshold. What other servers saw themselves stays, and so do their own
+longer reaches the threshold, or narrows it to the sites when what is left is only what a
+person could have done. What other servers saw themselves stays, and so do their own
 bans over it.
 
 **People we know.** An address (IPv6: its /64) from which somebody signed in used this
@@ -965,15 +981,16 @@ about who, and forgets them after 30 days. Such an address is not one of our own
 hand works, a site's limits hold, and no server's sshd exempts it.
 
 **A lift holds.** After a person lifts a ban, no automatic ban of that address
-(in the same scope, web or SSH) is made for 24 hours, whatever the score says, and none
+over what is seen where the lifted ban held (the sites, SSH or both) is made for 24 hours, whatever the score says, and none
 over the shared reputation for as long as the spam service counts reports
 (`reputation.window_days`, 7), since a lift takes no other server's report back. The
 lifted ban never counts as an earlier one; a person banning it again ends the hold.
 
 **Safety rails.** Loopback, private/link-local ranges, the server's own
 addresses and every linked server (by its address in Servers, resolved in the
-background as below) can never be banned, are never scored and are never looked
-up (`ProtectedVisitors`, the one answer). On top of that, `never_ban` is an operator
+background as below), its name servers and the spam service it uses can never be
+banned, are never scored and are never looked up (`ProtectedVisitors`, the one
+answer). An address that becomes protected after its ban leaves the kernel at once. On top of that, `never_ban` is an operator
 allowlist of IPs, CIDR ranges and hostnames (e.g. `["203.0.113.7",
 "198.51.100.0/24", "home.example.net"]`) that refuses both automatic and manual
 bans -- **add your own home/office IPs (or your dynamic-DNS hostname) there
@@ -1015,11 +1032,14 @@ anything refused is visible and liftable under Security -> IP Bans. ACME
 HTTP-01 challenge paths (`/.well-known/acme-challenge/*`) are served even to
 banned IPs, so certificate renewal survives a mistaken ban. With
 `nftables_enabled` the ban is ALSO installed in the kernel: Hohenheim owns
-the nftables table `inet hohenheim` with a chain `banned` (input hook,
-priority -10) and two timeout sets, `banned_v4` (exact addresses) and
-`banned_v6` (`flags interval`, holding /64 prefix elements). The drop
-rule is scoped to the TCP ports in `nftables_ports` (default `80,443`) so
-SSH (22) and DNS (53) can never become collateral. Timed bans use per-element
+the nftables table `inet hohenheim_<installation>`, with one pair of timeout sets for each
+thing a ban can refuse (exact IPv4 addresses, and IPv6 /64 prefixes in a set with `flags
+interval`). `banned_all_*` is dropped whole by the chain `banned_all` (prerouting hook,
+priority -300, before connection tracking) and by a `banned_card_<interface>` chain at the
+ingress of each network card (kernel 5.10 or newer). `banned_*` and `banned_ssh_*` are
+dropped by the chain `banned` (input hook, priority -10) on the TCP ports in `nftables_ports`
+(default `80,443`) and `nftables_ssh_ports` alone, so a forgotten password never closes SSH
+(22) or DNS (53). Timed bans use per-element
 timeouts, so the kernel expires them on its own; the bans table stays the
 source of truth and is resynced into the kernel at boot.
 

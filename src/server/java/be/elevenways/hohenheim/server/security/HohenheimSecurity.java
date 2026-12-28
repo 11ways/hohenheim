@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.protoblast.common.i18n.MicrocopyFilter;
@@ -13,6 +14,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.KnownSecurityEvents;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.server.http.OwnAddresses;
@@ -78,7 +80,14 @@ public final class HohenheimSecurity {
             SecurityEventSinks.disclose(SharedReports.INSTANCE);
             SecurityEvents.addSink(HohenheimSecurity::acceptLocalEvent);
             HohenheimSettings.Security.NEVER_BAN.addChangeListener((context, next, previous) ->
-                PROTECTED_REFRESH.offer(NeverBanHostnames.INSTANCE::refresh));
+                PROTECTED_REFRESH.offer(() -> protectionsChanged(NeverBanHostnames.INSTANCE::refresh)));
+            HohenheimSettings.Security.NFTABLES_ENABLED.addChangeListener((context, next, previous) ->
+                PROTECTED_REFRESH.offer(HohenheimSecurity::enforcementChanged));
+            HohenheimSettings.Security.BANS_ENABLED.addChangeListener((context, next, previous) -> {
+                if (HohenheimSettings.isOn(HohenheimSettings.Security.NFTABLES_ENABLED)) {
+                    PROTECTED_REFRESH.offer(HohenheimSecurity::enforcementChanged);
+                }
+            });
             // Nobody names their own addresses twice: what is never banned is never counted by a request limit either.
             OwnAddresses.Named.SEAM.install(ProtectedVisitors::named);
             // The spam service knows this server's client by its id: a connect gives it the name it has by now.
@@ -103,6 +112,7 @@ public final class HohenheimSecurity {
                 SshAuthWatcher.INSTANCE.start();
             }
         } else {
+            BanService.INSTANCE.leaveKernel();
             Blast.slog("hohenheim.role_disabled", java.util.Map.of(
                 "role", HohenheimRoles.Role.FIREWALL.token(),
                 "skipped", "ban enforcement (cache warmup, nftables, auto-bans)"));
@@ -112,7 +122,23 @@ public final class HohenheimSecurity {
     /** Resolves the linked servers again once the change is there to read, where one joined, left or moved. */
     private static void linkedServersChanged() {
         Models.get(LinkedServerModel.class).getResolvedDatasource().afterCommit(() ->
-            PROTECTED_REFRESH.offer(LinkedServerHostnames.INSTANCE::refreshIfChanged));
+            PROTECTED_REFRESH.offer(() -> protectionsChanged(LinkedServerHostnames.INSTANCE::refreshIfChanged)));
+    }
+
+    /** Resolves what changed, then frees an address protected from now on that the kernel still drops. */
+    private static void protectionsChanged(@NonNull Runnable resolve) {
+        resolve.run();
+        inTheKernel(BanService.INSTANCE::reconcileKernel);
+    }
+
+    private static void enforcementChanged() {
+        inTheKernel(BanService.INSTANCE::enforcementChanged);
+    }
+
+    private static void inTheKernel(@NonNull Runnable change) {
+        if (HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL)) {
+            ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.NFT_RESYNC, change);
+        }
     }
 
     /**
@@ -233,13 +259,12 @@ public final class HohenheimSecurity {
     /**
      * The reason of a ban another of our servers made first, in words: from what, and over what it did there.
      *
+     * @param verdict  the event type of its verdict
      * @param evidence the event type that earned it there
      */
-    static @NonNull String verdictCause(@NonNull BanScope scope, @NonNull String evidence) {
-        Microcopy cause = switch (scope) {
-            case WEB -> HohenheimMicrocopy.BAN_CAUSE.of("other_server");
-            case SSH -> HohenheimMicrocopy.BAN_CAUSE.of("other_server_ssh");
-        };
+    static @NonNull String verdictCause(@NonNull String verdict, @NonNull String evidence) {
+        Microcopy cause = HohenheimMicrocopy.BAN_CAUSE.of(BanScope.SSH_ATTACKER_BANNED.equals(verdict)
+            ? "other_server_ssh" : "other_server");
         return HohenheimViolations.textOf(cause.withArg("cause", HohenheimViolations.textOf(labelOf(evidence))));
     }
 
@@ -319,9 +344,8 @@ public final class HohenheimSecurity {
      * What sshd told of a visitor that failed to sign in: scored, and its shared reputation looked up as a web
      * visitor's is.
      *
-     * AIDEV-NOTE: over that reputation the sites refuse the address ({@link BanScope#WEB}) and its SSH is refused only
-     * where another server banned it from its SSH ({@link ReputationScore#bannedOverSsh}), whichever door it was looked
-     * up at.
+     * AIDEV-NOTE: over another server's verdict the address is refused everything; over spam or sign-ins reported there
+     * the sites alone refuse it ({@link BanScope#WEB}), whichever door it was looked up at.
      */
     public static void failedAtSsh(@NonNull String type, @NonNull String ip) {
         ReputationBanPolicy.INSTANCE.noteVisitor(ip);

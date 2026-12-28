@@ -45,8 +45,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * and TCP6 only for a real IPv6 client. StreamClientAddressJourneyTest pins both families.
  *
  * AIDEV-NOTE: a TCP stream refuses a banned address as the web listeners do, at a new connection: whatever is open when
- * the ban lands goes on until it ends, there as here. The kernel's drop rule, which does end it, covers a stream's port
- * only where {@code security.nftables_ports} names it. UDP asks no ban list: its sources can be forged.
+ * the ban lands goes on until it ends, there as here. The kernel's drop rules, which do end it, cover a stream's port
+ * for a ban over everything, and for one of the sites only where {@code security.nftables_ports} names it. UDP is
+ * refused over a ban of everything alone, a new client's first packet here: its sources can be forged, so a ban of the
+ * sites never closed it, and dropping what claims to come from an address refused everything harms nobody else.
  */
 final class StreamRelays {
 
@@ -243,7 +245,7 @@ final class StreamRelays {
 
     private static @Nullable InetSocketAddress udpUpstream(@NonNull Route route, @NonNull InetSocketAddress client)
             throws IOException {
-        if (!route.admits(client)) {
+        if (!route.admits(client) || BanService.INSTANCE.isBannedFromEverything(client.getAddress().getHostAddress())) {
             return null;
         }
         StreamTarget target = route.target();

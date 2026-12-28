@@ -4878,7 +4878,7 @@
   ],
   "lift_confirm": [
     {
-      "text": "Unblock this address? It can reach every app on this server again right away.",
+      "text": "Unblock this address? It can reach this server and every app on it again right away.",
       "scope": "ban"
     },
     {
@@ -4971,6 +4971,8 @@
   "ban_refusal_never_ban_name_range": {"text": "contains an address on the security.never_ban allowlist (resolved hostname)", "scope": "violations"},
   "ban_refusal_linked": {"text": "the address of a linked server", "scope": "violations"},
   "ban_refusal_linked_range": {"text": "contains the address of a linked server", "scope": "violations"},
+  "ban_refusal_needed": {"text": "an address this server needs itself, such as its name server", "scope": "violations"},
+  "ban_refusal_needed_range": {"text": "contains an address this server needs itself, such as its name server", "scope": "violations"},
   "ban_ip_refused": {
     "text": "This IP cannot be banned: {$reason}",
     "scope": "violations"
@@ -5274,7 +5276,7 @@
     }
   ],
   "ban_scope": {
-    "text": "Scope",
+    "text": "Refuses",
     "scope": "hohenheim_field"
   },
   "ssh_watch": [
@@ -7434,9 +7436,10 @@
     }
   ],
   "web": {
-    "text": "Web",
+    "text": "Websites",
     "scope": "ban_scope"
   },
+  "everything": {"text": "Everything", "scope": "ban_scope"},
   "snapshots": [
     {
       "text": "Snapshots",
@@ -16084,11 +16087,11 @@
   "settings.hohenheim.security.never_ban.label": "Never ban",
   "settings.hohenheim.security.never_ban.help": "IPs, CIDR ranges and hostnames that are never banned, automatically or manually, and that no limit on requests counts; add your own operator addresses here. Hostnames resolve in the background and a resolved IPv6 address protects its whole /64. The SSH of every server Hohenheim manages never penalises them either: Hohenheim tells its sshd through the privileged helper, with the private ranges and the server's own addresses.",
   "settings.hohenheim.security.nftables_enabled.label": "nftables enforcement",
-  "settings.hohenheim.security.nftables_enabled.help": "Also enforces bans in the kernel via nftables, which requires passwordless sudo for nft and gives Hohenheim ownership of the table inet hohenheim.",
+  "settings.hohenheim.security.nftables_enabled.help": "Also enforces bans in the kernel via nftables: a ban over a clear attack then drops every packet of the address, to this server and to the apps behind it. It requires passwordless sudo for nft and gives Hohenheim ownership of the table inet hohenheim.",
   "settings.hohenheim.security.nftables_ports.label": "nftables ports",
-  "settings.hohenheim.security.nftables_ports.help": "Comma-separated TCP ports the nftables ban rule applies to; never widen it to ports such as 22 or 53 that other services depend on.",
+  "settings.hohenheim.security.nftables_ports.help": "Comma-separated TCP ports that a ban of the websites alone closes, for example after forgotten passwords; never widen it to ports such as 22 or 53 that other services depend on. A ban over a clear attack closes every port, whatever is listed here.",
   "settings.hohenheim.security.nftables_ssh_ports.label": "nftables SSH ports",
-  "settings.hohenheim.security.nftables_ssh_ports.help": "Comma-separated TCP ports of the second nftables ban rule, the one SSH brute-force bans land in, kept apart so an SSH attacker is not blocked from websites and a web scanner is not blocked from SSH.",
+  "settings.hohenheim.security.nftables_ssh_ports.help": "Comma-separated TCP ports that a ban of SSH alone closes, for example after wrong passwords there; kept apart, so a mistake at SSH closes no website and a mistake at a website never closes SSH. A ban over a clear attack closes every port, whatever is listed here.",
   "settings.hohenheim.security.release_quarantine_days.label": "Release quarantine",
   "settings.hohenheim.security.release_quarantine_days.help": "Days a released hostname stays reserved for its former owner, refusing claims by a different owner to stop subdomain takeovers; 0 disables the quarantine.",
   "settings.hohenheim.security.reports_name_this_server.label": "Reports name this server and its sites",
@@ -21936,12 +21939,13 @@
   "mcp_tool_sign_in_provider_set": {"text": "Creates or changes a sign-in provider that addresses, protected paths and access rules can make visitors pass: built-in passwords (kind basic, HTTP basic sign-in against credentials) or a Proteus identity service (kind proteus), which admits only identities holding required_permission. For basic, credentials is the whole list: usernames left out are removed for good, and an empty password keeps the stored one. A Proteus provider without endpoint, realm_client and access_key refuses every visitor. Wherever it admits someone, the app is told who in the headers X-Hohenheim-User (the Proteus sub, or the basic username), X-Hohenheim-Email (proteus only, and only an address the realm vouched for) and X-Hohenheim-Name (proteus only), as percent-encoded UTF-8; Hohenheim removes these headers from every other request it forwards (never on a TLS passthrough address, whose traffic it does not read), so the app must only be reachable through Hohenheim. Administrators only. Answers its code (SP3).", "scope": "hohenheim"},
   "mcp_code_sign_in_provider_set": {"text": "The sign-in provider's code; leave out to create one.", "scope": "hohenheim"},
   "set_ban": [{"text": "Ban or lift an address", "scope": "hohenheim"}, {"text": "{$actor} set a ban", "scope": "hohenheim", "target": "happened"}],
-  "set_ban_description": {"text": "Bans an address from web traffic and TCP streams for a while or for good, or lifts every ban of it in force, as the Bans page does.", "scope": "hohenheim"},
-  "mcp_tool_ban_set": {"text": "Bans an IP address from all addresses' web traffic and TCP streams, for a while or for good, or lifts a ban; enforced at once in the proxy and, on the ports its setting names, in the firewall. Only Hohenheim itself makes SSH bans, after SSH attacks. An IPv6 address bans its whole /64. Loopback, private and link-local addresses, this Hohenheim's own and those on the never-ban list cannot be banned. remove lifts every ban of the address in force, web and SSH alike; lifted bans stay in the list. Banning it again resets its end to duration in one step that never leaves it unbanned; an SSH ban of it stays. Administrators only. Answers when the ban ends, or that it was lifted.", "scope": "hohenheim"},
+  "set_ban_description": {"text": "Bans an address from everything, or from the websites or SSH alone, for a while or for good, or lifts every ban of it in force, as the Bans page does.", "scope": "hohenheim"},
+  "mcp_tool_ban_set": {"text": "Bans an IP address from everything (every port, SSH and mail included, and everything behind this server), or with scope from the websites or SSH alone, for a while or for good, or lifts a ban; enforced at once in the proxy and in the firewall. Hohenheim itself bans from everything over a clear attack, and from the websites or SSH alone over what a person may have done. An IPv6 address bans its whole /64. Loopback, private and link-local addresses, this Hohenheim's own, those it needs (its name servers) and those on the never-ban list cannot be banned. remove lifts every ban of the address in force, whatever it refuses; lifted bans stay in the list. Banning it again resets its end to duration in one step that never leaves it unbanned; a ban of it that refuses none of the same stays. Administrators only. Answers when the ban ends, or that it was lifted.", "scope": "hohenheim"},
   "mcp_tool_project_person_set": {"text": "Gives the person an email address names a role in a project: Manager (everything, its people included), Creator (makes new apps there and manages them) or Helper (the rights you pick, on every app of the project). Someone not in the project yet is added; someone in it gets this role instead of their own. remove takes them out. service instead of email names a service account by its name: an administrator gives it a role at once, and it holds exactly what a person with that role holds. The project's people are listed by read of the project. Its Managers and administrators only; nobody changes their own role. Answers the address and the role.", "scope": "hohenheim"},
   "ban_set_ip": {"text": "The literal IP address to ban, or whose bans to lift; no hostname.", "scope": "help"},
   "ban_set_reason": {"text": "Why it is banned, as the list shows it; up to 255 characters.", "scope": "help"},
   "ban_set_duration": {"text": "How long the ban lasts; permanent holds until lifted.", "scope": "help"},
+  "ban_set_scope": {"text": "What it refuses: everything (every port and app, SSH and mail included), web (the websites alone) or ssh (SSH alone).", "scope": "help"},
   "ban_set_remove": {"text": "Lift every ban of the address in force instead: it reaches every app again right away.", "scope": "help"},
   "ban_set_remove_reason": {"text": "reason applies to a ban, not to lifting one.", "scope": "violations"},
   "ban_set_until": {"text": "{$ip} is banned until {$until :datetime style=numeric}.", "scope": "hohenheim"},
@@ -28325,7 +28329,7 @@
     "scope": "ban_cause"
   },
   "other_server_ssh": {
-    "text": "Banned from SSH by another of your servers: {$cause}",
+    "text": "Banned by another of your servers, over SSH: {$cause}",
     "scope": "ban_cause"
   },
   "shared_ban_budget_subject": {

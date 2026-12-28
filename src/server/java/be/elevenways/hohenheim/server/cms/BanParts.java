@@ -113,6 +113,9 @@ public final class BanParts {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("ban_duration"))
         .build();
 
+    /** What a ban by hand refuses, the stored field's own vocabulary; everything unless asked narrower. */
+    static final EnumField REFUSES = BanModel.scopeField(BanScope.EVERYTHING);
+
     /** The entries a RECORD shows (read-only) and the create form does not. */
     private static final List<String> STORED_STATE = List.of(
         BanModel.EXPIRES_AT.getName(), BanModel.ACTIVE.getName(),
@@ -156,7 +159,8 @@ public final class BanParts {
             .column(ColumnSpec.fromField(BanModel.REASON).hidden().build())
             .column(ColumnSpec.fromField(BanModel.SOURCE).label(HohenheimMicrocopy.BAN.of("by_column")).filterable()
                 .build())
-            // WHICH traffic the ban refuses: an SSH ban and a web ban are different rows.
+            // WHICH traffic the ban refuses: nearly every row says "Everything", so it stands in the picker, the
+            // filters and the record, never as a badge on each line.
             .column(ColumnSpec.fromField(BanModel.SCOPE).filterable().hidden().build())
             // ONE state badge (active / lifted / expired); the `active` filter keeps answering "still enforced?".
             .column(ColumnSpec.virtual(STATE_COLUMN, HohenheimMicrocopy.BAN.of("state"))
@@ -190,6 +194,7 @@ public final class BanParts {
             // The DERIVED entry, never a bare Plain: an EnumField in Plain renders as free text and is outside the
             // compact subset, so the quick-add bar could not offer it and every ban there took the 24h default.
             .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(DURATION))
+            .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(REFUSES))
             // The STORED facts a ban record shows instead of the create-time choice.
             .add(BanModel.EXPIRES_AT)
             .add(BanModel.ACTIVE)
@@ -374,7 +379,8 @@ public final class BanParts {
         Map<String, Object> values = call.values();
         String ip = values.get(BanModel.IP.getName()) instanceof String text ? text.trim() : "";
         requireBannable(ip);
-        Row ban = banManually(ip, values.get(BanModel.REASON.getName()), values.get(DURATION_NAME));
+        Row ban = banManually(ip, values.get(BanModel.REASON.getName()), values.get(DURATION_NAME),
+            values.get(REFUSES.getName()));
         return Objects.requireNonNull(ban.get(BanModel.ID), "Ban save did not populate the id");
     }
 
@@ -393,27 +399,41 @@ public final class BanParts {
     }
 
     /**
-     * Bans an address by hand, at the proxy only, for one of {@link #DURATION}'s choices, as the panel's form does;
+     * Bans an address by hand for one of {@link #DURATION}'s choices, as the panel's form does;
      * {@link #requireBannable} asked first.
      *
      * @param duration a choice's key, the 24h default for null
+     * @param refuses  a {@link BanScope}'s token, everything for null
      * @return the ban, or the one already blocking the address (BanService keeps it unchanged)
      */
-    static @NonNull Row banManually(@NonNull String ip, @Nullable Object reason, @Nullable Object duration) {
-        return BanService.INSTANCE.createBan(ip, reasonOf(reason), BanModel.SOURCE_MANUAL, null, ttlOf(duration));
+    static @NonNull Row banManually(@NonNull String ip, @Nullable Object reason, @Nullable Object duration,
+                                    @Nullable Object refuses) {
+        return BanService.INSTANCE.createBan(ip, reasonOf(reason), BanModel.SOURCE_MANUAL, null, scopeOf(refuses),
+            ttlOf(duration));
     }
 
     /**
-     * Bans an address by hand anew, as ban_set does: the web bans of it in force lifted and the new one written in one
-     * step that never leaves it unbanned; {@link #requireBannable} asked first.
+     * Bans an address by hand anew, as ban_set does: the bans of it in force that refuse any of the same traffic lifted
+     * and the new one written in one step that never leaves it unbanned; {@link #requireBannable} asked first.
      *
      * @param duration a choice's key, the 24h default for null
+     * @param refuses  a {@link BanScope}'s token, everything for null
      * @param by       who the replaced bans are lifted by
      */
     static @NonNull Row banAgain(@NonNull String ip, @Nullable Object reason, @Nullable Object duration,
-                                 @Nullable String by) {
-        return BanService.INSTANCE.banAgain(ip, reasonOf(reason), BanModel.SOURCE_MANUAL, BanScope.WEB,
+                                 @Nullable Object refuses, @Nullable String by) {
+        return BanService.INSTANCE.banAgain(ip, reasonOf(reason), BanModel.SOURCE_MANUAL, scopeOf(refuses),
             ttlOf(duration), by);
+    }
+
+    /** @throws IllegalArgumentException for a token that is no scope, which the form's vocabulary refused already */
+    private static @NonNull BanScope scopeOf(@Nullable Object refuses) {
+        BanScope scope = refuses instanceof String token && !token.isBlank() ? BanScope.fromToken(token)
+            : BanScope.EVERYTHING;
+        if (scope == null) {
+            throw new IllegalArgumentException("'" + refuses + "' is no ban scope");
+        }
+        return scope;
     }
 
     private static @Nullable String reasonOf(@Nullable Object reason) {

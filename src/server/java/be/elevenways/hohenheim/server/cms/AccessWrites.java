@@ -171,7 +171,7 @@ public final class AccessWrites {
         .command(CmsCommands.TRANSACTIONAL)
         .register();
 
-    /** Bans an address from web traffic and TCP streams for a while or for good, or lifts every ban of it in force. */
+    /** Bans an address from everything or from less, for a while or for good, or lifts every ban of it in force. */
     public static final Operation<Void, OperationInput.Values, Microcopy> SET_BAN = Operation.declare(
             HohenheimIds.id("set_ban"))
         .label(HohenheimMicrocopy.HOHENHEIM.of("set_ban"))
@@ -186,6 +186,8 @@ public final class AccessWrites {
                 .help(HohenheimMicrocopy.HELP.of("ban_set_reason")).build()))
             .add(PanelRecordWrites.wordEntry(BanParts.DURATION.getName(), BanParts.DURATION,
                 HohenheimMicrocopy.HELP.of("ban_set_duration")))
+            .add(PanelRecordWrites.wordEntry(BanParts.REFUSES.getName(), BanParts.REFUSES,
+                HohenheimMicrocopy.HELP.of("ban_set_scope")))
             .add(Plain.of(BooleanField.builder(REMOVE).defaultValue(false)
                 .help(HohenheimMicrocopy.HELP.of("ban_set_remove")).build()))
             .build()))
@@ -511,9 +513,9 @@ public final class AccessWrites {
     }
 
     /**
-     * Bans the address anew as the Bans page's form bans it, its web bans in force lifted in the same step so its end
-     * is the one asked and it is never unbanned between the two (BanService.banAgain), or lifts every ban of it in
-     * force, web and SSH alike, as the Lift button does.
+     * Bans the address anew as the Bans page's form bans it, its bans in force that refuse any of the same traffic
+     * lifted in the same step so its end is the one asked and it is never unbanned between the two
+     * (BanService.banAgain), or lifts every ban of it in force, whatever it refuses, as the Lift button does.
      *
      * @return when the ban ends, or what was lifted, in the reader's words
      * @throws Violations for an address no ban may block, or a reason given with remove
@@ -535,7 +537,7 @@ public final class AccessWrites {
         // Refused before anything is written, so a refused ban leaves the address as it was.
         BanParts.requireBannable(ip);
         Row ban = BanParts.banAgain(ip, input.get(BanModel.REASON.getName()), input.get(BanParts.DURATION.getName()),
-            who);
+            input.get(BanParts.REFUSES.getName()), who);
         Instant ends = ban.get(BanModel.EXPIRES_AT);
         String banned = Objects.toString(ban.get(BanModel.IP), ip);
         return ends == null ? HohenheimMicrocopy.HOHENHEIM.of("ban_set_for_good").withArg("ip", banned)

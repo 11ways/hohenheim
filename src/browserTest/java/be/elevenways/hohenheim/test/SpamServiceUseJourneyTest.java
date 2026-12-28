@@ -521,9 +521,34 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
             ban("203.0.113.89", BanScope.WEB, "reputation");
             ban("203.0.113.89", BanScope.SSH, "reputation");
             shared.reports("203.0.113.89", 0);
-            shared.takenBackElsewhere("203.0.113.89", BanScope.SSH.verdictType());
+            shared.takenBackElsewhere("203.0.113.89", BanScope.SSH_ATTACKER_BANNED);
             SecuritySweep.sweep();
             assertThat(BanService.INSTANCE.blockingNow("203.0.113.89")).as("step 3b").singleElement()
+                .satisfies(left -> assertThat(left.get(BanModel.SCOPE)).isEqualTo(BanScope.WEB.token()));
+
+            // 3c. A ban over everything is lifted: both verdicts are taken back, and its narrower ban goes with it.
+            shared.takenBack().clear();
+            ban("203.0.113.70", BanScope.SSH, "ssh.password_failed");
+            ban("203.0.113.70", BanScope.EVERYTHING, "ssh.invalid_user");
+            BanService.INSTANCE.lift(banIn("203.0.113.70", BanScope.EVERYTHING), "Test Admin");
+            untilTold(shared, 2);
+            assertThat(shared.takenBack()).as("step 3c").extracting(told -> told.ip() + " " + told.verdict())
+                .containsExactly("203.0.113.70 proxy.attacker_banned", "203.0.113.70 ssh.attacker_banned");
+            assertThat(BanService.INSTANCE.blockingNow("203.0.113.70")).as("step 3c").isEmpty();
+
+            // 3d. One over everything ends when an older server's lift of one verdict leaves nothing that earns it.
+            ban("203.0.113.71", BanScope.EVERYTHING, "reputation");
+            shared.reports("203.0.113.71", 0);
+            shared.takenBackElsewhere("203.0.113.71", BanScope.SSH_ATTACKER_BANNED);
+            SecuritySweep.sweep();
+            assertThat(BanService.INSTANCE.blockingNow("203.0.113.71")).as("step 3d: not half banned").isEmpty();
+
+            // 3e. Where what is left is only what a person could have done, it is narrowed to the sites instead.
+            ban("203.0.113.72", BanScope.EVERYTHING, "reputation");
+            shared.reports("203.0.113.72", "auth.login_failed", 30);
+            shared.takenBackElsewhere("203.0.113.72", BanScope.SSH_ATTACKER_BANNED);
+            SecuritySweep.sweep();
+            assertThat(BanService.INSTANCE.blockingNow("203.0.113.72")).as("step 3e").singleElement()
                 .satisfies(left -> assertThat(left.get(BanModel.SCOPE)).isEqualTo(BanScope.WEB.token()));
 
             // 4. The unanswered one is asked about again by a later sweep, however long ago it was said.

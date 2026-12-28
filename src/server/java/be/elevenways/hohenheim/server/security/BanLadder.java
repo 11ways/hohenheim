@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -26,16 +27,52 @@ public final class BanLadder {
     public enum Suspect {
 
         /** Only a program does this. */
-        PROGRAM(2),
+        PROGRAM("program", 2),
 
         /** A person could have done this; what nobody judged is here too. */
-        PERHAPS_A_PERSON(0);
+        PERHAPS_A_PERSON("person", 0);
 
+        private final String token;
         private final int firstStep;
 
-        Suspect(int firstStep) {
+        Suspect(String token, int firstStep) {
+            this.token = token;
             this.firstStep = firstStep;
         }
+
+        /** @return the word a ban stores ({@code BanModel.SUSPECT}) */
+        @NonNull String token() {
+            return this.token;
+        }
+    }
+
+    /**
+     * What an automatic ban is.
+     *
+     * @param scope  what it refuses
+     * @param length how long it lasts from its making
+     */
+    record Sentence(@NonNull BanScope scope, @NonNull Duration length) {
+    }
+
+    /**
+     * THE decision how wide and how long an automatic ban is, over what this server saw and over what others reported
+     * alike: everything over what only a program does, else the place it was seen at alone.
+     *
+     * AIDEV-NOTE: every such ban is written from this answer and stores what it was given ({@code BanModel.SUSPECT},
+     * {@code SEEN_AT}, {@code STEP}), so whatever is learned of an address later is one more fact here and the bans in
+     * force follow through {@link BanService#judgeAgain}.
+     *
+     * @param address as the ban stores it
+     * @param seenAt  where what earned it was seen
+     * @param step    its step on the ladder
+     */
+    static @NonNull Sentence sentenceOf(@NonNull String address, @NonNull Suspect suspect, @NonNull BanScope seenAt,
+                                        int step) {
+        return new Sentence(switch (suspect) {
+            case PROGRAM -> BanScope.EVERYTHING;
+            case PERHAPS_A_PERSON -> seenAt;
+        }, lengthOf(suspect, step));
     }
 
     /** How long a ban that ended still counts as an earlier one. */
@@ -67,7 +104,7 @@ public final class BanLadder {
      * How long a ban on a step lasts: the first length as its setting says, and past it never shorter than a step
      * climbed before, whatever the settings say.
      */
-    static @NonNull Duration lengthOf(@NonNull Suspect suspect, int step) {
+    private static @NonNull Duration lengthOf(@NonNull Suspect suspect, int step) {
         Duration longest = settingOf(step);
         for (int passed = suspect.firstStep; passed < step; passed++) {
             Duration length = settingOf(passed);

@@ -22,8 +22,8 @@ import java.util.function.Supplier;
 
 /**
  * Bans here, before they come, the addresses the other servers sharing the spam service banned over what only a program
- * does: every {@link #ASK_EVERY} it asks which verdicts were reported since the last answer and bans each in its own
- * scope ({@link BanScope#ofVerdict}).
+ * does: every {@link #ASK_EVERY} it asks which verdicts were reported since the last answer and bans each from
+ * everything, wherever the other server saw it ({@link BanScope#ofVerdict}).
  *
  * AIDEV-NOTE: how far was read is kept in memory only, so the first question after a start or over a new connection
  * goes back as far as the spam service counts reports, and a server that was away catches up. It moves on only past a
@@ -135,30 +135,27 @@ public final class SharedVerdicts {
         // servers, whose addresses would be banned until then.
         ProtectedVisitors.resolveNames();
         List<String> addresses = page.verdicts().stream().map(ReportedVerdicts.Verdict::ip).toList();
-        Set<BanService.Held> held = this.bans.heldAmong(addresses);
+        Set<String> held = this.bans.heldAmong(addresses);
         Duration counted = Duration.ofDays(page.windowDays());
         for (ReportedVerdicts.Verdict verdict : page.verdicts()) {
-            // A verdict this build has no scope for bans nothing: there is no safe one to guess.
-            BanScope scope = BanScope.ofVerdict(verdict.type());
+            // A verdict this build does not know bans nothing: what it was earned over is not known either.
+            BanScope seenAt = BanScope.ofVerdict(verdict.type());
             String key = BanService.normalizeBanTarget(verdict.ip());
-            if (scope == null || key == null || held.contains(new BanService.Held(key, scope))
-                    || !counts(scope, verdict.type(), settings)) {
+            if (seenAt == null || key == null || held.contains(key) || !counts(verdict.type(), settings)) {
                 continue;
             }
             String evidence = verdict.evidence() == null ? verdict.type() : verdict.evidence();
-            if (!this.bans.verdictBan(verdict.ip(), scope, counted, HohenheimSecurity.verdictCause(scope, evidence))) {
+            if (!this.bans.verdictBan(verdict.ip(), seenAt, counted,
+                    HohenheimSecurity.verdictCause(verdict.type(), evidence))) {
                 return false;
             }
         }
         return true;
     }
 
-    /** @return whether a verdict of a scope bans here: one over sites only while its category feeds reputation bans */
-    private static boolean counts(@NonNull BanScope scope, @NonNull String type,
-                                  ReputationScore.@NonNull Settings settings) {
-        return switch (scope) {
-            case WEB -> settings.categories().contains(type.substring(0, type.indexOf('.')));
-            case SSH -> true;
-        };
+    /** @return whether a verdict bans here: one over sites only while its category feeds reputation bans */
+    private static boolean counts(@NonNull String type, ReputationScore.@NonNull Settings settings) {
+        return BanScope.SSH_ATTACKER_BANNED.equals(type)
+            || settings.categories().contains(type.substring(0, type.indexOf('.')));
     }
 }

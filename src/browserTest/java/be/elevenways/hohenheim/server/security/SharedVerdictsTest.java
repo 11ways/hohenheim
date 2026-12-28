@@ -19,11 +19,9 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -63,15 +61,15 @@ class SharedVerdictsTest {
 
     @Test
     void theVocabularyOfVerdictsIsOneOnBothSides() {
-        assertThat(Arrays.stream(BanScope.values()).map(BanScope::verdictType).collect(Collectors.toSet()))
+        assertThat(Set.copyOf(BanScope.EVERYTHING.verdictTypes()))
             .isEqualTo(ReportedVerdicts.TYPES);
         // What an event speaks of is told apart alike here and at the spam service, which takes back by it.
         assertThat(HohenheimSecurity.EVENT_LABELS.keySet()).allSatisfy(type ->
-            assertThat(ReportedVerdicts.over(type)).as(type).isEqualTo(BanScope.forEventType(type).verdictType()));
+            assertThat(ReportedVerdicts.over(type)).as(type).isEqualTo(BanScope.verdictTypeOver(type)));
     }
 
     @Test
-    void eachVerdictBansInItsOwnScopeAndTheQuestionMovesOnOnlyPastWhatWasDone() {
+    void eachVerdictBansFromEverythingAndTheQuestionMovesOnOnlyPastWhatWasDone() {
         // The address of one's own dynamic name, which no sweep of this process resolved yet, and a verified crawler.
         NeverBanHostnames.INSTANCE.setResolver(host -> List.of("198.18.7.10"));
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("198.18.7.9", "house.example"));
@@ -81,8 +79,8 @@ class SharedVerdictsTest {
             new Reputation.RiskFlags(false, false, false, false, false, false, false),
             Map.of("agent", Map.of("key", "crawler", "name", "Crawler")), Map.of(), Map.of(), 7));
 
-        // 1. The first question goes back over the whole window; each verdict bans in its scope and kernel set, an
-        //    IPv6 one its /64, with who banned it and over what as its reason. A page with more is followed at once.
+        // 1. The first question goes back over the whole window; each verdict, earned at the sites or at SSH,
+        //    bans from everything, an IPv6 one its /64, with who banned it and over what as its reason. A page with more is followed at once.
         this.answers.add(page(T + 1, true, verdict("198.18.7.1", BanScope.WEB, "proxy.probe"),
             verdict("198.18.7.9", BanScope.WEB, "proxy.probe"), verdict("198.18.7.10", BanScope.WEB, "proxy.probe"),
             verdict("198.18.7.11", BanScope.WEB, "proxy.probe"),
@@ -92,14 +90,13 @@ class SharedVerdictsTest {
         this.verdicts.ask();
         assertThat(this.asked).as("step 1").containsExactly("since=0", "since=" + (T + 1));
         assertThat(this.bans.isBanned("198.18.7.1")).as("step 1: refused at the sites").isTrue();
-        assertThat(this.bans.isBanned("198.18.7.2")).as("step 1: SSH alone").isFalse();
+        assertThat(this.bans.isBannedFromEverything("198.18.7.2")).as("step 1: over SSH too").isTrue();
         assertThat(held("198.18.7.2", "2001:db8:71:2::5")).as("step 1").containsExactlyInAnyOrder(
-            new BanService.Held("198.18.7.2", BanScope.SSH),
-            new BanService.Held(BanService.normalizeBanTarget("2001:db8:71:2::5"), BanScope.SSH));
-        assertThat(String.join("\n", this.nft)).as("step 1: the kernel").contains("banned_v4 { 198.18.7.1 ")
-            .contains("banned_ssh_v4 { 198.18.7.2 ").doesNotContain("banned_v4 { 198.18.7.2 ");
+            "198.18.7.2", BanService.normalizeBanTarget("2001:db8:71:2::5"));
+        assertThat(String.join("\n", this.nft)).as("step 1: the kernel").contains("banned_all_v4 { 198.18.7.1 ")
+            .contains("banned_all_v4 { 198.18.7.2 ").doesNotContain("banned_v4 {").doesNotContain("banned_ssh_v4 {");
         assertThat(reason("198.18.7.2")).as("step 1")
-            .isEqualTo("Banned from SSH by another of your servers: SSH login as a non-existent user");
+            .isEqualTo("Banned by another of your servers, over SSH: SSH login as a non-existent user");
         assertThat(held("198.18.7.8", "198.18.7.9", "198.18.7.10", "198.18.7.11"))
             .as("step 1: never-ban, a verdict nobody knows, one's own name and a crawler").isEmpty();
 
@@ -118,7 +115,7 @@ class SharedVerdictsTest {
         this.answers.add(page(T + 4, false, two));
         this.verdicts.ask();
         assertThat(held("198.18.7.3", "198.18.7.4")).as("step 3")
-            .containsExactly(new BanService.Held("198.18.7.3", BanScope.WEB));
+            .containsExactly("198.18.7.3");
         assertThat(this.sent).as("step 3: told").containsExactly("auto_ban_budget_exhausted");
         this.bans.autoBan("198.18.7.5", "proxy.probe", BanLadder.Suspect.PROGRAM, "seen here");
         assertThat(this.bans.isBanned("198.18.7.5")).as("step 3: its own budget").isTrue();
@@ -148,7 +145,7 @@ class SharedVerdictsTest {
         assertThat(this.asked).as("step 5: once").hasSize(8);
     }
 
-    private Set<BanService.Held> held(String... addresses) {
+    private Set<String> held(String... addresses) {
         return this.bans.heldAmong(List.of(addresses));
     }
 
@@ -158,7 +155,7 @@ class SharedVerdictsTest {
     }
 
     private static String verdict(String ip, BanScope scope, String evidence) {
-        return "{\"ip\":\"" + ip + "\",\"type\":\"" + scope.verdictType() + "\",\"evidence\":"
+        return "{\"ip\":\"" + ip + "\",\"type\":\"" + scope.verdictTypes().getFirst() + "\",\"evidence\":"
             + (evidence == null ? "null" : "\"" + evidence + "\"") + ",\"at\":1}";
     }
 
