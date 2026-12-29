@@ -102,6 +102,12 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
             assertThat(List.of(before.usedBytes(), before.cacheBytes(), before.memory().swapUsedBytes()))
                 .as("step 1: in use, cache (the kernel's and the ZFS cache's), swap in use")
                 .containsExactly(6_388_608_000L, 8_291_456_000L, 524_288_000L);
+            // A container using more swap than it has says its free swap wrapped below zero (lxcfs): none is free, and the
+            // machine is read all the same.
+            assertThat(Objects.requireNonNull(HostReadings.parse(HostFixtures.minuteOutput(1_000, 500, 8_000, 200,
+                    8_192_000, 1_000_000, 500_000, "86400.55").replaceFirst("SwapFree: +512000 kB",
+                    "SwapFree:       18446744073709429748 kB"))).memory().swapUsedBytes())
+                .as("step 1: all of its swap in use").isEqualTo(1_024_000 * 1024L);
             assertThat(before.processorSensor()).as("step 1: the processor's sensor, not the drive's")
                 .isEqualTo(before.sensors().getFirst());
 
@@ -255,6 +261,96 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
+    }
+
+    /**
+     * A machine with two records of its own says, on both alike, that the apps of both may grow to more memory than it
+     * has, naming the app that may grow farthest, with what the machine itself uses once every app's use is known.
+     */
+    @Test
+    void aMachineSaysWhichAppsMayGrowToMoreMemoryThanItHas() throws Exception {
+        String tag = McpCalls.letters();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        try {
+            TrafficFixtures.countUnder(cleanUp, "promised-" + tag);
+            cleanUp.push(() -> UsageCounting.retain(Set.of(), Set.of()));
+            List<Integer> records = List.of(HostFixtures.admittedDockerHost("promised-a-" + tag, 4_096),
+                HostFixtures.admittedDockerHost("promised-b-" + tag, 4_096));
+            for (int record : records) {
+                cleanUp.push(() -> HostFixtures.remove(record));
+                Models.get(HostModel.class).find().where(HostModel.ID.eq(record))
+                    .assign(HostModel.SSH_TARGET, "root@promised-" + tag + ".test").bypassBehaviours().updateAll();
+            }
+            AccessContext operator = TenantConduits.operator();
+
+            // 1. What the apps of one record may grow to fits: nothing is said.
+            int wide = box(cleanUp, "wide-" + tag, records.get(0), 1_024, 3_072);
+            box(cleanUp, "plain-" + tag, records.get(0), 1_024, 1_024);
+            assertThat(promised(records.get(0), operator)).as("step 1: 4 of 4 GB").isEmpty();
+
+            // 2. An app on the machine's other record takes it over: both records say the same, naming the one app
+            //    without whose growth the rest fits. What the machine itself uses is not known yet, so not said.
+            int other = box(cleanUp, "other-" + tag, records.get(1), 1_024, 2_048);
+            String first = promised(records.get(0), operator);
+            assertThat(first).as("step 2").isEqualTo("The apps of this machine may grow to 6 GB together, more than"
+                + " the 4 GB of memory it has: they cannot all use their maximum at once. Farthest above what"
+                + " they reserved may grow: wide-" + tag + " by 2 GB.");
+            assertThat(promised(records.get(1), operator)).as("step 2: a machine's, not a record's").isEqualTo(first);
+
+            // 3. The machine is read, and its apps but one: still not said, as that one's use is not known.
+            Instant now = Now.instant();
+            HostReadings.Usage usage = UsageCounting.observe(records.get(0), Objects.requireNonNull(
+                HostReadings.parse(HostFixtures.minuteOutput(1_000, 500, 8_000, 200, 8_192_000, 1_000_000, 500_000,
+                    "86400.55"))), now);
+            Row machine = Models.get(HostModel.class).findById(records.get(0));
+            HostReadings.record(machine, usage);
+            Models.get(HostModel.class).save(machine);
+            UsageCounting.AppSweep sweep = new UsageCounting.AppSweep();
+            sweep.workload(wide, 1.0, 2 * GIB);
+            sweep.count(now);
+            assertThat(promised(records.get(0), operator)).as("step 3").isEqualTo(first);
+
+            // 4. The other apps are known to be stopped, so they use nothing: the machine's own share is what is in
+            //    use beside the one app, on both records, and the read's memory line says that same share.
+            Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.in(records))
+                .where(InstanceModel.ID.ne(wide)).assign(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED).updateAll();
+            String own = promised(records.get(0), operator);
+            assertThat(own).as("step 4").startsWith(first).contains("The server itself uses 3.9");
+            assertThat(promised(records.get(1), operator)).as("step 4: the other record too").isEqualTo(own);
+            assertThat(McpCalls.readLinesNamed(HostModel.MODEL_ID, records.get(0), operator, "memory").getFirst())
+                .as("step 4").contains("the server itself 3.9");
+            assertThat(adminGet("/admin/hosts/" + records.get(1) + "/page/overview").body())
+                .as("step 4: its page says it").contains("data-hh-memory-promised").contains("wide-" + tag + " by ");
+
+            // 5. The other app gone, everything fits again: neither says it.
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(other)).delete();
+            assertThat(promised(records.get(0), operator)).as("step 5").isEmpty();
+            assertThat(adminGet("/admin/hosts/" + records.get(1) + "/page/overview").body()).as("step 5: nor its page")
+                .doesNotContain("data-hh-memory-promised");
+        } finally {
+            while (!cleanUp.isEmpty()) cleanUp.pop().run();
+        }
+    }
+
+    /** @return what the server's read says of its machine's memory promised to apps, "" for nothing */
+    private static String promised(int server, AccessContext operator) {
+        return String.join("\n", McpCalls.readLinesNamed(HostModel.MODEL_ID, server, operator, "memory promised"))
+            .replace('\u00a0', ' ').replace('\u202f', ' ');
+    }
+
+    /** @return a new container app on the server with its reserved and its maximum memory in MB */
+    private static int box(Deque<Runnable> cleanUp, String name, int server, int reservedMb, int maximumMb) {
+        InstanceModel instances = Models.get(InstanceModel.class);
+        Row app = instances.createEmptyRow();
+        app.set(InstanceModel.NAME, name);
+        app.set(InstanceModel.KIND, "hohenheim:docker_container");
+        app.set(InstanceModel.SETTINGS, Map.of("image", "debian", "memory_reserved_mb", reservedMb,
+            "memory_limit_mb", maximumMb));
+        app.set(InstanceModel.HOST_ID, server);
+        instances.save(app);
+        int id = app.get(InstanceModel.ID);
+        cleanUp.push(() -> instances.find().where(InstanceModel.ID.eq(id)).delete());
+        return id;
     }
 
     /** @return the bytes of every file of the named store under the data path */

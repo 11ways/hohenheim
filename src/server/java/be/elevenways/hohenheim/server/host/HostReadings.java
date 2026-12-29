@@ -437,7 +437,7 @@ public final class HostReadings {
         for (String line : parts.getOrDefault("meminfo", List.of())) {
             String[] fields = line.split("\\s+");
             if (fields.length >= 2 && fields[0].endsWith(":")) {
-                Long value = number(fields[1]);
+                Long value = meminfoKilobytes(fields[1]);
                 if (value != null) {
                     kilobytes.put(fields[0].substring(0, fields[0].length() - 1), value);
                 }
@@ -682,6 +682,21 @@ public final class HostReadings {
         try {
             return Long.parseLong(text);
         } catch (NumberFormatException notANumber) {
+            return null;
+        }
+    }
+
+    /**
+     * AIDEV-NOTE: inside an Incus container /proc/meminfo is lxcfs' own, which says SwapFree as the container's swap
+     * minus what it uses, without a floor: a container using more than its limit reads 18446744073709429748 kB (archdev,
+     * 2026-12-29). Such a number wrapped below zero says there is none left, never that the machine was not read.
+     *
+     * @return the kilobytes a line of /proc/meminfo names, null when it is no number
+     */
+    private static @Nullable Long meminfoKilobytes(@NonNull String text) {
+        try {
+            return Math.max(0, Long.parseUnsignedLong(text));
+        } catch (NumberFormatException unreadable) {
             return null;
         }
     }

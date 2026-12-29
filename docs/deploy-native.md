@@ -182,7 +182,7 @@ What each step does, in order:
    package, naming them; a host that already has every package runs on with a
    warning. It never repoints apt at archive.debian.org for you.
 2. **Base packages** -- `curl gnupg sqlite3 unzip nftables sudo dnsutils zstd smartmontools git openssh-client
-   iputils-ping openssl systemd e2fsprogs kmod pciutils acl iproute2` plus `ca-certificates`, decided per COMMAND
+   iputils-ping openssl systemd e2fsprogs kmod pciutils acl iproute2 perl-base` plus `ca-certificates`, decided per COMMAND
    (`dig`, not the transitional `dnsutils` package name, which would reinstall on every run). An XFS `--area` without
    `xfs_quota` gets
    `xfsprogs` in the same step, and a server given `--pool-drive` or `--pool-controller` gets a disk pool's tools
@@ -376,6 +376,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `lsattr` | `e2fsprogs` | base | every server | app folders on its storage areas |
 | `setfacl` | `acl` | base | every server | shared folders on its storage areas |
 | `ip` | `iproute2` | base | every server | a network of its own that leaves through one of its apps |
+| `perl` | `perl-base` | base | every server | ending a process when the server stands still for memory |
 | `dockerd` | `docker-ce` | docker | every server | the Docker runtime |
 | `docker` | `docker-ce-cli` | docker | every server | Docker reached over SSH; runtime images on Incus |
 | `btrfs` | `btrfs-progs` | btrfs | every server | app folders on its storage areas; making and keeping a disk pool |

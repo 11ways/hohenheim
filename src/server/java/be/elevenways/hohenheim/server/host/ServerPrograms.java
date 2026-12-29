@@ -269,6 +269,12 @@ public final class ServerPrograms {
      */
     public static final ServerProgram SSHD = server("sshd", "openssh-server", InstallerStep.WITH_ITS_ACCESS);
 
+    /**
+     * The memory guard, one small process of its own on a server (MemoryGuard), and the walk of a shared folder's
+     * Repair access (the volume-repair arm).
+     */
+    public static final ServerProgram PERL = server("perl", "perl-base", InstallerStep.BASE);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
@@ -321,8 +327,6 @@ public final class ServerPrograms {
         server("touch", "coreutils", InstallerStep.DEBIAN);
         // The accounts and the groups of a server's served shared folders, made and removed by files-serve.
         server("userdel", "passwd", InstallerStep.DEBIAN);
-        // A shared folder's Repair access walks it in one perl process (the volume-repair arm): Debian's perl-base.
-        server("perl", "perl-base", InstallerStep.DEBIAN);
         server("groupadd", "passwd", InstallerStep.DEBIAN);
         server("groupdel", "passwd", InstallerStep.DEBIAN);
     }

@@ -270,7 +270,7 @@ public final class HohenheimSecurity {
     static @NonNull String verdictCause(@NonNull String verdict, @NonNull String evidence) {
         Microcopy cause = HohenheimMicrocopy.BAN_CAUSE.of(BanScope.SSH_ATTACKER_BANNED.equals(verdict)
             ? "other_server_ssh" : "other_server");
-        return HohenheimViolations.textOf(cause.withArg("cause", HohenheimViolations.textOf(labelOf(evidence))));
+        return HohenheimViolations.textOf(cause.withArg("reason", HohenheimViolations.textOf(labelOf(evidence))));
     }
 
     /** @return the event type in words: this application's label, else a description registered for it, else itself */

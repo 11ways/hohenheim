@@ -140,8 +140,10 @@ public enum NotificationEvents {
     SSH_PENALTIES_SET("ssh_penalties_set"),
     /** MemoryGuard raises this each time a server stood still for memory: which process was ended, or that none was. */
     MEMORY_GUARD_ACTED("memory_guard_acted"),
-    /** MemoryGuard raises this ONCE when a server's memory guard cannot run. */
+    /** UsageTrouble raises this ONCE when a server's memory guard should run and cannot (MemoryGuard). */
     MEMORY_GUARD_FAILED("memory_guard_failed"),
+    /** UsageTrouble raises this when that server's memory guard runs again, or need not run any more. */
+    MEMORY_GUARD_RUNS("memory_guard_runs"),
     /** SystemAlerts raises this ONCE when an install of a server's own updates failed or its package database is broken. */
     SYSTEM_UPDATE_FAILED("system_update_failed"),
     /** SystemAlerts raises this when that server's updates work again. */

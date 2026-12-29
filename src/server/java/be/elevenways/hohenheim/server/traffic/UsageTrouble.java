@@ -103,7 +103,8 @@ import java.util.function.Supplier;
  * a fan that turned and stands still is an error, and fans Hohenheim was told to set and could not are a warning
  * (they turn at full meanwhile where the machine's own unit took over). Both are judged on the record the machine is
  * driven through, and leave by themselves. So is its sshd (SshPenalties): a machine whose sshd may penalise an address
- * Hohenheim never bans (its helper refused, or sshd exempts another list) is a warning until it exempts them.
+ * Hohenheim never bans (its helper refused, or sshd exempts another list) is a warning until it exempts them. So is
+ * its memory guard (MemoryGuard) where it should run and cannot.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -214,7 +215,9 @@ public final class UsageTrouble {
         FAN_STILL("fan_still", "gauge-high", NotificationEvents.FAN_STILL, NotificationEvents.FAN_TURNS),
         FANS_UNSET("fans_unset", "gauge-high", NotificationEvents.FANS_UNSET, NotificationEvents.FANS_SET),
         SSH_PENALTIES("ssh_penalties", "shield-halved", NotificationEvents.SSH_PENALTIES_UNSET,
-            NotificationEvents.SSH_PENALTIES_SET);
+            NotificationEvents.SSH_PENALTIES_SET),
+        MEMORY_GUARD("memory_guard", "shield-halved", NotificationEvents.MEMORY_GUARD_FAILED,
+            NotificationEvents.MEMORY_GUARD_RUNS);
 
         private final @NonNull String token;
         private final @NonNull String icon;
@@ -524,6 +527,9 @@ public final class UsageTrouble {
         judgeDrives(server, own, at, stored, found, kept, elsewhere);
         judgeCooling(server, at, found);
         judgeSsh(server, found);
+        if (machine) {
+            judgeGuard(server, at, found);
+        }
         return new Judgement(found, kept, elsewhere);
     }
 
@@ -813,6 +819,16 @@ public final class UsageTrouble {
             Objects.requireNonNullElse(state.troubleSince(), state.at()), figures));
     }
 
+    /** Judges the memory guard of the machine the server is driven through, from the state MemoryGuard keeps of it. */
+    private static void judgeGuard(@NonNull Row server, @NonNull Instant at, @NonNull List<Finding> found) {
+        MemoryGuard.State state = MemoryGuard.stateOf(server);
+        // Switched off it need not run, also where the machine could not be told so yet.
+        if (state != null && MemoryGuard.chosenOf(server).on() && state.troubled(at)) {
+            found.add(new Finding(Rule.MEMORY_GUARD, "", Strain.WARNING.token(), Objects.requireNonNull(state.since()),
+                state.refusal() == null ? Map.of() : Map.of("words", state.refusal())));
+        }
+    }
+
     /** @return the level a stored drive was said at; one stored before drives had levels fails closed as an error */
     private static @NonNull Strain levelOf(@NonNull Map<?, ?> drive) {
         return drive.get("level") instanceof String token ? Strain.ofToken(token) : Strain.ERROR;
@@ -945,7 +961,7 @@ public final class UsageTrouble {
             }
         }
         for (Rule rule : List.of(Rule.MEMORY, Rule.PROCESSOR, Rule.TEMPERATURE, Rule.DRIVE_HEAT, Rule.FAN_STILL,
-                Rule.FANS_UNSET, Rule.SSH_PENALTIES)) {
+                Rule.FANS_UNSET, Rule.SSH_PENALTIES, Rule.MEMORY_GUARD)) {
             if (judgement.kept().contains(rule)) {
                 continue;
             }
@@ -1058,6 +1074,7 @@ public final class UsageTrouble {
                 .withArg("count", stillFans(finding).size());
             case FANS_UNSET -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_fans_unset").withArg("name", name);
             case SSH_PENALTIES -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_ssh_penalties").withArg("name", name);
+            case MEMORY_GUARD -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_memory_guard_down").withArg("name", name);
         };
     }
 
@@ -1219,6 +1236,13 @@ public final class UsageTrouble {
                         : HohenheimMicrocopy.ATTENTION_DETAIL.of("server_ssh_penalties_foreign")
                             .withArg("files", String.join(", ", foreign)));
             }
+            case MEMORY_GUARD -> {
+                String words = finding.text("words");
+                yield HohenheimMicrocopy.ATTENTION_DETAIL.of(words == null ? "server_memory_guard_rests"
+                    : "server_memory_guard_refused").withArg("since", finding.since())
+                    .withArg("words", Objects.requireNonNullElse(words, ""))
+                    .withArg("minutes", MemoryGuard.RETRY.toMinutes());
+            }
         };
     }
 
@@ -1331,6 +1355,9 @@ public final class UsageTrouble {
             case FAN_STILL -> HohenheimMicrocopy.ALERT.of("server_fans_turn_subject").withArg("name", name);
             case FANS_UNSET -> HohenheimMicrocopy.ALERT.of("server_fans_set_subject").withArg("name", name);
             case SSH_PENALTIES -> HohenheimMicrocopy.ALERT.of("server_ssh_penalties_set_subject").withArg("name", name);
+            // Its trouble also ends where it need not run any more.
+            case MEMORY_GUARD -> HohenheimMicrocopy.ALERT.of(MemoryGuard.chosenOf(server).on()
+                ? "server_memory_guard_runs_subject" : "server_memory_guard_off_subject").withArg("name", name);
         };
     }
 

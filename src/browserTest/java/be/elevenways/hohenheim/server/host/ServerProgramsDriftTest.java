@@ -346,6 +346,11 @@ class ServerProgramsDriftTest {
                 if (token.kind() == 'o') {
                     // A word after the reserved ones opening the segment (do groups+=( ... )) is what it defines.
                     List<String> words = segment.subList(leadingReserved(segment), segment.size());
+                    // An array among the words of its command (local wanted=() entry): the command goes on after it.
+                    if (token.value().equals("(") && words.size() > 1 && words.getLast().endsWith("=")) {
+                        array = true;
+                        continue;
+                    }
                     if (token.value().equals("(") && words.size() == 1) {
                         if (words.getFirst().endsWith("=")) {
                             array = true;

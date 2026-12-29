@@ -189,20 +189,30 @@ public final class InstanceCapacity {
      * carry a decision (never probed, no memory fact, or older than the freshness bound).
      */
     public static @Nullable Long budgetMbOf(@NonNull Row server) {
-        Long totalMb = measuredMemoryMbOf(server);
-        if (totalMb == null || !readingIsFresh(server)) {
+        Long totalMb = totalMbOf(server);
+        if (totalMb == null) {
             return null;
         }
-        Integer reserve = Zenit.SETTINGS_VALUES.getValue(
-            HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB);
         Double ratio = Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Capacity.MEMORY_OVERCOMMIT_RATIO);
-        long bookable = totalMb - (reserve == null ? 0 : Math.max(0, reserve));
+        long bookable = totalMb - reserveMb();
         if (bookable <= 0) {
             return 0L;
         }
         double factor = ratio == null || ratio <= 0 ? 1.0 : ratio;
         return (long) (bookable * factor);
+    }
+
+    /** The memory (MB) every host keeps back from booking, for everything that is not a booked workload. */
+    public static int reserveMb() {
+        Integer reserve = Zenit.SETTINGS_VALUES.getValue(
+            HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB);
+        return reserve == null ? 0 : Math.max(0, reserve);
+    }
+
+    /** @return the host's total memory (MB) as last measured, null when never or too long ago to carry a decision */
+    public static @Nullable Long totalMbOf(@NonNull Row server) {
+        return readingIsFresh(server) ? measuredMemoryMbOf(server) : null;
     }
 
     /** The host's measured total memory in MB, from the stored preflight facts. */

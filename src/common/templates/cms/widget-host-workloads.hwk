@@ -1,6 +1,7 @@
 {# Everything this host carries -- the same three populations that block cordon, drain
    and delete -- by kind, with what each uses now beside what it reserved, and what they reserved
-   together under the heading (board FO158 screen 1: a heading, its line and a card table, as Drives and Devices);
+   together under the heading (board FO158 screen 1: a heading, its line and a card table, as Drives and Devices),
+   then a sentence where the apps of its machine may grow to more memory than it has;
    a host running nothing says so there, once. #}
 {% default t(scope: "usage") %}
 {% declare widget: WidgetInstance %}
@@ -12,6 +13,7 @@
         <h2>{{ t("apps_title") }}</h2>
         <pl-section-header-lead data-hh-apps-reserved>{{ data.reserved }}</pl-section-header-lead>
     </pl-section-header>
+    {% if data.promised %}<p data-hh-memory-promised>{{ data.promised }}</p>{% /if %}
     {% if data.rows %}
     <pl-table variant="card">
         <pl-table-header><pl-table-row>

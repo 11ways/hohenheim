@@ -36,7 +36,7 @@ public final class ListedWords {
         }
         Microcopy said = HohenheimMicrocopy.BAN.of(found.spared() == null ? "listed_found" : "listed_found_spared")
             .withArg("ip", ip.strip()).withArg("network", found.network()).withArg("record", found.record());
-        return found.spared() == null ? said : said.withArg("why", found.spared());
+        return found.spared() == null ? said : said.withArg("cause", found.spared());
     }
 
     /** @return how the list stands, at its setting; null while it is switched off */

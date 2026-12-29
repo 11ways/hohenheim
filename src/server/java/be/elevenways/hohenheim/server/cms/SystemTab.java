@@ -381,7 +381,7 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
         String under = seen.text(words("verdict_rereading_under").withArg("at", Objects.requireNonNull(view.readAt())));
         return plain(seen, "rereading", "rotate", BadgeVariant.INFO, seen.named("verdict_rereading"),
             view.trouble() == null || view.triedAt() == null ? under : under + " " + seen.text(words("unread_silent")
-                .withArg("at", view.triedAt()).withArg("reason", SystemWords.reason(view.trouble()))), null, null, null);
+                .withArg("at", view.triedAt()).withArg("cause", SystemWords.reason(view.trouble()))), null, null, null);
     }
 
     private static SystemCard.@NonNull Verdict verdict(@NonNull Seen seen, @Nullable SystemState state,
@@ -391,7 +391,7 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
             return plain(seen, "unread", "circle-question", BadgeVariant.WARNING, seen.named("verdict_unread"),
                 seen.text(view.trouble() == null || view.triedAt() == null ? words("verdict_unread_under")
                     : words("unread_silent").withArg("at", view.triedAt())
-                        .withArg("reason", SystemWords.reason(view.trouble()))), null, null, null);
+                        .withArg("cause", SystemWords.reason(view.trouble()))), null, null, null);
         }
         String under = under(seen, state);
         if (packages == null) {
@@ -483,7 +483,7 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
         if (state != null && view.trouble() != null && view.triedAt() != null) {
             notes.add(new SystemCard.Note("silent", seen.text(words("note_silent")), seen.text(
                 words("note_silent_detail").withArg("at", view.triedAt())
-                    .withArg("reason", SystemWords.reason(view.trouble())))));
+                    .withArg("cause", SystemWords.reason(view.trouble())))));
         }
         SystemHeld.Run last = view.runs().stream().findFirst().orElse(null);
         if (last != null && last.startedAt() != null && last.outcome().trouble() && !verdict.key().equals("broken")
@@ -583,10 +583,10 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
                 ? SystemHeld.rehearsal(kept, choice, null, access) : SystemUpdates.rehearse(server, choice, null),
                 held ? null : ServerRestart.returning(server).count());
         } catch (SystemUpdates.NotAnswered silent) {
-            return new SystemCard.InstallEffects(List.of(), access.text(words("effects_silent").withArg("reason",
+            return new SystemCard.InstallEffects(List.of(), access.text(words("effects_silent").withArg("cause",
                 SystemWords.reason(String.valueOf(silent.getMessage())))));
         } catch (DomainRefusal | Violations silent) {
-            return new SystemCard.InstallEffects(List.of(), access.text(words("effects_silent").withArg("reason",
+            return new SystemCard.InstallEffects(List.of(), access.text(words("effects_silent").withArg("cause",
                 words("why_no_answer"))));
         }
     }
@@ -612,7 +612,7 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
         rehearsal.rooms().forEach(room -> lines.add(new SystemCard.Effect("hard-drive",
             access.text(SystemWords.room(room)))));
         rehearsal.left().forEach(left -> lines.add(new SystemCard.Effect("circle-info",
-            access.text(words("effects_left").withArg("why", SystemWords.left(left))))));
+            access.text(words("effects_left").withArg("cause", SystemWords.left(left))))));
         return new SystemCard.InstallEffects(lines, null);
     }
 

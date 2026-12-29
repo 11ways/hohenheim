@@ -7,6 +7,8 @@ import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.ProgramUses;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
@@ -217,6 +219,37 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
             assertThat(line(id, operator)).as("step 6").startsWith("Memory guard: the server refused it: "
                 + box.refusal + ".");
 
+            // 6a. The next minute's judgement makes it need attention, alerted once, in the machine's words.
+            minutes.readWith(id, 20, "");
+            assertThat(attention(id)).as("step 6a").singleElement().asString()
+                .startsWith("The memory guard of " + name + " cannot run | Since ").contains(box.refusal);
+            assertThat(judged(id)).as("step 6a").isEqualTo("warning");
+
+            // 6b. It runs again: gone. Found resting it is told again each minute and needs attention only once that
+            //     lasted; switched off, it need not run and nothing is wrong.
+            box.refusal = null;
+            minutes.readWith(id, 40, "");
+            assertThat(attention(id)).as("step 6b: it runs").isEmpty();
+            assertThat(judged(id)).as("step 6b: it runs").isEqualTo("clear");
+            box.rests = true;
+            minutes.readWith(id, 101, "");
+            assertThat(attention(id)).as("step 6b: one minute of rest mends itself").isEmpty();
+            minutes.readWith(id, 105, "");
+            assertThat(attention(id)).as("step 6b: not yet").isEmpty();
+            minutes.readWith(id, 106, "");
+            assertThat(attention(id)).as("step 6b: five minutes").singleElement().asString()
+                .contains("it is found not running, although it is told to run");
+            MemoryGuard.fromTool(server, MemoryGuard.OFF).run();
+            minutes.readWith(id, 107, "");
+            assertThat(attention(id)).as("step 6b: switched off").isEmpty();
+            assertThat(judged(id)).as("step 6b: switched off").isEqualTo("clear");
+
+            // 6c. Its perl is a program the server needs while the guard is on, and only then.
+            assertThat(ProgramUses.MEMORY_GUARD.neededOn(CoolingWorld.server(id))).as("step 6c: off").isEmpty();
+            MemoryGuard.fromTool(server, MemoryGuard.ON).run();
+            assertThat(ProgramUses.MEMORY_GUARD.neededOn(CoolingWorld.server(id))).as("step 6c: on")
+                .containsExactly(ServerPrograms.PERL);
+
             // 7. An alert that cannot be queued leaves its latch where it was, so the next judgement says it.
             HostAlerts.Judged trouble = UsageTrouble.Strain.WARNING;
             HostAlerts.of(server).judge("proof", trouble, UsageTrouble.Strain::ofToken, "proof", () -> {
@@ -242,6 +275,19 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
         return String.join("\n", McpCalls.readLinesNamed(HostModel.MODEL_ID, serverId, operator, MemoryGuard.READ_GUARD));
     }
 
+    /** @return the server's items about its memory guard among what needs attention, as "title | detail" */
+    private static List<String> attention(int serverId) {
+        String target = "/" + serverId + "/open";
+        return AttentionCollector.hosts().stream().filter(item -> item.title().key().equals("server_memory_guard_down")
+                && item.target() != null && item.target().toUrl().endsWith(target))
+            .map(item -> CoolingWorld.say(item.title()) + " | " + CoolingWorld.say(item.detail())).toList();
+    }
+
+    /** @return the state its latch about the guard holds */
+    private static String judged(int serverId) {
+        return HostAlerts.of(CoolingWorld.server(serverId)).judged(UsageTrouble.Rule.MEMORY_GUARD.subject(""));
+    }
+
     /** @return how often the guard acted by the app's history and by the server's */
     private static String acted(int serverId, int appId) {
         return count(String.valueOf(RecordHistory.of(Models.get(InstanceModel.class), appId))) + " "
@@ -263,6 +309,8 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
         String list;
         String refusal;
         long after;
+        /** Whether the machine's guard does not stay up, whatever it is told. */
+        boolean rests;
         private String runs = MemoryGuard.RESTS_LINE;
 
         @Override
@@ -279,7 +327,7 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
                 this.runs = call.group(2).equals("on") ? MemoryGuard.RUNS_LINE : MemoryGuard.RESTS_LINE;
             }
             this.after = Long.parseLong(call.group(3));
-            StringBuilder said = new StringBuilder(this.runs).append('\n');
+            StringBuilder said = new StringBuilder(this.rests ? MemoryGuard.RESTS_LINE : this.runs).append('\n');
             for (String event : this.events) {
                 if (Long.parseLong(event.split("\t")[1]) > this.after) {
                     said.append(event).append('\n');

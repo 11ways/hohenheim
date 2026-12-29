@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.server.traffic.UsageLevel;
@@ -445,7 +446,11 @@ public final class UsageReads {
 
     /**
      * The read lines of servers: what each is doing as last read (its stored usage, never a read now), one line per
-     * filesystem and one per app with what it used in its last kept minute; one store read for every server's apps.
+     * filesystem and one per app with what it used in its last kept minute, and what its machine's memory is promised
+     * ({@link MachineMemory}); one store read for every server's apps.
+     *
+     * AIDEV-NOTE: the usage is the MACHINE's, read alike through each of its records (its Docker and its Incus one),
+     * while an app is on one record: what the server itself takes is what the apps of every record leave.
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                             @NonNull AccessContext access) {
@@ -460,35 +465,48 @@ public final class UsageReads {
         if (ids.isEmpty()) {
             return lines;
         }
-        Map<Integer, HostReadings.Usage> usages = new LinkedHashMap<>();
-        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
-            HostReadings.Usage usage = HostReadings.usageOf(server);
-            if (usage != null) {
-                usages.put(server.get(HostModel.ID), usage);
-            }
-        }
-        if (usages.isEmpty()) {
+        List<Row> all = Models.get(HostModel.class).find().all();
+        List<Row> servers = all.stream().filter(server -> ids.contains((Integer) server.get(HostModel.ID))).toList();
+        if (servers.isEmpty()) {
             return lines;
         }
-        Map<Integer, Set<Integer>> appsByServer = UsageApps.ownersOn(usages.keySet());
+        Set<Integer> recordIds = new LinkedHashSet<>();
+        boolean measured = false;
+        for (Row server : servers) {
+            for (Row record : ServerMachines.recordsOf(server, all)) {
+                recordIds.add(record.get(HostModel.ID));
+                measured |= HostReadings.usageOf(record) != null;
+            }
+        }
+        Map<Integer, List<Row>> workloads = UsageApps.workloadsOn(recordIds);
         Set<Integer> appIds = new LinkedHashSet<>();
-        appsByServer.values().forEach(appIds::addAll);
+        workloads.values().forEach(placed -> appIds.addAll(UsageApps.ownersOf(placed)));
         TrafficEvidence evidence = new TrafficEvidence();
-        Map<Integer, AppNow> lastMinutes = lastMinute(appIds, evidence);
+        Map<Integer, AppNow> lastMinutes = measured ? lastMinute(appIds, evidence) : Map.of();
         Map<Integer, String> names = appIds.isEmpty() ? Map.of() : UsageApps.namesOf(appIds);
-        for (Map.Entry<Integer, HostReadings.Usage> entry : usages.entrySet()) {
-            HostReadings.Usage usage = entry.getValue();
+        for (Row server : servers) {
+            Integer serverId = server.get(HostModel.ID);
+            List<Row> records = ServerMachines.recordsOf(server, all);
+            List<Row> onMachine = new ArrayList<>();
+            records.forEach(record -> onMachine.addAll(
+                workloads.getOrDefault((Integer) record.get(HostModel.ID), List.of())));
             List<RecordReadLines.Line> said = new ArrayList<>();
-            long appsMemory = 0;
-            boolean attributed = true;
+            Microcopy promised = MachineMemory.of(records, onMachine, lastMinutes).words(names);
+            HostReadings.Usage usage = HostReadings.usageOf(server);
+            if (usage == null) {
+                if (promised != null) {
+                    lines.put(String.valueOf(serverId),
+                        List.of(new RecordReadLines.Line(MachineMemory.READ_LINE, access.text(promised))));
+                }
+                continue;
+            }
+            Long appsMemory = MachineMemory.appsBytes(onMachine, lastMinutes);
             List<RecordReadLines.Line> appLines = new ArrayList<>();
-            for (Integer appId : appsByServer.getOrDefault(entry.getKey(), Set.of())) {
+            for (Integer appId : UsageApps.ownersOf(workloads.getOrDefault(serverId, List.of()))) {
                 AppNow last = lastMinutes.get(appId);
                 if (last == null || last.memoryBytes() == null) {
-                    attributed = false;
                     continue;
                 }
-                appsMemory += last.memoryBytes();
                 appLines.add(new RecordReadLines.Line(APP_LINE + names.getOrDefault(appId, ""), access.text(
                     last.cores() == null ? HohenheimMicrocopy.HOHENHEIM.of("usage_read_app_memory")
                         .withArg("memory", last.memoryBytes())
@@ -506,10 +524,10 @@ public final class UsageReads {
                 said.add(new RecordReadLines.Line("load", access.text(HohenheimMicrocopy.HOHENHEIM
                     .of("usage_read_load").withArg("load", UsageLevel.Unit.LOAD.shown(usage.load())))));
             }
-            if (!attributed && evidence.warning() != null) {
+            if (appsMemory == null && evidence.warning() != null) {
                 said.add(new RecordReadLines.Line("apps", access.text(evidence.warning())));
             }
-            Microcopy memory = attributed && appsMemory <= usage.usedBytes()
+            Microcopy memory = appsMemory != null && appsMemory <= usage.usedBytes()
                 ? HohenheimMicrocopy.HOHENHEIM.of("usage_read_memory")
                     .withArg("apps", appsMemory).withArg("itself", usage.usedBytes() - appsMemory)
                 : HohenheimMicrocopy.HOHENHEIM.of("usage_read_memory_unattributed");
@@ -517,6 +535,9 @@ public final class UsageReads {
                 .withArg("used", usage.usedBytes()).withArg("total", usage.totalBytes())
                 .withArg("available", usage.availableBytes()).withArg("cache", usage.cacheBytes())
                 .withArg("swap", usage.swapUsedBytes()).withArg("swap_total", usage.swapTotalBytes()))));
+            if (promised != null) {
+                said.add(new RecordReadLines.Line(MachineMemory.READ_LINE, access.text(promised)));
+            }
             if (usage.receivedPerSecond() != null && usage.sentPerSecond() != null) {
                 said.add(new RecordReadLines.Line("network", access.text(HohenheimMicrocopy.HOHENHEIM
                     .of("usage_read_network").withArg("received", usage.receivedPerSecond())
@@ -542,7 +563,7 @@ public final class UsageReads {
             said.addAll(appLines);
             said.add(new RecordReadLines.Line("usage measured", access.text(HohenheimMicrocopy.HOHENHEIM
                 .of("usage_read_measured").withArg("at", usage.measuredAt()))));
-            lines.put(String.valueOf(entry.getKey()), said);
+            lines.put(String.valueOf(serverId), said);
         }
         return lines;
     }

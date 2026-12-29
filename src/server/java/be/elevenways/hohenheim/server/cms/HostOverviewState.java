@@ -51,6 +51,7 @@ import be.elevenways.hohenheim.server.incus.IncusEndpoint;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.incus.IncusTrust;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
+import be.elevenways.hohenheim.server.traffic.UsageApps;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
@@ -284,8 +285,10 @@ public final class HostOverviewState {
         HostCapacityView capacity = capacityOf(server, serverId);
         HostReadings.Usage usage = HostReadings.freshUsageOf(server);
         List<WorkloadView> workloads = workloadsOf(panelSlug, serverId, usage != null ? usage.cores() : 0);
+        MachineMemory memory = MachineMemory.of(server);
         bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_WORKLOADS.id(), Map.of())
-            .withData(new HostAppsView(reservedLine(capacity, workloads, locales, resolver), workloads))))));
+            .withData(new HostAppsView(reservedLine(capacity, workloads, locales, resolver),
+                memory.words(UsageApps.namesOf(memory.farthest())), workloads))))));
 
         // The host's actions are its record heading's (zenitcms:record-head), never a second row here. The health of
         // its pools, arrays and drives reads with its quiet facts, one row each; a tool the host lacks says so on its

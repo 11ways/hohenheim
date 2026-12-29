@@ -55,6 +55,11 @@ import java.util.TreeSet;
  * it is driven through, as ProcessorBoost's. An app is listed by what it reserves (InstanceCapacity#reservedMbOf);
  * what is not listed (a container of somebody else, a database server Hohenheim books nothing for) is never touched.
  *
+ * AIDEV-NOTE: a guard that should run and cannot needs attention (UsageTrouble.Rule#MEMORY_GUARD, judged on
+ * {@link State#troubled}): at once where the machine refused it, and once it was found resting for
+ * {@link #RESTS_FOR}, as one minute without it (its own restart) mends itself. A helper too old for it is said where
+ * helpers are (HostAttention#helpersBehind).
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -95,8 +100,11 @@ public final class MemoryGuard {
     public static final String NOBODY = "none";
 
     /** How long a refused machine waits before it is told again, and how often a guard told already is told again. */
-    static final Duration RETRY = Duration.ofMinutes(15);
+    public static final Duration RETRY = Duration.ofMinutes(15);
     static final Duration LOOK = Duration.ofHours(1);
+
+    /** How long a guard told to run is found resting before it is said. */
+    static final Duration RESTS_FOR = Duration.ofMinutes(5);
 
     private static final long ASK_SECONDS = 60;
     private static final int KEPT_EVENTS = 5;
@@ -143,12 +151,18 @@ public final class MemoryGuard {
      * @param last    the last events in words with their moment, newest first
      * @param refusal why it was refused, in the helper's words, null where it was not
      * @param wrote   when the list was last told
+     * @param since   since when it should run and does not, null while it does or need not
      */
     public record State(@Nullable Boolean runs, @NonNull String list, long told, @NonNull List<String> last,
-                        @Nullable String refusal, @NonNull Instant wrote) {
+                        @Nullable String refusal, @NonNull Instant wrote, @Nullable Instant since) {
 
         public State {
             last = List.copyOf(last);
+        }
+
+        /** @return whether a guard that should run cannot, as established at {@code at} */
+        public boolean troubled(@NonNull Instant at) {
+            return this.since != null && (this.refusal != null || !at.isBefore(this.since.plus(RESTS_FOR)));
         }
     }
 
@@ -191,16 +205,11 @@ public final class MemoryGuard {
             if (!old && !text.contains(REFUSED)) {
                 return;
             }
-            String words = said.isBlank() ? "-" : said.replaceFirst("\\.$", "");
-            // An older helper is said where helpers are (HostAttention#helpersBehind); another refusal is told once.
-            if (!old && (before == null || before.refusal() == null)
-                    && Alerts.trySend(NotificationEvents.MEMORY_GUARD_FAILED, aboutOf(server),
-                        HohenheimMicrocopy.ALERT.of("memory_guard_failed_subject").withArg("name", nameOf(server)),
-                        HohenheimMicrocopy.ALERT.of("memory_guard_failed_body").withArg("words", words)) < 0) {
-                return;
-            }
-            keep(server, new State(before == null ? null : before.runs(), list, mark,
-                before == null ? List.of() : before.last(), words, wrote), at);
+            // An older helper is said where helpers are (HostAttention#helpersBehind) and establishes nothing of the
+            // guard; refused while it need not run, nothing is wrong with it.
+            Instant since = !on ? null : before != null && before.since() != null ? before.since() : old ? null : at;
+            keep(server, new State(before == null ? null : before.runs(), list, mark, before == null ? List.of()
+                : before.last(), said.isBlank() ? "-" : said.replaceFirst("\\.$", ""), wrote, since), at);
             return;
         }
         Boolean runs = null;
@@ -226,7 +235,9 @@ public final class MemoryGuard {
         }
         // A guard found resting while it should run is told again in the next minute.
         String told = runs == on ? list : "";
-        keep(server, new State(runs, told, mark, last.subList(0, Math.min(KEPT_EVENTS, last.size())), null, wrote), at);
+        Instant since = !on || runs ? null : before != null && before.since() != null ? before.since() : at;
+        keep(server, new State(runs, told, mark, last.subList(0, Math.min(KEPT_EVENTS, last.size())), null, wrote,
+            since), at);
     }
 
     /**
@@ -349,7 +360,8 @@ public final class MemoryGuard {
         }
         return wrote == null ? null : new State(stored.get("runs") instanceof Boolean runs ? runs : null,
             Objects.toString(stored.get("list"), ""), told.longValue(), last,
-            stored.get("refusal") instanceof String refusal ? refusal : null, wrote);
+            stored.get("refusal") instanceof String refusal ? refusal : null, wrote,
+            HeldSetting.instant(stored.get("since")));
     }
 
     private static void keep(@NonNull Row server, @NonNull State state, @NonNull Instant at) {
@@ -360,6 +372,7 @@ public final class MemoryGuard {
         map.put("last", state.last());
         map.put("refusal", state.refusal());
         map.put("wrote", state.wrote().toString());
+        map.put("since", state.since() == null ? null : state.since().toString());
         HostPreflight.recordKeyed(server, Map.of(KEY, map), at);
     }
 

@@ -280,6 +280,11 @@ public final class ProgramUses {
     public static final ProgramUse SSH_PENALTIES = everywhere("ssh_penalties", List.of(ServerPrograms.SSHD),
         HostModel::hasSshLane);
 
+    /** The guard that ends one process of a server standing still for memory, on every machine it is not switched off. */
+    public static final ProgramUse MEMORY_GUARD = everywhere("memory_guard", List.of(ServerPrograms.PERL),
+        server -> HostReadings.measurable(server) && SshPenalties.drives(server)
+            && MemoryGuard.chosenOf(server).on());
+
     /** @return the program every kind of a folder on another machine is mounted with, and a server's NFS Kerberos */
     private static @NonNull List<ServerProgram> remotePrograms() {
         Set<ServerProgram> programs = new LinkedHashSet<>();

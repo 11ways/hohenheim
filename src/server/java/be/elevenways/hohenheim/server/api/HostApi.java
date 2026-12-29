@@ -106,7 +106,7 @@ public final class HostApi {
         // What the booked apps may grow to together, beside what they reserve; nothing is booked against it.
         entry.put("maximums_mb", capacity.maximumsMb());
         entry.put("overcommit_ratio", overcommitRatio());
-        entry.put("reserve_mb", reserveMb());
+        entry.put("reserve_mb", InstanceCapacity.reserveMb());
         entry.put("measured_at", capacity.measuredAtIso());
         entry.put("facts_max_age_hours", capacity.maxAgeHours());
         return entry;
@@ -144,12 +144,5 @@ public final class HostApi {
         Double ratio = Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Capacity.MEMORY_OVERCOMMIT_RATIO);
         return ratio == null || ratio <= 0 ? 1.0 : ratio;
-    }
-
-    /** The memory held back for everything that is not a booked workload. */
-    private static int reserveMb() {
-        Integer reserve = Zenit.SETTINGS_VALUES.getValue(
-            HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB);
-        return reserve == null ? 0 : Math.max(0, reserve);
     }
 }
