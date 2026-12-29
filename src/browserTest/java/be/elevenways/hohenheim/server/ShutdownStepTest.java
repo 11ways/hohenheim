@@ -68,7 +68,8 @@ class ShutdownStepTest {
         //    last, waiting for nothing (S2).
         assertThat(ServerMain.bootSteps()).extracting(HostStep::name)
             .as("step 1: the steps after the boot stages")
-            .containsExactly("shutdown registration", "docker probe", "stack recovery", "database adoption",
+            .containsExactly("shutdown registration", "machine start", "docker probe", "stack recovery",
+                "database adoption",
                 "instance recovery", "move holds", "build recovery", "database dump recovery", "release recovery",
                 "spamservice",
                 "proxy listeners", "dns", "inside names", "local network names", "master told", "sftp server",

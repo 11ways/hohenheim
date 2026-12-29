@@ -149,7 +149,8 @@ public class ServerMain {
             // First: the stop is registered before any step starts, so a stop during the boot waits for the step
             // starting and stops what started (start's doc).
             HostStep.always("shutdown registration", ServerMain::registerShutdown),
-            // Before anything is served: a restart of the machine since its last reading makes that reading old.
+            // Right after the stop, as pages are served already: a restart of the machine since its last reading makes
+            // that reading old. One read of a file of this machine.
             HostStep.always("machine start", SystemStarts::lookHere),
             // Stacks: prove the Docker daemon is reachable, loudly, before anything
             // trusts it (a missing socket used to degrade completely silently); a

@@ -51,7 +51,7 @@ public final class SystemStarts {
         return result.ok() ? idOf(result.text()) : null;
     }
 
-    /** Looks at this Hohenheim's own machine: before it serves anything, and every minute. */
+    /** Looks at this Hohenheim's own machine: first thing after its boot, and every minute. */
     public static void lookHere() {
         lookHere(Models.get(HostModel.class).find().all());
     }
