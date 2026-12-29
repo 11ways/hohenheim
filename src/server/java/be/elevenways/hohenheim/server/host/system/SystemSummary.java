@@ -11,6 +11,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -28,13 +29,15 @@ import java.util.Map;
  * @param outcome       what came of its newest install, null when it never had one
  * @param rereading     whether it started after its last reading and is being read again
  * @param restarting    when the restart under way was ordered, null when none is
+ * @param stays         its services that run now and that no start brings back, null when not known
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record SystemSummary(@Nullable String system, boolean counted, int security, int others,
                             @Nullable Instant securitySince, boolean restart, @Nullable String kernel, boolean healthy,
-                            @Nullable SystemOutcome outcome, boolean rereading, @Nullable Instant restarting) {
+                            @Nullable SystemOutcome outcome, boolean rereading, @Nullable Instant restarting,
+                            @Nullable List<MachineServices.Stays> stays) {
 
     /** How long a security update may wait before somebody is told: three nights. */
     static final Duration PATIENCE = Duration.ofDays(3);
@@ -53,12 +56,14 @@ public record SystemSummary(@Nullable String system, boolean counted, int securi
             since == null ? null : Instant.ofEpochSecond(since), Boolean.TRUE.equals(map.get("restart")),
             text(map.get("kernel")), !Boolean.FALSE.equals(map.get("healthy")),
             map.get("outcome") == null ? null : SystemOutcome.ofKey(text(map.get("outcome"))),
-            Boolean.TRUE.equals(map.get("rereading")), ordered != null && SystemStarts.within(ordered) ? ordered : null);
+            Boolean.TRUE.equals(map.get("rereading")), ordered != null && SystemStarts.within(ordered) ? ordered : null,
+            MachineServices.ofWire(text(map.get("stays"))));
     }
 
     /** @return the summary of a reading, the wait of its security updates carried on from the one before */
     static @NonNull SystemSummary of(@NonNull SystemState state, @Nullable SystemOutcome outcome,
-                                     @Nullable SystemSummary before, boolean rereading, @Nullable Instant restarting) {
+                                     @Nullable SystemSummary before, boolean rereading, @Nullable Instant restarting,
+                                     @Nullable List<MachineServices.Stays> stays) {
         SystemState.Packages packages = state.packages();
         int security = packages == null ? 0 : packages.security().size();
         Instant since = security == 0 ? null
@@ -67,7 +72,7 @@ public record SystemSummary(@Nullable String system, boolean counted, int securi
         return new SystemSummary(state.os(), packages != null, security,
             packages == null ? 0 : packages.others().size(), since, told && state.restartNeeded(),
             told && state.kernelWaits() ? state.newest() : null, packages == null || packages.broken().isEmpty(),
-            outcome, rereading, restarting);
+            outcome, rereading, restarting, stays);
     }
 
     @NonNull String json() {
@@ -83,6 +88,7 @@ public record SystemSummary(@Nullable String system, boolean counted, int securi
         map.put("outcome", this.outcome == null ? null : this.outcome.key());
         map.put("rereading", this.rereading);
         map.put("restarting", this.restarting == null ? null : this.restarting.getEpochSecond());
+        map.put("stays", this.stays == null ? null : MachineServices.wire(this.stays));
         return Zenit.DRY.toJson(map);
     }
 

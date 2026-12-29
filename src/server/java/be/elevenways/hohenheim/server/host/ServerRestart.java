@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.server.RecordNames;
+import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.hohenheim.server.host.system.SystemStarts;
 import be.elevenways.hohenheim.server.instance.ServerStarts;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -118,7 +119,8 @@ public final class ServerRestart {
 
     /**
      * @return what a restart of the server means, as its dialog asks it: the apps that stop and the order they come
-     *         back in, and that the server and its apps cannot be reached meanwhile
+     *         back in, that the server and its apps cannot be reached meanwhile,
+     *         and which services of the machine itself stay away after it
      */
     public static @NonNull Microcopy question(@NonNull Row server) {
         String name = ServerPrograms.nameOf(server);
@@ -127,8 +129,9 @@ public final class ServerRestart {
             ? HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_nothing_runs").withArg("server", name)
             : HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_apps_return").withArg("server", name)
                 .withArg("count", returning.count()).withArg("order", returning.order());
-        return HohenheimMicrocopy.SERVER_OVERVIEW.of(ServerPrograms.isController(server)
-                ? "restart_question_controller" : "restart_question").withArg("server", name).withArg("apps", apps);
+        return MachineServices.added(HohenheimMicrocopy.SERVER_OVERVIEW.of(ServerPrograms.isController(server)
+                ? "restart_question_controller" : "restart_question").withArg("server", name).withArg("apps", apps),
+            name, MachineServices.of(server));
     }
 
     /**
@@ -145,6 +148,8 @@ public final class ServerRestart {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_going").withArg("server", name);
         }
         HostShell shell = HostShell.forHost(server);
+        // Asked at the press: the minute's reading may be older than what somebody just started by hand.
+        MachineServices.Found services = MachineServices.ask(shell);
         HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell,
             PrivilegedHelper.Verb.SERVER_RESTART));
         if (!result.ok()) {
@@ -166,10 +171,11 @@ public final class ServerRestart {
                 + ": " + result.text(), HohenheimMicrocopy.VIOLATIONS.of("server_restart_refused_said")
                 .withArg("server", name).withArg("said", last));
         }
-        return returning.count() == 0
+        return MachineServices.added(returning.count() == 0
             ? HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_started_empty").withArg("server", name)
             : HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_started").withArg("server", name)
-                .withArg("count", returning.count()).withArg("order", returning.order());
+                .withArg("count", returning.count()).withArg("order", returning.order()),
+            name, services == null ? MachineServices.of(server) : services.stays());
     }
 
     /** @return the record id a start order's group names after {@code prefix}, null for another group */

@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.system.SystemHeld;
+import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.hohenheim.server.host.system.SystemStarts;
 import be.elevenways.hohenheim.server.host.system.SystemState;
 import be.elevenways.hohenheim.server.host.system.SystemUpdates;
@@ -648,6 +649,16 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             SystemStarts.lookHere();
             tells(kuifje);
             verdict("rereading", "Kuifje is being read again");
+            // What failed at that start and what the next restart takes away stand under it, told by the managed one.
+            MachineServices.seen(server(), "00000000-0000-0000-0000-000000000001", new MachineServices.Found(true,
+                List.of(), List.of()));
+            MachineServices.seen(server(), this.helper.boot, new MachineServices.Found(true, List.of("unbound.service"),
+                List.of(new MachineServices.Stays("duiventil.service", List.of(25)))));
+            tells(kuifje);
+            assertThat(page.locator("[data-hh-system-note=failed]").textContent()).contains("unbound.service");
+            assertThat(page.locator("[data-hh-system-note=stays]").textContent()).contains("duiventil.service (port 25) runs now"
+                + " and does not start by itself");
+            shoot("managed-services");
             says(FINE);
             tells(kuifje);
             verdict("fine", "Kuifje is up to date");

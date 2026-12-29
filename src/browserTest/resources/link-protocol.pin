@@ -84,7 +84,7 @@ shape carried read hohenheim:server_speed kind=run askedBy folder id machine out
 shape carried read hohenheim:server_speed weekly hour minute weekday
 shape carried read hohenheim:server_system kind=piece text
 shape carried read hohenheim:server_system kind=run askedBy choice endedAt id outcome packages reason startedAt story trigger
-shape carried read hohenheim:server_system kind=system nightly nightlyAt readAt rereading restarting trouble triedAt
+shape carried read hohenheim:server_system kind=system failed nightly nightlyAt readAt rereading restarting stays trouble triedAt
 shape carried read hohenheim:server_system parts state installed rehearse
 shape join body base_url build code key name protocol ticket token
 shape join refusal busy

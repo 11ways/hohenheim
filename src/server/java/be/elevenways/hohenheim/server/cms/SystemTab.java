@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.SystemUpdateRunModel;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.ServerRestart;
+import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.hohenheim.server.host.system.SystemHeld;
 import be.elevenways.hohenheim.server.host.system.SystemKept;
 import be.elevenways.hohenheim.server.host.system.SystemOutcome;
@@ -294,7 +295,29 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
     /** @return the tab of a server of which nothing more is said than this */
     private static @NonNull SystemCard onlySaying(@Nullable InvokeActionState check,
                                                   SystemCard.@NonNull Verdict verdict) {
-        return new SystemCard(check, verdict, null, List.of(), null, List.of(), null, "", List.of());
+        return onlySaying(check, verdict, List.of());
+    }
+
+    private static @NonNull SystemCard onlySaying(@Nullable InvokeActionState check,
+                                                  SystemCard.@NonNull Verdict verdict,
+                                                  @NonNull List<SystemCard.Note> notes) {
+        return new SystemCard(check, verdict, null, notes, null, List.of(), null, "", List.of());
+    }
+
+    /** @return what of the machine's own services failed at its start, and what stays away at the next */
+    private static @NonNull List<SystemCard.Note> services(@NonNull Seen seen) {
+        List<SystemCard.Note> notes = new ArrayList<>();
+        List<String> failed = seen.view().failed();
+        if (!failed.isEmpty()) {
+            notes.add(new SystemCard.Note("failed", seen.text(seen.named("note_failed").withArg("count", failed.size())),
+                seen.text(words("note_failed_detail").withArg("services", String.join(", ", failed)))));
+        }
+        List<MachineServices.Stays> stays = seen.view().stays();
+        if (stays != null && !stays.isEmpty()) {
+            notes.add(new SystemCard.Note("stays", seen.text(words("note_stays")),
+                seen.text(Objects.requireNonNull(MachineServices.sentence(seen.name(), stays)))));
+        }
+        return notes;
     }
 
     private static @NonNull SystemCard card(@NonNull Seen seen) {
@@ -316,7 +339,7 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
             packages = packages.without(wentIn(ended));
         }
         if (going == null && seen.view().rereading()) {
-            return onlySaying(action(seen, CHECK, null, null), rereading(seen));
+            return onlySaying(action(seen, CHECK, null, null), rereading(seen), services(seen));
         }
         SystemCard.Verdict verdict = going != null ? null : verdict(seen, state, packages);
         return new SystemCard(action(seen, CHECK, null, null), verdict, going == null ? null : running(seen, going),
@@ -455,7 +478,7 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
     private static @NonNull List<SystemCard.Note> notes(@NonNull Seen seen, @Nullable SystemState state,
                                                         SystemState.@Nullable Packages packages,
                                                         SystemCard.@NonNull Verdict verdict) {
-        List<SystemCard.Note> notes = new ArrayList<>();
+        List<SystemCard.Note> notes = new ArrayList<>(services(seen));
         SystemHeld.View view = seen.view();
         if (state != null && view.trouble() != null && view.triedAt() != null) {
             notes.add(new SystemCard.Note("silent", seen.text(words("note_silent")), seen.text(

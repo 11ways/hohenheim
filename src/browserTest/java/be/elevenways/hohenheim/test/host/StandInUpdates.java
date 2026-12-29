@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.host;
 
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.hohenheim.server.host.system.SystemStarts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -37,6 +38,8 @@ public final class StandInUpdates implements HostShell {
     /** The package names the last call gave it. */
     public volatile String given = "";
     public volatile boolean answers = true;
+    /** What its systemd says of its services, null while it says nothing. */
+    public volatile String services;
     /** Whether it refuses to start an install. */
     public volatile boolean refuses;
 
@@ -57,6 +60,9 @@ public final class StandInUpdates implements HostShell {
     public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
         if (!this.answers) {
             return new Result(255, "ssh: connect to host: No route to host");
+        }
+        if (script.contains(MachineServices.READ)) {
+            return new Result(0, this.services == null ? "" : this.services);
         }
         if (script.contains(SystemStarts.ASK)) {
             return new Result(0, this.boot + "\n");

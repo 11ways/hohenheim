@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.DataDirectory;
+import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.hohenheim.server.host.system.SystemStarts;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
@@ -54,7 +55,7 @@ public final class HostReadings {
     public static final Duration LAST_READ = Duration.ofMinutes(3);
 
     /** What starts each part of the read's output, followed by its name. */
-    static final String MARK = "@@hh ";
+    public static final String MARK = "@@hh ";
 
     /** The seconds df may take before the filesystems part is left empty. */
     static final int DISK_SECONDS = 5;
@@ -183,7 +184,8 @@ public final class HostReadings {
                           @NonNull List<BtrfsFilesystem> btrfs, @NonNull List<Fan> fans,
                           ProcessorBoost.@Nullable Found boost, @NonNull List<Sensor> peaks,
                           @Nullable List<CardSpeed.Card> graphics, @Nullable List<LoopDirectIo.Mounted> loops,
-                          @Nullable String boot) {
+                          @Nullable String boot,
+                          MachineServices.@Nullable Found services) {
 
         public Reading {
             cards = List.copyOf(cards);
@@ -405,7 +407,7 @@ public final class HostReadings {
             + "$(cat \"$d/fan${i}_input\" 2>/dev/null || echo -) $(cat \"$d/pwm$i\" 2>/dev/null || echo -) "
             + "$(cat \"$d/pwm${i}_enable\" 2>/dev/null || echo -)\"; fi; i=$((i + 1)); done; done; "
             + "echo '" + MARK + "btrfs'; awk '$3 == \"btrfs\" { print $1, $4, $2 }' /proc/mounts 2>/dev/null; "
-            + ProcessorBoost.READ + CardSpeed.READ + LoopDirectIo.READ
+            + ProcessorBoost.READ + CardSpeed.READ + LoopDirectIo.READ + MachineServices.READ
             + "echo '" + MARK + "disk'; timeout " + DISK_SECONDS + " df -B1 --output=size,used,target --" + quoted
             + " 2>/dev/null; echo '" + MARK + "end'";
     }
@@ -543,7 +545,8 @@ public final class HostReadings {
             parts.containsKey("boost") ? ProcessorBoost.found(parts.get("boost")) : null, peaks,
             parts.containsKey(CardSpeed.PART) ? CardSpeed.found(parts.get(CardSpeed.PART)) : null,
             parts.containsKey(LoopDirectIo.PART) ? LoopDirectIo.found(parts.get(LoopDirectIo.PART)) : null,
-            SystemStarts.idOf(String.join("", parts.getOrDefault("boot", List.of()))));
+            SystemStarts.idOf(String.join("", parts.getOrDefault("boot", List.of()))),
+            MachineServices.found(parts.get(MachineServices.PART)));
     }
 
     /**

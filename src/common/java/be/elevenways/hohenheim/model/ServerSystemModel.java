@@ -67,6 +67,18 @@ public class ServerSystemModel extends Model {
     /** When it was ordered. */
     public static final DateTimeField RESTART_AT = SCHEMA.addField(DateTimeField.builder().name("restart_at").nullable(true).build());
 
+    /** Its services that run now and that no start brings back (MachineServices.wire); null while it never said it. */
+    public static final TextField SERVICES = SCHEMA.addField(TextField.builder().name("services").nullable(true).build());
+
+    /** The units that failed when it last said it, a line each; null while it never did. */
+    public static final TextField FAILED = SCHEMA.addField(TextField.builder().name("failed").nullable(true).build());
+
+    /** The start that is of. */
+    public static final StringField FAILED_BOOT = SCHEMA.addField(StringField.builder().name("failed_boot").nullable(true).build());
+
+    /** Those of them that did not fail before that start. */
+    public static final TextField FAILED_SINCE = SCHEMA.addField(TextField.builder().name("failed_since").nullable(true).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

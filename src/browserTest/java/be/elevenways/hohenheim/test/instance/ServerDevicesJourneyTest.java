@@ -1081,7 +1081,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(operator.text(ServerRestart.question(lambikRow))).as("step 6: the dialog's words")
                 .isEqualTo("3 apps run on " + lambikName + ". They are stopped, " + lambikName + " restarts, and they"
                     + " come back in their start order: " + PREFIX + "win and " + PREFIX + "build, then together: "
-                    + PREFIX + "status. " + lambikName + " and its apps cannot be reached for a few minutes.");
+                    + PREFIX + "status. " + lambikName + " and its apps cannot be reached for a few minutes. Whether "
+                    + lambikName + " runs other services that do not start by themselves is not known.");
             UUID customerId = ApiSupport.user(PREFIX + McpCalls.letters() + "@restart.test", "Restart Customer");
             lambik.calls.clear();
             Throwable tenant = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(

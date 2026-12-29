@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostReadings.Reading;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.hohenheim.server.host.system.SystemStarts;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.runtime.StatsFeed;
@@ -111,6 +112,7 @@ public class ObserveInstanceMemory extends ScheduledTask {
                 // alerts. One server that cannot be settled never stops the others' readings.
                 try {
                     SystemStarts.seen(server, reading.boot());
+                    MachineServices.seen(server, reading.boot(), reading.services());
                     UsageTrouble.settle(serverId, reading, Now.instant());
                 } catch (RuntimeException unsettled) {
                     Blast.log("HOST READINGS: could not settle", server.get(HostModel.NAME), "-", unsettled);

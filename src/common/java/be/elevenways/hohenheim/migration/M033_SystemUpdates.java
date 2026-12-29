@@ -44,6 +44,11 @@ public final class M033_SystemUpdates extends HohenheimMigration {
             table.addColumn("seen_boot", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
             table.addColumn("restart_boot", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
             table.addColumn("restart_at", ColumnType.DATETIME, column -> column.nullable(true));
+            // Its services that no start brings back, and what failed at a start (lane hh-system, 2026-12-29).
+            table.addColumn("services", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("failed", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("failed_boot", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("failed_since", ColumnType.TEXT, column -> column.nullable(true));
             table.timestamps();
             table.unique("server_systems_machine_unique", List.of("machine"));
         });

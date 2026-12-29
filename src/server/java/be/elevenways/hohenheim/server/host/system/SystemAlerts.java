@@ -53,7 +53,7 @@ public enum SystemAlerts {
         return this.is.test(summary);
     }
 
-    private enum Judged implements HostAlerts.Judged {
+    enum Judged implements HostAlerts.Judged {
         FINE,
         TROUBLE;
 

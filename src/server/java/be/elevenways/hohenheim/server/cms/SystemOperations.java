@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SystemUpdateRunModel;
 import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.hohenheim.server.host.system.SystemHeld;
 import be.elevenways.hohenheim.server.host.system.SystemOutcome;
 import be.elevenways.hohenheim.server.host.system.SystemRehearsal;
@@ -378,6 +379,15 @@ public final class SystemOperations {
         }
         if (view.trouble() != null) {
             lines.add("updates not read: " + access.text(SystemWords.reason(view.trouble())));
+        }
+        if (!view.failed().isEmpty()) {
+            lines.add("failed since its start: " + String.join(", ", view.failed()));
+        }
+        if (view.stays() == null && view.readAt() != null) {
+            lines.add("services that stay away once it restarts: not known");
+        } else if (view.stays() != null && !view.stays().isEmpty()) {
+            lines.add("services that stay away once it restarts: " + access.text(Objects.requireNonNull(
+                MachineServices.sentence("", view.stays()))));
         }
         if (view.restarting() != null) {
             lines.add("updates restart: " + access.text(words("read_restarting").withArg("at", view.restarting())));

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ServerRestart;
+import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
@@ -18,6 +19,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.peer.KeptRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
@@ -64,8 +66,11 @@ final class ServerRestartActions {
             .inlineInRow(false)
             .confirmation(asked)
             // The apps of a server another Hohenheim keeps are not looked up here: its id names another server's.
+            // Its services come with its record.
             .dynamicConfirmation(server -> ConfirmationSpec.of(named(server), named(server),
-                server instanceof HeldRow ? HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_question_any")
+                server instanceof HeldRow ? MachineServices.added(HohenheimMicrocopy.SERVER_OVERVIEW.of(
+                    "restart_question_any"), SystemTab.nameOf(server), server instanceof KeptRow kept
+                        && !kept.readable() ? null : MachineServices.of(server))
                     : ServerRestart.question(server), ActionStyle.DESTRUCTIVE))
             .build();
     }

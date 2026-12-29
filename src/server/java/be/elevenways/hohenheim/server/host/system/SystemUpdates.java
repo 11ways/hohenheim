@@ -345,7 +345,8 @@ public final class SystemUpdates {
             .orderBy(SystemUpdateRunModel.ID, SortOrder.DESC).limit(1).all();
         SystemSummary summary = SystemSummary.of(state, runs.isEmpty() ? null
             : SystemOutcome.ofKey(runs.getFirst().get(SystemUpdateRunModel.OUTCOME)),
-            SystemSummary.of(records.getFirst()), SystemStarts.stale(stored), SystemStarts.restartingSince(stored));
+            SystemSummary.of(records.getFirst()), SystemStarts.stale(stored), SystemStarts.restartingSince(stored),
+            MachineServices.ofWire(stored.get(ServerSystemModel.SERVICES)));
         for (Row record : records) {
             if (!summary.json().equals(record.get(HostModel.SYSTEM))) {
                 record.set(HostModel.SYSTEM, summary.json());

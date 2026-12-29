@@ -150,6 +150,10 @@ public enum NotificationEvents {
     RESTART_NEEDED("restart_needed"),
     /** SystemAlerts raises this when it was restarted. */
     RESTART_DONE("restart_done"),
+    /** MachineServices raises this ONCE for a unit that failed at a server's start and did not before it. */
+    SERVICE_FAILED("service_failed"),
+    /** MachineServices raises this when it no longer fails. */
+    SERVICE_WORKS("service_works"),
     /** ScheduleAlerts raises this ONCE when the system switches a schedule off (zenit's ScheduleEvents). */
     SCHEDULE_STOPPED("schedule_stopped"),
     /** ScheduleAlerts raises this ONCE when a schedule's runs start failing, never at every failed run. */

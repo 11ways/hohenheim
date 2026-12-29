@@ -87,10 +87,13 @@ public final class SystemHeld {
      * @param runs      its newest installs, newest first; a running one is the first
      * @param rereading whether it started after it said that, and is being read again
      * @param restarting when the restart under way was ordered, null when none is
+     * @param stays     its services that run now and that no start brings back, null when not known
+     * @param failed    its units that failed at its last start and did not before it
      */
     public record View(boolean nightly, @NonNull LocalTime nightlyAt, @Nullable Instant readAt,
                        @Nullable Instant triedAt, @Nullable String trouble, @Nullable SystemState state,
-                       @NonNull List<Run> runs, boolean rereading, @Nullable Instant restarting) {
+                       @NonNull List<Run> runs, boolean rereading, @Nullable Instant restarting,
+                       @Nullable List<MachineServices.Stays> stays, @NonNull List<String> failed) {
     }
 
     private SystemHeld() {
@@ -114,7 +117,7 @@ public final class SystemHeld {
         runs.forEach(run -> pressed.put(run.get(SystemUpdateRunModel.ID), run.get(SystemUpdateRunModel.OPERATION_RUN)));
         return new View(view.nightly(), view.nightlyAt(), view.readAt(), view.triedAt(), view.trouble(), view.state(),
             view.runs().stream().map(run -> run.pressedBy(pressed.get(run.id()))).toList(), view.rereading(),
-            view.restarting());
+            view.restarting(), view.stays(), view.failed());
     }
 
     /**
@@ -180,6 +183,8 @@ public final class SystemHeld {
         system.put("trouble", stored == null ? null : stored.get(ServerSystemModel.TROUBLE));
         system.put("rereading", SystemStarts.stale(stored));
         system.put("restarting", seconds(SystemStarts.restartingSince(stored)));
+        system.put("stays", stored == null ? null : stored.get(ServerSystemModel.SERVICES));
+        system.put("failed", stored == null ? null : stored.get(ServerSystemModel.FAILED_SINCE));
         List<Map<String, Object>> rows = new ArrayList<>();
         rows.add(system);
         for (Row run : runs) {
@@ -226,7 +231,8 @@ public final class SystemHeld {
             at != null && at.matches("([01]\\d|2[0-3]):[0-5]\\d") ? LocalTime.parse(at) : SystemUpdates.USUAL,
             instant(system.get("readAt")), instant(system.get("triedAt")), text(system.get("trouble")),
             said.isEmpty() ? null : PackageManagers.read(said), List.copyOf(runs),
-            Boolean.TRUE.equals(system.get("rereading")), instant(system.get("restarting")));
+            Boolean.TRUE.equals(system.get("rereading")), instant(system.get("restarting")),
+            MachineServices.ofWire(text(system.get("stays"))), MachineServices.lines(text(system.get("failed"))));
     }
 
     private static @NonNull List<Map<String, Object>> pieces(@NonNull String said) {
@@ -253,7 +259,8 @@ public final class SystemHeld {
     /** @return the shapes of this read's rows as they cross the link, for the link protocol's pin */
     public static @NonNull List<String> shapes() {
         return List.of("carried read " + READ + " parts " + String.join(" ", STATE, INSTALLED, REHEARSE),
-            "carried read " + READ + " kind=system nightly nightlyAt readAt rereading restarting trouble triedAt",
+            "carried read " + READ + " kind=system failed nightly nightlyAt readAt rereading restarting stays"
+                + " trouble triedAt",
             "carried read " + READ + " kind=run askedBy choice endedAt id outcome packages reason startedAt story"
                 + " trigger",
             "carried read " + READ + " kind=" + PIECE_KIND + " " + TEXT);

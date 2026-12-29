@@ -25,9 +25,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Where the updates of each machine of this server stand, told to its master at once: what moves the System tab the
  * master draws of it, which then reads the tab itself here (SystemHeld).
  *
- * AIDEV-NOTE: marks and no content: the newest install, how it stands and how long its story is, and when the machine
- * was last read. Declared over the installs' schema, whose values it tells. Three reads however many servers. An older
- * side of a link ignores the kind. Localized content: none.
+ * AIDEV-NOTE: marks and no content: the newest install, how it stands and how long its story is, when the machine
+ * was last read, and which of its services stay away or failed. Declared over the installs' schema, whose values it
+ * tells. Three reads however many servers. An older side of a link ignores the kind. Localized content: none.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -77,6 +77,8 @@ public final class SystemStates {
             Instant restarting = SystemStarts.restartingSince(system);
             marks.put("rereading", SystemStarts.stale(system));
             marks.put("restarting", restarting == null ? null : restarting.toEpochMilli());
+            marks.put("services", system == null ? null : system.get(ServerSystemModel.SERVICES));
+            marks.put("failed", system == null ? null : system.get(ServerSystemModel.FAILED_SINCE));
             marks.put("run", run == null ? null : run.get(SystemUpdateRunModel.ID));
             marks.put("outcome", run == null ? null : run.get(SystemUpdateRunModel.OUTCOME));
             marks.put("said", run == null ? 0 : SystemUpdates.storyOf(run).size());

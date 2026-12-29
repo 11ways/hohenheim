@@ -85,6 +85,27 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
         return row == null ? "none" : row.get(HostAlertLatchModel.JUDGED);
     }
 
+    private static @NonNull String question() {
+        return TenantConduits.operator().text(ServerRestart.question(server()));
+    }
+
+    /** What the minute's reading does with the start and the services a server says. */
+    private static void servicesSeen() {
+        HostShell shell = HostShell.forHost(server());
+        String boot = SystemStarts.idOf(shell.run(SystemStarts.ASK).text());
+        SystemStarts.seen(server(), boot);
+        MachineServices.seen(server(), boot, MachineServices.ask(shell));
+    }
+
+    private static @NonNull String services(@NonNull String state, @NonNull String... lines) {
+        return "@@hh services\nstate=" + state + "\n" + String.join("\n", lines) + "\nstate=read\n";
+    }
+
+    private static @NonNull String unit(@NonNull String name, @NonNull String active, @NonNull String file,
+                                        @NonNull String by) {
+        return "Id=" + name + "\n" + by + "\nActiveState=" + active + "\nUnitFileState=" + file;
+    }
+
     private static @NonNull SystemSummary summary() {
         return Objects.requireNonNull(SystemSummary.of(server()));
     }
@@ -433,6 +454,52 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
             clock(14, "05:11");
             minute();
             assertThat(SystemHeld.of(server()).rereading()).as("step 16: read in the end").isFalse();
+
+            // 17. What runs on the machine itself and does not start by itself is said before a restart and by its
+            //     answer. What an enabled socket, a target that is up or an enabled service brings along is not.
+            assertThat(question()).as("step 17: not read is said, never taken for none").endsWith("is not known.");
+            helper.services = services("degraded", "failed=old.service",
+                unit("duiventil.service", "active", "disabled", ""),
+                unit("tunnel.service", "active", "linked", "WantedBy=lost.target"),
+                unit("socketed.service", "active", "disabled", "TriggeredBy=socketed.socket"),
+                unit("wanted.service", "active", "disabled", "WantedBy=multi-user.target"),
+                unit("pulled.service", "active", "indirect", "RequiredBy=wanted.service"),
+                unit("socketed.socket", "active", "enabled", ""), unit("lost.target", "inactive", "static", ""),
+                unit("multi-user.target", "active", "static", ""),
+                "listens=0.0.0.0:587 cgroup:/system.slice/duiventil.service", "listens=[::]:25 cgroup:/system.slice/"
+                    + "duiventil.service", "listens=*:80 cgroup:/system.slice/wanted.service");
+            assertThat(MachineServices.found((helper.services + "Id=puzzle.service\nWantedBy=nobody-said.service").lines()
+                .toList())).as("step 17: a starter nobody told of leaves it not known").isNull();
+            servicesSeen();
+            String away = "duiventil.service (port 25, 587) and tunnel.service run now and do not start"
+                + " by themselves: they stay away until somebody starts them.";
+            assertThat(question()).as("step 17: THE ASSERTION, the question names them").endsWith(away);
+            assertThat(said()).as("step 17: and the assistant's read").contains(away);
+            assertThat(latch("failed:old.service")).as("step 17: what failed before is not told").isEqualTo("none");
+            helper.services = services("degraded", "failed=old.service",
+                unit("duiventil.service", "active", "disabled", ""));
+            assertThat(TenantConduits.operator().text(ServerRestart.restart(server())))
+                .as("step 17: the answer asks anew").endsWith("duiventil.service runs now and does not start by itself:"
+                    + " it stays away until somebody starts it.");
+
+            // 18. It started again: a unit that fails now and did not before is told once, and once when it is over.
+            //     Before its start is over nothing is judged.
+            helper.boot = "00000000-0000-0000-0000-000000000004";
+            helper.services = services("starting", "failed=unbound.service");
+            servicesSeen();
+            assertThat(SystemHeld.of(server()).failed()).as("step 18: still starting").isEmpty();
+            helper.services = services("degraded", "failed=old.service", "failed=unbound.service");
+            servicesSeen();
+            assertThat(SystemHeld.of(server()).failed()).as("step 18: THE ASSERTION").containsExactly(
+                "unbound.service");
+            assertThat(latch("failed:unbound.service")).as("step 18: told").isEqualTo("trouble");
+            assertThat(latch("failed:old.service")).as("step 18: the old one is not").isEqualTo("none");
+            assertThat(question()).as("step 18: nothing stays away, nothing is said")
+                .doesNotContain("start by").doesNotContain("not known");
+            helper.services = services("degraded", "failed=old.service", "failed=later.service");
+            servicesSeen();
+            assertThat(SystemHeld.of(server()).failed()).as("step 18: later is no start's").isEmpty();
+            assertThat(latch("failed:unbound.service")).as("step 18: over").isEqualTo("fine");
         } finally {
             letGo.countDown();
             SystemUpdates.awaitAsked(Duration.ofSeconds(20));
