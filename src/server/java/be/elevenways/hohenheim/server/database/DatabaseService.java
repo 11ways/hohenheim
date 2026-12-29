@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.InstanceDatabaseNetworks;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.instance.AreaData;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
@@ -1738,11 +1739,20 @@ public class DatabaseService extends DatasourceScoped {
             throw new IllegalStateException("Managed database " + current.get(DatabaseModel.NAME)
                 + " is dumped outside its content lease");
         }
+        requireDataOf(host);
         Files.createDirectories(directory);
         Path target = directory.resolve(baseName + "." + host.engine().dumpExtension() + form.suffix());
         managedFor(host.serverId()).backupToFile(handleOf(current, host), host.engine(),
             host.rootUser(), host.rootPassword(), current.get(DatabaseModel.DB_NAME), target, bound, form);
         return target;
+    }
+
+    /** A database server that runs on an empty folder where its data should be would dump nothing, as a whole dump. */
+    private static void requireDataOf(@NonNull EngineHost host) {
+        Row serving = DatabaseInstances.ownedBy(host);
+        if (serving != null) {
+            AreaData.requireReadable(serving.get(InstanceModel.ID));
+        }
     }
 
     /**
@@ -1799,6 +1809,7 @@ public class DatabaseService extends DatasourceScoped {
         InstanceOperationLock.Contention contention = InstanceOperationLock.Contention.REFUSE;
         return DatabaseContentLock.exclusive(row.get(DatabaseModel.ID), contention, () -> underCredentialClaim(row,
                 contention, (current, host) -> {
+            requireDataOf(host);
             Path directory = Files.createTempDirectory("hohenheim-backup");
             Path dump = directory.resolve(name + "." + host.engine().dumpExtension());
             try {

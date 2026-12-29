@@ -41,6 +41,11 @@ import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.hohenheim.server.instance.AreaData;
+import be.elevenways.zenit.common.task.record.RecordScheduleModel;
+import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.zenit.common.task.record.StepFailurePolicy;
 import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.host.pool.SingleDrivePoolType;
@@ -147,6 +152,7 @@ import java.util.zip.ZipOutputStream;
 
 import static be.elevenways.hohenheim.test.MicrocopyText.say;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.fail;
 
@@ -1786,6 +1792,8 @@ class InstanceBackupsTest {
                         .as("step 9: THE ASSERTION, its source's row gone, the manifest's name puts it back on Rusty")
                         .containsExactly(rustyId);
                     assertThat(remembered.foldersPlaced()).as("step 9: nothing said").isEmpty();
+
+                    awayDataIsNeverBackedUp(backups, instanceId, sourceHome);
                 } finally {
                     FakeHostVolumes.availableBytes = Long.MAX_VALUE / 4;
                     HostFixtures.setVolumeRootKind(hostId, VolumeBackend.UNCHECKED);
@@ -1797,6 +1805,64 @@ class InstanceBackupsTest {
             });
         } finally {
             FakeHostVolumes.uninstall();
+        }
+    }
+
+    /**
+     * Step 10 of the host volumes' journey: the drive with its folder is away. Nothing is copied, removed or pruned,
+     * and the scheduled backup that fell due meanwhile is taken once the data is back.
+     */
+    private static void awayDataIsNeverBackedUp(InstanceBackups backups, int instanceId, Path sourceHome) {
+        String hostName = HostModel.nameOf(hostId);
+        StorageAreas.Area area = StorageAreas.first(Models.get(HostModel.class).findById(hostId));
+        InstanceBackupModel stored = Models.get(InstanceBackupModel.class);
+        Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id()))
+            .assign(StorageAreaModel.DATA_IDENTITY, "btrfs volumes-of-" + hostName + " " + area.root()).updateAll();
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+            .assign(InstanceModel.BACKUP_TARGET_ID, targetId).updateAll();
+        int nightly = BackupLaneFixture.schedule(instanceId, "hv nightly", StepFailurePolicy.ABORT, false);
+        Models.get(RecordScheduleModel.class).find().where(RecordScheduleModel.ID.eq(nightly))
+            .assign(RecordScheduleModel.CREATED_AT, Now.instant().minus(Duration.ofDays(3))).updateAll();
+        stored.find().where(InstanceBackupModel.INSTANCE_ID.eq(instanceId))
+            .assign(InstanceBackupModel.CREATED_AT, Now.instant().minus(Duration.ofDays(3))).updateAll();
+        Object good = stored.newestCompleteOfEach(List.of(instanceId)).get(instanceId).get(InstanceBackupModel.ID);
+        long kept = stored.find().where(InstanceBackupModel.INSTANCE_ID.eq(instanceId)).count();
+        Object status = Models.get(InstanceModel.class).findById(instanceId).get(InstanceModel.STATUS);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 1);
+        try {
+            FakeHostVolumes.UNMOUNTED.add(area.root());
+            assertThatThrownBy(() -> backups.backupNow(instanceId, targetId, target))
+                .as("step 10: refused, in words").isInstanceOf(Violations.class)
+                .hasMessageContaining("instance_data_not_there {app=backup-host-volumes, folder=home");
+            assertThat(stored.newestCompleteOfEach(List.of(instanceId)).get(instanceId).get(InstanceBackupModel.ID))
+                .as("step 10: THE ASSERTION, the good backup is still the newest").isEqualTo(good);
+            assertThat(stored.find().where(InstanceBackupModel.INSTANCE_ID.eq(instanceId)).count())
+                .as("step 10: and none was pruned").isEqualTo(kept);
+            assertThat((Object) Models.get(InstanceModel.class).findById(instanceId).get(InstanceModel.STATUS))
+                .as("step 10: the app was not touched").isEqualTo(status);
+            assertThatThrownBy(() -> InstanceVolumes.hold(instanceId, hostName)).as("step 10: no copy of its folders")
+                .isInstanceOf(Violations.class).hasMessageContaining("area_data_not_there");
+            assertThatThrownBy(() -> InstanceVolumes.destroyAll(instanceId, hostName))
+                .as("step 10: not there is not gone").isInstanceOf(Violations.class);
+            assertThat(InstanceVolumes.declaresAny(instanceId)).as("step 10: its folders stay declared").isTrue();
+            assertThat(InstanceVolumes.usedBytesAll(instanceId, hostName)).as("step 10: its use is not known").isNull();
+
+            // Two nights later the drive is back.
+            Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id()))
+                .assign(StorageAreaModel.AWAY_SINCE, Now.instant().minus(Duration.ofDays(2))).updateAll();
+            FakeHostVolumes.UNMOUNTED.clear();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 0);
+            AreaData.watch();
+            assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 10: settled").isTrue();
+            assertThat(stored.newestCompleteOfEach(List.of(instanceId)).get(instanceId).get(InstanceBackupModel.ID))
+                .as("step 10: THE ASSERTION, the missed backup was taken").isNotEqualTo(good);
+            assertThat(Files.exists(sourceHome)).as("step 10: its folder is there").isTrue();
+        } finally {
+            FakeHostVolumes.UNMOUNTED.clear();
+            Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id()))
+                .assign(StorageAreaModel.DATA_IDENTITY, null).assign(StorageAreaModel.AWAY_SINCE, null).updateAll();
+            Models.get(RecordScheduleModel.class).find().where(RecordScheduleModel.ID.eq(nightly))
+                .assign(RecordScheduleModel.ENABLED, false).updateAll();
         }
     }
 

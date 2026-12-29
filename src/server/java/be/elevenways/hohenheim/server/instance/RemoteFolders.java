@@ -919,6 +919,12 @@ public final class RemoteFolders {
      */
     public static void startWaiting(@NonNull Collection<Integer> apps, @NonNull String what, @NonNull Row server,
                                     @NonNull Instant awaySince) {
+        startWaiting(apps, what, server, awaySince, null);
+    }
+
+    /** {@link #startWaiting(Collection, String, Row, Instant)}, with what is done once each had its turn. */
+    static void startWaiting(@NonNull Collection<Integer> apps, @NonNull String what, @NonNull Row server,
+                             @NonNull Instant awaySince, @Nullable Runnable then) {
         List<Row> waiting = new ArrayList<>();
         Set<Object> seen = new HashSet<>();
         for (int id : apps) {
@@ -930,6 +936,9 @@ public final class RemoteFolders {
             }
         }
         if (waiting.isEmpty()) {
+            if (then != null) {
+                HandlerSupport.inBackground(then);
+            }
             return;
         }
         List<StartOrder.Place> places = ServerStarts.placesOf(waiting);
@@ -948,6 +957,9 @@ public final class RemoteFolders {
                     "again");
                 InstanceStatusReconciler.redeployHere(instances, app.get(InstanceModel.ID), serverId,
                     InstanceModel.nameOf(app), Set.of(InstanceModel.STATUS_ERROR));
+            }
+            if (then != null) {
+                then.run();
             }
         });
     }

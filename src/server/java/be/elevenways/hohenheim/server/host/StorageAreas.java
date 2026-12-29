@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolType;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
+import be.elevenways.hohenheim.server.instance.AreaData;
 import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.util.PosixPaths;
@@ -247,6 +248,21 @@ public final class StorageAreas {
 
     /** @return the operations of one area of a server */
     public static @NonNull VolumeOperations operations(@NonNull Row server, @NonNull Area area) {
+        return new GuardedVolumeOperations(unjudged(server, area), new GuardedVolumeOperations.Judge() {
+            @Override
+            public void require(boolean making) {
+                AreaData.requireData(server, area, making);
+            }
+
+            @Override
+            public boolean there() {
+                return AreaData.there(server, area);
+            }
+        });
+    }
+
+    /** {@link #operations} without the question whether the area's data is there, for who asks it (AreaData). */
+    public static @NonNull VolumeOperations unjudged(@NonNull Row server, @NonNull Area area) {
         return VolumeOperations.HOSTS.require().forArea(server, area.root(), area.kind(), area.first());
     }
 

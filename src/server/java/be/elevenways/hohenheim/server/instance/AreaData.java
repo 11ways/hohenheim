@@ -53,13 +53,20 @@ public final class AreaData {
     /** Whether an area's data is there. */
     private enum Footing { THERE, AWAY, UNKNOWN }
 
-    /** @param why why it is not known to be there, null for data that is */
-    private record Judged(@NonNull Footing footing, @Nullable Microcopy why) {
+    private record Judged(@NonNull Footing footing) {
 
-        private static final Judged THERE = new Judged(Footing.THERE, null);
+        private static final Judged THERE = new Judged(Footing.THERE);
+        private static final Judged AWAY = new Judged(Footing.AWAY);
+        private static final Judged UNKNOWN = new Judged(Footing.UNKNOWN);
 
         boolean there() {
             return this.footing == Footing.THERE;
+        }
+
+        /** @return why it is not known to be there, for one that is not; for a start with what happens next */
+        @NonNull Microcopy why(StorageAreas.@NonNull Area area, boolean starting) {
+            return HohenheimMicrocopy.STORAGE_AREA.of(this.footing != Footing.AWAY ? "data_unknown"
+                : starting ? "data_away" : "data_elsewhere").withArg("root", area.root());
         }
     }
 
@@ -77,19 +84,79 @@ public final class AreaData {
      * @throws Violations {@code instance_place_away} naming the app, the folder or database server, and why
      */
     static void requireThere(@NonNull Row instance, @NonNull Row host, boolean restoring) {
+        require(instance, host, usedBy(instance, host), restoring, "instance_place_away", true);
+    }
+
+    /**
+     * Refuses to take a copy of an app's data (a backup, a snapshot, a move, a database's dump) while what is at the
+     * place of its own folders, or of a shared folder it owns, is not its data; the watch takes a scheduled backup
+     * missed so once the data is back.
+     *
+     * AIDEV-NOTE: asked before the app is held still or stopped for the copy; the copy itself is asked again by the
+     * area's own operations (GuardedVolumeOperations).
+     *
+     * @throws Violations {@code instance_data_not_there} naming the app, the folder and why
+     */
+    public static void requireReadable(int instanceId) {
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        Integer hostId = instance == null ? null : instance.get(InstanceModel.HOST_ID);
+        Row host = hostId == null ? null : Models.get(HostModel.class).findById(hostId);
+        if (instance == null || host == null) {
+            return;
+        }
+        List<Used> read = ownOf(instance, host);
+        for (Row folder : Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId))) {
+            if (!RemoteFolders.isRemote(folder)
+                    && Objects.equals(folder.get(SharedFolderModel.SERVER_ID), host.get(HostModel.ID))) {
+                read.add(new Used(SharedFolders.areaOf(folder, host), folder.get(SharedFolderModel.NAME)));
+            }
+        }
+        require(instance, host, read, false, "instance_data_not_there", false);
+    }
+
+    private static void require(@NonNull Row instance, @NonNull Row host, @NonNull List<Used> needed,
+                                boolean restoring, @NonNull String refusal, boolean starting) {
         Map<Integer, Judged> judged = new LinkedHashMap<>();
-        for (Used used : usedBy(instance, host)) {
-            Judged one = judged.computeIfAbsent(used.area().id(), id -> judge(host, used.area(), restoring));
+        for (Used used : needed) {
+            Judged one = judged.computeIfAbsent(used.area().id(), id -> judge(host, used.area(), restoring, true));
             if (!one.there()) {
                 // Before the refusal is stamped: what waits is what was refused since this moment (startWaiting).
                 markAway(used.area());
                 int owner = ApplicationReleases.linkOwnerOf(instance);
                 Row app = Objects.requireNonNullElse(Models.get(InstanceModel.class).findById(owner), instance);
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_place_away")
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(refusal)
                     .withArg("app", InstanceModel.nameOf(app)).withArg("folder", used.name())
-                    .withArg("reason", Objects.requireNonNull(one.why())));
+                    .withArg("reason", one.why(used.area(), starting)));
             }
         }
+    }
+
+    /**
+     * Refuses work on an area's folders while its data is not known to be there.
+     *
+     * @param making whether only new files are made there ({@link #requireThere}'s {@code restoring})
+     * @throws Violations {@code area_data_not_there} naming the area and why
+     */
+    public static void requireData(@NonNull Row server, StorageAreas.@NonNull Area area, boolean making) {
+        Judged judged = judge(server, area, making, false);
+        if (!judged.there()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("area_data_not_there")
+                .withArg("area", area.words()).withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
+                .withArg("reason", judged.why(area, false)));
+        }
+    }
+
+    /** @return whether the area's data is known to be there now */
+    public static boolean there(@NonNull Row server, StorageAreas.@NonNull Area area) {
+        return judge(server, area, false, false).there();
+    }
+
+    /** @return the areas of the app's own folders, a release's being its app's */
+    private static @NonNull List<Used> ownOf(@NonNull Row instance, @NonNull Row host) {
+        List<Used> own = new ArrayList<>();
+        addOwn(own, new LinkedHashSet<>(List.of(instance.get(InstanceModel.ID),
+            ApplicationReleases.linkOwnerOf(instance))), host, null);
+        return own;
     }
 
     /** An area an app needs, and the name of what lies there: its folder, or a database server's. */
@@ -98,9 +165,8 @@ public final class AreaData {
 
     /** @return each area whose data the app needs on its server, a folder of its own before a database server's */
     private static @NonNull List<Used> usedBy(@NonNull Row instance, @NonNull Row host) {
-        List<Used> used = new ArrayList<>();
+        List<Used> used = ownOf(instance, host);
         int id = instance.get(InstanceModel.ID);
-        addOwn(used, new LinkedHashSet<>(List.of(id, ApplicationReleases.linkOwnerOf(instance))), host, null);
         for (Row folder : SharedFolders.localFoldersMountedBy(id)) {
             if (Objects.equals(folder.get(SharedFolderModel.SERVER_ID), host.get(HostModel.ID))) {
                 used.add(new Used(SharedFolders.areaOf(folder, host), folder.get(SharedFolderModel.NAME)));
@@ -125,43 +191,41 @@ public final class AreaData {
     }
 
     /**
-     * Whether the area's data is there now, its identity recorded where it had none and every folder its running apps
-     * use (without a running one: every folder ever filled) is seen in it.
+     * Whether the area's data is there now; one without an identity is given it once every folder its running apps use
+     * (without a running one: every folder ever filled) is seen in it.
      *
      * @param restoring whether an area without an identity that shows none of its folders is about to be given them
+     * @param recording whether the identity seen is kept: a start and the watch do, a look before other work does not
      */
-    private static @NonNull Judged judge(@NonNull Row server, StorageAreas.@NonNull Area area, boolean restoring) {
+    private static @NonNull Judged judge(@NonNull Row server, StorageAreas.@NonNull Area area, boolean restoring,
+                                         boolean recording) {
         Row row = Models.get(StorageAreaModel.class).findById(area.id());
         String kept = row == null ? null : row.get(StorageAreaModel.DATA_IDENTITY);
         Shown shown = shown(server, area, kept == null);
         RootFacts facts = shown.facts();
         if (facts == null) {
-            return new Judged(Footing.UNKNOWN, why("data_unknown", area));
+            return Judged.UNKNOWN;
         }
         if (DiskPools.isPlace(server, area.root())) {
-            return facts.mount().equals(area.root()) ? Judged.THERE : new Judged(Footing.AWAY, why("data_away", area));
+            return facts.mount().equals(area.root()) ? Judged.THERE : Judged.AWAY;
         }
         if (kept != null) {
             if (shown.identity() == null) {
-                return new Judged(Footing.UNKNOWN, why("data_unknown", area));
+                return Judged.UNKNOWN;
             }
-            return kept.equals(shown.identity()) ? Judged.THERE : new Judged(Footing.AWAY, why("data_away", area));
+            return kept.equals(shown.identity()) ? Judged.THERE : Judged.AWAY;
         }
         if (shown.made().isEmpty()) {
             return Judged.THERE;
         }
         if (!restoring && facts.seen().isEmpty() && facts.gone().containsAll(shown.made())) {
-            return new Judged(Footing.AWAY, why("data_away", area));
+            return Judged.AWAY;
         }
         Set<String> wanted = shown.running().isEmpty() ? shown.made() : shown.running();
-        if (shown.identity() != null && facts.seen().containsAll(wanted)) {
+        if (recording && shown.identity() != null && facts.seen().containsAll(wanted)) {
             record(server, area, shown.identity());
         }
         return Judged.THERE;
-    }
-
-    private static @NonNull Microcopy why(@NonNull String key, StorageAreas.@NonNull Area area) {
-        return HohenheimMicrocopy.STORAGE_AREA.of(key).withArg("root", area.root());
     }
 
     private static @NonNull Shown shown(@NonNull Row server, StorageAreas.@NonNull Area area, boolean withFolders) {
@@ -172,7 +236,7 @@ public final class AreaData {
         }
         RootFacts facts;
         try {
-            facts = StorageAreas.operations(server, area).rootFacts(area.root(), made);
+            facts = StorageAreas.unjudged(server, area).rootFacts(area.root(), made);
         } catch (RuntimeException unanswered) {
             Blast.log("VOLUMES: what is at", area.root(), "of", server.get(HostModel.NAME), "was not read -",
                 unanswered.getMessage());
@@ -239,9 +303,7 @@ public final class AreaData {
         if (instance == null || host == null) {
             return false;
         }
-        List<Used> own = new ArrayList<>();
-        addOwn(own, new LinkedHashSet<>(List.of(instanceId, ApplicationReleases.linkOwnerOf(instance))), host, null);
-        for (Used used : own) {
+        for (Used used : ownOf(instance, host)) {
             Row row = Models.get(StorageAreaModel.class).findById(used.area().id());
             String kept = row == null ? null : row.get(StorageAreaModel.DATA_IDENTITY);
             // An area beside the first is a mount point of its own; the first is one when its data was seen on one.
@@ -256,7 +318,7 @@ public final class AreaData {
     static boolean hides(@NonNull Row server, StorageAreas.@NonNull Area area) {
         Row row = Models.get(StorageAreaModel.class).findById(area.id());
         return row != null && (row.get(StorageAreaModel.DATA_IDENTITY) != null
-            || DiskPools.isPlace(server, area.root())) && !judge(server, area, false).there();
+            || DiskPools.isPlace(server, area.root())) && !there(server, area);
     }
 
     private static void markAway(StorageAreas.@NonNull Area area) {
@@ -286,7 +348,7 @@ public final class AreaData {
             }
             looked++;
             try {
-                if (judge(server, area, false).there() && awaySince != null) {
+                if (judge(server, area, false, true).there() && awaySince != null) {
                     back(server, area, awaySince);
                 }
             } catch (RuntimeException failed) {
@@ -303,7 +365,10 @@ public final class AreaData {
         return !made.isEmpty();
     }
 
-    /** Starts what waited for the area: its own apps first, then those needing a database server among them. */
+    /**
+     * Starts what waited for the area, its own apps first, then those needing a database server among them; then takes
+     * their scheduled backups that fell due while it was away and were not made.
+     */
     private static void back(@NonNull Row server, StorageAreas.@NonNull Area area, @NonNull Instant awaySince) {
         Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id()))
             .assign(StorageAreaModel.AWAY_SINCE, null).updateAll();
@@ -319,7 +384,8 @@ public final class AreaData {
             }
         }
         engines.addAll(others);
-        RemoteFolders.startWaiting(engines, area.root(), server, awaySince);
+        RemoteFolders.startWaiting(engines, area.root(), server, awaySince, () -> MissedBackups.take(engines,
+            awaySince));
     }
 
     /**

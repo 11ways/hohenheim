@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Scheduled task that dumps each persistent managed database through {@link DatabaseBackups}, which prunes old dumps
@@ -135,11 +136,20 @@ public class BackupDatabases extends ScheduledTask {
 
     /** {@link #backupAll(DatabaseService)} of a run, which ends at its next step, or its wait, when asked to stop. */
     public static Outcome backupAll(DatabaseService databaseService, @Nullable TaskContext ctx) {
+        return backupAll(databaseService, ctx, name -> true);
+    }
+
+    /** {@link #backupAll(DatabaseService, TaskContext)} of the databases whose name is wanted alone. */
+    public static Outcome backupAll(DatabaseService databaseService, @Nullable TaskContext ctx,
+                                    @NonNull Predicate<String> wanted) {
         int backedUp = 0;
         List<String> failures = new ArrayList<>();
         SecondTries owed = new SecondTries(databaseService, ctx);
         for (DatabaseService.Summary db : databaseService.summaries()) {
             if (stopped(ctx)) break;
+            if (!wanted.test(db.name())) {
+                continue;
+            }
             if (db.ephemeral()) {
                 // tmpfs databases are declared throwaway: dumping them wastes
                 // space and a dump failure would fire a false BACKUP_FAILED alert.

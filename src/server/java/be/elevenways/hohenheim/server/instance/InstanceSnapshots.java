@@ -136,6 +136,7 @@ public final class InstanceSnapshots {
     private int createLocked(int instanceId, @Nullable String note) {
         Resolved resolved = this.instances.resolve(instanceId);
         InstanceOperationGuard.requireOperable(resolved.row());
+        AreaData.requireReadable(instanceId);
         if (resolved.runtime() instanceof NativeSnapshotSupport nativeSupport) {
             return createNative(instanceId, resolved, nativeSupport, note);
         }

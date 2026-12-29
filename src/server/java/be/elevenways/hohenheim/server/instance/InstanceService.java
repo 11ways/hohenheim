@@ -748,7 +748,18 @@ public final class InstanceService {
         // An app that uses a folder on another machine never starts on its empty mount point: the folder is mounted now,
         // or the start is refused in words, before anything is stopped (RemoteFolders). So is one whose own data, or a
         // database server's it needs, is not at its place (AreaData).
-        RemoteFolders.requireThere(instanceId, restoreVolumes != null);
+        try {
+            RemoteFolders.requireThere(instanceId, restoreVolumes != null);
+        } catch (Violations away) {
+            // The press is kept as the wish to run: the record waits as one whose restart was refused, which the
+            // place's return starts (RemoteFolders.startWaiting) and a stop in the meantime ends.
+            Object stored = resolved.row().get(InstanceModel.STATUS);
+            if (restoreVolumes == null && (InstanceModel.STATUS_STOPPED.equals(stored)
+                    || InstanceModel.STATUS_CREATED.equals(stored))) {
+                stampGuardedError(resolved, HohenheimActivityAction.WORKLOAD_RESTART_REFUSED, away.getMessage());
+            }
+            throw away;
+        }
         // An app whose named volumes are not moved: made anew it is refused, started it starts the container it has,
         // and one whose container is gone is refused; each decided here, before anything is stopped (R14 U2, U3).
         InstanceStatus existing = switch (bring) {

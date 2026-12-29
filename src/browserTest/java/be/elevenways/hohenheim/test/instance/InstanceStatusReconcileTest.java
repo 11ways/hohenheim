@@ -1211,11 +1211,31 @@ class InstanceStatusReconcileTest {
         service.deploy(id);
         assertThat(statusOf(id)).as("step 5: THE ASSERTION, it runs").isEqualTo(InstanceModel.STATUS_RUNNING);
 
-        // 6. No identity yet and none of the area's folders there: held, and nothing is guessed.
+        // 6. A person presses Start on it, stopped, while its data is away: refused, and the press is kept, so it
+        //    starts once the data is back. One stopped again meanwhile stays stopped.
+        service.stop(id);
+        FakeHostVolumes.FILE_SYSTEMS.clear();
+        assertThatThrownBy(() -> service.start(id, DeployTrigger.MANUAL)).as("step 6: it waits, in words")
+            .isInstanceOf(Violations.class).hasMessageContaining("instance_place_away");
+        assertThat(statusOf(id)).as("step 6: its record says it waits").isEqualTo(InstanceModel.STATUS_ERROR);
+        service.stop(id);
+        FakeHostVolumes.FILE_SYSTEMS.put(root, "new-disk");
+        AreaData.watch();
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 6: looked").isTrue();
+        assertThat(statusOf(id)).as("step 6: THE ASSERTION, a stop ends the wish")
+            .isEqualTo(InstanceModel.STATUS_STOPPED);
+        FakeHostVolumes.FILE_SYSTEMS.clear();
+        assertThatThrownBy(() -> service.start(id, DeployTrigger.MANUAL)).as("step 6: pressed again")
+            .isInstanceOf(Violations.class);
+        FakeHostVolumes.FILE_SYSTEMS.put(root, "new-disk");
+        AreaData.watch();
+        awaitRedeployed(id, "step 6: THE ASSERTION, the press is kept");
+
+        // 7. No identity yet and none of the area's folders there: held, and nothing is guessed.
         forgetIdentity(area);
         FakeHostVolumes.UNMOUNTED.add(root);
-        assertThatThrownBy(() -> service.deploy(id)).as("step 6: refused").isInstanceOf(Violations.class);
-        assertThat(identity(area)).as("step 6: THE ASSERTION, not recorded").isNull();
+        assertThatThrownBy(() -> service.deploy(id)).as("step 7: refused").isInstanceOf(Violations.class);
+        assertThat(identity(area)).as("step 7: THE ASSERTION, not recorded").isNull();
     }
 
     private static @Nullable String identity(StorageAreas.Area area) {

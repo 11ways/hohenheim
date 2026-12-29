@@ -620,8 +620,9 @@ public final class SharedFolders {
                 }
                 Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
                 VolumeOperations operations = StorageAreas.operations(server, areaOf(folder, server));
-                if (!Boolean.TRUE.equals(operations.present(back))) {
-                    // Cut off before its copy stood: the folder was never replaced.
+                if (Boolean.FALSE.equals(operations.present(back))) {
+                    // Cut off before its copy stood: the folder was never replaced. Not known (its area's data is away)
+                    // is no such thing: what follows is refused then, and stays owed.
                     continue;
                 }
                 if (owed) {

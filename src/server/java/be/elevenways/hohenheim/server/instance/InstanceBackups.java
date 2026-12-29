@@ -833,6 +833,8 @@ public final class InstanceBackups {
         int runtimeId = resolved.row().get(InstanceModel.ID);
         InstanceOperationGuard.requireOperable(owner);
         InstanceOperationGuard.requireOperable(resolved.row());
+        // Before anything is held still or stopped: an empty folder is never taken for the app's data.
+        AreaData.requireReadable(instanceId);
         NativeSnapshotSupport nativeSupport = resolved.runtime()
             instanceof NativeSnapshotSupport n ? n : null;
         VolumeSnapshotSupport support = nativeSupport == null
