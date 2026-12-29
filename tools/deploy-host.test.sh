@@ -141,6 +141,20 @@ case "$script" in
         [ -z "${FAKE_EARLIER:-}" ] || printf '%s\n' "$FAKE_EARLIER"
         printf '@@end\n'
         ;;
+    *"@@busy"*)
+        log "busy"
+        printf '%s\n' "$script" > "$BUSY_SCRIPT"
+        asks="$(/usr/bin/grep -cx busy "$SSH_LOG")"
+        printf '@@busy\n'
+        case "${FAKE_BUSY:-quiet}" in
+            unreadable) printf 'Error: in prepare, no such table: release_operations\n' >&2; exit 1 ;;
+            drop) exit 255 ;;
+            sending) printf 'busy backup 7 of merlina shop is being sent, last written 2026-12-29 04:44 UTC\n' ;;
+            late) [ "$asks" = 1 ] || printf 'busy release 31 has not finished, last written 2026-12-29 04:44 UTC\n' ;;
+            borg) printf 'goes-on backup 8 of mail is being sent, last written 2026-12-29 04:44 UTC\n' ;;
+        esac
+        printf '@@asked\n'
+        ;;
     *"@@space"*)
         log "space"
         root_kib=10000000
@@ -278,6 +292,17 @@ if [ "${FAKE_DEPLOYED:-current}" = "unpushed" ]; then unpushed=2; fi
 # hohenheim itself was pushed again after the build: the host runs the jar's commit, which the pushed head is ahead of.
 if [ "${FAKE_DEPLOYED:-current}" = "hohenheim-ahead" ]; then verdict="pushed-ahead"; fi
 # The host runs another hohenheim commit than the jar this lane deployed.
+note=""
+# hohenheim's and zenit's histories were rewritten on their origins after the build.
+if [ "${FAKE_DEPLOYED:-current}" = "rewritten" ]; then
+    verdict="diverged"; upstream="unknown-commit"; note="4 pushed-only and 4 deployed-only commit(s) against origin/master"
+fi
+# The host's modules of zenit come from several builds, the first of them the jar's.
+if [ "${FAKE_DEPLOYED:-current}" = "mixed" ] && [ "$calls" != "1" ]; then upstream="inconsistent"; fi
+extra=""
+if [ "${FAKE_DEPLOYED:-current}" = "more" ] && [ "$calls" != "1" ]; then
+    extra=', {"repo": "plumage", "verdict": "current", "shortSha": "0badcafe", "local": {"unpushed": 0, "behind": 0}}'
+fi
 running="12345678"
 if [ "${FAKE_DEPLOYED:-current}" = "other-jar" ] && [ "$calls" != "1" ]; then running="abcdef01"; fi
 cat <<JSON
@@ -288,8 +313,8 @@ cat <<JSON
   "service": {"name": "hohenheim", "restartPending": false},
   "stamped": true,
   "repos": [
-    {"repo": "hohenheim", "verdict": "$verdict", "shortSha": "$running", "local": {"unpushed": $unpushed, "behind": 0}},
-    {"repo": "zenit", "verdict": "$upstream", "shortSha": "9fd78ec7", "local": {"unpushed": 0, "behind": 3}}
+    {"repo": "hohenheim", "verdict": "$verdict", "shortSha": "$running", "note": "$note", "local": {"unpushed": $unpushed, "behind": 0}},
+    {"repo": "zenit", "verdict": "$upstream", "shortSha": "9fd78ec7", "local": {"unpushed": 0, "behind": 3}}$extra
   ],
   "verdict": "$verdict",
   "problems": []
@@ -308,6 +333,7 @@ export CLEANUP_SCRIPT="$WORK/cleanup.sh"
 export JOIN_SCRIPT="$WORK/join.sh"
 export LEVEL_SCRIPT="$WORK/level.sh"
 export ROLLBACK_SCRIPT="$WORK/rollback.sh"
+export BUSY_SCRIPT="$WORK/busy.sh"
 export REHEARSE_SCRIPT="$WORK/rehearse.sh"
 export FAKE_JAR_SHA="$JAR_SHA"
 export ZENIT_DEV_CONFIG="$CONFIG"
@@ -388,7 +414,7 @@ LOG="$(cat "$SSH_LOG")"
 ORDER="$(/usr/bin/grep -v '^scp ' "$SSH_LOG" | tr '\n' ' ')"
 expect "the jar is uploaded before anything is verified on the host" "$LOG" "scp "
 expect "backup, rehearsal, swap, helper and second restart happen in that order, pruning only at the very end" \
-    "$ORDER" "space verify-upload backup rehearse swap health migrations-after helper-ask offline-command mount-wait restart2 health cleanup prune"
+    "$ORDER" "busy space verify-upload backup rehearse busy swap health migrations-after helper-ask offline-command mount-wait restart2 health cleanup prune"
 if [ "$(wc -l < "$DEPLOYED_CALLS")" = "2" ]; then
     ok "zenit-dev deployed is asked before and after"
 else
@@ -553,24 +579,42 @@ fi
 
 # --- 5. refusal: the host does not report current ---------------------------
 
-if OUT="$(FAKE_DEPLOYED=stuck run_lane testbox "$JAR" 2>&1)"; then
-    no "a host that does not report current is refused"
-else
-    expect "the not-current refusal names the state" "$OUT" "does not run the jar this lane deployed for every repo"
-    expect "it names the repo that is not current" "$OUT" "hohenheim=deployed-ahead"
-    expect "a deploy that is not current prunes no preflight" "$(cat "$SSH_LOG")" "prune" no
-    expect "a lane failed after its swap still removes its staged copies" "$(cat "$SSH_LOG")" "cleanup"
-    expect "the rehearsal copy among them" "$(cat "$CLEANUP_SCRIPT")" "rm -rf '/opt/hohenheim-rehearse-"
-    expect "and says the preflight is its way back" "$OUT" "tools/deploy-host.sh --rollback testbox --preflight"
-fi
-
 # The lane judges what IT deployed: a host running another hohenheim commit than the jar is not finished.
 if OUT="$(FAKE_DEPLOYED=other-jar run_lane testbox "$JAR" 2>&1)"; then
     no "a host that runs another jar than the lane deployed is refused"
 else
+    expect "the refusal names the state" "$OUT" "does not run the jar this lane deployed for every repo"
     expect "it names what runs and what was deployed" "$OUT" "hohenheim runs abcdef01, this lane deployed 12345678"
-    expect "it removes its staged copies" "$(cat "$SSH_LOG")" "cleanup"
+    expect "a deploy that is not finished prunes no preflight" "$(cat "$SSH_LOG")" "prune" no
+    expect "a lane failed after its swap still removes its staged copies" "$(cat "$SSH_LOG")" "cleanup"
+    expect "the rehearsal copy among them" "$(cat "$CLEANUP_SCRIPT")" "rm -rf '/opt/hohenheim-rehearse-"
+    expect "and says the preflight is its way back" "$OUT" "tools/deploy-host.sh --rollback testbox --preflight"
 fi
+if OUT="$(FAKE_DEPLOYED=mixed run_lane testbox "$JAR" 2>&1)"; then
+    no "a host whose modules of one repo come from several builds is refused"
+else
+    expect "it names the mixed repo, though its first module is the jar's" "$OUT" "zenit=inconsistent"
+fi
+if OUT="$(FAKE_DEPLOYED=more run_lane testbox "$JAR" 2>&1)"; then
+    no "a host that runs a repo the jar does not hold is refused"
+else
+    expect "it names the repo the jar lacks" "$OUT" "plumage runs there and is not in the jar this lane deployed"
+fi
+
+# How the deployed commit stands to its origin is said, never judged: histories rewritten after the build ended six
+# good live deploys as FAILED (2026-12-29), a commit no origin has is one more such word.
+for state in rewritten stuck; do
+    OUT="$(FAKE_DEPLOYED=$state run_lane testbox "$JAR" 2>&1)" || no "the jar's own build ends green, origin $state"
+    STEP11="$(printf '%s\n' "$OUT" | sed -n '/^== 11\./,/^== 12\./p')"
+    expect "origin $state: the build is the one deployed" "$STEP11" "runs this lane's build, no restart pending"
+    expect "origin $state: and the lane goes on to its end" "$(cat "$SSH_LOG")" "prune"
+    case "$state" in
+        rewritten)
+            expect "a diverged origin is said" "$STEP11" "said and not judged: hohenheim (diverged: 4 pushed-only"
+            expect "so is one that no longer knows the commit" "$STEP11" "zenit (unknown-commit" ;;
+        stuck) expect "a commit never published is said" "$STEP11" "hohenheim (deployed-ahead" ;;
+    esac
+done
 
 # hohenheim pushed again between the build and the deploy: the host runs exactly the jar, so the lane ends green with
 # a note, removes its staged copies and prunes (Gobelijn, 2026-12-17 04:40, ended FAILED and kept its copies).
@@ -599,6 +643,86 @@ fi
 OUT="$(FAKE_DEPLOYED=unpushed run_lane testbox "$JAR" 2>&1)" || no "a lane beside unpushed local commits exits 0"
 expect "unpushed local commits are a warning" "$OUT" "WARNING: local checkouts hold unpushed commits"
 expect "naming repo and count" "$OUT" "pushed heads carries: hohenheim (2)"
+
+# --- 5a. refusal: the target works at something the restart would cut off -----
+
+OUT="$(run_lane testbox "$JAR" 2>&1)" || no "a quiet target is deployed to"
+expect "a quiet target is said to be quiet" "$OUT" "nothing there that the restart would cut off"
+expect "and what its own database cannot know" "$OUT" "what another server sends through an address served here is not in it"
+cp "$BUSY_SCRIPT" "$WORK/busy-quiet.sh"
+if OUT="$(FAKE_BUSY=sending run_lane testbox "$JAR" 2>&1)"; then
+    no "a target sending a backup is refused"
+else
+    expect "the refusal names what is busy" "$OUT" "REFUSED: testbox is busy: backup 7 of merlina shop is being sent"
+    expect "and says what was changed" "$OUT" "Nothing was uploaded"
+    expect "and the way to go on" "$OUT" "--despite-busy"
+    expect "nothing was uploaded to it" "$(cat "$SSH_LOG")" "scp " no
+fi
+if OUT="$(FAKE_BUSY=late run_lane testbox "$JAR" 2>&1)"; then
+    no "work begun during the rehearsal is refused right before the swap"
+else
+    expect "it names the release" "$OUT" "busy: release 31 has not finished"
+    expect "before anything was swapped" "$OUT" "Nothing was swapped"
+    expect "the rehearsal had run" "$(cat "$SSH_LOG")" "rehearse"
+    expect "the swap had not" "$(cat "$SSH_LOG")" "swap" no
+    expect "and its staged copies are gone" "$(cat "$SSH_LOG")" "cleanup"
+fi
+for state in unreadable drop; do
+    if OUT="$(FAKE_BUSY=$state run_lane testbox "$JAR" 2>&1)"; then
+        no "a target that cannot be asked is never taken for quiet ($state)"
+    else
+        expect "it says that it is unknown ($state)" "$OUT" "whether it is busy is UNKNOWN"
+        expect "and never that it is quiet ($state)" "$OUT" "nothing there that the restart would cut off" no
+    fi
+done
+OUT="$(FAKE_BUSY=sending run_lane testbox "$JAR" --despite-busy "the shop's backup is made anew tonight" 2>&1)" \
+    || no "a reason goes on"
+expect "the reason is said" "$OUT" "going on although testbox is busy, because: the shop's backup is made anew tonight"
+expect "and kept in the runbook entry" "$(printf '%s\n' "$OUT" | sed -n '/^## Deploy/,$p')" \
+    "Went on although busy (nothing was uploaded; backup 7 of merlina shop is being sent"
+OUT="$(FAKE_BUSY=borg run_lane testbox "$JAR" 2>&1)" || no "a Borg backup never holds a deploy"
+expect "it is said to go on by itself" "$OUT" "goes on by itself through the restart: backup 8 of mail"
+for reason in "" "--dry-run"; do
+    if OUT="$(run_lane testbox "$JAR" --despite-busy "$reason" 2>&1)"; then
+        no "--despite-busy without a reason is refused"
+    else
+        expect "--despite-busy asks for the reason ('$reason')" "$OUT" "takes the reason, in words"
+    fi
+done
+
+# The question itself, on a real SQLite database of the columns it reads.
+BUSY_DB="$WORK/busy.db"
+sqlite3 "$BUSY_DB" "
+CREATE TABLE instances (id INTEGER, name TEXT, status TEXT, updated_at, deleted_at);
+CREATE TABLE backup_targets (id INTEGER, kind TEXT);
+CREATE TABLE instance_backups (id INTEGER, instance_id INTEGER, target_id INTEGER, status TEXT, updated_at);
+CREATE TABLE database_dumps (id INTEGER, database_name TEXT, target_id INTEGER, status TEXT, updated_at);
+CREATE TABLE release_operations (id INTEGER, finished_at, updated_at);
+INSERT INTO instances VALUES (3, 'shop', 'running', 1, NULL), (4, 'mail', 'capturing', 1798519440000, NULL),
+ (5, 'gone', 'capturing', 1, 5);
+INSERT INTO backup_targets VALUES (1, 'hohenheim:s3'), (2, 'hohenheim:borg');
+INSERT INTO instance_backups VALUES (7, 3, 1, 'uploading', 1798519440000), (8, 4, 2, 'uploading', NULL),
+ (9, 3, 1, 'complete', 1);
+INSERT INTO database_dumps VALUES (11, 'orders', 1, 'uploading', '2026-12-29 04:44:00.123'), (12, 'old', 1, 'failed', 1);
+INSERT INTO release_operations VALUES (31, NULL, 1798519440000), (30, 1, 1);"
+busy_asked() {
+    sed "s#/opt/hohenheim/hohenheim.db#$1#" "$WORK/busy-quiet.sh" > "$WORK/busy-run.sh"
+    { printf 'sudo() { while [ "$1" = -n ]; do shift; done; "$@"; }\n'; cat "$WORK/busy-run.sh"; } > "$WORK/busy-exec.sh"
+    sh "$WORK/busy-exec.sh" 2>&1
+}
+OUT="$(busy_asked "$BUSY_DB")" || no "the question runs under POSIX sh"
+expect "a backup being sent, with its app and its last write" "$OUT" \
+    "busy backup 7 of shop is being sent, last written 2026-12-29 04:44 UTC"
+expect "a Borg one goes on" "$OUT" "goes-on backup 8 of mail is being sent, last written at an unknown moment"
+expect "a dump being sent" "$OUT" "busy dump 11 of database orders is being sent, last written 2026-12-29 04:44 UTC"
+expect "an app being copied" "$OUT" "busy app 4 (mail) is being copied"
+expect "a release under way" "$OUT" "busy release 31 has not finished"
+if [ "$(printf '%s\n' "$OUT" | /usr/bin/grep -cE '^(busy|goes-on) ')" = 5 ]; then ok "nothing else is busy"
+else no "nothing else is busy"; fi
+expect "and that it was asked" "$OUT" "@@asked"
+sqlite3 "$BUSY_DB" "DROP TABLE release_operations;"
+OUT="$(busy_asked "$BUSY_DB" || true)"
+expect "a database without one of the tables was not asked" "$OUT" "@@asked" no
 
 # --- 5b. refusal: the host lacks room for the copies -------------------------
 

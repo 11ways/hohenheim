@@ -15,7 +15,9 @@
 #      without the control database file this lane backs up,
 #   3. a migration rehearsal that does not succeed against a byte copy (a live
 #      database the jar resolves to anything but a SQLite file fails here),
-#   4. a health probe that answers but never turns green after the swap: the lane then ROLLS
+#   4. a target whose own database says work is under way that the restart would cut off (a backup or dump being sent,
+#      an app being copied, a release), or that cannot be asked; --despite-busy "<why>" goes on,
+#   5. a health probe that answers but never turns green after the swap: the lane then ROLLS
 #      BACK BY ITSELF, jar, settings and database, and says so. A probe that could
 #      not be asked (the connection failed, asked again twice) rolls nothing back:
 #      it says so and leaves the new jar in place.
@@ -66,6 +68,8 @@ UPLOAD_STREAMS="1"
 MODE="deploy"
 # Whether --rollback goes on although workloads moved onto Hohenheim folders since its preflight (R14).
 ROLLBACK_DESPITE_MOVES="no"
+# Why the deploy goes on although the target is busy or could not be asked; empty refuses then.
+DESPITE_BUSY=""
 ZENIT_DEV="${ZENIT_DEV_BIN:-zenit-dev}"
 CONFIG_PATH="${ZENIT_DEV_CONFIG:-$HOME/.config/zenit-dev/config.json}"
 REPO_CONFIG="$(cd "$(dirname "$0")/.." && pwd)/.zenit-dev.json"
@@ -127,6 +131,12 @@ Options:
                          most 64): it is cut into <n> parts, joined on the host and
                          verified by its sha256 as always. For a path that loses
                          packets, where one connection crawls
+  --despite-busy "<why>" go on although the target's own database names a backup or
+                         database dump being sent, an app being copied or a release
+                         under way, or could not be asked; the reason is said again
+                         in the runbook entry. Without it the lane refuses, before
+                         the upload and again right before the swap. A rollback
+                         never asks
   --dry-run              print the plan, execute nothing
   --rollback             swap <preflight>/rollback.jar and settings back in and,
                          when the deploy it undoes reached its swap, the database
@@ -168,6 +178,9 @@ while [ $# -gt 0 ]; do
         --upload-streams) UPLOAD_STREAMS="${2:-}"; shift 2 ;;
         --rollback) MODE="rollback"; shift ;;
         --rollback-despite-moves) ROLLBACK_DESPITE_MOVES="yes"; shift ;;
+        --despite-busy)
+            case "${2:-}" in ''|-*) fail "--despite-busy takes the reason, in words: --despite-busy \"<why>\"" ;; esac
+            DESPITE_BUSY="$2"; shift 2 ;;
         --dry-run) DRY_RUN="yes"; shift ;;
         --help|-h) usage; exit 0 ;;
         -*) fail "Unknown option: $1 (--help for usage)" ;;
@@ -452,14 +465,16 @@ deployed_json() {
 # unpushed commits are a warning (no deploy of pushed heads can carry them).
 # $2 is the phase, before or after the swap; $3, after it, is the jar's --build-info.
 # AFTER the swap the lane judges what IT deployed: every repo's running stamp must be
-# the jar's, and a repo reading pushed-ahead whose running stamp is the jar's, hohenheim
-# included, is a note: another session pushed after the build fetched it, and the next
-# deploy ships it.
+# the jar's, no more and no fewer. Where the host runs the jar's commit, how that commit
+# stands to its origin is said and never judged: pushed-ahead is a push made after the
+# build fetched it, which the next deploy ships; the rest is a history rewritten since,
+# or a clone here that cannot tell.
 # AIDEV-NOTE: BEFORE the swap the stamps are the OLD jar's, so pushed-ahead there
 # says nothing about this build; reading it as "pushed after this build" flagged
 # every repo the deploy was about to ship (daystrom/starfleet, 2026-10-13).
 # AIDEV-NOTE: until 2026-12-17 hohenheim's own pushed-ahead failed the lane after the
-# swap, though the host ran exactly the jar it was given (Gobelijn, 04:40).
+# swap, though the host ran exactly the jar it was given (Gobelijn, 04:40); until
+# 2026-12-29 a rewritten history ("diverged") did, on six live servers in one evening.
 judge_deployed() {
     python3 - "$1" "$2" "${3:-}" <<'PY'
 import json, re, sys
@@ -479,6 +494,7 @@ print('   verdict: %s   jar %s' % (report.get('verdict'), (report.get('jar') or 
 bad = []
 pending = []
 unpushed = []
+elsewhere = []
 running = {}
 for repo in report.get('repos') or []:
     verdict = repo.get('verdict')
@@ -490,9 +506,15 @@ for repo in report.get('repos') or []:
         unpushed.append('%s (%d)' % (name, count))
     if verdict == 'current':
         continue
-    ours = phase == 'after' and deployed.get(name) == running[name]
+    # Only the verdicts that say how a commit stands to its origin: a dirty stamp, or one mixed from several builds, is
+    # not the clean one the jar names whatever its first sha, and a verdict not known here is judged.
+    ours = phase == 'after' and deployed.get(name) == running[name] and verdict in (
+        'pushed-ahead', 'diverged', 'deployed-ahead', 'unknown-commit', 'no-upstream', 'unknown-repo')
     if verdict == 'pushed-ahead' and (name != 'hohenheim' or ours):
         pending.append(name)
+        continue
+    if ours:
+        elsewhere.append('%s (%s%s)' % (name, verdict, ': ' + repo['note'] if repo.get('note') else ''))
         continue
     bad.append('%s=%s' % (name, verdict))
 if phase == 'after':
@@ -501,6 +523,8 @@ if phase == 'after':
     for name, sha in sorted(deployed.items()):
         if running.get(name) != sha:
             bad.append('%s runs %s, this lane deployed %s' % (name, running.get(name) or 'no stamp', sha))
+    for name in sorted(set(running) - set(deployed)) if deployed else []:
+        bad.append('%s runs there and is not in the jar this lane deployed' % name)
 if unpushed:
     print('   WARNING: local checkouts hold unpushed commits that no deploy of the pushed heads carries: '
           + ', '.join(unpushed))
@@ -509,6 +533,9 @@ if pending and phase == 'after':
           'ships them): ' + ', '.join(pending))
 elif pending:
     print('   the host lacks pushed commits of upstream repos (the deploy is pending): ' + ', '.join(pending))
+if elsewhere:
+    print('   NOTE: the host runs the commit this lane deployed; how it stands to its origin, said and not judged: '
+          + ', '.join(elsewhere))
 if service.get('restartPending'):
     bad.append('RESTART PENDING (the jar on disk is newer than the running process)')
 for problem in report.get('problems') or []:
@@ -519,6 +546,59 @@ if bad:
     sys.exit(1)
 PY
 }
+
+# Refuses while the target works at something its restart would cut off, naming it; --despite-busy goes on, saying so.
+# Asked before the upload, where a refusal costs nothing, and again right before the swap, minutes later.
+# AIDEV-NOTE: a backup or dump being sent refuses too, though a backup survives five minutes without its STORAGE
+# (UploadLedger): here the restart ends the SENDER, since a Hohenheim sends its own artifacts itself, so what was sent
+# is lost and the backup is made anew. Only Borg's goes on, in a helper the next process follows, and is only said.
+# A row a killed process left "uploading" reads busy as well; its last write is said, and a person judges it.
+# AIDEV-NOTE: Kumulus was restarted while Merlina's backup was read back through its proxy (2026-12-29 05:44). What
+# another server sends through an address served here stands in THAT server's database, so every answer says so.
+# AIDEV-NOTE: the words 'uploading', 'capturing', 'hohenheim:borg' and the columns are the models';
+# DeployBusyCheckDriftTest holds them here.
+# @param $1 when, as the refusal says it: what was changed so far
+refuse_busy() {
+    local report="" busy="" goes_on="" written="strftime('%Y-%m-%d %H:%M UTC', x.updated_at / 1000, 'unixepoch')"
+    written="coalesce(case typeof(x.updated_at) when 'integer' then $written
+ else strftime('%Y-%m-%d %H:%M UTC', x.updated_at) end, 'at an unknown moment')"
+    report="$(remote "echo '@@busy'
+$SUDO sqlite3 -readonly -cmd '.timeout 10000' '$DB_PATH' \"
+SELECT CASE WHEN t.kind = 'hohenheim:borg' THEN 'goes-on ' ELSE 'busy ' END || 'backup ' || x.id || ' of '
+ || coalesce(replace(n.name, char(10), ' '), 'an app that is gone') || ' is being sent, last written ' || $written
+ FROM instance_backups AS x LEFT JOIN instances AS n ON n.id = x.instance_id
+ LEFT JOIN backup_targets AS t ON t.id = x.target_id WHERE x.status = 'uploading'
+UNION ALL SELECT CASE WHEN t.kind = 'hohenheim:borg' THEN 'goes-on ' ELSE 'busy ' END || 'dump ' || x.id
+ || ' of database ' || coalesce(replace(x.database_name, char(10), ' '), 'without a name')
+ || ' is being sent, last written ' || $written
+ FROM database_dumps AS x LEFT JOIN backup_targets AS t ON t.id = x.target_id WHERE x.status = 'uploading'
+UNION ALL SELECT 'busy app ' || x.id || ' (' || coalesce(replace(x.name, char(10), ' '), 'without a name')
+ || ') is being copied, last written ' || $written
+ FROM instances AS x WHERE x.status = 'capturing' AND x.deleted_at IS NULL
+UNION ALL SELECT 'busy release ' || x.id || ' has not finished, last written ' || $written
+ FROM release_operations AS x WHERE x.finished_at IS NULL;\" && echo '@@asked'")" || report=""
+    [ "$DRY_RUN" = "no" ] || return 0
+    if printf '%s\n' "$report" | /usr/bin/grep -qx '@@asked'; then
+        busy="$(section "$report" busy | sed -n 's/^busy //p')"
+        goes_on="$(section "$report" busy | sed -n 's/^goes-on //p')"
+        [ -z "$goes_on" ] || printf '%s\n' "$goes_on" | sed 's/^/   goes on by itself through the restart: /'
+    else
+        busy="whether it is busy is UNKNOWN: its database $DB_PATH could not be asked"
+    fi
+    info "asked of $TARGET's own database only: what another server sends through an address served here is not in it"
+    if [ -z "$busy" ]; then
+        info "nothing there that the restart would cut off: no backup, dump, copy of an app or release"
+        return 0
+    fi
+    printf '%s\n' "$busy" | sed 's/^/   BUSY: /'
+    [ -n "$DESPITE_BUSY" ] || fail "$TARGET is busy: $(printf '%s\n' "$busy" | paste -sd ';' - | sed 's/;/; /g'). $1.
+   Wait until it is done, or go on with a reason: tools/deploy-host.sh $TARGET $LOCAL_JAR --despite-busy \"<why>\""
+    warn "going on although $TARGET is busy, because: $DESPITE_BUSY"
+    WENT_ON="$WENT_ON
+Went on although busy (${1,}; $(printf '%s\n' "$busy" | paste -sd ';' - | sed 's/;/; /g')): $DESPITE_BUSY"
+}
+# What the runbook entry says of a deploy that went on although the target was busy.
+WENT_ON=""
 
 printf 'Hohenheim deploy lane%s\n' "$([ "$DRY_RUN" = yes ] && printf ' (dry run)' || true)"
 info "target=$TARGET ssh=$SSH_TARGET service=$SERVICE"
@@ -854,6 +934,9 @@ if [ "$DRY_RUN" = "no" ] && [ -n "$BEFORE_JSON" ]; then
     judge_deployed "$BEFORE_JSON" before || info "(that is the state BEFORE the deploy; pushed-ahead is what a pending deploy looks like)"
 fi
 
+step "2b. What $TARGET is busy with"
+refuse_busy "Nothing was uploaded"
+
 # --- 3. free space, then upload ---------------------------------------------
 
 step "3. Check the host has room for the backup and rehearsal copies, upload the jar, verify its sha256"
@@ -1038,6 +1121,7 @@ fi
 # --- 6. the swap ------------------------------------------------------------
 
 step "6. Swap the jar and restart $SERVICE"
+refuse_busy "Nothing was swapped"
 # Arm restart recovery before stopping: a failed backup or move must not leave
 # the installed jar stopped. After the move, inspection failures are reported
 # without preventing the explicit start; health is judged by the caller. The
@@ -1309,5 +1393,5 @@ against a byte copy through \`--rehearse-migrations\`, then applied at boot:
 $(printf '%s' "${APPLIED:-none}" | sed 's/^/  /'). Healthy after both restarts;
 \`zenit-dev deployed $TARGET\` runs this build.
 ROLLBACK: \`tools/deploy-host.sh --rollback $TARGET --preflight $PREFLIGHT_DIR\`
-(jar, settings and \`hohenheim.db.at-swap\`; the replaced database is kept aside).
+(jar, settings and \`hohenheim.db.at-swap\`; the replaced database is kept aside).$WENT_ON
 ENTRY
