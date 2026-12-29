@@ -66,9 +66,9 @@ public abstract class HohenheimMigration extends Migration {
     @NonNull
     public static final String STREAM = "be.elevenways.hohenheim";
 
-    /** The version a Hohenheim host recorded last (M032, on the live servers since 2026-12-29). */
+    /** The version a Hohenheim host recorded last (M033, on the live servers since 2026-12-29). */
     @NonNull
-    public static final String PUBLISHED = "2026_12_28_000001";
+    public static final String PUBLISHED = "2026_12_29_000001";
 
     protected HohenheimMigration(@NonNull String version, @NonNull String name) {
         super(version, name);
