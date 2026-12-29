@@ -1094,6 +1094,15 @@ public class HohenheimSettings {
             return SettingDefinition.CoercionResult.accepted(List.copyOf(result));
         }
 
+        public static final SettingDefinition<Boolean> SPAMHAUS_DROP_ENABLED = GROUP.buildSetting(
+                "spamhaus_drop_enabled", Boolean.class)
+            .defaultValue(true)
+            .description("Refuse the networks Spamhaus lists as taken over or run by criminals (its free DROP list, "
+                + "read once a day), before they try anything: every packet with nftables, else at the websites. A "
+                + "network that holds an address of this installation, of a server it needs, of a delivery network or "
+                + "of somebody who signed in lately is let in")
+            .build();
+
         public static final SettingDefinition<Boolean> NFTABLES_ENABLED = GROUP.buildSetting("nftables_enabled",
                 Boolean.class)
             .hostOnly()

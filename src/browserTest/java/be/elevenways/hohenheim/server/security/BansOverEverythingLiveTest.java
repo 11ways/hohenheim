@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -234,10 +235,49 @@ class BansOverEverythingLiveTest {
         assertThat(doors(SHARED)).as("step 10").isEqualTo("80+ 443+ 22+ 7000+");
         assertThat(doors(ATTACKER)).as("step 10: an attacker").isEqualTo("80- 443- 22- 7000-");
 
-        // 11. Switched off, nothing of it is left in the kernel.
+        // 11. A list of two thousand networks with an address of the world outside in it: nothing of that address reaches
+        //     the server or the guest, whose bans know nothing of it, and an address outside the list reaches all.
+        NftService lists = new NftService(kernel, () -> true, () -> List.of("up0"));
+        List<String> networks = new ArrayList<>(List.of(OTHER + "/32", ATTACKER + "/32", "2a0e:97c0:45:1::/64"));
+        for (int i = 0; i < 2000; i++) {
+            networks.add("5." + i / 256 + "." + i % 256 + ".0/24");
+        }
+        now.blockingNow(OTHER).forEach(ban -> now.lift(ban, "test"));
+        now.blockingNow(ATTACKER).forEach(ban -> now.lift(ban, "test"));
+        assertThat(ask(OTHER)).as("step 11: before").isEqualTo(ALL + "guest+");
+        assertThat(lists.dropListed(networks)).as("step 11").isTrue();
+        assertThat(ask(OTHER)).as("step 11: listed").isEqualTo(NOTHING + "guest-");
+        assertThat(askV6()).as("step 11: IPv6").isEqualTo("tcp- udp- icmp-");
+        assertThat(ask(BANNED)).as("step 11: not listed").isEqualTo(ALL + "guest+");
+        long stopped = packetsOf(lists);
+        assertThat(stopped).as("step 11: counted").isGreaterThan(5);
+
+        // 12. Another list takes its place six times while an address of both keeps asking two hundred times a second:
+        //     not one answer. The address that left the list is let in, and the count goes on, over a restart too.
+        daystrom.guestRun(guest, "systemd-run -q --unit=flood ip netns exec out bash -c"
+            + " 'ping -q -i 0.005 -I " + ATTACKER + " " + SERVER + " > /tmp/flood'; sleep 1", 30);
+        List<String> next = networks.subList(1, networks.size());
+        for (int i = 0; i < 6; i++) {
+            assertThat(lists.dropListed(i % 2 == 0 ? next : networks)).as("step 12").isTrue();
+        }
+        assertThat(lists.dropListed(next)).as("step 12").isTrue();
+        lists.setup(List.of(80), List.of(22));
+        assertThat(daystrom.guestRun(guest, "systemctl kill -s INT flood; sleep 1; grep received /tmp/flood", 30))
+            .as("step 12: no moment without a list").contains(" 0 received");
+        assertThat(ask(OTHER)).as("step 12: no longer listed").isEqualTo(ALL + "guest+");
+        assertThat(packetsOf(lists)).as("step 12: the count goes on").isGreaterThan(stopped + 200);
+
+        // 13. A list the kernel refuses, two of whose networks overlap, leaves the one before in force; let go, all of it
+        //     is let in.
+        assertThat(lists.dropListed(List.of("5.0.0.0/16", "5.0.3.0/24"))).as("step 13").isFalse();
+        assertThat(ask(ATTACKER)).as("step 13").isEqualTo(NOTHING + "guest-");
+        assertThat(lists.admitListed()).as("step 13").isTrue();
+        assertThat(ask(ATTACKER)).as("step 13: let go").isEqualTo(ALL + "guest+");
+
+        // 14. Switched off, nothing of it is left in the kernel.
         service.nft().takeDown();
         assertThat(daystrom.guestRun(guest, "nft list tables | grep -c hohenheim_ || true", 30).trim())
-            .as("step 11").isEqualTo("0");
+            .as("step 14").isEqualTo("0");
     }
 
     /** One firewall call as the service makes it: its own account, sudo and the installed helper. */
@@ -247,6 +287,10 @@ class BansOverEverythingLiveTest {
             Objects.requireNonNullElse(call.stdin(), "")) + " | runuser -u hohenheim -- sudo -n "
             + PrivilegedHelper.PATH + " " + call.verb().token() + " " + String.join(" ", call.args()), 60);
         return new NftRunner.Result(result.exitCode(), result.ok() ? result.text() : "", result.ok() ? "" : result.text());
+    }
+
+    private static long packetsOf(NftService lists) {
+        return Objects.requireNonNull(lists.packetsOfListed()).values().stream().mapToLong(Long::longValue).sum();
     }
 
     private static String ask(String from) throws Exception {

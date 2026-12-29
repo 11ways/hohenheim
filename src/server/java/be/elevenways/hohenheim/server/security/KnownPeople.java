@@ -193,6 +193,11 @@ public final class KnownPeople {
         this.known.refresh(source(), KnownPeople::load);
     }
 
+    /** @return every address somebody signed in from, as a ban names it; may read the database */
+    @NonNull Set<String> addresses() {
+        return Set.copyOf(this.remembered().keySet());
+    }
+
     private @NonNull Map<String, Days> remembered() {
         return this.known.get(source(), KnownPeople::load);
     }

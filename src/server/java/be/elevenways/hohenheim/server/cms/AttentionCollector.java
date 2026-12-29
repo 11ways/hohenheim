@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.docker.DockerHealth;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.sandbox.SandboxDoor;
 import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.hohenheim.server.security.ListedNetworks;
 import be.elevenways.hohenheim.server.security.SshAuthWatcher;
 import be.elevenways.hohenheim.server.task.BackupControlPlane;
 import be.elevenways.hohenheim.server.task.CheckBackupsDue;
@@ -167,6 +168,10 @@ public final class AttentionCollector {
             AttentionItem shared = FirewallAttention.sharedBanBudget(BanService.INSTANCE.sharedBanBudget());
             if (shared != null) {
                 items.add(shared);
+            }
+            AttentionItem listedOld = FirewallAttention.listedNetworksOld(ListedNetworks.INSTANCE.state());
+            if (listedOld != null) {
+                items.add(listedOld);
             }
             AttentionItem sshWatch = FirewallAttention.sshWatchIssue(SshAuthWatcher.INSTANCE.snapshot());
             if (sshWatch != null) {

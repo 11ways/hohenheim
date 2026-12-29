@@ -82,6 +82,8 @@ public final class HohenheimServedApp {
             for (HohenheimRoles.Role role : HohenheimRoles.Role.values()) {
                 Zenit.SETTINGS_VALUES.setValue(role.setting(), true);
             }
+            // On by default, and its download is Spamhaus's own server, which no test run asks.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SPAMHAUS_DROP_ENABLED, false);
         }
 
         @Override

@@ -128,6 +128,8 @@ public final class SpamserviceReputationPage extends PanelPage {
         vars.put("pageTarget", CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.SPAMSERVICE_REPUTATION));
         vars.put("ip", ip != null ? ip : "");
         vars.put("error", "");
+        Microcopy listed = ListedWords.of(ip);
+        vars.put("listed", listed == null ? "" : listed.asString(conduit));
         vars.put("result", Map.of());
         vars.put("datasets", List.of());
         vars.put("negative", List.of());

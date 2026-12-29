@@ -3,6 +3,7 @@
 {% declare pageTarget: RouteTarget %}
 {% declare ip: String = "" %}
 {% declare error: String = "" %}
+{% declare listed: String = "" %}
 {% declare result: Map<String, Object> %}
 {% declare datasets: List<Map<String, Object>> %}
 {% declare negative: List<Map<String, Object>> %}
@@ -27,6 +28,7 @@
         </pl-card-content>
     </pl-card>
     {% if error != "" %}<pl-alert variant="destructive">{{ error }}</pl-alert>{% /if %}
+    {% if listed != "" %}<pl-alert variant="warning">{{ listed }}</pl-alert>{% /if %}
     {% if result.ip %}
         <pl-alert variant="info">{{ t("lookup_result", ip: result.ip, subnet: result.subnet) }}</pl-alert>
         <div class="cms-content-columns">

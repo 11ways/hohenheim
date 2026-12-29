@@ -88,6 +88,8 @@ public final class HohenheimSecurity {
                     PROTECTED_REFRESH.offer(HohenheimSecurity::enforcementChanged);
                 }
             });
+            HohenheimSettings.Security.SPAMHAUS_DROP_ENABLED.addChangeListener((context, next, previous) ->
+                PROTECTED_REFRESH.offer(() -> inTheKernel(ListedNetworks.INSTANCE::refresh)));
             // Nobody names their own addresses twice: what is never banned is never counted by a request limit either.
             OwnAddresses.Named.SEAM.install(ProtectedVisitors::named);
             // The spam service knows this server's client by its id: a connect gives it the name it has by now.
@@ -105,6 +107,7 @@ public final class HohenheimSecurity {
         if (HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL)) {
             KnownPeople.INSTANCE.boot();
             BanService.INSTANCE.boot();
+            ListedNetworks.INSTANCE.boot();
             SharedVerdicts.INSTANCE.start();
             // The sshd tail is ENFORCEMENT-tier too: it exists to produce bans, and a
             // node that does not enforce them has no reason to read another daemon's log.
@@ -129,10 +132,12 @@ public final class HohenheimSecurity {
     private static void protectionsChanged(@NonNull Runnable resolve) {
         resolve.run();
         inTheKernel(BanService.INSTANCE::reconcileKernel);
+        inTheKernel(ListedNetworks.INSTANCE::reconcile);
     }
 
     private static void enforcementChanged() {
         inTheKernel(BanService.INSTANCE::enforcementChanged);
+        inTheKernel(ListedNetworks.INSTANCE::enforce);
     }
 
     private static void inTheKernel(@NonNull Runnable change) {

@@ -10,6 +10,7 @@ import be.elevenways.zenit.common.Zenit;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,6 +18,8 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Kernel-level ban enforcement via nftables: Hohenheim owns the
@@ -101,7 +104,22 @@ public class NftService {
     /** Every set, in the order a resync empties them. */
     private static final List<String> SETS = List.of(SET_V4, SET_V6, SET_SSH_V4, SET_SSH_V6, SET_ALL_V4, SET_ALL_V6);
 
+    /**
+     * The sets of the networks refused as a whole ({@link ListedNetworks}), and the chains that drop and count them.
+     *
+     * AIDEV-NOTE: apart from the bans, whose chains are flushed at every start: a rule made anew counts from nothing,
+     * so these stay as they are for as long as they are right ({@link #listedChain}).
+     */
+    static final String SET_LISTED_V4 = "listed_v4";
+    static final String SET_LISTED_V6 = "listed_v6";
+    static final String CHAIN_LISTED = "listed";
+    static final String CHAIN_LISTED_CARD = "listed_card_";
+    private static final List<String> LISTED_RULES = List.of("ip saddr @" + SET_LISTED_V4 + " counter drop",
+        "ip6 saddr @" + SET_LISTED_V6 + " counter drop");
+    private static final Pattern PACKETS = Pattern.compile("\\bcounter packets (\\d+) ");
+
     private final NftRunner runner;
+    private final NftChains chains;
     private final BooleanSupplier enabled;
     private final Supplier<List<String>> cards;
 
@@ -118,6 +136,7 @@ public class NftService {
     /** @param cards the network cards of the host the runner programs */
     NftService(@NonNull NftRunner runner, @NonNull BooleanSupplier enabled, @NonNull Supplier<List<String>> cards) {
         this.runner = runner;
+        this.chains = new NftChains(runner, NftService::table);
         this.enabled = enabled;
         this.cards = cards;
     }
@@ -279,13 +298,115 @@ public class NftService {
         }
         StringBuilder lines = new StringBuilder();
         elements.forEach((set, members) -> {
-            for (int from = 0; from < members.size(); from += BANS_PER_LINE) {
-                lines.append("add element inet ").append(table()).append(' ').append(set).append(" { ")
-                    .append(String.join(", ", members.subList(from, Math.min(members.size(), from + BANS_PER_LINE))))
-                    .append(" }\n");
-            }
+            appendElements(lines, set, members);
         });
         return lines.toString();
+    }
+
+    private static void appendElements(@NonNull StringBuilder lines, @NonNull String set, @NonNull List<String> members) {
+        for (int from = 0; from < members.size(); from += BANS_PER_LINE) {
+            lines.append("add element inet ").append(table()).append(' ').append(set).append(" { ")
+                .append(String.join(", ", members.subList(from, Math.min(members.size(), from + BANS_PER_LINE))))
+                .append(" }\n");
+        }
+    }
+
+    /**
+     * Drops every packet of these networks and of no other listed ones, in place of the ones dropped before: one
+     * transaction, so there is no moment without either and a refused list leaves the one before in force.
+     *
+     * @param networks address ranges of which no two overlap
+     * @return true when disabled or the kernel took them all
+     */
+    public synchronized boolean dropListed(@NonNull List<String> networks) {
+        if (!isEnabled()) {
+            return true;
+        }
+        StringBuilder ruleset = new StringBuilder("add table inet ").append(table()).append('\n');
+        for (String set : List.of(SET_LISTED_V4, SET_LISTED_V6)) {
+            boolean v6 = set.equals(SET_LISTED_V6);
+            ruleset.append("add set inet ").append(table()).append(' ').append(set).append(" { type ")
+                .append(v6 ? "ipv6_addr" : "ipv4_addr").append(" ; flags interval ; }\n")
+                .append("flush set inet ").append(table()).append(' ').append(set).append('\n');
+            appendElements(ruleset, set, networks.stream().filter(network -> network.indexOf(':') >= 0 == v6).toList());
+        }
+        ruleset.append(this.listedChain(CHAIN_LISTED, "prerouting", "priority " + BEFORE_TRACKING));
+        if (!this.run(List.of("-f", "-"), ruleset.toString())) {
+            return false;
+        }
+        for (String card : this.cards.get()) {
+            // On its own: a kernel without that hook refuses it, which leaves the chain before routing in force.
+            String chain = this.listedChain(CHAIN_LISTED_CARD + card, "ingress",
+                "device " + card + " priority " + AT_THE_CARD);
+            if (!chain.isEmpty()) {
+                this.run(List.of("-f", "-"), chain);
+            }
+        }
+        return true;
+    }
+
+    /** @return the lines that make one chain drop and count the listed networks, none where the kernel has it so */
+    private @NonNull String listedChain(@NonNull String chain, @NonNull String hook, @NonNull String place) {
+        try {
+            if (this.chains.carriesExactly(chain, hook, LISTED_RULES)) {
+                return "";
+            }
+        } catch (IOException unreadable) {
+            Blast.log("NFT: the chain", chain, "is made anew -", unreadable.getMessage());
+        }
+        String named = " inet " + table() + ' ' + chain;
+        StringBuilder lines = new StringBuilder("add chain").append(named).append(" { type filter hook ").append(hook)
+            .append(' ').append(place).append(" ; policy accept ; }\nflush chain").append(named).append('\n');
+        LISTED_RULES.forEach(rule -> lines.append("add rule").append(named).append(' ').append(rule).append('\n'));
+        return lines.toString();
+    }
+
+    /**
+     * Lets every listed network in again: the rules stay and find nobody.
+     *
+     * @return true when disabled, when none was ever dropped, or when the kernel emptied both sets
+     */
+    public synchronized boolean admitListed() {
+        try {
+            if (!isEnabled() || !this.chains.exists(CHAIN_LISTED)) {
+                return true;
+            }
+        } catch (IOException unreadable) {
+            Blast.log("NFT: the listed networks could not be let in -", unreadable.getMessage());
+            return false;
+        }
+        return this.run(List.of("-f", "-"), "flush set inet " + table() + ' ' + SET_LISTED_V4
+            + "\nflush set inet " + table() + ' ' + SET_LISTED_V6 + '\n');
+    }
+
+    /**
+     * How many packets of listed networks each chain in the kernel dropped since its rules were made; a packet is
+     * dropped once, at its card or before routing.
+     *
+     * @return by the chain's name; null when it cannot be known: the rules are gone or could not be read
+     */
+    public synchronized @Nullable Map<String, Long> packetsOfListed() {
+        Map<String, Long> packets = new LinkedHashMap<>();
+        List<String> named = new ArrayList<>(List.of(CHAIN_LISTED));
+        this.cards.get().forEach(card -> named.add(CHAIN_LISTED_CARD + card));
+        try {
+            for (String chain : named) {
+                List<String> lines = this.chains.read(chain);
+                if (lines == null && chain.equals(CHAIN_LISTED)) {
+                    return null;
+                }
+                for (String line : lines == null ? List.<String>of() : lines) {
+                    Matcher counted = PACKETS.matcher(line);
+                    if (counted.find()) {
+                        packets.merge(chain, Long.parseLong(counted.group(1)), Long::sum);
+                    }
+                }
+            }
+        } catch (IOException unreadable) {
+            Blast.log("NFT: the packets of listed networks could not be counted -", unreadable.getMessage());
+            return null;
+        }
+        return packets;
     }
 
     /** The set a ban belongs in: its scope picks the rule pair, its family the address type. */

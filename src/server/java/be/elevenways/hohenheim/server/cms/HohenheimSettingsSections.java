@@ -223,6 +223,9 @@ public enum HohenheimSettingsSections {
         mount = mount.withIcon(icon());
         // The recovery archive's storage says, at the end of its row and in the section's read, why it takes no
         // archive now, else whether it shares drives with the database it holds, as an app's storage says it.
+        if (this == BLOCKING) {
+            return mount.withStatus(HohenheimSettings.Security.SPAMHAUS_DROP_ENABLED, access -> ListedWords.status());
+        }
         return this == BACKUPS ? mount.withStatus(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET,
             access -> recoveryPlace()) : mount;
     }

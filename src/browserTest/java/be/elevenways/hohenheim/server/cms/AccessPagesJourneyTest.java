@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.security.BanState;
 import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
+import be.elevenways.hohenheim.server.DataDirectory;
+import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.ManyBans;
@@ -25,6 +27,8 @@ import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -189,6 +193,34 @@ class AccessPagesJourneyTest extends HohenheimHttpTestBase {
         assertThat(missLine.substring(0, Math.min(missLine.length(), 800)))
             .as("step 6: the address's line names its newest misses and counts the rest")
             .contains("Asked for www.example.org, git.example.com and 1 more");
+
+        // 6b. The networks run by criminals: the card says from when the list is, whose it is and how many are refused; the
+        //     list searched for an address in one says so.
+        StringBuilder drop = new StringBuilder("# taken ").append(Now.instant()).append('\n');
+        for (int family : new int[] {600, 20}) {
+            for (int i = 0; i < family; i++) {
+                drop.append("{\"cidr\":\"").append(family == 20 ? "2a0e:" + (1000 + i) + "::/32"
+                    : "45." + i / 256 + "." + i % 256 + ".0/24").append("\",\"sblid\":\"SBL").append(i).append("\"}\n");
+            }
+            drop.append("{\"type\":\"metadata\",\"timestamp\":").append(Now.instant().getEpochSecond())
+                .append(",\"records\":").append(family).append(",\"copyright\":\"(c) The Spamhaus Project SLU\"}\n");
+        }
+        Path kept = DataDirectory.resolve("spamhaus-drop", "list.txt");
+        Files.createDirectories(kept.getParent());
+        Files.writeString(kept, drop);
+        assertThat(misses).as("step 6b: switched off, no card").doesNotContain("Networks run by criminals");
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SPAMHAUS_DROP_ENABLED, true);
+        try {
+            assertThat(HohenheimSecurity.awaitHostnamesIdle(Duration.ofSeconds(10))).as("step 6b").isTrue();
+            assertThat(adminGet("/admin/bans").body()).as("step 6b: the card").contains("Networks run by criminals")
+                .contains("(c) The Spamhaus Project SLU").contains("620").doesNotContain("45.0.7.0/24");
+            assertThat(adminGet("/admin/bans?text=45.0.7.9").body()).as("step 6b: searched for one of them")
+                .contains("45.0.7.9 is refused: it lies in 45.0.7.0/24").contains("SBL7");
+            assertThat(BanService.INSTANCE.isBanned("45.0.7.9")).as("step 6b: at the websites").isTrue();
+            assertThat(BanService.INSTANCE.blockingNow("45.0.7.9")).as("step 6b: no ban").isEmpty();
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SPAMHAUS_DROP_ENABLED, false);
+        }
 
         // 7. Never block: the security.never_ban setting as it stands, with the way to change it in settings.
         List<String> previous = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NEVER_BAN);

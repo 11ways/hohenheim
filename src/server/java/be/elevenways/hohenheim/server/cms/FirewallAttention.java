@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.hohenheim.server.security.ListedNetworks;
 import be.elevenways.hohenheim.server.security.SshAuthWatcher;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -53,6 +54,15 @@ public final class FirewallAttention {
             HohenheimMicrocopy.ALERT.of(name + "_budget_body").withArg("budget", budget.budget()),
             CmsRoutes.list(ADMIN, HohenheimSlugs.BANS),
             HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_bans"));
+    }
+
+    /** The list of networks run by criminals was not renewed for a week; it is in force until a month went by. */
+    static @Nullable AttentionItem listedNetworksOld(ListedNetworks.@Nullable State state) {
+        return state == null || !state.old() ? null : item(AttentionSeverity.WARNING, "shield",
+            HohenheimMicrocopy.ATTENTION_TITLE.of("listed_networks_old"),
+            HohenheimMicrocopy.ATTENTION_DETAIL.of("listed_networks_old").withArg("taken", state.takenAt())
+                .withArg("until", state.takenAt().plus(ListedNetworks.LET_GO)),
+            CmsRoutes.list(ADMIN, HohenheimSlugs.BANS), HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_bans"));
     }
 
     /** Surfaces a spam service that is set and does not answer. */

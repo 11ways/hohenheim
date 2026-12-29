@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.cms.HohenheimPanel;
 import be.elevenways.hohenheim.server.cms.MailWayParts;
 import be.elevenways.hohenheim.server.cms.NotificationChannelParts;
+import be.elevenways.hohenheim.server.cms.ListedWords;
 import be.elevenways.hohenheim.server.cms.SpamserviceClientKeysResource;
 import be.elevenways.hohenheim.server.cms.SpamserviceClientsResource;
 import be.elevenways.hohenheim.server.cms.SpamserviceUseOperations;
@@ -197,6 +198,8 @@ final class HohenheimSpamNotificationTools {
         McpResponse response = McpResponse.create();
         if (explained == null) return response.line("reputation: unknown");
         response.untrustedLine("address: ", "address", explained.ip() + " (" + explained.subnet() + ")");
+        Microcopy listed = ListedWords.of(explained.ip());
+        if (listed != null) response.line(context.access().text(listed));
         response.untrustedLine("datasets: ", "datasets", rows(explained.datasets()));
         response.untrustedLine("negative events: ", "negative", rows(explained.negative()));
         response.untrustedLine("positive events: ", "positive", rows(explained.positive()));

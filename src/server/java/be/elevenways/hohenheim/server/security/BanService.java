@@ -359,13 +359,22 @@ public final class BanService {
     void leaveKernel() {
         // Without the helper there is no way to root here, and so nothing an installed server left.
         if (Files.exists(Path.of(PrivilegedHelper.PATH))) {
-            JobRunner.createDaemonSerial("nft-leave").runAsync(() -> ExecutionIdentity.runDetachedAsSystem(
-                HohenheimSystemPurposes.NFT_RESYNC, this.nft::takeDown)).whenComplete((done, failure) -> {
-                    if (failure != null) {
-                        Blast.log("NFT: the ban table of before could not be taken down -", failure);
-                    }
-                });
+            inBackground("nft-leave", this.nft::takeDown, "NFT: the ban table of before could not be taken down -");
         }
+    }
+
+    /**
+     * Runs one piece of firewall work as the system on a daemon lane of its own, which nothing waits for.
+     *
+     * @param failed what the log says before the failure of work that threw
+     */
+    static void inBackground(@NonNull String lane, @NonNull Runnable work, @NonNull String failed) {
+        JobRunner.createDaemonSerial(lane).runAsync(() -> ExecutionIdentity.runDetachedAsSystem(
+            HohenheimSystemPurposes.NFT_RESYNC, work)).whenComplete((done, failure) -> {
+                if (failure != null) {
+                    Blast.log(failed, failure);
+                }
+            });
     }
 
     /**
@@ -429,15 +438,16 @@ public final class BanService {
      * O(1) check against the cached active-ban set (app-level enforcement
      * only): v4 addresses match exactly, v6 addresses match their /64 key.
      *
-     * @return whether a ban of the sites or of everything refuses the address
+     * @return whether a ban of the sites or of everything refuses the address, or it is a listed network's
+     *         ({@link ListedNetworks}), which has no ban
      */
     public boolean isBanned(@NonNull String ip) {
-        return this.refuses(ip, Refused::sites);
+        return this.refuses(ip, Refused::sites) || ListedNetworks.INSTANCE.refuses(ip);
     }
 
-    /** @return {@link #isBanned} of a ban over everything alone, for traffic no narrower ban refuses */
+    /** @return {@link #isBanned} but for a ban of the sites alone, for traffic no narrower ban refuses */
     public boolean isBannedFromEverything(@NonNull String ip) {
-        return this.refuses(ip, Refused::everything);
+        return this.refuses(ip, Refused::everything) || ListedNetworks.INSTANCE.refuses(ip);
     }
 
     /** AIDEV-NOTE: the protections are asked only of an address with a ban: one protected after it is free at once. */

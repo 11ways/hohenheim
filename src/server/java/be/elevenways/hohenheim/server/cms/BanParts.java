@@ -253,14 +253,20 @@ public final class BanParts {
     /** The names one recent-miss line spells out before "and N more". */
     private static final int MISSED_NAMES_SHOWN = 2;
 
-    /** The Recent misses and Never block cards under the list. */
+    /** The Recent misses, Never block and listed networks cards under the list. */
     private static @NonNull WidgetTree belowList(@NonNull ListScope scope) {
         Conduit conduit = scope.accessContext().conduit();
         if (conduit == null) {
             return WidgetTree.empty();
         }
-        return new WidgetTree(List.of(AdminDashboard.section(recentMissesCard(conduit)),
+        List<WidgetInstance> sections = new ArrayList<>(List.of(AdminDashboard.section(recentMissesCard(conduit)),
             AdminDashboard.section(neverBlockCard(conduit))));
+        WidgetInstance listed = ListedWords.card(conduit, scope.searchTerm());
+        if (listed != null) {
+            // First when the list is searched for an address that lies in one: it has no ban to find.
+            sections.add(ListedWords.of(scope.searchTerm()) == null ? sections.size() : 0, AdminDashboard.section(listed));
+        }
+        return new WidgetTree(sections);
     }
 
     /**

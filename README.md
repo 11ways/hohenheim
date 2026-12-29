@@ -378,6 +378,7 @@ that wrapper):
         "bans_enabled":               true,
         "never_ban":                  [],  // one operator IP, CIDR or hostname per item
         "nftables_enabled":           false,
+        "spamhaus_drop_enabled":      true,  // refuse the networks on Spamhaus's DROP list
         "nftables_ports":             "80,443",
         "auto_ban_ttl_hours":         720,
         "auto_ban_person_hours":      1,
@@ -1051,6 +1052,18 @@ dropped by the chain `banned` (input hook, priority -10) on the TCP ports in `nf
 (22) or DNS (53). Timed bans use per-element
 timeouts, so the kernel expires them on its own; the bans table stays the
 source of truth and is resynced into the kernel at boot.
+
+**Networks run by criminals.** Hohenheim refuses the networks on
+[Spamhaus's DROP list](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) (credit: The
+Spamhaus Project), which it reads itself once a day; `spamhaus_drop_enabled` off stops it. They
+are no bans: they stand in no list of bans, count nowhere as one and are reported to nobody. With
+`nftables_enabled` the kernel drops every packet of them (sets `listed_v4` and `listed_v6`, chains
+`listed` and `listed_card_<interface>`, which count), the answers to connections opened INTO such a
+network included; the proxy refuses them either way. A network is let in as a whole when it holds an
+address of this installation, one on `never_ban`, a linked or needed server, a server of Cloudflare
+or Fastly, or an address somebody signed in from. A new list replaces the old one only when it is
+whole. One that could not be renewed for a week is reported and stays in force until a month went by.
+The list, the last try and the count lie in `spamhaus-drop` in the data directory.
 
 **Sudoers requirement.** nftables enforcement applies and lists its rulesets
 through the privileged helper's `nft-apply` and `nft-list` verbs as root

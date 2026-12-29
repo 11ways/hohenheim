@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.KnownPeople;
 import be.elevenways.hohenheim.server.security.LinkedServerHostnames;
+import be.elevenways.hohenheim.server.security.ListedNetworks;
 import be.elevenways.hohenheim.server.security.NeededServers;
 import be.elevenways.hohenheim.server.security.NeverBanHostnames;
 import be.elevenways.hohenheim.server.security.SharedLifts;
@@ -24,6 +25,7 @@ import java.util.List;
  * elements), resyncs the kernel sets when a firewall call failed since the last
  * resync, and re-resolves never_ban hostname entries as an hourly safety net;
  * setting changes also refresh asynchronously. DNS never runs on a request/ban path.
+ * The networks run by criminals are renewed and counted ({@link ListedNetworks}).
  * Last, the servers sharing the spam service hear of lifts and are heard ({@link SharedLifts}).
  */
 public class SecuritySweep extends ScheduledTask {
@@ -79,6 +81,7 @@ public class SecuritySweep extends ScheduledTask {
             Blast.log("TASK: SecuritySweep resynced the firewall's ban sets: a firewall call failed or a protection changed");
         }
         KnownPeople.INSTANCE.forget();
+        ListedNetworks.INSTANCE.refresh();
         SharedLifts.INSTANCE.sweep();
         BanService.INSTANCE.learnUses();
     }

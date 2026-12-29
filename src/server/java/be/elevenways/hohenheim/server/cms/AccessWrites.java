@@ -531,6 +531,10 @@ public final class AccessWrites {
             }
             List<Row> blocking = BanService.INSTANCE.blockingNow(ip);
             for (Row ban : blocking) BanService.INSTANCE.lift(ban, who);
+            Microcopy listed = ListedWords.of(ip);
+            if (listed != null) {
+                return HohenheimMicrocopy.HOHENHEIM.of("ban_set_listed").withArg("ip", ip).withArg("listed", listed);
+            }
             return HohenheimMicrocopy.HOHENHEIM.of(blocking.isEmpty() ? "ban_set_nothing" : "ban_set_lifted")
                 .withArg("ip", ip);
         }
