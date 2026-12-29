@@ -1,0 +1,12 @@
+{#- What differs between what a master remembers of a linked server that was put back to an earlier state and what that
+    server has now, one sentence each, then the button that takes that in; inside the card of what it remembers. -#}
+{% declare widget: WidgetInstance %}
+{% declare data: RestoredServer = null %}
+{% if data != null %}
+<div data-hh-restored-server>
+    {% each data.lines as line %}
+    <p>{{ line }}</p>
+    {% /each %}
+    {% if data.goOn != null %}{% render "zenitcms:action/invoke" var:action=data.goOn %}{% /if %}
+</div>
+{% /if %}

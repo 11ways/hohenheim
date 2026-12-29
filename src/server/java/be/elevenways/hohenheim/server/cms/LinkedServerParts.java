@@ -218,6 +218,34 @@ public final class LinkedServerParts {
         .command(CmsCommands.EXTERNAL)
         .register();
 
+    /** What going on with a restored server takes: the mark of the difference its page showed. */
+    static final String SEEN = "seen";
+
+    private static final FormSpec GO_ON_FORM = FormSpec.builder()
+        .add(StringField.builder(SEEN).required()
+            .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_go_on_seen")).build())
+        .build();
+
+    /** The input of {@link #GO_ON}, one component per form entry as the operation boot check requires. */
+    public record GoOnInput(@Nullable String seen) {
+    }
+
+    /** Goes on with what a server whose database was put back has now: this server's record of it becomes that. */
+    public static final Operation<ServerRow, GoOnInput, String> GO_ON = Operation.declare(
+            HohenheimIds.id("linked_server_go_on"))
+        .happened(OperationSentences.of("linked_server_go_on"))
+        .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_go_on"))
+        .icon(Icon.of("clock-rotate-left"))
+        .one(SUBJECT)
+        .notForAssistants(NOT_FOR_ASSISTANTS)
+        .gate(HohenheimSources.OPERATOR)
+        .input(OperationInput.of(GO_ON_FORM, GoOnInput.class, values -> new GoOnInput(
+            values.get(SEEN) instanceof String seen ? seen : null)))
+        .result(String.class)
+        .facts(OperationFact.REACHES_OUTSIDE)
+        .command(CmsCommands.EXTERNAL)
+        .register();
+
     static {
         OperationHandlers.loader(SUBJECT, LinkedServerParts::load);
         OperationHandlers.attach(ADD)
@@ -248,6 +276,14 @@ public final class LinkedServerParts {
         OperationHandlers.attach(REMOVE)
             .applies(row -> !row.own())
             .handle(call -> LinkedServers.remove(linked(call.subject())).token());
+        OperationHandlers.attach(GO_ON)
+            .applies(row -> row.link() == LinkState.RESTORED)
+            .handle(call -> {
+                Row server = linked(call.subject());
+                ClusterRecords.goOn(server.get(LinkedServerModel.ID),
+                    Objects.requireNonNullElse(call.input().seen(), ""));
+                return String.valueOf((Object) server.get(LinkedServerModel.NAME));
+            });
     }
 
     private LinkedServerParts() {

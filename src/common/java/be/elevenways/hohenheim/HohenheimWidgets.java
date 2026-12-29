@@ -124,6 +124,11 @@ public final class HohenheimWidgets {
     public static final DisplayWidget REMEMBERED = register("remembered", HohenheimTemplateIds.WIDGET_REMEMBERED,
         HohenheimMicrocopy.LINKED_SERVER.of("linked_server_remembered"), "database");
 
+    /** What differs with a linked server that was put back to an earlier state, and the button taking in what it has. */
+    public static final DisplayWidget RESTORED_SERVER = register("restored_server",
+        HohenheimTemplateIds.WIDGET_RESTORED_SERVER,
+        HohenheimMicrocopy.LINKED_SERVER.of("linked_server_go_on"), "clock-rotate-left");
+
     /** A game package's players card on the Play tab: who is online, each with the package's actions in a menu. */
     public static final DisplayWidget GAME_PLAYERS = register("game_players", HohenheimTemplateIds.WIDGET_GAME_CARD,
         HohenheimMicrocopy.INSTANCE_PLAY.of("game_players_card"), "users");

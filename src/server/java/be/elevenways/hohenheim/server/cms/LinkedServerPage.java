@@ -19,6 +19,7 @@ import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.util.BlastString;
+import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelCluster;
@@ -163,7 +164,7 @@ final class LinkedServerPage {
         List<WidgetInstance> bands = new ArrayList<>();
         bands.add(AdminDashboard.section(factsCard(facts)));
         if (manages) {
-            bands.addAll(remembered(linked, conduit, locales, resolver));
+            bands.addAll(remembered(linked, server, access, conduit, locales, resolver));
         }
         return new WidgetTree(bands);
     }
@@ -178,7 +179,10 @@ final class LinkedServerPage {
      * keeps a record of with their counts and the kinds the two versions do not share, as a card; then how changes
      * arrive, in muted words under it.
      */
-    private static @NonNull List<WidgetInstance> remembered(@NonNull Row linked, @Nullable Conduit conduit,
+    private static @NonNull List<WidgetInstance> remembered(@NonNull Row linked,
+                                                            LinkedServerParts.@NonNull ServerRow row,
+                                                            @NonNull AccessContext access,
+                                                            @Nullable Conduit conduit,
                                                             @NonNull LocaleChain locales,
                                                             @Nullable MessageResolver resolver) {
         String name = String.valueOf((Object) linked.get(LinkedServerModel.NAME));
@@ -204,11 +208,16 @@ final class LinkedServerPage {
             kinds.add(kind.kind());
         }
         Instant inStep = linked.get(LinkedServerModel.IN_STEP_SINCE);
-        Microcopy lead = LinkState.of(linked) == LinkState.RESTORED
+        boolean restored = ClusterRecords.wentBack(linked);
+        Microcopy lead = restored
             ? HohenheimMicrocopy.LINKED_SERVER.of("linked_server_remembers_restored").withArg("name", name)
             : inStep == null ? HohenheimMicrocopy.LINKED_SERVER.of("linked_server_remembers_not_yet")
             : HohenheimMicrocopy.LINKED_SERVER.of("linked_server_in_step_since").withArg("since", inStep);
         List<WidgetInstance> body = new ArrayList<>();
+        if (restored) {
+            body.add(new WidgetInstance(HohenheimWidgets.RESTORED_SERVER.id(), Map.of())
+                .withData(RestoredCard.of(linked, row, panel, conduit, access, locales, resolver)));
+        }
         body.add(new WidgetInstance(HohenheimWidgets.REMEMBERED.id(), Map.of()).withData(List.copyOf(kinds)));
         List<String> skipped = new ArrayList<>();
         for (Identifier kind : ClusterRecords.kinds(linked.get(LinkedServerModel.SKIPPED))) {
@@ -316,6 +325,12 @@ final class LinkedServerPage {
         @Override
         public boolean visibleFor(LinkedServerParts.@NonNull ServerRow server, @NonNull AccessContext access) {
             return managedOf(server) != null;
+        }
+
+        /** The press the server's own page draws in its card, this tab carrying it as an overview declares none. */
+        @Override
+        public @NonNull List<PanelAction<LinkedServerParts.ServerRow>> actions() {
+            return List.of(RestoredCard.GO_ON);
         }
 
         @Override

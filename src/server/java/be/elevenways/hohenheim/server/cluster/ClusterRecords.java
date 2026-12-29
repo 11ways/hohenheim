@@ -17,7 +17,11 @@ import be.elevenways.zenit.common.orm.lease.Lease;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.peer.PeerDifference;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.server.peer.PeerSync;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -46,9 +50,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * AIDEV-NOTE: what is kept of the outcome lives on the linked server's row: IN_STEP_SINCE (set when a sync leaves every
  * kind in step after none was, cleared once a kind went back), WENT_BACK (the kinds whose generation went below the
- * kept one: that server's database was restored; core applies nothing for them until the link is removed),
- * RESTORED_AT (the one restored alert's compare-and-set mark) and SKIPPED (the kinds one build shares and the other
- * does not). A kind the far end kept changing during every transfer is left for the next round and changes none of
+ * kept one: that server's database was restored; core applies nothing for them until a person goes on with what that
+ * server has now, {@link #goOn}, or removes the link), RESTORED_AT (the one restored alert's compare-and-set mark,
+ * cleared by going on, so a later restore alerts again) and SKIPPED (the kinds one build shares and the other does
+ * not). A kind the far end kept changing during every transfer is left for the next round and changes none of
  * them. Nothing of a document is ever logged: a failed sync is logged by its exception's class and first frame here,
  * with its message only where its type says the words are its own (LinkWire's), once per cause (Coalesced).
  *
@@ -158,6 +163,98 @@ public final class ClusterRecords {
         return kinds;
     }
 
+    /** @return whether that server's database was put back and nothing of it is taken in until a person decides */
+    public static boolean wentBack(@NonNull Row server) {
+        return !kinds(server.get(LinkedServerModel.WENT_BACK)).isEmpty();
+    }
+
+    /**
+     * Asks a server whose database was put back what it has now, against what this server keeps of it; writes nothing.
+     *
+     * @return null when it does not answer, refuses or answers unreadably: nothing is known then
+     */
+    public static @Nullable PeerDifference compare(@NonNull Row server) {
+        try {
+            return PeerRecords.compare(peerKey(server), wireOf(server));
+        } catch (LinkWire.Failed failed) {
+            Blast.log("CLUSTER: what", server.get(LinkedServerModel.NAME), "has now is not known -",
+                failed.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Goes on with what a server whose database was put back has now: this server's record of it becomes that, on the
+     * calling thread, under the server's own lease. That server is only read. A sync is asked after it. Every refusal
+     * is judged before the first write; the kinds are then taken in one by one, and the marks go last, so a call cut
+     * short between two kinds leaves the server marked and pressing again finishes it.
+     *
+     * @param seen the {@link PeerDifference#mark} of the difference the person was shown
+     * @throws Violations in words, nothing written, when that server lost other things than the person was shown, one
+     *                    of them may not be forgotten, it does not answer, or it kept changing
+     */
+    public static void goOn(@NonNull UUID id, @NonNull String seen) {
+        Lease lease = Leases.of(Models.get(LinkedServerModel.class).getResolvedDatasource())
+            .acquire(SYNC_LEASES.key(id), LEASE_WAIT_SECONDS);
+        if (lease == null) {
+            throw new DomainRefusal(ZenitRefusalReason.IN_PROGRESS, "Another sync of the linked server runs",
+                HohenheimMicrocopy.LINKED_SERVER.of("linked_server_go_on_busy"));
+        }
+        try {
+            Row server = LinkedServers.byId(id);
+            if (server == null || LinkedServers.roleOf(server) != LinkRole.MANAGES) {
+                throw new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "no such managed server");
+            }
+            String name = String.valueOf((Object) server.get(LinkedServerModel.NAME));
+            if (!wentBack(server)) {
+                throw refused("linked_server_go_on_not_restored", name);
+            }
+            if (LinkedServers.stopsSending(server)) {
+                throw refused("linked_server_go_on_silent", name);
+            }
+            PeerSync taken;
+            try {
+                taken = PeerRecords.accept(peerKey(server), wireOf(server), difference -> {
+                    if (!difference.unread().isEmpty()) {
+                        throw refused("linked_server_go_on_moving", name);
+                    }
+                    if (!difference.mark().equals(seen)) {
+                        throw refused("linked_server_go_on_changed", name);
+                    }
+                    RestoredRecords.of(server, difference).refuseLoss();
+                });
+            } catch (LinkWire.Failed failed) {
+                Blast.log("CLUSTER: going on with", name, "was not possible -", failed.getMessage());
+                if (failed instanceof LinkWire.Unanswered silent) {
+                    LinkedServers.failed(server, silent.failure());
+                }
+                throw refused("linked_server_go_on_silent", name);
+            }
+            if (taken.models().stream().anyMatch(model -> model.outcome() != PeerSync.Outcome.TAKEN)) {
+                throw refused("linked_server_go_on_moving", name);
+            }
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(id))
+                .assign(LinkedServerModel.WENT_BACK, null)
+                .assign(LinkedServerModel.RESTORED_AT, null)
+                .assign(LinkedServerModel.IN_STEP_SINCE, Now.instant())
+                .updateAll();
+            if (taken.of(GitProviderModel.MODEL_ID) != null) {
+                ConnectionHandOvers.changed();
+            }
+        } finally {
+            lease.release();
+        }
+        request(id);
+    }
+
+    private static @NonNull Violations refused(@NonNull String key, @NonNull String name) {
+        return Violations.ofForm(HohenheimMicrocopy.LINKED_SERVER.of(key).withArg("name", name));
+    }
+
+    private static @NonNull LinkWire wireOf(@NonNull Row server) {
+        return new LinkWire(server.get(LinkedServerModel.BASE_URL), server.get(LinkedServerModel.LINK_KEY));
+    }
+
     /** One sync of one server, holding its lease; a server gone or no longer managed from here is forgotten. */
     private static void sync(@NonNull UUID id) {
         Lease lease = Leases.of(Models.get(LinkedServerModel.class).getResolvedDatasource())
@@ -178,8 +275,7 @@ public final class ClusterRecords {
             }
             PeerSync outcome;
             try {
-                outcome = PeerRecords.sync(peerKey(server), new LinkWire(server.get(LinkedServerModel.BASE_URL),
-                    server.get(LinkedServerModel.LINK_KEY)));
+                outcome = PeerRecords.sync(peerKey(server), wireOf(server));
             } catch (LinkWire.Unanswered silent) {
                 if (server.get(LinkedServerModel.FAILING_SINCE) == null) {
                     Blast.log("CLUSTER:", server.get(LinkedServerModel.NAME), "did not answer a sync -",

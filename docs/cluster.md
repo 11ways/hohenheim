@@ -241,6 +241,13 @@ state. Nothing is taken in for that kind, nothing kept changes and nothing is re
 (`linked_server_restored`), once. Kinds one version shares and the other does not are named on the server's page
 and never guessed.
 
+That server's page then asks it, each time it is opened, what it has now, and says what only the master still
+remembers. "Go on with what <name> has now" (administrators only, never an assistant) makes the master's record equal to
+that: the dialog names what is forgotten, a press after that server lost anything else is refused, and so is one while a
+lost app or address is half of a move between the two that has not ended. Nothing changes on that server; the mark is
+cleared, so a later restore alerts again. A restored server's code counters went back too: it can hand out a number it
+gave to a record it lost, which nothing prevents yet.
+
 The master's database now holds the full definitions of the servers it manages (encrypted at rest with the master's
 keyring), never their secrets: a password, key or token a field declares secret or encrypted, and a secret value
 inside a JSON field, stays on the server that owns it, and whatever needs one (a database server's superuser, a

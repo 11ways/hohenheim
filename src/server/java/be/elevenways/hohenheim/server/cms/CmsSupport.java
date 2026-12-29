@@ -444,6 +444,14 @@ public final class CmsSupport {
             }
             return PageActions.tabButton(request, resource, record, tabSlug, action, ReturnPath.of(pageUrl));
         }
+        return tabOffer(request, action, resource, record, tabSlug, item, pageUrl);
+    }
+
+    /** @return a tab's ROW action over a record of any type as this viewer is offered it, null when not offered */
+    static <T> @Nullable InvokeActionState tabOffer(@NonNull PanelRequest request, @NonNull PanelAction<T> action,
+                                                    @NonNull PanelEntry resource, @NonNull T record,
+                                                    @NonNull String tabSlug, @Nullable String item,
+                                                    @NonNull String pageUrl) {
         for (RowOffer offer : PanelActionOffers.tabOffers(List.of(action), resource, record, tabSlug, item, request,
                 ReturnPath.of(pageUrl))) {
             if (offer.invoke() != null) {

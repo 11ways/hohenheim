@@ -103,6 +103,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier WIDGET_TENANT_USAGE = Identifier.of("hohenheim", "cms/widget-tenant-usage");
     public static final Identifier WIDGET_JOIN_CODE = Identifier.of("hohenheim", "cms/widget-join-code");
     public static final Identifier WIDGET_REMEMBERED = Identifier.of("hohenheim", "cms/widget-remembered");
+    public static final Identifier WIDGET_RESTORED_SERVER =
+        Identifier.of("hohenheim", "cms/widget-restored-server");
     public static final Identifier WIDGET_HOST_DRIVES = Identifier.of("hohenheim", "cms/widget-host-drives");
     public static final Identifier WIDGET_HOST_DEVICES = Identifier.of("hohenheim", "cms/widget-host-devices");
     /** A server's temperatures and fans under its drives (board FO187, CoolingView). */

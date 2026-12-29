@@ -69,7 +69,13 @@ public final class TabPresses {
                                                            @NonNull Map<String, String> fields,
                                                            @NonNull AccessContext access) {
         assertThat(action).as("the button is drawn").isNotNull();
-        String[] address = action.target().toString().split("\\?", 2);
+        return pressAt(action.target().toString(), fields, access);
+    }
+
+    /** Posts the button a page drew with this address, confirmed, with the fields its dialog asks. */
+    public static PanelResourceCalls.@NonNull Answer pressAt(@NonNull String target, @NonNull Map<String, String> fields,
+                                                             @NonNull AccessContext access) {
+        String[] address = target.split("\\?", 2);
         String[] path = address[0].split("/");
         EndpointConduit conduit = EndpointConduit.at(address[0])
             .withAttribute(ConduitAttributes.PRINCIPAL, access.principal())

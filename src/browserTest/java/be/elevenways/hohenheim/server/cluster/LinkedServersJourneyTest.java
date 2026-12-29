@@ -824,7 +824,7 @@ class LinkedServersJourneyTest {
             copy(kuifjeDb, earlier);
             kuifje = boot(directory, kuifjeDb, false, reporter);
             relay.retarget(kuifje.port());
-            after("site ", kuifje.ask("site after-copy"));
+            String afterCopy = after("site ", kuifje.ask("site after-copy"));
             settle(kuifje);
             String keptBeforeRestore = kept(peer);
             kuifje.close();
@@ -848,6 +848,56 @@ class LinkedServersJourneyTest {
             assertThat(count("linked_server_restored_subject") - restoredBefore).as("step 6: one alert, once")
                 .isEqualTo(1);
             assertThat(kept(peer)).as("step 6: nothing kept changes").isEqualTo(keptBeforeRestore);
+
+            // 6b. Kuifje's page on the master, as it is opened, asks Kuifje what it has now and says what only the
+            //     master still remembers; the button's dialog names what is forgotten. A Kuifje that does not answer is
+            //     said so, with no button.
+            relay.retarget(closedPort());
+            String unknown = serverPage(peer);
+            assertThat(unknown).as("step 6b: a silent Kuifje").contains("What differs is not known: Kuifje did not")
+                .doesNotContain("linked_server_go_on?");
+            relay.retarget(kuifje.port());
+            String differs = serverPage(peer);
+            assertThat(differs).as("step 6b: what only the master remembers")
+                .containsPattern("Robbedoes remembers 1 \\w+ that Kuifje no longer has: after-copy\\.")
+                .contains("Go on with what Kuifje has now");
+            assertThat(kept(peer)).as("step 6b: opening the page writes nothing").isEqualTo(keptBeforeRestore);
+
+            // 6c. Kuifje loses one more site after the page was opened: the press is refused, nothing is forgotten.
+            assertThat(kuifje.ask("unsite " + early)).startsWith("unsite ");
+            settle(kuifje);
+            Matcher shown = Pattern.compile("_item=([0-9a-f]+)").matcher(goOnAddress(differs));
+            assertThat(shown.find()).as("step 6c: the button carries what was shown").isTrue();
+            Violations notShown = assertThrows(Violations.class,
+                () -> ClusterRecords.goOn(UUID.fromString(peer), shown.group(1)));
+            assertThat(english(notShown.all().getFirst().message())).as("step 6c: refused in words")
+                .isEqualTo("What Kuifje no longer has is not what you were shown. Look at its page again; nothing was"
+                    + " forgotten.");
+            assertThat(kept(peer)).as("step 6c: not what was shown, nothing forgotten").isEqualTo(keptBeforeRestore);
+            assertThat(stateOf(only())).as("step 6c: still restored").isEqualTo(LinkState.RESTORED);
+
+            // 6d. Shown both, the press makes the master's record exactly what Kuifje has: in step, no attention item,
+            //     and the mark of the one alert is gone, so a later restore alerts again.
+            String both = serverPage(peer);
+            assertThat(both).as("step 6d: both are named")
+                .containsPattern("remembers 2 \\w+ that Kuifje no longer has: after-copy, early-site\\.");
+            assertThat(TabPresses.pressAt(goOnAddress(both), Map.of(), TenantConduits.operator()).status())
+                .as("step 6d: pressed").isEqualTo(200);
+            awaitSyncs();
+            assertThat(PeerRecords.read(peer, SiteModel.MODEL_ID, afterCopy)).as("step 6d: forgotten").isNull();
+            assertThat(kept(peer)).as("step 6d: what Kuifje has now").isEqualTo(kuifje.ask("counts"));
+            assertThat(stateOf(only())).as("step 6d: in step").isEqualTo(LinkState.REACHABLE);
+            assertThat((Object) only().get(LinkedServerModel.IN_STEP_SINCE)).as("step 6d: since now").isNotNull();
+            assertThat((Object) only().get(LinkedServerModel.RESTORED_AT)).as("step 6d: a later restore alerts")
+                .isNull();
+            List<AttentionItem> decided = new ArrayList<>();
+            ClusterAttention.linkedServers(decided);
+            assertThat(decided).as("step 6d: nothing needs attention").isEmpty();
+            assertThat(serverPage(peer)).as("step 6d: nothing is left to decide").contains("In step since")
+                .doesNotContain("linked_server_go_on?");
+            after("site ", kuifje.ask("site after-going-on"));
+            settle(kuifje);
+            assertThat(kept(peer)).as("step 6d: and its changes arrive again").isEqualTo(kuifje.ask("counts"));
 
             // 7. Refusals at the three calls. An administrator signed in on Kuifje (a session cookie, never a link
             //    key) is refused 403 before any call answers: the framework's CSRF guard exempts a self-authenticating
@@ -3011,6 +3061,22 @@ class LinkedServersJourneyTest {
             slugs.add(links.group(1));
         }
         return List.copyOf(slugs);
+    }
+
+    /** @return the master's page of a linked server, as its administrator opens it */
+    private static String serverPage(String peer) {
+        HttpResponse<String> page = asAdministrator("/admin/" + HohenheimSlugs.SERVERS + "/" + peer + "/page/"
+            + RecordOverview.SLUG);
+        assertThat(page.statusCode()).as("the server's page").isEqualTo(200);
+        return page.body();
+    }
+
+    /** @return where the page's Go on button posts, the mark it was drawn with included, as its data escapes it */
+    private static String goOnAddress(String page) {
+        Matcher address = Pattern.compile("\"(/admin/" + HohenheimSlugs.SERVERS
+            + "/[^\"]*linked_server_go_on\\?[^\"]*)\"").matcher(page);
+        assertThat(address.find()).as("the page offers to go on").isTrue();
+        return address.group(1).replace("&amp;", "&").replace("\\u0026", "&");
     }
 
     /** @return Kuifje's current allocated codes */
