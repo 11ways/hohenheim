@@ -50,6 +50,8 @@ public final class HohenheimSystemPurposes {
     public static final @NonNull SystemPurpose IMAGE_FOLLOW = declare("image_follow");
     /** A join code redeemed by another Hohenheim: the code was the gate, and the row of its master is made. */
     public static final @NonNull SystemPurpose CLUSTER_JOIN = declare("cluster_join");
+    /** A server put back to an earlier state giving up the code numbers its master says it was granted before. */
+    public static final @NonNull SystemPurpose CLUSTER_CODES = declare("cluster_codes");
     /**
      * Hohenheim putting its own spam service online at boot for an install whose former child process it replaces,
      * and starting that app in the background after a choice: under its own authority, which may pick the "Spam

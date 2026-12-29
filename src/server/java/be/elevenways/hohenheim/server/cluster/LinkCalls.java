@@ -283,6 +283,17 @@ final class LinkCalls {
         return call(baseUrl, ClusterEndpoints.SFTP, body, key);
     }
 
+    /**
+     * @param key the key this server presents to the server it manages
+     * @return the answer of the managed server at {@code baseUrl}, found put back to an earlier state, to its master
+     *         telling how far it ever granted it code numbers; it waits a tool call's deadline, that server asking
+     *         its master for fresh numbers in it
+     */
+    static @NonNull Answer codesGranted(@NonNull String baseUrl, @NonNull String key,
+                                        @NonNull Map<String, Object> body) {
+        return send(request(baseUrl, ClusterEndpoints.CODES_GRANTED, body, key), toolFetcher());
+    }
+
     private static @NonNull Answer call(@NonNull String baseUrl, @NonNull Endpoint<?> endpoint,
                                         @NonNull Map<String, Object> body, @Nullable String key) {
         return send(request(baseUrl, endpoint, body, key), fetcher());

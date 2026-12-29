@@ -122,6 +122,7 @@ import be.elevenways.zenit.common.operation.OperationResult;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.code.CodeGrantModel;
+import be.elevenways.zenit.common.orm.code.CodeGrants;
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
 import be.elevenways.zenit.common.orm.code.RecordCodeKinds;
 import be.elevenways.zenit.common.orm.code.RecordCodeModel;
@@ -829,6 +830,9 @@ class LinkedServersJourneyTest {
             relay.retarget(kuifje.port());
             String afterCopy = after("site ", kuifje.ask("site after-copy"));
             settle(kuifje);
+            String lostCode = PeerRecords.read(peer, SiteModel.MODEL_ID, afterCopy).code();
+            long granted = CodeGrants.highest(Models.get(LinkedServerModel.class).getResolvedDatasource(), peer, null)
+                .get(SiteModel.CODE.prefix());
             String keptBeforeRestore = kept(peer);
             kuifje.close();
             Path restored = directory.resolve("kuifje-restored.db");
@@ -851,6 +855,8 @@ class LinkedServersJourneyTest {
             assertThat(count("linked_server_restored_subject") - restoredBefore).as("step 6: one alert, once")
                 .isEqualTo(1);
             assertThat(kept(peer)).as("step 6: nothing kept changes").isEqualTo(keptBeforeRestore);
+            assertThat(Files.readString(directory.resolve("Kuifje.log"))).as("step 6: told how far it was granted"
+                + " numbers, Kuifje closed the blocks that went back").contains("was put back to an earlier state;");
 
             // 6b. Kuifje's page on the master, as it is opened, asks Kuifje what it has now and says what only the
             //     master still remembers; the button's dialog names what is forgotten. A Kuifje that does not answer is
@@ -897,6 +903,10 @@ class LinkedServersJourneyTest {
             String site = after("site ", kuifje.ask("site after-going-on"));
             settle(kuifje);
             assertThat(kept(peer)).as("step 6d: and its changes arrive again").isEqualTo(kuifje.ask("counts"));
+            String nextCode = PeerRecords.read(peer, SiteModel.MODEL_ID, site).code();
+            assertThat(SiteModel.CODE.number(nextCode)).as("step 6d: THE ASSERTION, %s lies above all Kuifje"
+                + " was granted before, so %s, the code of the site it lost, names no other", nextCode, lostCode)
+                .isGreaterThan(granted);
 
             // 6e. Only the number of the sites went back: nothing differs, and going on is still offered, for only it
             //     ends the state. After the page was opened a site of Kuifje changes and one check of Kuifje gets no

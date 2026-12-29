@@ -10,7 +10,7 @@
 # credential and answer keys (ClusterSftp.shapes; the word inside its answer is MasterWord's, as a carried call's),
 # and the speed read's rows and the speed state kind's entry (SpeedHeld.shapes, SpeedStates.shapes), and
 # the read of a server's own updates (SystemHeld.shapes); other carried reads and state kinds are not rendered.
-# NOT rendered, so a change there is decided by hand: the join answer; the bodies and answers of codes, generations,
+# NOT rendered, so a change there is decided by hand: the join answer; the bodies and answers of codes, codes granted, generations,
 # run, frames, ask (outside checks), challenge, the hand-over calls (bring, renew, holders,
 # hand) and the move transfer steps (open, part, land, landing, abort); the settle and repoint answers; the keys
 # "preparing", "prepared" and "refusal" inside a move's answers and the stored refusal words' line format; the
@@ -43,11 +43,13 @@ decided 61d2cd15de8ad188 ignores three new fields of the shared kind hohenheim:n
 decided 70408c493a7cc539 ignores a new carried read hohenheim:server_system (an older managed server answers it as one it does not serve, which the page says as not known on that build) and four new fields of a kept server, security_updates, security_updates_at, security_updates_set_at and system: an older build drops a field it does not know, and one that a server does not send reads as never set and never read
 decided 883f16ed78e7adca ignores two new keys of the carried read hohenheim:server_system, rereading (its server started after its last reading) and restarting (when the restart under way was ordered): an older master draws the last reading as before, and a server that does not send them reads as neither
 decided e82a54b9a692b03e ignores (pinned late: they landed unpinned) two new fields of the shared kind hohenheim:storage_area, what a server knows its own area's data by (data_identity) and since when an app waits for it there (away_since), both null for every area before them and read by the server holding the area alone: an older master drops them, and a newer one reads nothing of them
+decided fdf002d3a616ef4d ignores a new call, codes/granted: a master tells a server it found put back to an earlier state how far it granted it code numbers; an older server answers it 404 and goes on numbering as it did, which the master reads as told
 shape call /api/cluster/ask
 shape call /api/cluster/call
 shape call /api/cluster/challenge
 shape call /api/cluster/changed
 shape call /api/cluster/codes
+shape call /api/cluster/codes/granted
 shape call /api/cluster/connection
 shape call /api/cluster/connection/hand
 shape call /api/cluster/connection/renew

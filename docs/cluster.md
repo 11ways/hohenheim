@@ -63,6 +63,7 @@ Linked servers are reached on the public internet only, unless the host declares
 | rows | `/api/cluster/rows` | the key of this server's master | one page of one kind's rows: `before`, `after` (the kind's generation around the page), `rows` (`key`, `code`, `title`, `document`) and `next` |
 | changed | `/api/cluster/changed` | the key of a server this one manages | `asked`; the master syncs that server |
 | codes | `/api/cluster/codes` | the key this server presents to its master; at joining also the master's `ticket` in the body | `blocks`: per prefix `prefix`, `first`, `last`; or `refusal` |
+| codes granted | `/api/cluster/codes/granted` | the key of this server's master, which found this server put back to an earlier state; `granted`: per prefix the highest number it ever granted it | `closed`: how many blocks this server closed; or `refusal` |
 | call | `/api/cluster/call` | the key of this server's master | `answer`: the carried call's answer as its surface's data; or `refusal` |
 | run | `/api/cluster/run` | the key of a server this one manages | `told`; the run the master carried there takes the state |
 | frames | `/api/cluster/frames` | the key of a server this one manages | `taken`: whether the master's live view goes on |
@@ -245,8 +246,12 @@ That server's page then asks it, each time it is opened, what it has now, and sa
 remembers. "Go on with what <name> has now" (administrators only, never an assistant) makes the master's record equal to
 that: the dialog names what is forgotten, a press after that server lost anything else is refused, and so is one while a
 lost app or address is half of a move between the two that has not ended. Nothing changes on that server; the mark is
-cleared, so a later restore alerts again. A restored server's code counters went back too: it can hand out a number it
-gave to a record it lost, which nothing prevents yet.
+cleared, so a later restore alerts again. A restored server's code counters went back too, so each
+exchange while the mark stands, and going on itself, tells that server per prefix the highest number its master granted
+it before the mark (codes granted): it closes its blocks up to there and takes fresh ones in one transaction, and told
+again it changes nothing. A call that failed is made again at the next exchange, and going on waits for it. A server on
+an older build answers 404 and goes on as it did. Not covered: what it numbered between its restore and that call, and a
+second restore before anyone went on (it is no new mark, so numbers of the fresh blocks can be given again).
 
 The master's database now holds the full definitions of the servers it manages (encrypted at rest with the master's
 keyring), never their secrets: a password, key or token a field declares secret or encrypted, and a secret value

@@ -220,6 +220,12 @@ public final class ClusterRecords {
             if (LinkedServers.stopsSending(server)) {
                 throw unread(name, LinkFailure.byToken(server.get(LinkedServerModel.LAST_FAILURE)));
             }
+            // Its mark goes with this, and nothing tells it after: it gives up the numbers it may have used first.
+            LinkFailure untold = ClusterCodes.tellGranted(server);
+            if (untold != null) {
+                LinkedServers.failed(server, untold);
+                throw unread(name, untold);
+            }
             PeerSync taken;
             try {
                 taken = PeerRecords.accept(peerKey(server), wireOf(server), difference -> {
@@ -318,6 +324,15 @@ public final class ClusterRecords {
                 return;
             }
             kept(server, outcome);
+            Row marked = LinkedServers.byId(id);
+            if (marked != null && wentBack(marked)) {
+                LinkFailure untold = ClusterCodes.tellGranted(marked);
+                if (untold != null) {
+                    // The mark stays, so the next sync tells it again.
+                    Blast.log("CLUSTER:", server.get(LinkedServerModel.NAME), "was put back and could not be told its"
+                        + " used code numbers -", untold.token());
+                }
+            }
             // It answered every call of the sync, so a mark saying it does not answer is asked again now.
             LinkedServers.heard(server);
         } finally {

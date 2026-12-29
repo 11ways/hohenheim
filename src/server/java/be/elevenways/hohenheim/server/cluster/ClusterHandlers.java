@@ -176,6 +176,15 @@ public final class ClusterHandlers {
             return new JsonResult<>(Map.of("asked", true));
         });
         serve(ClusterEndpoints.CODES, ClusterHandlers::codes);
+        serve(ClusterEndpoints.CODES_GRANTED, conduit -> asMaster(conduit, (master, caller) -> {
+            Map<String, Object> body = bodyOf(conduit);
+            Map<String, Long> granted = body == null ? null : ClusterCodes.grantedOf(body);
+            if (granted == null) {
+                return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+            }
+            return new JsonResult<>(Map.of("closed", ExecutionIdentity.supplyAsSystem(
+                HohenheimSystemPurposes.CLUSTER_CODES, () -> ClusterCodes.wentBack(master, granted))));
+        }));
         serve(ClusterEndpoints.CALL, ClusterHandlers::call);
         // The round of checks from outside asks here only for this server's master, as this server's own work.
         serve(ClusterEndpoints.ASK, conduit -> asMaster(conduit, (master, caller) -> {

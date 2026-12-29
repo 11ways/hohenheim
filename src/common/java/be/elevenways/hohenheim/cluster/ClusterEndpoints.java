@@ -120,6 +120,18 @@ public final class ClusterEndpoints {
         .build();
 
     /**
+     * A master tells this server, found put back to an earlier state, how far it ever granted it code numbers: this
+     * server hands out none up to there again. Only its master may; a build without it answers 404, unchanged.
+     */
+    public static final Endpoint<Object> CODES_GRANTED = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("cluster_codes_granted"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST).addStatic("api").addDelimiter()
+            .addStatic("cluster").addDelimiter().addStatic("codes").addDelimiter().addStatic("granted").build())
+        .authenticatesItself()
+        .rateLimit(LINK_LIMIT)
+        .build();
+
+    /**
      * A master carries a call about this server's things (an assistant's tool call, a panel's operation), naming the
      * person it speaks for and its word: only its master may, and the call runs here as that person, spoken for.
      */

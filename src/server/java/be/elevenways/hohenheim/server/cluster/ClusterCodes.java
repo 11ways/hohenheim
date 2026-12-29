@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
@@ -57,6 +58,15 @@ import java.util.UUID;
  * Removing a managed server's row, on any path, ends its grants in the same transaction (CodeGrants.released): its
  * codes then name nobody on the master, and its numbers are never handed out again.
  *
+ * AIDEV-NOTE: a server whose database was put back would hand out numbers it gave before, as its blocks went back too.
+ * Its master tells it how far it granted it numbers up to the moment it marked that ({@link #tellGranted}), at every
+ * sync until a person goes on with that server, and going on waits for it: that bound is fixed by the mark, so telling
+ * again closes nothing and no call that failed is ever the last. The server closes what lies up to there and holds
+ * fresh blocks in one transaction ({@link #wentBack}); with no fresh block to be had it closes them all the same, for
+ * a creation refused until its master answers is better than two things under one code. What it numbered between its
+ * restore and that call is not undone, and a second restore before anyone went on is no new mark: numbers of the
+ * fresh blocks it used before that one can then be given again.
+ *
  * AIDEV-NOTE: localized content: none; codes are not localized.
  *
  * @author Jelle De Loecker
@@ -67,6 +77,9 @@ public final class ClusterCodes {
     /** The fence every code allocation and every numbering switch holds until its transaction ends. */
     static final String SWITCH_KEY = LeaseKeys.singleton(HohenheimIds.id("cluster_codes"), "hohenheim:cluster_codes")
         .key();
+
+    /** The key of the numbers granted so far, per prefix, in the body of the call to a server put back. */
+    private static final String GRANTED = "granted";
 
     private static final SignedPathTokens.Claim<String> KEY_DIGEST = SignedPathTokens.Claim.text("key");
 
@@ -321,6 +334,46 @@ public final class ClusterCodes {
     }
 
     /**
+     * Hands out no number up to those its master ever granted it any more, this server's database having been put back
+     * to an earlier state: its blocks up to there close, and fresh ones are held in the same transaction.
+     *
+     * @param highest per prefix, the highest number its master granted it before it saw that
+     * @return how many blocks closed; none when it was told before
+     */
+    static int wentBack(@NonNull Row master, @NonNull Map<String, Long> highest) {
+        Datasource datasource = datasource();
+        List<CodeWant> wants = new ArrayList<>();
+        for (CodeWant want : CodeBlocks.wants(datasource, highest)) {
+            if (want.wanted() > 0 && highest.containsKey(want.prefix())) {
+                wants.add(want);
+            }
+        }
+        List<CodeBlock> fresh = List.of();
+        if (!wants.isEmpty()) {
+            try {
+                fresh = granted(master.get(LinkedServerModel.BASE_URL), master.get(LinkedServerModel.LINK_KEY), wants,
+                    null);
+            } catch (DomainRefusal refused) {
+                Blast.log("CLUSTER: no fresh code numbers from the master after this server was put back -",
+                    refused.getMessage());
+            }
+        }
+        List<CodeBlock> held = fresh;
+        int[] closed = {0};
+        datasource.withTransaction(transaction -> {
+            fence(datasource);
+            closed[0] = CodeBlocks.giveUp(datasource, peerKey(master), highest);
+            takeIn(datasource, master, held, false);
+        });
+        if (closed[0] > 0) {
+            Blast.log("CLUSTER: this server was put back to an earlier state;", closed[0], "block(s) of code numbers"
+                + " it may have used before are closed");
+        }
+        REFILL.ask();
+        return closed[0];
+    }
+
+    /**
      * Behind the fence, in the caller's transaction: keeps the blocks, and renumbers what lies outside them, unless
      * the master that granted them is no longer this server's (it left or joined another while the call ran).
      *
@@ -358,6 +411,27 @@ public final class ClusterCodes {
     }
 
     // --- The master's side ---
+
+    /**
+     * Tells a server marked as put back to an earlier state how far this server granted it code numbers before the
+     * mark, so it hands none of them out again; outside any transaction, for that server asks fresh ones in it.
+     *
+     * @return why it could not be told, to be asked again; null once it was, and for a build that does not know the
+     *         call (404), which goes on as it did
+     */
+    static @Nullable LinkFailure tellGranted(@NonNull Row server) {
+        Map<String, Long> highest = CodeGrants.highest(datasource(), peerKey(server),
+            server.get(LinkedServerModel.RESTORED_AT));
+        if (highest.isEmpty()) {
+            return null;
+        }
+        return switch (LinkCalls.codesGranted(server.get(LinkedServerModel.BASE_URL),
+                server.get(LinkedServerModel.LINK_KEY), Map.of(GRANTED, highest))) {
+            case LinkCalls.Answered answered -> answered.status() == 200 || answered.status() == 404 ? null
+                : LinkFailure.BAD_ANSWER;
+            case LinkCalls.Failed failed -> failed.failure();
+        };
+    }
 
     /** @return the ticket the join body carries: leave to grant numbers to the server whose row will have this id */
     static @NonNull String ticket(@NonNull UUID server, @NonNull String key) {
@@ -450,6 +524,24 @@ public final class ClusterCodes {
             wants.add(new CodeWant(prefix, left.longValue(), (int) wanted.longValue(), above.longValue()));
         }
         return wants;
+    }
+
+    /** @return per prefix this build declares, the number its master granted up to; null for anything unreadable */
+    static @Nullable Map<String, Long> grantedOf(@NonNull Map<String, Object> body) {
+        if (!(body.get(GRANTED) instanceof Map<?, ?> listed)) {
+            return null;
+        }
+        Map<String, Long> granted = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> each : listed.entrySet()) {
+            if (!(each.getKey() instanceof String prefix) || !(each.getValue() instanceof Number number)
+                    || number.longValue() < 1) {
+                return null;
+            }
+            if (RecordCodeKinds.byPrefix(prefix) != null) {
+                granted.put(prefix, number.longValue());
+            }
+        }
+        return granted;
     }
 
     /** @return the blocks as the codes call answers them */
