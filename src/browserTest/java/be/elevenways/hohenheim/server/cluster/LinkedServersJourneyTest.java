@@ -294,6 +294,9 @@ class LinkedServersJourneyTest {
     /** The model of task runs, whose code kind (TR) came after linked servers held rows of it. */
     private static final String RUNS = SystemTaskHistoryModel.MODEL_ID.toString();
 
+    /** What the master says once it went on with what a restored Kuifje has. */
+    private static final String GONE_ON = "This server now remembers what Kuifje has.";
+
     /** How a carried call of a relayed link names its stream, as the relay reads it. */
     private static final String STREAM_FIELD = "\"stream\":\"";
 
@@ -854,7 +857,8 @@ class LinkedServersJourneyTest {
             //     said so, with no button.
             relay.retarget(closedPort());
             String unknown = serverPage(peer);
-            assertThat(unknown).as("step 6b: a silent Kuifje").contains("What differs is not known: Kuifje did not")
+            assertThat(unknown).as("step 6b: a silent Kuifje")
+                .contains("What differs is not known: what Kuifje has now could not be read.")
                 .doesNotContain("linked_server_go_on?");
             relay.retarget(kuifje.port());
             String differs = serverPage(peer);
@@ -866,12 +870,8 @@ class LinkedServersJourneyTest {
             // 6c. Kuifje loses one more site after the page was opened: the press is refused, nothing is forgotten.
             assertThat(kuifje.ask("unsite " + early)).startsWith("unsite ");
             settle(kuifje);
-            Matcher shown = Pattern.compile("_item=([0-9a-f]+)").matcher(goOnAddress(differs));
-            assertThat(shown.find()).as("step 6c: the button carries what was shown").isTrue();
-            Violations notShown = assertThrows(Violations.class,
-                () -> ClusterRecords.goOn(UUID.fromString(peer), shown.group(1)));
-            assertThat(english(notShown.all().getFirst().message())).as("step 6c: refused in words")
-                .isEqualTo("What Kuifje no longer has is not what you were shown. Look at its page again; nothing was"
+            assertThat(pressed(goOnAddress(differs))).as("step 6c: refused in words")
+                .contains("What Kuifje no longer has is not what you were shown. Look at its page again; nothing was"
                     + " forgotten.");
             assertThat(kept(peer)).as("step 6c: not what was shown, nothing forgotten").isEqualTo(keptBeforeRestore);
             assertThat(stateOf(only())).as("step 6c: still restored").isEqualTo(LinkState.RESTORED);
@@ -881,8 +881,7 @@ class LinkedServersJourneyTest {
             String both = serverPage(peer);
             assertThat(both).as("step 6d: both are named")
                 .containsPattern("remembers 2 \\w+ that Kuifje no longer has: after-copy, early-site\\.");
-            assertThat(TabPresses.pressAt(goOnAddress(both), Map.of(), TenantConduits.operator()).status())
-                .as("step 6d: pressed").isEqualTo(200);
+            assertThat(pressed(goOnAddress(both))).as("step 6d: pressed").contains(GONE_ON);
             awaitSyncs();
             assertThat(PeerRecords.read(peer, SiteModel.MODEL_ID, afterCopy)).as("step 6d: forgotten").isNull();
             assertThat(kept(peer)).as("step 6d: what Kuifje has now").isEqualTo(kuifje.ask("counts"));
@@ -895,9 +894,55 @@ class LinkedServersJourneyTest {
             assertThat(decided).as("step 6d: nothing needs attention").isEmpty();
             assertThat(serverPage(peer)).as("step 6d: nothing is left to decide").contains("In step since")
                 .doesNotContain("linked_server_go_on?");
-            after("site ", kuifje.ask("site after-going-on"));
+            String site = after("site ", kuifje.ask("site after-going-on"));
             settle(kuifje);
             assertThat(kept(peer)).as("step 6d: and its changes arrive again").isEqualTo(kuifje.ask("counts"));
+
+            // 6e. Only the number of the sites went back: nothing differs, and going on is still offered, for only it
+            //     ends the state. After the page was opened a site of Kuifje changes and one check of Kuifje gets no
+            //     answer. Pressed while it is silent, the button says so; pressed once it answers, before any check
+            //     noticed, it goes on: neither loses anything. Pressed once more, it says that nothing is left.
+            wentBack(peer);
+            String same = serverPage(peer);
+            assertThat(same).as("step 6e: nothing differs").contains("What is remembered here is what Kuifje has now.");
+            String drawn = goOnAddress(same);
+            assertThat(kuifje.ask("describe " + site + " changed-while-open")).isEqualTo("ok");
+            settle(kuifje);
+            relay.retarget(closedPort());
+            LinkedServers.sweep();
+            awaitSyncs();
+            assertThat(stateOf(only())).as("step 6e: a check got no answer").isEqualTo(LinkState.NOT_ANSWERING);
+            assertThat(pressed(drawn)).as("step 6e: THE ASSERTION, silent, said in words")
+                .contains("What Kuifje has now could not be read, so nothing was changed.");
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(UUID.fromString(peer)))
+                .assign(LinkedServerModel.LAST_FAILURE, LinkFailure.OTHER_SERVER.token()).updateAll();
+            assertThat(pressed(drawn)).as("step 6e: another database answers there, never told as silence")
+                .contains("Another database answers at its address.");
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(UUID.fromString(peer)))
+                .assign(LinkedServerModel.LAST_FAILURE, LinkFailure.UNREACHABLE.token()).updateAll();
+            assertThat(ClusterRecords.wentBack(only())).as("step 6e: nothing was decided").isTrue();
+            assertThat(keptSite(peer, site)).as("step 6e: nor taken in").doesNotContain("changed-while-open");
+            relay.retarget(kuifje.port());
+            assertThat(pressed(drawn)).as("step 6e: THE ASSERTION, it answers again, so it goes on").contains(GONE_ON);
+            assertThat(keptSite(peer, site)).as("step 6e: what it has now").contains("changed-while-open");
+            assertThat(ClusterRecords.wentBack(only())).as("step 6e: decided").isFalse();
+            assertThat(pressed(drawn)).as("step 6e: pressed again, in words")
+                .contains("There is nothing to decide about Kuifje now.");
+            LinkedServers.sweep();
+            awaitSyncs();
+            assertThat(stateOf(only())).as("step 6e: in step").isEqualTo(LinkState.REACHABLE);
+
+            // 6f. Only a difference, nothing lost: said as such, and pressed it is taken in.
+            wentBack(peer);
+            assertThat(kuifje.ask("describe " + site + " changed-before")).isEqualTo("ok");
+            settle(kuifje);
+            String changed = serverPage(peer);
+            assertThat(changed).as("step 6f: one difference").contains("1 thing is different on Kuifje.")
+                .doesNotContain("that Kuifje no longer has");
+            assertThat(pressed(goOnAddress(changed))).as("step 6f: pressed").contains(GONE_ON);
+            awaitSyncs();
+            assertThat(keptSite(peer, site)).as("step 6f: taken in").contains("changed-before");
+            assertThat(stateOf(only())).as("step 6f: in step").isEqualTo(LinkState.REACHABLE);
 
             // 7. Refusals at the three calls. An administrator signed in on Kuifje (a session cookie, never a link
             //    key) is refused 403 before any call answers: the framework's CSRF guard exempts a self-authenticating
@@ -3069,6 +3114,28 @@ class LinkedServersJourneyTest {
             + RecordOverview.SLUG);
         assertThat(page.statusCode()).as("the server's page").isEqualTo(200);
         return page.body();
+    }
+
+    /** @return the page the administrator stands on after pressing a button of the master at its drawn address */
+    private static String pressed(String address) {
+        return ClusterJourneys.pressed(APP.port(), address).body();
+    }
+
+    /** Has the master find Kuifje's sites at a lower number than it keeps, as after a restore that lost nothing. */
+    private static void wentBack(String peer) {
+        PeerModelSyncModel syncs = Models.get(PeerModelSyncModel.class);
+        Row sites = syncs.find().noCache().where(PeerModelSyncModel.PEER.eq(peer))
+            .where(PeerModelSyncModel.MODEL.eq(SiteModel.MODEL_ID.toString())).first();
+        sites.set(PeerModelSyncModel.GENERATION, sites.get(PeerModelSyncModel.GENERATION) + 1000);
+        syncs.save(sites);
+        LinkedServers.sweep();
+        awaitSyncs();
+        assertThat(stateOf(only())).as("Kuifje's sites went back").isEqualTo(LinkState.RESTORED);
+    }
+
+    /** @return what the master keeps of a site of Kuifje */
+    private static String keptSite(String peer, String site) {
+        return PeerRecords.read(peer, SiteModel.MODEL_ID, site).document();
     }
 
     /** @return where the page's Go on button posts, the mark it was drawn with included, as its data escapes it */

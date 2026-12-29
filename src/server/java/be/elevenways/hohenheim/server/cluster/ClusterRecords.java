@@ -2,12 +2,14 @@ package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
@@ -20,7 +22,6 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.text.Texts;
-import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.peer.PeerDifference;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.server.peer.PeerSync;
@@ -168,6 +169,12 @@ public final class ClusterRecords {
         return !kinds(server.get(LinkedServerModel.WENT_BACK)).isEmpty();
     }
 
+    /** @return why there is nothing of that server to go on with, null when its database was put back */
+    public static @Nullable Microcopy whyNotGoOn(@NonNull Row server) {
+        return wentBack(server) ? null : words("linked_server_go_on_not_restored",
+            String.valueOf((Object) server.get(LinkedServerModel.NAME)));
+    }
+
     /**
      * Asks a server whose database was put back what it has now, against what this server keeps of it; writes nothing.
      *
@@ -190,8 +197,8 @@ public final class ClusterRecords {
      * short between two kinds leaves the server marked and pressing again finishes it.
      *
      * @param seen the {@link PeerDifference#mark} of the difference the person was shown
-     * @throws Violations in words, nothing written, when that server lost other things than the person was shown, one
-     *                    of them may not be forgotten, it does not answer, or it kept changing
+     * @throws DomainRefusal in words, nothing written, when that server lost other things than the person was shown,
+     *                       one of them may not be forgotten, it cannot be read, or it kept changing
      */
     public static void goOn(@NonNull UUID id, @NonNull String seen) {
         Lease lease = Leases.of(Models.get(LinkedServerModel.class).getResolvedDatasource())
@@ -206,11 +213,12 @@ public final class ClusterRecords {
                 throw new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "no such managed server");
             }
             String name = String.valueOf((Object) server.get(LinkedServerModel.NAME));
-            if (!wentBack(server)) {
-                throw refused("linked_server_go_on_not_restored", name);
+            Microcopy nothing = whyNotGoOn(server);
+            if (nothing != null) {
+                throw refused(nothing);
             }
             if (LinkedServers.stopsSending(server)) {
-                throw refused("linked_server_go_on_silent", name);
+                throw unread(name, LinkFailure.byToken(server.get(LinkedServerModel.LAST_FAILURE)));
             }
             PeerSync taken;
             try {
@@ -225,10 +233,11 @@ public final class ClusterRecords {
                 });
             } catch (LinkWire.Failed failed) {
                 Blast.log("CLUSTER: going on with", name, "was not possible -", failed.getMessage());
-                if (failed instanceof LinkWire.Unanswered silent) {
-                    LinkedServers.failed(server, silent.failure());
+                LinkFailure why = failed instanceof LinkWire.Unanswered silent ? silent.failure() : null;
+                if (why != null) {
+                    LinkedServers.failed(server, why);
                 }
-                throw refused("linked_server_go_on_silent", name);
+                throw unread(name, why);
             }
             if (taken.models().stream().anyMatch(model -> model.outcome() != PeerSync.Outcome.TAKEN)) {
                 throw refused("linked_server_go_on_moving", name);
@@ -247,8 +256,27 @@ public final class ClusterRecords {
         request(id);
     }
 
-    private static @NonNull Violations refused(@NonNull String key, @NonNull String name) {
-        return Violations.ofForm(HohenheimMicrocopy.LINKED_SERVER.of(key).withArg("name", name));
+    /** @param why why the calls to that server fail, null when it answered one with something else than its rows */
+    private static @NonNull DomainRefusal unread(@NonNull String name, @Nullable LinkFailure why) {
+        Microcopy unread = words("linked_server_go_on_unread", name);
+        return refused(why == null ? unread : Microcopy.sentences(List.of(unread, why.label())));
+    }
+
+    private static @NonNull DomainRefusal refused(@NonNull String key, @NonNull String name) {
+        return refused(words(key, name));
+    }
+
+    /**
+     * AIDEV-NOTE: a refusal, never Violations: the press is a button alone, and the words of a refused form value have
+     * no field to stand at there.
+     */
+    static @NonNull DomainRefusal refused(@NonNull Microcopy why) {
+        return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "Not gone on with a restored linked server",
+            why);
+    }
+
+    private static @NonNull Microcopy words(@NonNull String key, @NonNull String name) {
+        return HohenheimMicrocopy.LINKED_SERVER.of(key).withArg("name", name);
     }
 
     private static @NonNull LinkWire wireOf(@NonNull Row server) {

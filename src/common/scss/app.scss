@@ -734,6 +734,20 @@
         margin-block-end: var(--pl-space-md);
     }
 
+    // What differs on a linked server that was put back, then its button: set apart as a card's own blocks are, from
+    // each other and from the table of remembered kinds under them.
+    [data-hh-restored-server] {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: var(--pl-space-md);
+        margin-block-end: var(--pl-space-lg);
+
+        > p {
+            margin: 0;
+        }
+    }
+
     // A server's temperatures and fans (FO187 screen 1): the temperatures and the fans as two lists side by side, the
     // temperatures a little wider to hold the chevron beside Close to its limit, each with the lines under it a step
     // apart.

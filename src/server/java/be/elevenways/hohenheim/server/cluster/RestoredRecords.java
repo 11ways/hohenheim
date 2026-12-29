@@ -11,7 +11,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.peer.PeerDifference;
 import be.elevenways.zenit.server.peer.PeerRecords;
@@ -55,11 +55,11 @@ public final class RestoredRecords {
         return new RestoredRecords(server, difference);
     }
 
-    /** @throws Violations when a record that server lost is half of a move that has not ended */
+    /** @throws DomainRefusal when a record that server lost is half of a move that has not ended */
     void refuseLoss() {
         Microcopy why = this.whyNot();
         if (why != null) {
-            throw Violations.ofForm(why);
+            throw ClusterRecords.refused(why);
         }
     }
 

@@ -6,13 +6,16 @@ import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.zenit.auth.AuthKeys;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.test.TestSessions;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.session.Session;
 import be.elevenways.zenit.common.session.SessionToken;
 import be.elevenways.zenit.server.http.SessionCookies;
 import be.elevenways.zenit.server.operation.OperationPipeline;
@@ -71,14 +74,37 @@ public final class ClusterJourneys {
         return answer.substring(word.length());
     }
 
-    /** @return the master's answer on {@code port} to a page its administrator's browser asks, redirects not followed */
+    /** @return the master's answer on {@code port} to a page its administrator's browser asks, no redirect followed */
     static @NonNull HttpResponse<String> asAdministrator(int port, @NonNull String path) {
-        String cookie = SessionCookies.requestHeaderValue(Zenit.getSessionStore().get(
-            SessionToken.of(TestSessions.signedIn(TenantConduits.operatorUser().get(UserModel.ID)))));
-        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
-            .header("Cookie", cookie).build();
-        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()) {
-            return client.send(request, HttpResponse.BodyHandlers.ofString());
+        return sent(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)), administratorSession(),
+            HttpClient.Redirect.NEVER);
+    }
+
+    /**
+     * Posts a button of the master on {@code port} to the address its page drew it with, confirmed, as its
+     * administrator's browser does.
+     *
+     * @return the page the browser stands on afterwards, what the button answered told on it
+     */
+    static @NonNull HttpResponse<String> pressed(int port, @NonNull String address) {
+        Session session = administratorSession();
+        return sent(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + address))
+            .header("Content-Type", "application/x-www-form-urlencoded").header("Accept", "text/html")
+            .header("X-Csrf-Token", session.get(AuthKeys.CSRF_TOKEN))
+            .POST(HttpRequest.BodyPublishers.ofString(CmsConfirmation.FIELD + "=" + CmsConfirmation.PLAIN_PROOF)),
+            session, HttpClient.Redirect.NORMAL);
+    }
+
+    private static @NonNull Session administratorSession() {
+        return Zenit.getSessionStore().get(
+            SessionToken.of(TestSessions.signedIn(TenantConduits.operatorUser().get(UserModel.ID))));
+    }
+
+    private static @NonNull HttpResponse<String> sent(HttpRequest.@NonNull Builder request, @NonNull Session session,
+                                                      HttpClient.@NonNull Redirect redirects) {
+        request.header("Cookie", SessionCookies.requestHeaderValue(session));
+        try (HttpClient client = HttpClient.newBuilder().followRedirects(redirects).build()) {
+            return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         } catch (Exception failed) {
             throw new IllegalStateException(failed);
         }

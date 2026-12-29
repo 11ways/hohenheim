@@ -276,8 +276,11 @@ public final class LinkedServerParts {
         OperationHandlers.attach(REMOVE)
             .applies(row -> !row.own())
             .handle(call -> LinkedServers.remove(linked(call.subject())).token());
+        // AIDEV-NOTE: never applies(link() == RESTORED): that state is also lost to one unanswered check and to a press
+        // that already went on, and what does not apply is answered 404 without a word. goOn asks that server itself.
         OperationHandlers.attach(GO_ON)
-            .applies(row -> row.link() == LinkState.RESTORED)
+            .applies(row -> !row.own())
+            .availability((row, access) -> ClusterRecords.whyNotGoOn(linked(row)))
             .handle(call -> {
                 Row server = linked(call.subject());
                 ClusterRecords.goOn(server.get(LinkedServerModel.ID),

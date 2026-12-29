@@ -23,6 +23,7 @@ import be.elevenways.zenit.server.security.SecureTokens;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.AriaRole;
+import com.microsoft.playwright.options.BoundingBox;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -45,7 +46,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * AIDEV-NOTE: it writes a screenshot of the page, the add form and the join code to build/linked-servers-screenshots,
  * the evidence a landing compares with the board screens (FO119: Servers, Server-Add, Server-Join-Code), and of the
  * list with each server's counts, a managed server's page and its remembered names (Servers, Server-Detail), and of
- * the dashboard's item for a restored server (Attention).
+ * the dashboard's item for a restored server (Attention) and that server's page.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -54,6 +55,8 @@ class LinkedServersBrowserTest extends HohenheimTestBase {
 
     /** Relative to the gradle test worker's working directory, the project root. */
     private static final Path OUT = Paths.get("build", "linked-servers-screenshots");
+    /** The least room, in pixels, between two blocks of a card. */
+    private static final double BLOCK_GAP = 12;
     private static String nameBefore;
 
     @BeforeAll
@@ -164,7 +167,8 @@ class LinkedServersBrowserTest extends HohenheimTestBase {
     /**
      * A server this one manages: the Servers list shows each server's own Apps and Sites counts, its row opens its
      * page with what this server remembers of it, kind by kind in the reader's words, a kind opens the remembered codes
-     * and names a page at a time, and once it was restored the dashboard says so.
+     * and names a page at a time, and once it was restored the dashboard says so and
+     * its page goes on with what it has now, or says in words why not.
      */
     @Test
     void aManagedServerShowsItsCountsAndWhatThisServerRemembersJourney() {
@@ -297,9 +301,7 @@ class LinkedServersBrowserTest extends HohenheimTestBase {
                 .as("step 4: the last page offers no next one").isZero();
 
             // 5. Kuifje was restored to an earlier state: the dashboard names it among what needs attention.
-            Models.get(LinkedServerModel.class).find()
-                .where(LinkedServerModel.ID.eq(kuifje.get(LinkedServerModel.ID)))
-                .assign(LinkedServerModel.WENT_BACK, SiteModel.MODEL_ID.toString()).updateAll();
+            wentBack(kuifje, SiteModel.MODEL_ID.toString());
             navigateToApp("/admin/dashboard");
             waitForHydration();
             Locator restored = page.locator(".hh-attention-item")
@@ -310,11 +312,56 @@ class LinkedServersBrowserTest extends HohenheimTestBase {
             Locator attention = page.locator(".hh-attention").first();
             attention.scrollIntoViewIfNeeded();
             attention.screenshot(new Locator.ScreenshotOptions().setPath(OUT.resolve("attention-restored.png")));
+
+            // 6. Its page says what differs and offers to go on, the button clear of the sentence above it and of the
+            //    kinds under it. Somebody else went on meanwhile: the press says so in words, on the page.
+            navigateToApp(serverPage);
+            waitForHydration();
+            Locator differs = page.locator("[data-hh-restored-server]");
+            Locator goOn = differs.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions()
+                .setName("Go on with what Kuifje has now"));
+            BoundedAssertions.assertThat(goOn).isVisible();
+            BoundingBox sentence = differs.locator("p").last().boundingBox();
+            BoundingBox button = goOn.boundingBox();
+            assertThat(button.y - sentence.y - sentence.height).as("step 6: clear of the sentence")
+                .isGreaterThanOrEqualTo(BLOCK_GAP);
+            assertThat(page.locator("[data-hh-remembered]").boundingBox().y - button.y - button.height)
+                .as("step 6: clear of the kinds").isGreaterThanOrEqualTo(BLOCK_GAP);
+            shoot("server-restored");
+            wentBack(kuifje, null);
+            this.goOn(goOn);
+            BoundedAssertions.assertThat(page.getByText("There is nothing to decide about Kuifje now.").first())
+                .isVisible();
+
+            // 7. Pressed while it is still to decide, the page says that it is done and offers nothing more.
+            wentBack(kuifje, SiteModel.MODEL_ID.toString());
+            navigateToApp(serverPage);
+            waitForHydration();
+            this.goOn(goOn);
+            BoundedAssertions.assertThat(page.getByText("This server now remembers what Kuifje has.").first())
+                .isVisible();
+            BoundedAssertions.assertThat(differs).hasCount(0);
         } finally {
             PeerRecords.forget(peer);
             Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(kuifje.get(LinkedServerModel.ID)))
                 .delete();
         }
+    }
+
+    /** Presses the button that goes on with what Kuifje has now, and its dialog's. */
+    private void goOn(Locator button) {
+        button.click();
+        Locator dialog = page.locator(".pl-alertdialog-modal[data-open]");
+        BoundedAssertions.assertThat(dialog)
+            .containsText("What Robbedoes remembers of Kuifje becomes what Kuifje has now.");
+        dialog.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Go on with what it has now")).click();
+    }
+
+    /** Stores which kinds of a linked server went back, null for none. */
+    private static void wentBack(Row server, String kinds) {
+        Models.get(LinkedServerModel.class).find()
+            .where(LinkedServerModel.ID.eq(server.get(LinkedServerModel.ID)))
+            .assign(LinkedServerModel.WENT_BACK, kinds).updateAll();
     }
 
     /** @return the count the remembered kinds' table shows beside one kind */
