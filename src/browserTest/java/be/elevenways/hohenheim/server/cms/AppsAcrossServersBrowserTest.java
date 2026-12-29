@@ -35,6 +35,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.site.SiteHostnamesCell;
 import be.elevenways.hohenheim.site.SiteTls;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.common.resource.HealthTone;
@@ -400,7 +401,8 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                 + RecordOverview.SLUG);
             waitForHydration();
             assertThat(page.locator("main").innerText()).as("step 6: the site's waiting tabs, named from its tabs")
-                .contains("Protection, Traffic, Access log, Revisions, History and Access wait")
+                .contains("Protection, Traffic, Access log, "
+                    + TenantConduits.operator().text(CmsMicrocopy.of("revisions")) + ", History and Access wait")
                 .doesNotContain("Console");
             //    A linked server's stack opens the page this server's stacks open, on its Overview: what Kuifje told,
             //    and the Deploy Kuifje tells it offers.

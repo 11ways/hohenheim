@@ -390,7 +390,7 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
                     + " relation=false"));
             }
         }
-        // An address of its own moves to another server, as an app does: its Move tab before Revisions.
+        // An address of its own moves to another server, as an app does: its Move tab before Versions.
         String sites = ADMIN + "." + SITES + ".operator";
         Map.of(sites, 8, sites + ".sel", 8, sites + ".trash", 8, sites + ".site", 6, sites + ".disabled", 6,
                 sites + ".trash.trashed.sel", 6).forEach((site, at) -> stored.addedTab(site,
