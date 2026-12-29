@@ -5,6 +5,11 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SystemUpdateRunModel;
+import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
+import be.elevenways.zenit.cms.common.action.ActionStyle;
+import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.hohenheim.server.host.system.SystemHeld;
@@ -115,6 +120,10 @@ public final class SystemOperations {
     public record Nightly(@Nullable Boolean on, @Nullable LocalTime at) {
     }
 
+    /** What the memory guard is switched to. */
+    public record Guard(@Nullable Boolean on) {
+    }
+
     /** Reads the package lists anew and the server's state after it. */
     public static final Operation<Row, Void, Microcopy> CHECK = StorageAreaActions.onServer("check_server_updates")
         .icon(Icon.of("rotate"))
@@ -167,6 +176,17 @@ public final class SystemOperations {
         .command(CmsCommands.TRANSACTIONAL)
         .register();
 
+    /** Switches the memory guard of a server's machine on or off, told to the machine in the call. */
+    public static final Operation<Row, Guard, Microcopy> SET_MEMORY_GUARD = StorageAreaActions
+        .onServer("set_server_memory_guard")
+        .icon(Icon.of("memory"))
+        .input(OperationInput.of(FormSpec.builder().add(ON).build(), Guard.class,
+            values -> new Guard(values.get(ON))))
+        .result(Microcopy.class)
+        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+        .command(CmsCommands.EXTERNAL)
+        .register();
+
     /** Says one part of the updates of a server this Hohenheim keeps in lines, for the assistant. */
     public static final Operation<Row, Read, String> READ = StorageAreaActions.onServer("read_server_updates")
         .icon(Icon.of("list"))
@@ -200,10 +220,28 @@ public final class SystemOperations {
             return words(on ? "nightly_set" : "nightly_cleared").withArg("server", nameOf(server))
                 .withArg("at", SystemUpdates.nightlyAt(ServerMachines.recordsOf(server)));
         });
+        OperationHandlers.attach(SET_MEMORY_GUARD).handle(call -> {
+            Guard asked = Objects.requireNonNull(call.input());
+            boolean on = asked.on() != null ? asked.on() : MemoryGuard.chosenOf(call.subject()).on();
+            MemoryGuard.fromTool(call.subject(), on ? MemoryGuard.ON : MemoryGuard.OFF).run();
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of(on ? "memory_guard_set_on" : "memory_guard_set_off")
+                .withArg("server", nameOf(call.subject()));
+        });
         OperationHandlers.attach(READ).handle(SystemOperations::read);
     }
 
     private SystemOperations() {
+    }
+
+    /** @return the press that switches a server's memory guard, on its page */
+    static @NonNull PanelAction<Row> memoryGuardPlaced() {
+        return PanelAction.<Row, Microcopy>placesToasting(SET_MEMORY_GUARD, ActionPlacement.ROW, said -> said)
+            .label(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_press"))
+            .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_press"))
+                .body(HohenheimMicrocopy.HELP.of("server_memory_guard"))
+                .confirmLabel(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_press")).build())
+            .style(ActionStyle.OUTLINE)
+            .build();
     }
 
     /**

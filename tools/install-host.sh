@@ -2116,7 +2116,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=78
+HELPER_VERSION=79
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3682,6 +3682,7 @@ usage() {
     printf '       hohenheim-helper system-mirror <new serial> <healthy serial>\n' >&2
     printf '       hohenheim-helper processor-boost set <way> on|off\n' >&2
     printf '       hohenheim-helper ssh-penalties write <range>[,<range>...]\n' >&2
+    printf '       hohenheim-helper memory-guard write on|off <after> < apps | state <after>\n' >&2
     printf '       hohenheim-helper backups-own <area root>\n' >&2
     printf '       hohenheim-helper card-speed set <pci address> <vendor>:<device> auto|low\n' >&2
     printf '       hohenheim-helper machine-firmware <machine>\n' >&2
@@ -3721,6 +3722,344 @@ boost_way() {
         fi
     done
     refuse "'$1' is no way of a processor's boost Hohenheim knows"
+}
+
+# The memory guard (since 79): what it is told, where it tells what it did, and its unit.
+MEMORY_GUARD_LIST=/etc/hohenheim/memory-guard.apps
+MEMORY_GUARD_HOME=/var/lib/hohenheim-memory-guard
+MEMORY_GUARD_PROGRAM=/usr/local/libexec/hohenheim/memory-guard
+MEMORY_GUARD_UNIT=hohenheim-memory-guard
+
+# What the host's own services keep of the memory whatever the apps do, in MB: the ways in (sshd, its sessions), what
+# acts on the apps, and the log. A service this machine does not have is left out.
+MEMORY_KEPT_SERVICES="ssh:64 sshd:64 hohenheim:1024 incus:256 docker:192 containerd:128 systemd-journald:64
+systemd-logind:16 dbus:16 dbus-broker:16 systemd-udevd:32 systemd-networkd:32 systemd-resolved:32 NetworkManager:48
+hohenheim-memory-guard:32"
+MEMORY_KEPT_SESSIONS=128
+MEMORY_KEPT_INIT=64
+
+# The guard itself: ends ONE process when the whole machine stands still for memory.
+# AIDEV-NOTE: perl, as perl-base is on every Debian and its syscall reaches mlockall, pidfd and process_mrelease. While
+# the machine stands still it asks no daemon, starts no process and writes to no disk: it reads /proc and /sys alone,
+# its own memory is locked, it loads no module beyond strict and warnings, and what it did is written once the stall
+# is over. /proc/<pid>/status is read and never cmdline or smaps, which wait for the process's own memory lock.
+# AIDEV-NOTE: allocstall_* counts the machine's own direct reclaim, not that of an app at its own limit: such an app
+# stalls everything it runs, but nothing is ended for it here (HungWorkloads is its cure).
+# AIDEV-NOTE: "full" and never "some" near all of the time: the kernel counts both per processor and weighs them by
+# the processors that had work (kernel/sched/psi.c), so one busy virtual machine lowers either by its share alone.
+# Kumulus, frozen on 2026-12-29: some 0.91 to 0.96 of a minute, full about 0.73 of some, so 0.67 to 0.70; in the 22
+# days before it no minute but those of two standstills (12-23 00:06, 12-28 15:46) held some over 0.36.
+memory_guard_program() {
+    cat <<'MEMORYGUARD'
+use strict;
+use warnings;
+
+# "look <root>": says whom it would end below another root, and ends nothing.
+my $look = @ARGV && $ARGV[0] eq 'look';
+my $root = $look ? ($ARGV[1] // '') : '';
+my ($LIST, $HOME) = ("$root/etc/hohenheim/memory-guard.apps", "$root/var/lib/hohenheim-memory-guard");
+my ($CG, $PROC) = ("$root/sys/fs/cgroup", "$root/proc");
+my ($WINDOW, $STILL, $STALLED_SECONDS) = (10, 0.5, 8);
+my ($docker_root, @apps, %docker, @untold) = ('/var/lib/docker');
+my $listed = -1;
+my $CLOSE;
+
+sub slurp {
+    my ($path) = @_;
+    open(my $in, '<', $path) or return undef;
+    local $/;
+    my $text = <$in>;
+    close($in);
+    return $text;
+}
+
+sub children {
+    my ($dir) = @_;
+    opendir(my $in, $dir) or return ();
+    my @names = grep { $_ ne '.' && $_ ne '..' } readdir($in);
+    closedir($in);
+    return @names;
+}
+
+# The apps, read again only when the list changed; a line it does not know is left out, so nothing is ended for it.
+sub read_list {
+    my $changed = (stat($LIST))[9] // 0;
+    return if $changed == $listed;
+    $listed = $changed;
+    @apps = ();
+    for (split /\n/, slurp($LIST) // '') {
+        my ($what, @rest) = split /\t/;
+        if (($what // '') eq 'docker-root' && @rest) { $docker_root = $rest[0]; next; }
+        next unless ($what // '') eq 'app' && @rest == 4;
+        my ($key, $kind, $handle, $reserved) = @rest;
+        next unless $kind =~ /^(?:incus|docker|vm)$/ && $reserved =~ /^\d+$/;
+        push @apps, { key => $key, kind => $kind, handle => $handle, reserved => $reserved };
+    }
+}
+
+# Docker's containers by name, from its own files: only while the machine is calm.
+sub read_docker {
+    my %now;
+    for my $base ("$CG/system.slice", "$CG/docker") {
+        for my $dir (children($base)) {
+            my ($id) = $dir =~ /^(?:docker-)?([0-9a-f]{64})(?:\.scope)?$/ or next;
+            my ($known) = grep { $docker{$_}{id} eq $id } keys %docker;
+            my $name = $known;
+            if (!defined $name) {
+                my $config = slurp("$root$docker_root/containers/$id/config.v2.json") // '';
+                ($name) = $config =~ m{"Name":"/([^"]+)"};
+            }
+            $now{$name} = { id => $id, dir => "$base/$dir" } if defined $name;
+        }
+    }
+    %docker = %now;
+}
+
+sub qemu_of {
+    my ($handle) = @_;
+    for my $file ("$root/run/incus/$handle/qemu.pid", "$root/var/log/incus/$handle/qemu.pid") {
+        my ($pid) = (slurp($file) // '') =~ /^(\d+)/ or next;
+        my $process = process_of($pid) or next;
+        # A process begun after its machine's file was written is another one, given the same number since.
+        my $stat = slurp("$PROC/$pid/stat") // '';
+        my ($began) = $stat =~ /\) \S (?:\S+ ){18}(\d+)/ or next;
+        my ($up) = (slurp("$PROC/uptime") // '') =~ /^([\d.]+)/ or next;
+        next if time() - $up + $began / 100 > ((stat($file))[9] // 0) + 5;
+        return $process if $process->{name} =~ /^qemu/;
+    }
+    return undef;
+}
+
+sub process_of {
+    my ($pid) = @_;
+    my $status = slurp("$PROC/$pid/status") or return undef;
+    my ($name) = $status =~ /^Name:\t(.*)$/m;
+    my $held = 0;
+    $held += $1 * 1024 while $status =~ /^(?:RssAnon|RssShmem|VmSwap):\s+(\d+) kB$/mg;
+    my ($first) = $status =~ /^NSpid:\t\d+\t(\d+)/m;
+    return { pid => $pid, name => $name // '?', held => $held, first => ($first // 0) == 1 ? 1 : 0 };
+}
+
+# What an app holds that cannot be thrown away and read again.
+sub held_by {
+    my ($dir) = @_;
+    my $current = slurp("$dir/memory.current");
+    my $stat = slurp("$dir/memory.stat");
+    return undef unless defined $current && defined $stat;
+    my ($file) = $stat =~ /^file (\d+)$/m;
+    my ($shmem) = $stat =~ /^shmem (\d+)$/m;
+    my ($swap) = (slurp("$dir/memory.swap.current") // '0') =~ /^(\d+)/;
+    my $held = $current - ($file // 0) + ($shmem // 0) + ($swap // 0);
+    return $held > 0 ? $held : 0;
+}
+
+# The process of an app to end: its largest, but its first one (whose end ends the whole app) only when no other holds
+# at least a tenth of what the first does, as ending a small child would free nothing.
+sub largest_in {
+    my ($dir) = @_;
+    my ($largest, $first, @dirs) = (undef, undef, $dir);
+    while (defined(my $here = shift @dirs)) {
+        for my $pid (split /\n/, slurp("$here/cgroup.procs") // '') {
+            next unless $pid =~ /^[1-9]\d*$/;
+            my $process = process_of($pid) or next;
+            next unless $process->{held} > 0;
+            $process->{dir} = $here;
+            if ($process->{first}) { $first = $process; next; }
+            $largest = $process if !$largest || $process->{held} > $largest->{held};
+        }
+        push @dirs, map { "$here/$_" } grep { -d "$here/$_" && !-l "$here/$_" } children($here);
+    }
+    return $first if $first && (!$largest || $largest->{held} * 10 < $first->{held});
+    return $largest;
+}
+
+# The app farthest above what it reserved and its largest process; a virtual machine only when no container is above.
+sub choose {
+    my (@over, @machines);
+    for my $app (@apps) {
+        if ($app->{kind} eq 'vm') {
+            my $qemu = qemu_of($app->{handle}) or next;
+            push @machines, { %$app, held => $qemu->{held}, process => $qemu } if $qemu->{held} > $app->{reserved};
+            next;
+        }
+        my $dir = $app->{kind} eq 'incus' ? "$CG/lxc.payload.$app->{handle}" : ($docker{$app->{handle}} // {})->{dir};
+        my $held = defined $dir ? held_by($dir) : undef;
+        push @over, { %$app, held => $held, dir => $dir } if defined $held && $held > $app->{reserved};
+    }
+    my $far = sub { $_[1]{held} - $_[1]{reserved} <=> $_[0]{held} - $_[0]{reserved} };
+    for my $app (sort { $far->($a, $b) } @over) {
+        my $process = largest_in($app->{dir}) or next;
+        return { %$app, process => $process };
+    }
+    return (sort { $far->($a, $b) } @machines)[0];
+}
+
+# Ends exactly the process chosen: by its pidfd, once it is seen again as what was chosen. "ended" only when it is gone.
+sub end_process {
+    my ($chosen) = @_;
+    my $pid = $chosen->{process}{pid};
+    my $fd = syscall(434, $pid + 0, 0);
+    # 3 is ESRCH, no such process: any other failure says nothing of whether it lives.
+    return $! + 0 == 3 ? 'gone' : 'refused' if $fd < 0;
+    my $again = process_of($pid);
+    my $same = $again && $again->{name} eq $chosen->{process}{name};
+    if ($same && $chosen->{process}{dir}) {
+        my ($group) = (slurp("$PROC/$pid/cgroup") // '') =~ /^0::(.*)$/m;
+        $same = defined $group && "$CG$group" eq $chosen->{process}{dir};
+    }
+    my $outcome = 'gone';
+    if ($same) {
+        $outcome = 'refused';
+        if (syscall(424, $fd, 9, 0, 0) == 0) {
+            $outcome = 'asked';
+            syscall(448, $fd, 0);
+            for (1 .. 50) {
+                my $status = slurp("$PROC/$pid/status");
+                if (!defined $status || $status =~ /^State:\s+[ZX]/m) { $outcome = 'ended'; last; }
+                select(undef, undef, undef, 0.1);
+            }
+        }
+    }
+    syscall($CLOSE, $fd);
+    return $outcome;
+}
+
+sub meminfo {
+    my %kb = (slurp("$PROC/meminfo") // '') =~ /^(\w+):\s+(\d+) kB$/mg;
+    return map { ($kb{$_} // 0) * 1024 } qw(MemTotal MemAvailable SwapTotal SwapFree);
+}
+
+sub stall_now {
+    my ($full) = (slurp("$PROC/pressure/memory") // '') =~ /^full .*total=(\d+)/m;
+    my $waits = 0;
+    my $vmstat = slurp("$PROC/vmstat") // '';
+    $waits += $1 while $vmstat =~ /^allocstall_\w+ (\d+)$/mg;
+    my ($at) = (slurp("$PROC/uptime") // '') =~ /^([\d.]+)/;
+    return defined $full && defined $at ? { at => $at, full => $full, waits => $waits } : undef;
+}
+
+# What was done, on the disk and in the journal: only once the machine moves again, or at the guard's own end.
+sub tell_events {
+    return unless @untold;
+    open(my $out, '>>', "$HOME/events") or return;
+    my $text = join('', map { "$_\n" } @untold);
+    print {$out} $text or return;
+    close($out) or return;
+    print $text;
+    @untold = ();
+}
+
+if ($look) {
+    read_list();
+    read_docker();
+    my $chosen = choose();
+    print $chosen ? join("\t", 'choice', $chosen->{key}, $chosen->{process}{pid}, $chosen->{process}{name},
+        $chosen->{process}{held}, $chosen->{held}, $chosen->{reserved}) . "\n" : "choice none\n";
+    exit 0;
+}
+
+$| = 1;
+chomp(my $arch = `uname -m`);
+# mlockall and close by number: the two that differ between processors.
+my %calls = (x86_64 => [151, 3], aarch64 => [230, 57]);
+my $calls = $calls{$arch} or die "this processor's mlockall is not known, so the guard cannot stay in memory\n";
+$CLOSE = $calls->[1];
+stall_now() or die "this kernel counts no memory pressure (/proc/pressure/memory), so there is nothing to act on\n";
+my $end = 0;
+$SIG{TERM} = $SIG{INT} = sub { $end = 1 };
+read_list();
+read_docker();
+choose();
+syscall($calls->[0], 3) == 0 or die "its memory could not be locked: $!\n";
+my (@seen, $turn);
+while (!$end) {
+    my $now = stall_now();
+    if ($now) {
+        push @seen, $now;
+        shift @seen while @seen > 1 && $seen[1]{at} <= $now->{at} - $WINDOW;
+        my $span = $now->{at} - $seen[0]{at};
+        my $still = $span > 0 ? ($now->{full} - $seen[0]{full}) / 1e6 / $span : 0;
+        # A look that itself had to wait covers the seconds it waited, so seconds are counted, never looks.
+        my $stalled = 0;
+        for my $i (1 .. $#seen) {
+            $stalled += $seen[$i]{at} - $seen[$i - 1]{at} if $seen[$i]{waits} > $seen[$i - 1]{waits};
+        }
+        if ($span >= $WINDOW && $still >= $STILL && $stalled >= $STALLED_SECONDS) {
+            read_list();
+            my $chosen = choose();
+            my $outcome = $chosen ? end_process($chosen) : 'none';
+            my $process = $chosen ? $chosen->{process} : {};
+            # Nobody above its reservation is told once a stall, never every ten seconds of it.
+            my $again = !$chosen && @untold && $untold[-1] =~ /^event\t\d+\tnone\t/;
+            push @untold, join("\t", 'event', time(), $outcome, $chosen ? $chosen->{key} : '-',
+                $process->{pid} // 0, ($process->{name} // '-') =~ s/[\t\n]/ /gr, $process->{held} // 0,
+                $chosen ? $chosen->{held} : 0, $chosen ? $chosen->{reserved} : 0, sprintf('%.2f', $still), meminfo())
+                if !$again && @untold < 1000;
+            @seen = ();
+        } elsif (@seen > 2 && $still < $STILL / 2) {
+            tell_events();
+            if (++$turn % 10 == 0) { read_list(); read_docker(); }
+        }
+    }
+    sleep(1);
+}
+tell_events();
+MEMORYGUARD
+}
+
+# Writes $2 to $1 where it differs; 1 where it stood already.
+memory_guard_file() {
+    [ ! -L "$1" ] || refuse "a link stands at $1; nothing was written there"
+    [ ! -f "$1" ] || [ "$(cat -- "$1")" != "$2" ] || return 1
+    mkdir -p -- "$(dirname -- "$1")"
+    { printf '%s\n' "$2" > "$1.new" && chmod 0644 -- "$1.new" && mv -f -- "$1.new" "$1"; } \
+        || refuse "$1 could not be written"
+}
+
+# Gives the host's own services their part (MEMORY_KEPT_*), all of it scaled to at most a quarter of the machine, set
+# through systemd only where it differs. system.slice gets exactly its services' sum: a cgroup's part counts only
+# below a parent that has it, and Docker's containers stand in that slice.
+memory_keep_host() {
+    local total=0 sum=0 one unit mb share=1000 wanted=() entry
+    read -r _ total _ < <(grep '^MemTotal:' /proc/meminfo)
+    total=$((total / 1024))
+    for one in $MEMORY_KEPT_SERVICES; do
+        unit="${one%:*}.service"
+        [ "$(systemctl show -p LoadState --value "$unit" 2>/dev/null)" = loaded ] || continue
+        # An alias (dbus for dbus-broker, ssh for sshd) is the same unit: counted once, under its own name.
+        [ "$(systemctl show -p Id --value "$unit" 2>/dev/null)" = "$unit" ] || continue
+        wanted+=("$unit:${one##*:}")
+        sum=$((sum + ${one##*:}))
+    done
+    mb=$((sum + MEMORY_KEPT_SESSIONS + MEMORY_KEPT_INIT))
+    [ "$mb" -le $((total / 4)) ] || share=$((total * 250 / mb))
+    sum=0
+    for entry in "${wanted[@]}"; do sum=$((sum + ${entry##*:} * share / 1000)); done
+    # The slice first: a service's part counts from the moment its parent has it.
+    memory_keep system.slice "$sum"
+    memory_keep user.slice $((MEMORY_KEPT_SESSIONS * share / 1000))
+    memory_keep init.scope $((MEMORY_KEPT_INIT * share / 1000))
+    for entry in "${wanted[@]}"; do memory_keep "${entry%:*}" $((${entry##*:} * share / 1000)); done
+}
+
+# Gives the unit $1 a part of $2 MB and prints what its cgroup says after: "kept <unit> <bytes>|unread".
+memory_keep() {
+    local bytes=$(($2 * 1048576)) group now=unread
+    if [ "$(systemctl show -p MemoryMin --value "$1" 2>/dev/null)" != "$bytes" ]; then
+        systemctl set-property "$1" "MemoryMin=$bytes" >/dev/null 2>&1 || true
+    fi
+    group="$(systemctl show -p ControlGroup --value "$1" 2>/dev/null)" || group=""
+    if [ -n "$group" ] && [ -r "/sys/fs/cgroup$group/memory.min" ]; then
+        now="$(cat -- "/sys/fs/cgroup$group/memory.min")"
+    fi
+    printf 'kept %s %s\n' "$1" "$now"
+}
+
+# Prints whether the guard runs and every event after the moment $1 (epoch seconds, 0 for all kept).
+memory_guard_state() {
+    if systemctl is-active --quiet "$MEMORY_GUARD_UNIT.service"; then echo 'guard on'; else echo 'guard off'; fi
+    [ -f "$MEMORY_GUARD_HOME/events" ] || return 0
+    awk -F '\t' -v after="$1" '$1 == "event" && $2 + 0 > after + 0 && told++ < 200' "$MEMORY_GUARD_HOME/events"
 }
 
 # What ssh-penalties writes (since 56): sshd's own configuration and folder of drop-ins, the one file of its own there,
@@ -10360,6 +10699,77 @@ case "$verb" in
             *) usage ;;
         esac
         apt-config dump 2>/dev/null | grep -E '^APT::Periodic::Unattended-Upgrade ' || true
+        ;;
+    memory-guard)
+        # The memory of the host (since 79): write gives its own services their part and switches the guard, which ends
+        # one process of the app farthest above its reservation when the whole machine stands still for memory; the
+        # apps come on stdin, one "app<TAB><key><TAB>incus|docker|vm<TAB><handle><TAB><reserved bytes>" per line. Both
+        # forms print whether the guard runs and what it did after the moment given.
+        case "${1:-}" in
+            write)
+                [ $# -eq 3 ] && [[ "$2" =~ ^(on|off)$ ]] && [[ "$3" =~ ^[0-9]+(\.[0-9]+)?$ ]] || usage
+                list="$(head -c 1048576)"
+                while IFS= read -r line; do
+                    [ -z "$line" ] || [[ "$line" =~ ^app$'\t'[A-Za-z0-9_-]+$'\t'(incus|docker|vm)$'\t'[A-Za-z0-9][A-Za-z0-9_.-]*$'\t'[0-9]+$ ]] \
+                        || refuse "that is no list of apps; nothing was written"
+                done <<< "$list"
+                memory_keep_host
+                if [ "$2" = off ]; then
+                    systemctl disable --now --quiet "$MEMORY_GUARD_UNIT.service" >/dev/null 2>&1 || true
+                    ! systemctl is-active --quiet "$MEMORY_GUARD_UNIT.service" || refuse "the memory guard did not stop"
+                    memory_guard_state "$3"
+                    exit 0
+                fi
+                command -v perl >/dev/null 2>&1 || refuse "perl is missing, so the memory guard cannot run"
+                docker_root=""
+                if systemctl is-active --quiet docker; then
+                    docker_root="$(timeout 10 docker info -f '{{.DockerRootDir}}' 2>/dev/null)" || docker_root=""
+                fi
+                [ -z "$docker_root" ] || list="docker-root"$'\t'"$docker_root"$'\n'"$list"
+                mkdir -p -- "$MEMORY_GUARD_HOME"
+                memory_guard_file "$MEMORY_GUARD_LIST" "$list" || true
+                changed=""
+                ! memory_guard_file "$MEMORY_GUARD_PROGRAM" "$(memory_guard_program)" || changed=yes
+                if memory_guard_file "/etc/systemd/system/$MEMORY_GUARD_UNIT.service" "$(printf '%s\n' \
+                    '# Written by hohenheim-helper memory-guard; do not edit.' \
+                    '[Unit]' \
+                    'Description=Hohenheim: ends one process when the whole server stands still for memory' \
+                    '[Service]' \
+                    "ExecStart=/usr/bin/perl $MEMORY_GUARD_PROGRAM" \
+                    'Restart=always' \
+                    'RestartSec=5' \
+                    'OOMScoreAdjust=-1000' \
+                    'LimitMEMLOCK=infinity' \
+                    'MemorySwapMax=0' \
+                    'CPUSchedulingPolicy=rr' \
+                    'CPUSchedulingPriority=10' \
+                    '[Install]' \
+                    'WantedBy=multi-user.target')"; then
+                    changed=yes
+                    systemctl daemon-reload || refuse "systemd did not read the memory guard's unit"
+                fi
+                systemctl enable --quiet "$MEMORY_GUARD_UNIT.service" >/dev/null 2>&1 \
+                    || refuse "the memory guard could not be enabled"
+                if [ -n "$changed" ]; then
+                    systemctl restart "$MEMORY_GUARD_UNIT.service" || refuse "the memory guard did not start"
+                    # Its own part, which it could not have before its unit was there.
+                    memory_keep_host
+                else
+                    systemctl start "$MEMORY_GUARD_UNIT.service" || refuse "the memory guard did not start"
+                fi
+                # A guard that cannot run (no pressure counted, its memory not lockable) ends within the second.
+                [ -z "$changed" ] || sleep 1
+                systemctl is-active --quiet "$MEMORY_GUARD_UNIT.service" || refuse "the memory guard does not stay up: $(
+                    journalctl --no-pager -q -o cat -u "$MEMORY_GUARD_UNIT.service" -n 20 2>/dev/null \
+                        | grep -v -e systemd -e "$MEMORY_GUARD_UNIT" | tail -n 1)"
+                memory_guard_state "$3"
+                ;;
+            state)
+                [ $# -eq 2 ] && [[ "$2" =~ ^[0-9]+(\.[0-9]+)?$ ]] || usage
+                memory_guard_state "$2"
+                ;;
+            *) usage ;;
+        esac
         ;;
     *)
         usage

@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -102,14 +104,22 @@ public final class HostAlerts {
                                              @Nullable Supplier<Alarm> entered, @Nullable Supplier<Alarm> cleared) {
             Row stored = this.rows.get(subject);
             String was = stored == null ? null : stored.get(HostAlertLatchModel.JUDGED);
-            if (is.token().equals(was) || !this.moved(subject, stored, was, is.token())) {
+            if (is.token().equals(was)) {
                 return;
             }
             int before = rank(was == null ? null : ofToken.apply(was).severity());
             int after = rank(is.severity());
             Supplier<Alarm> alarm = after > before ? entered : after == 0 && before > 0 ? cleared : null;
-            if (alarm != null) {
-                send(about, alarm.get());
+            try {
+                together(() -> this.moved(subject, stored, was, is.token()), about, alarm);
+            } catch (RuntimeException unsaid) {
+                // As it stands in the database: the next judgement moves and says it.
+                if (stored == null) {
+                    this.rows.remove(subject);
+                } else {
+                    stored.set(HostAlertLatchModel.JUDGED, was);
+                }
+                Blast.log("ALERT: could not say", subject, "of server", this.serverId, "yet -", unsaid);
             }
         }
 
@@ -125,13 +135,16 @@ public final class HostAlerts {
             if (stored == null) {
                 return false;
             }
-            int won = Models.get(HostAlertLatchModel.class).find()
-                .where(HostAlertLatchModel.ID.eq(stored.get(HostAlertLatchModel.ID)))
-                .and(HostAlertLatchModel.JUDGED.eq(stored.get(HostAlertLatchModel.JUDGED))).delete();
-            if (won > 0 && gone != null) {
-                send(about, gone.get());
+            try {
+                return together(() -> Models.get(HostAlertLatchModel.class).find()
+                    .where(HostAlertLatchModel.ID.eq(stored.get(HostAlertLatchModel.ID)))
+                    .and(HostAlertLatchModel.JUDGED.eq(stored.get(HostAlertLatchModel.JUDGED))).delete() > 0,
+                    about, gone);
+            } catch (RuntimeException unsaid) {
+                this.rows.put(subject, stored);
+                Blast.log("ALERT: could not say", subject, "of server", this.serverId, "yet -", unsaid);
+                return false;
             }
-            return won > 0;
         }
 
         /**
@@ -202,7 +215,24 @@ public final class HostAlerts {
         };
     }
 
-    private static void send(@NonNull String about, @NonNull Alarm alarm) {
-        Alerts.trySend(alarm.event(), about, alarm.subject(), alarm.body());
+    /**
+     * Makes a move and queues its alert in one transaction.
+     *
+     * AIDEV-NOTE: a latch that moved while its alert met a busy database lost that alert for good, as the next
+     * judgement found nothing to move (Kumulus, 2026-12-29 14:44): so both stand, or neither does and the next
+     * judgement tries again.
+     *
+     * @return whether the move won
+     */
+    private static boolean together(@NonNull BooleanSupplier move, @NonNull String about,
+                                    @Nullable Supplier<Alarm> alarm) {
+        return Models.get(HostAlertLatchModel.class).getResolvedDatasource().inTransaction(() -> {
+            boolean won = move.getAsBoolean();
+            if (won && alarm != null) {
+                Alarm said = alarm.get();
+                Alerts.send(said.event(), about, said.subject(), said.body());
+            }
+            return won;
+        });
     }
 }

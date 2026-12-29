@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerRecords;
+import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageDevice;
@@ -127,6 +128,12 @@ public final class UsageTrouble {
 
     /** The share of waiting for memory under which a server said short of it has memory to spare again. */
     static final int MEMORY_PRESSURE_CALM_PERCENT = 5;
+
+    /**
+     * The share of the last minute work waited for memory at or above which a short server is said at once, without
+     * {@link #MEMORY_WINDOW}: Kumulus stood still at 68% and more on 2026-12-29, an ordinary busy minute is under 10%.
+     */
+    static final int MEMORY_STANDSTILL_PERCENT = 50;
 
     /** How long the processor must stay busy before it is said. */
     public static final Duration PROCESSOR_WINDOW = Duration.ofMinutes(30);
@@ -361,6 +368,12 @@ public final class UsageTrouble {
         } catch (RuntimeException untold) {
             Blast.log("SSH PENALTIES: could not settle the sshd of", server.get(HostModel.NAME), "-", untold);
         }
+        // Its memory guard told the apps, and what it did told on; one that cannot be asked never stops the minute.
+        try {
+            MemoryGuard.settle(server, at);
+        } catch (RuntimeException unasked) {
+            Blast.log("MEMORY GUARD: could not settle", server.get(HostModel.NAME), "-", unasked);
+        }
         AtomicReference<Judgement> judged = new AtomicReference<>();
         List<Finding> before = new ArrayList<>();
         Row saved = ServerRecords.change(serverId, stored -> {
@@ -531,7 +544,8 @@ public final class UsageTrouble {
     /**
      * Judges the machine's memory: short when less than the low share is available AND, where the kernel says it
      * ({@code /proc/pressure/memory}), work waits for memory ({@link #MEMORY_PRESSURE_PERCENT}), both over the whole
-     * window; where it does not say it, available memory alone, as that is all that is established.
+     * window; where it does not say it, available memory alone, as that is all that is established. A server that is
+     * short is said at once when it stood still for half of the last minute, or when work waits and its swap is full.
      *
      * AIDEV-NOTE: swap's fill is never a shortage by itself: pages put out in a peak stay in swap while nothing needs
      * them back (Gobelijn 2026-12-20: swap 9 of 15 GB full after a night's reindex, 41 GB available, no waiting). The
@@ -557,9 +571,16 @@ public final class UsageTrouble {
         boolean pressedNow = waiting == null || pressed.test(waiting);
         boolean pressedNear = waiting == null || waiting * 100 >= MEMORY_PRESSURE_CALM_PERCENT;
         Finding was = before.get(Rule.MEMORY.subject(""));
+        int swapShare = HohenheimSettings.positiveOrDefault(HohenheimSettings.Capacity.HOST_SWAP_FULL_PERCENT);
+        long swapTotal = usage.swapTotalBytes();
+        boolean swapFull = swapTotal > 0 && usage.swapUsedBytes() * 100 >= (double) swapTotal * swapShare;
         Instant since = null;
         if (was != null && availableNear && pressedNear) {
             since = was.since();
+        } else if (availableNow && waiting != null
+                && (waiting * 100 >= MEMORY_STANDSTILL_PERCENT || pressedNow && swapFull)) {
+            // The kernel's share is of the minute before the reading.
+            since = at.minus(Duration.ofMinutes(1));
         } else if (availableNow && pressedNow
                 && sustained(minutes.get(), at, MEMORY_WINDOW, UsageLevel.MEMORY_USED, availableShort)
                 && (waiting == null
@@ -572,15 +593,13 @@ public final class UsageTrouble {
             }
             return;
         }
-        int swapShare = HohenheimSettings.positiveOrDefault(HohenheimSettings.Capacity.HOST_SWAP_FULL_PERCENT);
-        long swapTotal = usage.swapTotalBytes();
         Map<String, Object> figures = new HashMap<>();
         figures.put("low", availableNow ? low : low + MEMORY_MARGIN);
         figures.put("available", usage.availableBytes());
         figures.put("total", total);
         figures.put("swap_used", usage.swapUsedBytes());
         figures.put("swap_total", swapTotal);
-        figures.put("swap_full", swapTotal > 0 && usage.swapUsedBytes() * 100 >= (double) swapTotal * swapShare);
+        figures.put("swap_full", swapFull);
         if (waiting != null) {
             figures.put("waiting", waiting);
         }

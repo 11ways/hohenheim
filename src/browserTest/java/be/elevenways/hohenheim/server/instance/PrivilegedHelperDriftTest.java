@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.cms.ServerScreenPages;
 import be.elevenways.hohenheim.server.files.ServedState;
 import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
+import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.host.LoopDirectIo;
@@ -118,7 +119,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("78 2501b39b1b3ba669af9c7cbc36a7d35a4cb79e5b70ac376aead7f7f8db399587");
+            .isEqualTo("79 e5ff3e9327149632a385244c10ef6de2e173fadb347f567f8fed1193b370de7a");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -673,6 +674,16 @@ class PrivilegedHelperDriftTest {
         int fileGroup = body.indexOf("        if ($ch_g) { chown(-1, $to, $fh)");
         assertThat(fileGroup).as("step 34: and a file's").isPositive()
             .isLessThan(body.indexOf("        if ($mode != $now) { chmod($now, $fh)"));
+
+        // 36. (2026-12-29) Helper 79: memory-guard prints the lines MemoryGuard reads, and the guard itself is started
+        //     with its memory locked and never chosen by the kernel. Asked of every server by its minute, yet optional.
+        assertThat(PrivilegedHelper.Verb.MEMORY_GUARD.since()).as("step 36: since 79").isEqualTo(79);
+        assertThat(PrivilegedHelper.Verb.MEMORY_GUARD.optional()).as("step 36: and optional").isTrue();
+        assertThat(body).as("step 36: its lines are MemoryGuard's")
+            .contains("echo '" + MemoryGuard.RUNS_LINE + "'; else echo '" + MemoryGuard.RESTS_LINE + "'")
+            .contains("join(\"\\t\", '" + MemoryGuard.EVENT + "', time(), $outcome,")
+            .contains(": '" + MemoryGuard.NOBODY + "';").contains("$outcome = '" + MemoryGuard.ENDED + "'")
+            .contains("'OOMScoreAdjust=-1000'").contains("'LimitMEMLOCK=infinity'");
 
         // 35. (H1, 2026-12-16) Helper 56: ssh-penalties writes the one drop-in SshPenalties.FILE and takes away the
         //     interim file and nothing else, sshd checks the whole configuration before the reload, and a check or a

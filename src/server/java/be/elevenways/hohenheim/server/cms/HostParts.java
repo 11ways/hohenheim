@@ -42,6 +42,7 @@ import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerScreens;
+import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.SystemMirror;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -296,6 +297,8 @@ public final class HostParts {
             CardSpeed.readLines(keys, access).forEach((key, speed) -> lines.merge(key, speed, both));
             // Its machine's sshd: what it exempts from its penalties as it answered, the addresses never banned.
             SshPenalties.readLines(keys, access).forEach((key, ssh) -> lines.merge(key, ssh, both));
+            // Its memory guard: whether it runs, why not, and what it did last.
+            MemoryGuard.readLines(keys, access).forEach((key, guard) -> lines.merge(key, guard, both));
             // A storage root in a loop file it refuses to write directly, none while there is no such root.
             LoopDirectIo.readLines(keys, access).forEach((key, loops) -> lines.merge(key, loops, both));
             // The updates of its operating system: what waits, the nightly switch, a restart, its newest installs.
@@ -348,6 +351,7 @@ public final class HostParts {
         actions.addAll(HostLifecycleActions.placed());
         actions.add(ServerProgramActions.placed());
         actions.add(ServerRestartActions.placed());
+        actions.add(SystemOperations.memoryGuardPlaced());
         actions.addAll(ServerLeftovers.placed());
         // The presses of its overview on its own change: its serving switches (FO183 screen 1), a fan's choice (FO187).
         actions.add(ServedFolderScreens.SERVE_SWITCH);

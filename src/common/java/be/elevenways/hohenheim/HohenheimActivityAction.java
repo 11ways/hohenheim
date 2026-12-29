@@ -107,6 +107,8 @@ public enum HohenheimActivityAction implements ActivityAction {
      * last probe's failure.
      */
     RESTARTED_UNANSWERED("restarted_unanswered"),
+    /** A server stood still for memory and its memory guard acted; the detail is what it did, on the app and the server. */
+    MEMORY_GUARD_ACTED("memory_guard_acted"),
     /** A container that takes its image from an app was restarted on the version that app now serves. */
     FOLLOWED_APP("followed_app"),
     /**
@@ -513,7 +515,8 @@ public enum HohenheimActivityAction implements ActivityAction {
             case TEMPLATE_CAPTURED -> FactShape.of(FactShape.key(TEMPLATE_KEY, FactShape.RECORD));
             case VOLUME_DECLARED, VOLUME_REDECLARED, VOLUME_MOVE_UNDONE ->
                 FactShape.of(FactShape.key(VOLUME_KEY, CoreTypes.TEXT));
-            case APP_UPDATE_FAILED, BACKUP_FAILED, RENEWAL_FAILED, RESTARTED_UNANSWERED -> FactShape.of(reasonKey());
+            case APP_UPDATE_FAILED, BACKUP_FAILED, RENEWAL_FAILED, RESTARTED_UNANSWERED, MEMORY_GUARD_ACTED ->
+                FactShape.of(reasonKey());
             case VOLUME_MOVE_FAILED -> FactShape.of(FactShape.key(VOLUME_KEY, CoreTypes.TEXT), reasonKey());
             case QUARANTINED -> FactShape.of(reasonKey());
             case FOLLOWED_APP -> FactShape.of(FactShape.key(APP_KEY, CoreTypes.TEXT));
@@ -657,6 +660,7 @@ public enum HohenheimActivityAction implements ActivityAction {
                  WORKLOAD_RESTART_REFUSED, DESTROY_UNFINISHED, RESTORE_UNDONE, WORKLOAD_RESTORE_STRANDED,
                  WORKLOAD_PLACE_CLOSED ->
                 List.of(InstanceModel.MODEL_ID);
+            case MEMORY_GUARD_ACTED -> List.of(InstanceModel.MODEL_ID, HostModel.MODEL_ID);
             // A database moves with its app (DatabaseServerMoves) and records the same line.
             case MIGRATED -> List.of(InstanceModel.MODEL_ID, DatabaseModel.MODEL_ID);
         };

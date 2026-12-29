@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 78;
+    public static final int VERSION = 79;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -775,6 +775,14 @@ public final class PrivilegedHelper {
          * words and nothing else lacks it (since 56).
          */
         SSH_PENALTIES("ssh-penalties", 56, false, true),
+
+        /**
+         * {@code write on|off <after>} with the apps on stdin, or {@code state <after>}: the host's own services given
+         * their part of the memory, and the guard switched that ends one process of the app farthest above its
+         * reservation when the whole machine stands still for memory; prints what the cgroups say, whether the guard
+         * runs and what it did after that moment (since 79).
+         */
+        MEMORY_GUARD("memory-guard", 79, false, true),
 
         /**
          * {@code <area root>}: the area's {@link #BACKUPS_FOLDER}, made when missing and given to the account sudo
