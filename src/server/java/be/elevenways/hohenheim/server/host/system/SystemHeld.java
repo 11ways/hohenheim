@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.ServerSystemModel;
 import be.elevenways.hohenheim.model.SystemUpdateRunModel;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -180,7 +181,9 @@ public final class SystemHeld {
         system.put("nightlyAt", SystemUpdates.nightlyAt(records).toString());
         system.put("readAt", seconds(stored == null ? null : stored.get(ServerSystemModel.READ_AT)));
         system.put("triedAt", seconds(stored == null ? null : stored.get(ServerSystemModel.TRIED_AT)));
-        system.put("trouble", stored == null ? null : stored.get(ServerSystemModel.TROUBLE));
+        Row through = ServerMachines.shellRecord(records);
+        system.put("trouble", through != null && PrivilegedHelperCheck.runsNone(through) ? SystemUpdates.NOT_OURS
+            : stored == null ? null : stored.get(ServerSystemModel.TROUBLE));
         system.put("rereading", SystemStarts.stale(stored));
         system.put("restarting", seconds(SystemStarts.restartingSince(stored)));
         system.put("stays", stored == null ? null : stored.get(ServerSystemModel.SERVICES));

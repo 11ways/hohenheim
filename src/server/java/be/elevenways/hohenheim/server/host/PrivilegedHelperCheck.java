@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 
 /**
@@ -247,8 +248,56 @@ public final class PrivilegedHelperCheck {
 
     /** @return whether the server's stored check names a helper of at least that version */
     private static boolean doesVerb(@NonNull Row server, int since) {
-        Integer installed = RawValues.parsedInt(HostPreflight.storedFindingArg(server, NAME, "installed"));
-        return installed != null && installed >= since;
+        return storedVersion(server) >= since;
+    }
+
+    /** @return the helper version the server's stored check names, 0 for none: missing, not granted, a root shell */
+    private static int storedVersion(@NonNull Row server) {
+        return versionOf(HostPreflight.storedFindingArg(server, NAME, "installed"));
+    }
+
+    /** The helper version each machine's file declared in its last minute's reading, by {@link #machineKey}. */
+    private static final Map<String, Integer> SEEN = new ConcurrentHashMap<>();
+
+    /**
+     * Takes in the version the server's minute reading found, and asks the helper itself once where it is newer than
+     * its stored check says.
+     *
+     * AIDEV-NOTE: a server driven as root stores no check, so this reading is all that tells a new helper there; it is
+     * one more line of a read made anyway, never an ask of its own.
+     *
+     * @return whether the check was stored anew, so a record read before holds an old one
+     */
+    public static boolean seen(@NonNull Row server, @Nullable Integer installed) {
+        if (installed == null || installed.equals(SEEN.get(machineKey(server)))) {
+            return false;
+        }
+        boolean asks = HostPreflight.storedFinding(server, NAME) != null && storedVersion(server) < installed;
+        if (asks && ask(server, false) == null) {
+            return false;
+        }
+        SEEN.put(machineKey(server), installed);
+        return asks;
+    }
+
+    /** @return the helper version the server has as far as known, 0 for none: its stored check's, else the last seen */
+    static int installed(@NonNull Row server) {
+        return HostPreflight.storedFinding(server, NAME) != null ? storedVersion(server)
+            : SEEN.getOrDefault(machineKey(server), 0);
+    }
+
+    private static @NonNull String machineKey(@NonNull Row server) {
+        return Objects.requireNonNullElse(HostShell.machineOf(server), "");
+    }
+
+    /**
+     * Whether Hohenheim's account on the server runs no helper there at all, as the server's stored check says: none
+     * is installed, or sudo does not let this account run it (an account that may only store backups). What needs the
+     * helper is then not asked and no fault of the server; the check itself says it where that matters.
+     */
+    public static boolean runsNone(@NonNull Row server) {
+        PreflightFinding helper = HostPreflight.storedFindingOf(server, NAME);
+        return helper == PreflightFinding.HELPER_MISSING || helper == PreflightFinding.HELPER_UNGRANTED;
     }
 
     /** @return the command that brings this server's helper level, run on the controller's machine */

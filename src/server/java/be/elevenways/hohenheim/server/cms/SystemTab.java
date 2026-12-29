@@ -345,7 +345,7 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
         return new SystemCard(action(seen, CHECK, null, null), verdict, going == null ? null : running(seen, going),
             going != null ? List.of() : notes(seen, state, packages, Objects.requireNonNull(verdict)),
             // Nothing goes in at night where the packages cannot be read, so no switch claims it.
-            state != null && packages == null ? null : nightly(seen),
+            (state == null ? SystemWords.notOurs(seen.view().trouble()) : packages == null) ? null : nightly(seen),
             going != null || packages == null ? List.of() : groups(seen, packages, verdict),
             going != null || packages == null ? null : CmsRoutes.subpage(seen.request().panelSlug(),
                 HohenheimSlugs.HOSTS, keyOf(seen.server()), ServerPackagesPage.SLUG).toUrl(),
@@ -389,6 +389,10 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
     private static SystemCard.@NonNull Verdict verdict(@NonNull Seen seen, @Nullable SystemState state,
                                                        SystemState.@Nullable Packages packages) {
         SystemHeld.View view = seen.view();
+        if (state == null && SystemWords.notOurs(view.trouble())) {
+            return plain(seen, "not-ours", "circle-question", BadgeVariant.SECONDARY, seen.named("verdict_not_ours"),
+                seen.text(words("verdict_not_ours_under")), null, null, null);
+        }
         if (state == null) {
             return plain(seen, "unread", "circle-question", BadgeVariant.WARNING, seen.named("verdict_unread"),
                 seen.text(view.trouble() == null || view.triedAt() == null ? words("verdict_unread_under")

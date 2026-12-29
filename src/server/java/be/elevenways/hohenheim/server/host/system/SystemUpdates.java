@@ -6,7 +6,9 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.ServerSystemModel;
 import be.elevenways.hohenheim.model.SystemUpdateRunModel;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.HelperRefusals;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerRecords;
 import be.elevenways.protoblast.common.Blast;
@@ -104,6 +106,9 @@ public final class SystemUpdates {
 
     /** The machines the minute's work asks now, by key. */
     private static final Set<String> ASKED = ConcurrentHashMap.newKeySet();
+
+    /** Why a machine is not read whose account runs no helper: its updates are not this Hohenheim's to look after. */
+    static final String NOT_OURS = "not-ours";
 
     /** Who set an install off. */
     public enum Trigger {
@@ -261,12 +266,21 @@ public final class SystemUpdates {
                 said = whole(shell);
                 state = PackageManagers.read(said);
             }
+            heard(records, null);
             store(machine, said, null, boot);
             sumUp(server);
             return state;
         } catch (NotAnswered failed) {
+            heard(records, failed.getMessage());
             store(machine, null, failed.getMessage(), null);
             throw failed;
+        }
+    }
+
+    private static void heard(@NonNull List<Row> records, @Nullable String said) {
+        Row through = ServerMachines.shellRecord(records);
+        if (through != null) {
+            HelperRefusals.heard(through, PrivilegedHelper.Verb.UPDATES_READ, said);
         }
     }
 
@@ -275,6 +289,13 @@ public final class SystemUpdates {
         Row through = ServerMachines.shellRecord(records);
         if (through == null) {
             throw new NotAnswered("unreachable");
+        }
+        // A person's own press alone comes here with an account that ran no helper: its grant may be there by now.
+        if (PrivilegedHelperCheck.runsNone(through)) {
+            through = PrivilegedHelperCheck.askedNow(through);
+            if (PrivilegedHelperCheck.runsNone(through)) {
+                throw new NotAnswered(NOT_OURS);
+            }
         }
         return HostShell.forHost(through);
     }
@@ -641,7 +662,7 @@ public final class SystemUpdates {
         Map<String, Row> stamps = byMachine(Models.get(ServerSystemModel.class).find().noCache().only(
             ServerSystemModel.MACHINE, ServerSystemModel.READ_AT, ServerSystemModel.TRIED_AT,
             ServerSystemModel.FIRST_READ_AT, ServerSystemModel.READ_BOOT, ServerSystemModel.SEEN_BOOT,
-            ServerSystemModel.RESTART_BOOT, ServerSystemModel.RESTART_AT).all());
+            ServerSystemModel.RESTART_BOOT, ServerSystemModel.RESTART_AT, ServerSystemModel.TROUBLE).all());
         Map<String, Row> newest = newestOf(machines.keySet());
         Instant now = Now.instant();
         Map<String, Instant> nights = new LinkedHashMap<>();
@@ -655,7 +676,8 @@ public final class SystemUpdates {
                     && asked(key, server, () -> settle(server, run)) ? 1 : 0;
                 continue;
             }
-            if (ServerMachines.shellRecord(machine.getValue()) == null) {
+            Row through = ServerMachines.shellRecord(machine.getValue());
+            if (through == null || PrivilegedHelperCheck.runsNone(through)) {
                 continue;
             }
             Row stored = stamps.get(key);
@@ -665,7 +687,10 @@ public final class SystemUpdates {
             }
             Instant slot = stored == null || !nightly(machine.getValue()) ? null
                 : slot(machine.getValue(), stored, now);
-            if (SystemStarts.stale(stored) && before(stored.get(ServerSystemModel.TRIED_AT),
+            if (stored != null && HelperRefusals.outgrown(through, PrivilegedHelper.Verb.UPDATES_READ,
+                    stored.get(ServerSystemModel.TROUBLE))) {
+                acted += asked(key, server, () -> reread(server, true)) ? 1 : 0;
+            } else if (SystemStarts.stale(stored) && before(stored.get(ServerSystemModel.TRIED_AT),
                     now.minus(AGAIN_TONIGHT))) {
                 acted += asked(key, server, () -> afterStart(server, slot == null ? now.minus(DAILY) : slot)) ? 1 : 0;
             } else if (slot != null) {

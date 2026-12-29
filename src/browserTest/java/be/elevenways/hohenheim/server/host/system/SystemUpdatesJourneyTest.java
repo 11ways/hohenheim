@@ -7,7 +7,10 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.ServerSystemModel;
 import be.elevenways.hohenheim.model.SystemUpdateRunModel;
 import be.elevenways.hohenheim.server.cms.SystemOperations;
+import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerRestart;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -106,6 +109,11 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
         return "Id=" + name + "\n" + by + "\nActiveState=" + active + "\nUnitFileState=" + file;
     }
 
+    /** Stores what the server's helper answered of itself, as a boot and a read do. */
+    private static void helperOf(PrivilegedHelper.@NonNull Standing standing) {
+        HostPreflight.storeCheck(server(), PrivilegedHelperCheck.NAME, PrivilegedHelperCheck.of(standing, "level it"));
+    }
+
     private static @NonNull SystemSummary summary() {
         return Objects.requireNonNull(SystemSummary.of(server()));
     }
@@ -188,6 +196,26 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
             assertThatThrownBy(() -> SystemUpdates.start(server(), SystemUpdates.Trigger.PERSON,
                 SystemUpdates.Choice.SECURITY, null, null, null)).as("step 1: nothing to install from")
                 .isInstanceOf(Violations.class);
+
+            // 1a. An account that may not run the helper there: nothing is asked and nothing is wrong with the server.
+            helperOf(new PrivilegedHelper.Standing(PrivilegedHelper.VERSION, false));
+            assertThat(minute()).as("step 1a: not asked").isZero();
+            assertThat(helper.calls).as("step 1a: not once").isEmpty();
+            assertThat(SystemWords.notOurs(SystemHeld.of(server()).trouble())).as("step 1a: said as that").isTrue();
+
+            // 1b. A helper older than this Hohenheim, as a deploy leaves it for a minute: refused, left alone while that
+            //     one stays, asked once for each newer one.
+            int since = PrivilegedHelper.Verb.UPDATES_READ.since();
+            helper.older = true;
+            helperOf(new PrivilegedHelper.Standing(since - 1));
+            assertThat(minute()).as("step 1b: asked").isEqualTo(1);
+            assertThat(SystemHeld.of(server()).trouble()).as("step 1b: refused").contains(PrivilegedHelper.TOO_OLD);
+            assertThat(minute()).as("step 1b: the same helper is left alone").isZero();
+            helperOf(new PrivilegedHelper.Standing(since));
+            assertThat(minute()).as("step 1b: a newer one is asked at once").isEqualTo(1);
+            assertThat(minute()).as("step 1b: and refusing too, left alone").isZero();
+            helperOf(new PrivilegedHelper.Standing(since + 1));
+            helper.older = false;
 
             // 2. The minute reads it: security told apart by the archive, a point release's own copy of it included.
             assertThat(minute()).as("step 2: read").isEqualTo(1);
@@ -501,6 +529,7 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
             assertThat(SystemHeld.of(server()).failed()).as("step 18: later is no start's").isEmpty();
             assertThat(latch("failed:unbound.service")).as("step 18: over").isEqualTo("fine");
         } finally {
+            HostPreflight.storeCheck(server(), PrivilegedHelperCheck.NAME, null);
             letGo.countDown();
             SystemUpdates.awaitAsked(Duration.ofSeconds(20));
             if (dumping != null) {

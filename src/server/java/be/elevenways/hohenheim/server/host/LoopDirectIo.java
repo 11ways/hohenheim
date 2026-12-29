@@ -168,7 +168,7 @@ public final class LoopDirectIo {
                                @NonNull Instant at) {
         Instant unanswered = UNANSWERED.get((Integer) server.get(HostModel.ID));
         if (unanswered != null && at.isBefore(unanswered.plus(RETRY))) {
-            return false;
+            return HelperRefusals.outgrown(server, PrivilegedHelper.Verb.LOOP_DIRECT, null);
         }
         return before == null || !before.why().keySet().containsAll(cached) || !at.isBefore(before.at().plus(RETRY));
     }
@@ -197,8 +197,9 @@ public final class LoopDirectIo {
         HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.LOOP_DIRECT),
             ASK_SECONDS);
         String text = result.text();
+        HelperRefusals.heard(server, PrivilegedHelper.Verb.LOOP_DIRECT, result.ok() ? null : text);
         if (!result.ok()) {
-            if (!text.contains(PrivilegedHelper.TOO_OLD) && !text.contains(PrivilegedHelper.MISSING)) {
+            if (!PrivilegedHelper.lacks(text)) {
                 Blast.log("LOOP FILES:", server.get(HostModel.NAME), "gave no answer -", PrivilegedHelper.saidBy(text));
             }
             return;

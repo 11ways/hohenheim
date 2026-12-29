@@ -2116,7 +2116,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=80
+HELPER_VERSION=81
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3683,6 +3683,7 @@ usage() {
     printf '       hohenheim-helper processor-boost set <way> on|off\n' >&2
     printf '       hohenheim-helper ssh-penalties write <range>[,<range>...]\n' >&2
     printf '       hohenheim-helper memory-guard write on|off <after> < apps | state <after>\n' >&2
+    printf '       hohenheim-helper area-look <root> [<volume>...]\n' >&2
     printf '       hohenheim-helper backups-own <area root>\n' >&2
     printf '       hohenheim-helper card-speed set <pci address> <vendor>:<device> auto|low\n' >&2
     printf '       hohenheim-helper machine-firmware <machine>\n' >&2
@@ -4081,6 +4082,33 @@ memory_keep() {
     printf 'kept %s %s\n' "$1" "$now"
 }
 
+# Whether this machine is a container itself (since 81): the server it runs on looks after its memory, and systemd in
+# it may give the guard neither its scheduling nor its locked memory. A unit written there before is taken away; prints
+# the one line that says it.
+memory_guard_contained() {
+    local unit="/etc/systemd/system/$MEMORY_GUARD_UNIT.service"
+    systemd-detect-virt --quiet --container 2>/dev/null || return 1
+    if [ -e "$unit" ]; then
+        systemctl disable --now --quiet "$MEMORY_GUARD_UNIT.service" >/dev/null 2>&1 || true
+        ! systemctl is-active --quiet "$MEMORY_GUARD_UNIT.service" || refuse "the memory guard did not stop"
+        rm -f -- "$unit" || refuse "$unit could not be removed"
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl reset-failed "$MEMORY_GUARD_UNIT.service" >/dev/null 2>&1 || true
+    fi
+    echo 'guard contained'
+}
+
+# Prints why the guard ended, by its journal: its own last words, else what systemd says it could not do for it.
+memory_guard_why() {
+    { journalctl --no-pager -q -o cat -u "$MEMORY_GUARD_UNIT.service" -n 40 2>/dev/null || true; } \
+        | awk -v unit="$MEMORY_GUARD_UNIT" '
+            index($0, unit) == 0 && !/systemd/ && NF { own = $0 }
+            index($0, unit ".service: ") == 1 && /[Ff]ailed|denied|not permitted/ && !/Failed with result/ {
+                its = substr($0, length(unit) + 11)
+            }
+            END { print own != "" ? own : its != "" ? its : "its journal gives no reason" }'
+}
+
 # Prints whether the guard runs and every event after the moment $1 (epoch seconds, 0 for all kept).
 memory_guard_state() {
     if systemctl is-active --quiet "$MEMORY_GUARD_UNIT.service"; then echo 'guard on'; else echo 'guard off'; fi
@@ -4213,18 +4241,24 @@ pool_roots() {
     done || true
 }
 
+# Refuses $1 unless it is the root of a storage area of this server or a pool mounted now.
+known_root() {
+    local candidate
+    for candidate in "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; do
+        [ "$1" != "$candidate" ] || return 0
+    done
+    while read -r candidate; do
+        [ -z "$candidate" ] || [ "$1" != "$candidate" ] || return 0
+    done <<< "$(pool_roots)"
+    refuse "'$1' is not the mount point of a storage area or pool of this server"
+}
+
 # Makes the folder $3 at the mount point $2 of a storage area or a mounted pool of this server when missing and gives
 # it to the account sudo runs verb $1 for (the service), mode 0700 (staging-own, backups-own). A further area that is
 # not mounted is refused (since 59), so nothing is made on the system disk beneath an area whose drive is away.
 own_area_folder() {
-    local verb="$1" wanted="$2" folder="$3" root="" candidate
-    for candidate in "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; do
-        [ "$wanted" != "$candidate" ] || root="$candidate"
-    done
-    while read -r candidate; do
-        [ -z "$candidate" ] || [ "$wanted" != "$candidate" ] || root="$candidate"
-    done <<< "$(pool_roots)"
-    [ -n "$root" ] || refuse "'$wanted' is not the mount point of a storage area or pool of this server"
+    local verb="$1" root="$2" folder="$3"
+    known_root "$root"
     [ "$root" = "$VOLUME_ROOT_FIRST" ] || mountpoint -q -- "$root" \
         || refuse "$root is not mounted: its drive is away, so nothing is made there"
     case "${SUDO_UID:-}" in
@@ -10739,6 +10773,7 @@ case "$verb" in
                     [ -z "$line" ] || [[ "$line" =~ ^app$'\t'[A-Za-z0-9_-]+$'\t'(incus|docker|vm)$'\t'[A-Za-z0-9][A-Za-z0-9_.-]*$'\t'[0-9]+$ ]] \
                         || refuse "that is no list of apps; nothing was written"
                 done <<< "$list"
+                ! memory_guard_contained || exit 0
                 memory_keep_host
                 if [ "$2" = off ]; then
                     systemctl disable --now --quiet "$MEMORY_GUARD_UNIT.service" >/dev/null 2>&1 || true
@@ -10760,6 +10795,8 @@ case "$verb" in
                     '# Written by hohenheim-helper memory-guard; do not edit.' \
                     '[Unit]' \
                     'Description=Hohenheim: ends one process when the whole server stands still for memory' \
+                    'StartLimitIntervalSec=300' \
+                    'StartLimitBurst=5' \
                     '[Service]' \
                     "ExecStart=/usr/bin/perl $MEMORY_GUARD_PROGRAM" \
                     'Restart=always' \
@@ -10776,26 +10813,44 @@ case "$verb" in
                 fi
                 systemctl enable --quiet "$MEMORY_GUARD_UNIT.service" >/dev/null 2>&1 \
                     || refuse "the memory guard could not be enabled"
+                started="$changed"
+                if ! systemctl is-active --quiet "$MEMORY_GUARD_UNIT.service"; then
+                    # systemd leaves a guard that ended five times: this call is a new try.
+                    systemctl reset-failed "$MEMORY_GUARD_UNIT.service" >/dev/null 2>&1 || true
+                    started=yes
+                fi
                 if [ -n "$changed" ]; then
-                    systemctl restart "$MEMORY_GUARD_UNIT.service" || refuse "the memory guard did not start"
+                    systemctl restart "$MEMORY_GUARD_UNIT.service" \
+                        || refuse "the memory guard did not start: $(memory_guard_why)"
                     # Its own part, which it could not have before its unit was there.
                     memory_keep_host
                 else
-                    systemctl start "$MEMORY_GUARD_UNIT.service" || refuse "the memory guard did not start"
+                    systemctl start "$MEMORY_GUARD_UNIT.service" \
+                        || refuse "the memory guard did not start: $(memory_guard_why)"
                 fi
                 # A guard that cannot run (no pressure counted, its memory not lockable) ends within the second.
-                [ -z "$changed" ] || sleep 1
-                systemctl is-active --quiet "$MEMORY_GUARD_UNIT.service" || refuse "the memory guard does not stay up: $(
-                    journalctl --no-pager -q -o cat -u "$MEMORY_GUARD_UNIT.service" -n 20 2>/dev/null \
-                        | grep -v -e systemd -e "$MEMORY_GUARD_UNIT" | tail -n 1)"
+                [ -z "$started" ] || sleep 1
+                systemctl is-active --quiet "$MEMORY_GUARD_UNIT.service" \
+                    || refuse "the memory guard does not stay up: $(memory_guard_why)"
                 memory_guard_state "$3"
                 ;;
             state)
                 [ $# -eq 2 ] && [[ "$2" =~ ^[0-9]+(\.[0-9]+)?$ ]] || usage
+                ! memory_guard_contained || exit 0
                 memory_guard_state "$2"
                 ;;
             *) usage ;;
         esac
+        ;;
+    area-look)
+        # Read only (since 81): the file system at the root of a storage area or a mounted pool, and which of the
+        # volumes given are in it: an app's folder may be closed to the service, which then sees neither that a volume
+        # is there nor that it is not. The last line is PrivilegedHelper.AREA_LOOK_LINES, the very text a controller
+        # runs itself where no helper does (PrivilegedHelperDriftTest).
+        [ $# -ge 1 ] || usage
+        known_root "$1"
+        for f in "${@:2}"; do below "$1" "$f" 2 2; done
+        p="$1"; shift; ls -d "$p/." >/dev/null 2>&1 || true; while [ ! -e "$p" ] && [ "$p" != / ]; do p=$(dirname "$p"); done; t=$(findmnt -no FSTYPE --target "$p" || true); u=$(findmnt -no UUID --target "$p" || true); s=$(findmnt -no SOURCE --target "$p" || true); if [ -z "$u" ]; then case "$t:$s" in *:/dev/*) ;; zfs:*) u="$s" ;; *) u="$t" ;; esac; fi; echo "type=$t"; echo "source=$u"; echo "mount=$(findmnt -no TARGET --target "$p" || true)"; for f in "$@"; do if [ -e "$f" ]; then echo "seen=$f"; else d="${f%/*}"; while [ -n "$d" ] && [ ! -e "$d" ]; do d="${d%/*}"; done; [ -n "$d" ] || d=/; if [ -d "$d" ] && [ -x "$d" ]; then echo "gone=$f"; fi; fi; done; true
         ;;
     *)
         usage

@@ -1605,7 +1605,7 @@ public final class DiskPools {
             args.toArray(String[]::new)), ARM_SECONDS);
         if (!result.ok()) {
             String text = result.text();
-            boolean old = text.contains(PrivilegedHelper.TOO_OLD) || text.contains(PrivilegedHelper.MISSING);
+            boolean old = PrivilegedHelper.lacks(text);
             return new Read(null, null, old
                 ? words("pool_helper_needed").withArg("version", PrivilegedHelper.poolNeeded())
                 : words("pool_helper_unanswered").withArg("detail", Microcopy.literal(text)));

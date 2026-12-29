@@ -3,8 +3,10 @@ package be.elevenways.hohenheim.server.host;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -30,44 +32,31 @@ public record RootFacts(@NonNull String type, @NonNull String source, @NonNull S
     private static final String GONE = "gone=";
 
     /**
-     * Reads a root over a shell, as this controller (no helper).
+     * Reads a root over a shell, as root where the machine's helper does it (PrivilegedHelper.AREA_LOOK_LINES).
      *
-     * AIDEV-NOTE: a device's name (/dev/loop0, /dev/sdb1) is no identity: it changes between two starts of a machine.
-     * A file system on a device whose UUID is not read (udev has not seen it yet, an unprivileged container) therefore
-     * has no name here, which its reader takes as not known and never as another file system. A type that lies on no
-     * device and has no UUID (a joined pool's mergerfs) is named by its type alone, as its source lists its drives.
-     *
-     * AIDEV-NOTE: the root is looked into first, so a mount made on first use (an automount) is there when it is read.
+     * AIDEV-NOTE: found 2026-12-29 on Robbedoes: five app folders there are root's own, closed to the service, so as
+     * itself it saw their volumes neither there nor gone and the area was never known by its data. An older helper
+     * leaves it so: such a volume is in neither set.
      *
      * @return the facts, null when the machine did not answer or did not say what is mounted there
      */
     public static @Nullable RootFacts read(@NonNull HostShell shell, @NonNull String root,
                                            @NonNull Collection<String> folders) {
-        StringBuilder script = new StringBuilder("p=" + HostShell.quote(root) + "; ls -d \"$p/.\" >/dev/null 2>&1;"
-            + " while [ ! -e \"$p\" ] && [ \"$p\" != / ]; do p=$(dirname \"$p\"); done;"
-            + " t=$(findmnt -no FSTYPE --target \"$p\"); u=$(findmnt -no UUID --target \"$p\");"
-            + " s=$(findmnt -no SOURCE --target \"$p\");"
-            + " if [ -z \"$u\" ]; then case \"$t:$s\" in *:/dev/*) ;; zfs:*) u=\"$s\" ;; *) u=\"$t\" ;; esac; fi;"
-            + " echo \"" + TYPE + "$t\"; echo \"" + SOURCE + "$u\";"
-            + " echo \"" + MOUNT + "$(findmnt -no TARGET --target \"$p\")\";");
-        if (!folders.isEmpty()) {
-            script.append(" for f in");
-            folders.forEach(folder -> script.append(' ').append(HostShell.quote(folder)));
-            script.append("; do if [ -e \"$f\" ]; then echo \"" + SEEN + "$f\"; else d=\"${f%/*}\";"
-                + " while [ -n \"$d\" ] && [ ! -e \"$d\" ]; do d=\"${d%/*}\"; done; [ -n \"$d\" ] || d=/;"
-                + " if [ -d \"$d\" ] && [ -x \"$d\" ]; then echo \"" + GONE + "$f\"; fi; fi; done;");
-        }
-        script.append(" true");
-        HostShell.Result result = shell.run(script.toString());
-        if (!result.ok()) {
-            return null;
-        }
+        List<String> asked = new ArrayList<>(List.of(root));
+        asked.addAll(folders);
+        HostShell.Result result = shell.run(PrivilegedHelper.readAsRoot(shell, PrivilegedHelper.Verb.AREA_LOOK,
+            PrivilegedHelper.AREA_LOOK_LINES, asked));
+        return result.ok() ? parse(result.text()) : null;
+    }
+
+    /** @return the facts those lines printed, null when they do not say what is mounted there */
+    public static @Nullable RootFacts parse(@NonNull String output) {
         String type = "";
         String source = "";
         String mount = "";
         Set<String> seen = new LinkedHashSet<>();
         Set<String> gone = new LinkedHashSet<>();
-        for (String line : result.text().split("\n")) {
+        for (String line : output.split("\n")) {
             if (line.startsWith(TYPE)) {
                 type = line.substring(TYPE.length()).trim();
             } else if (line.startsWith(SOURCE)) {

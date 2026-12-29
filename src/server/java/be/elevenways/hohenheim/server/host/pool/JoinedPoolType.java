@@ -554,7 +554,7 @@ public final class JoinedPoolType implements DiskPoolType {
 
     /** @return why a pool arm could not answer: a helper too old for it, or its own words */
     static @NonNull Microcopy helperWords(PrivilegedHelper.@NonNull Verb arm, @NonNull String text) {
-        return text.contains(PrivilegedHelper.TOO_OLD) || text.contains(PrivilegedHelper.MISSING)
+        return PrivilegedHelper.lacks(text)
             ? DiskPools.words("pool_helper_needed").withArg("version", arm.since())
             : DiskPools.words("pool_helper_unanswered").withArg("detail", Microcopy.literal(text.trim()));
     }

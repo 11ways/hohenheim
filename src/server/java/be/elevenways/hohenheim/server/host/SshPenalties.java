@@ -190,7 +190,9 @@ public final class SshPenalties {
         }
         List<String> wanted = ProtectedVisitors.ranges();
         State before = stateOf(server);
-        return due(before, wanted, at) ? asked(server, wanted, before, at) : null;
+        return due(before, wanted, at) || before != null && HelperRefusals.outgrown(server, VERB,
+            before.sshd() == Sshd.NO_HELPER ? PrivilegedHelper.MISSING
+                : before.refusal() == null ? null : before.refusal().words()) ? asked(server, wanted, before, at) : null;
     }
 
     /** Records what a machine answered on the record given, without saving it. */
@@ -232,17 +234,17 @@ public final class SshPenalties {
                 }
             }
         } else {
-            PreflightFinding helper = HostPreflight.storedFindingOf(server, PrivilegedHelperCheck.NAME);
-            if (helper == null) {
+            if (HostPreflight.storedFindingOf(server, PrivilegedHelperCheck.NAME) == null) {
                 return null;
             }
-            if (helper == PreflightFinding.HELPER_MISSING || helper == PreflightFinding.HELPER_UNGRANTED) {
+            if (PrivilegedHelperCheck.runsNone(server)) {
                 return answered(before, wanted, Sshd.NO_HELPER, List.of(), List.of(), at);
             }
         }
         HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell, VERB, "write",
             String.join(",", wanted)), ASK_SECONDS);
         String text = result.text();
+        HelperRefusals.heard(server, VERB, result.ok() ? null : text);
         if (!result.ok()) {
             if (text.contains(PrivilegedHelper.MISSING)) {
                 return answered(before, wanted, Sshd.NO_HELPER, List.of(), List.of(), at);

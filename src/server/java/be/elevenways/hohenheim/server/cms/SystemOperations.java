@@ -254,7 +254,7 @@ public final class SystemOperations {
             .dynamicConfirmation(server -> guardQuestion(guardPress(server)))
             .preset(server -> new Guard(!guarded(server)))
             .version(server -> guarded(server) ? 2 : 1)
-            .hiddenWhen(server -> server instanceof HeldRow)
+            .hiddenWhen(server -> server instanceof HeldRow || MemoryGuard.contained(guardedThrough(server)))
             .onRecordPageOnlyWhen((server, access) -> true)
             .inlineInRow(false).inlineOnRecord(false)
             .style(ActionStyle.OUTLINE)
@@ -274,8 +274,12 @@ public final class SystemOperations {
 
     /** @return whether the guard of the server's machine is on, by the record that keeps its choice */
     private static boolean guarded(@NonNull Row server) {
+        return MemoryGuard.chosenOf(guardedThrough(server)).on();
+    }
+
+    private static @NonNull Row guardedThrough(@NonNull Row server) {
         Row through = server instanceof HeldRow ? null : ServerMachines.shellRecord(ServerMachines.recordsOf(server));
-        return MemoryGuard.chosenOf(through == null ? server : through).on();
+        return through == null ? server : through;
     }
 
     /**

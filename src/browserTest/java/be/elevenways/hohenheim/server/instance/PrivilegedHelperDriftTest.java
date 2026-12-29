@@ -9,9 +9,11 @@ import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.host.LoopDirectIo;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
+import be.elevenways.hohenheim.server.host.RootFacts;
 import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.pool.SystemMirrorHalf;
@@ -31,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -119,7 +122,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("80 f3e106140c42d3cbf0c972f6e7192e6f306ab46f490a3842c1ecd18cffdd8740");
+            .isEqualTo("81 8d301ae939c468b7254879833ea00f42450861941f2b78e45a802d30de4848f8");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -683,7 +686,33 @@ class PrivilegedHelperDriftTest {
             .contains("echo '" + MemoryGuard.RUNS_LINE + "'; else echo '" + MemoryGuard.RESTS_LINE + "'")
             .contains("join(\"\\t\", '" + MemoryGuard.EVENT + "', time(), $outcome,")
             .contains(": '" + MemoryGuard.NOBODY + "';").contains("$outcome = '" + MemoryGuard.ENDED + "'")
-            .contains("'OOMScoreAdjust=-1000'").contains("'LimitMEMLOCK=infinity'");
+            .contains("'OOMScoreAdjust=-1000'").contains("'LimitMEMLOCK=infinity'")
+            .as("step 36: since 81, a server that is a container itself gets none, and systemd leaves one that ends")
+            .contains("    echo '" + MemoryGuard.CONTAINED_LINE + "'\n")
+            .contains("                ! memory_guard_contained || exit 0\n                memory_keep_host\n")
+            .contains("'StartLimitBurst=5'");
+
+        // 37. (2026-12-29) Helper 81: area-look takes only roots it knows and volumes below them, and runs the lines a
+        //     controller runs itself. Run for real: a folder closed to who looks is neither there nor gone.
+        assertThat(PrivilegedHelper.Verb.AREA_LOOK.optional()).as("step 37: no server is asked for 81").isTrue();
+        assertThat(body).as("step 37: the area-look arm runs PrivilegedHelper.AREA_LOOK_LINES, confined first")
+            .contains("        known_root \"$1\"\n        for f in \"${@:2}\"; do below \"$1\" \"$f\" 2 2; done\n        "
+                + PrivilegedHelper.AREA_LOOK_LINES + "\n");
+        Path area = Files.createTempDirectory("area-look");
+        Files.createDirectories(area.resolve("1/data"));
+        Files.createDirectories(area.resolve("2/data"));
+        Files.setPosixFilePermissions(area.resolve("2"), Set.of());
+        try {
+            HostShell.Result look = HostShell.local().run("set -euf; set -- " + area + " " + area + "/1/data " + area
+                + "/2/data " + area + "/3/data; " + PrivilegedHelper.AREA_LOOK_LINES);
+            assertThat(look.ok()).as("step 37: it ends well").isTrue();
+            RootFacts facts = RootFacts.parse(look.text());
+            assertThat(facts).as("step 37: what is mounted is said").isNotNull();
+            assertThat(facts.seen()).as("step 37: there").containsExactly(area + "/1/data");
+            assertThat(facts.gone()).as("step 37: THE ASSERTION, the closed one is not gone").containsExactly(area + "/3/data");
+        } finally {
+            Files.setPosixFilePermissions(area.resolve("2"), PosixFilePermissions.fromString("rwx------"));
+        }
 
         // 35. (H1, 2026-12-16) Helper 56: ssh-penalties writes the one drop-in SshPenalties.FILE and takes away the
         //     interim file and nothing else, sshd checks the whole configuration before the reload, and a check or a

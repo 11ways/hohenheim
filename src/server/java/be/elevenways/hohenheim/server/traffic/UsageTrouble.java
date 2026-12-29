@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.LoopDirectIo;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerMachines;
@@ -344,7 +345,9 @@ public final class UsageTrouble {
     public static HostReadings.@Nullable Usage settle(int serverId, HostReadings.@NonNull Reading reading,
                                                       @NonNull Instant at) {
         HostReadings.Usage usage = UsageCounting.observe(serverId, reading, at);
-        ServerRecords.Pass pass = ServerRecords.Pass.over(serverId);
+        ServerRecords.Pass found = ServerRecords.Pass.over(serverId);
+        ServerRecords.Pass pass = found != null && PrivilegedHelperCheck.seen(found.copy(), reading.helper())
+            ? ServerRecords.Pass.over(serverId) : found;
         if (pass == null) {
             return null;
         }
@@ -823,7 +826,8 @@ public final class UsageTrouble {
     private static void judgeGuard(@NonNull Row server, @NonNull Instant at, @NonNull List<Finding> found) {
         MemoryGuard.State state = MemoryGuard.stateOf(server);
         // Switched off it need not run, also where the machine could not be told so yet.
-        if (state != null && MemoryGuard.chosenOf(server).on() && state.troubled(at)) {
+        if (state != null && MemoryGuard.chosenOf(server).on() && state.troubled(at)
+                && !PrivilegedHelperCheck.runsNone(server)) {
             found.add(new Finding(Rule.MEMORY_GUARD, "", Strain.WARNING.token(), Objects.requireNonNull(state.since()),
                 state.refusal() == null ? Map.of() : Map.of("words", state.refusal())));
         }

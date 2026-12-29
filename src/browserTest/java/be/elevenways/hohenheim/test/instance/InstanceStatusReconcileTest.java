@@ -1144,6 +1144,8 @@ class InstanceStatusReconcileTest {
             FakeNativeDaemons.FAIL_NEXT_START.set(null);
             FakeHostVolumes.UNMOUNTED.clear();
             FakeHostVolumes.FILE_SYSTEMS.clear();
+            FakeHostVolumes.CLOSED.clear();
+            FakeHostVolumes.AWAY.clear();
             FakeHostVolumes.uninstall();
             Db.run(datasource, () -> forgetIdentity(null));
         }
@@ -1236,6 +1238,37 @@ class InstanceStatusReconcileTest {
         FakeHostVolumes.UNMOUNTED.add(root);
         assertThatThrownBy(() -> service.deploy(id)).as("step 7: refused").isInstanceOf(Violations.class);
         assertThat(identity(area)).as("step 7: THE ASSERTION, not recorded").isNull();
+
+        // 8. Its folder cannot be looked into (closed to the service, a helper too old to look): no reason to hold it,
+        //    and none to say its data is known.
+        String folder = InstanceVolumes.pathOn(area, id, "data");
+        FakeHostVolumes.UNMOUNTED.clear();
+        FakeHostVolumes.CLOSED.add(folder);
+        AreaData.watch();
+        awaitRedeployed(id, "step 8: THE ASSERTION, it is not held");
+        assertThat(identity(area)).as("step 8: nor is its data known by anything").isNull();
+
+        // 9. Still no identity, and the folder of one app gone while another's is there: the first waits alone, and what
+        //    the other found is not taken for the data meanwhile. Back, both are known.
+        int beside = BackupLaneFixture.instanceRecord("reconcile-beside", hostId);
+        InstanceVolumes.declare(beside, "data", "/data", null, false);
+        service.deploy(beside);
+        StorageAreas.operations(server, area).create(InstanceVolumes.pathOn(area, beside, "data"));
+        Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(beside))
+            .assign(InstanceVolumeModel.FILLED_AT, Now.instant()).updateAll();
+        FakeHostVolumes.CLOSED.clear();
+        FakeHostVolumes.AWAY.add(folder);
+        service.stop(id);
+        assertThatThrownBy(() -> service.start(id, DeployTrigger.MANUAL)).as("step 9: its folder is away")
+            .isInstanceOf(Violations.class).hasMessageContaining("instance_place_away");
+        service.deploy(beside);
+        assertThat(statusOf(beside)).as("step 9: THE ASSERTION, the other runs").isEqualTo(InstanceModel.STATUS_RUNNING);
+        AreaData.watch();
+        assertThat(identity(area)).as("step 9: THE ASSERTION, not known by what is there now").isNull();
+        FakeHostVolumes.AWAY.clear();
+        AreaData.watch();
+        awaitRedeployed(id, "step 9: it is back");
+        assertThat(identity(area)).as("step 9: known").isEqualTo("btrfs new-disk " + root);
     }
 
     private static @Nullable String identity(StorageAreas.Area area) {

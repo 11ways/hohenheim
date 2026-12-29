@@ -21,6 +21,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Whether the data of a storage area is there: the file system at its root is the one its folders were made on. An app
@@ -39,13 +41,19 @@ import java.util.Set;
  * system and mount point (RootFacts.identity), and only that identity is the data.
  *
  * AIDEV-NOTE: an area made before identities were kept has none. It is recorded only while the folders its apps use are
- * all seen in it (judge); until then an app is held only when none of the area's folders is there. A place of
- * a disk pool is judged by its mount point here, as the pool knows its own drives (DiskPools.placeAway).
+ * all seen in it (judge); until then an app is held when its own folder is established gone, or all of the area's
+ * are. A folder that could not be looked into (an older helper, closed to this controller) is neither seen nor gone: it
+ * holds no app, and the area's data stays not known by anything. While something is held, the identity is recorded only
+ * with no folder gone, so an app that found its folder on the wrong disk never names that disk the data. A place of a
+ * disk pool is judged by its mount point here, as the pool knows its own drives (DiskPools.placeAway).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public final class AreaData {
+
+    /** The folders last said to be closed to this controller, by area. */
+    private static final Map<Integer, Set<String>> UNSEEN = new ConcurrentHashMap<>();
 
     private AreaData() {
     }
@@ -108,7 +116,7 @@ public final class AreaData {
         for (Row folder : Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId))) {
             if (!RemoteFolders.isRemote(folder)
                     && Objects.equals(folder.get(SharedFolderModel.SERVER_ID), host.get(HostModel.ID))) {
-                read.add(new Used(SharedFolders.areaOf(folder, host), folder.get(SharedFolderModel.NAME)));
+                read.add(new Used(SharedFolders.areaOf(folder, host), folder.get(SharedFolderModel.NAME), null));
             }
         }
         require(instance, host, read, false, "instance_data_not_there", false);
@@ -117,8 +125,16 @@ public final class AreaData {
     private static void require(@NonNull Row instance, @NonNull Row host, @NonNull List<Used> needed,
                                 boolean restoring, @NonNull String refusal, boolean starting) {
         Map<Integer, Judged> judged = new LinkedHashMap<>();
+        Map<Integer, Set<String>> folders = new LinkedHashMap<>();
         for (Used used : needed) {
-            Judged one = judged.computeIfAbsent(used.area().id(), id -> judge(host, used.area(), restoring, true));
+            Set<String> paths = folders.computeIfAbsent(used.area().id(), id -> new LinkedHashSet<>());
+            if (used.path() != null) {
+                paths.add(used.path());
+            }
+        }
+        for (Used used : needed) {
+            Judged one = judged.computeIfAbsent(used.area().id(), id -> judge(host, used.area(), restoring, true,
+                folders.get(id)));
             if (!one.there()) {
                 // Before the refusal is stamped: what waits is what was refused since this moment (startWaiting).
                 markAway(used.area());
@@ -138,7 +154,7 @@ public final class AreaData {
      * @throws Violations {@code area_data_not_there} naming the area and why
      */
     public static void requireData(@NonNull Row server, StorageAreas.@NonNull Area area, boolean making) {
-        Judged judged = judge(server, area, making, false);
+        Judged judged = judge(server, area, making, false, Set.of());
         if (!judged.there()) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("area_data_not_there")
                 .withArg("area", area.words()).withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
@@ -148,7 +164,7 @@ public final class AreaData {
 
     /** @return whether the area's data is known to be there now */
     public static boolean there(@NonNull Row server, StorageAreas.@NonNull Area area) {
-        return judge(server, area, false, false).there();
+        return judge(server, area, false, false, Set.of()).there();
     }
 
     /** @return the areas of the app's own folders, a release's being its app's */
@@ -159,8 +175,12 @@ public final class AreaData {
         return own;
     }
 
-    /** An area an app needs, and the name of what lies there: its folder, or a database server's. */
-    private record Used(StorageAreas.@NonNull Area area, @NonNull String name) {
+    /**
+     * An area an app needs, and the name of what lies there: its folder, or a database server's.
+     *
+     * @param path the folder on it, null for one judged by its area alone (a shared folder)
+     */
+    private record Used(StorageAreas.@NonNull Area area, @NonNull String name, @Nullable String path) {
     }
 
     /** @return each area whose data the app needs on its server, a folder of its own before a database server's */
@@ -169,7 +189,7 @@ public final class AreaData {
         int id = instance.get(InstanceModel.ID);
         for (Row folder : SharedFolders.localFoldersMountedBy(id)) {
             if (Objects.equals(folder.get(SharedFolderModel.SERVER_ID), host.get(HostModel.ID))) {
-                used.add(new Used(SharedFolders.areaOf(folder, host), folder.get(SharedFolderModel.NAME)));
+                used.add(new Used(SharedFolders.areaOf(folder, host), folder.get(SharedFolderModel.NAME), null));
             }
         }
         for (int engineId : StartNeeds.of(instance).engines()) {
@@ -185,8 +205,10 @@ public final class AreaData {
                                @Nullable String name) {
         for (Row volume : Models.get(InstanceVolumeModel.class).find()
                 .where(InstanceVolumeModel.INSTANCE_ID.in(List.copyOf(owners))).all()) {
-            used.add(new Used(StorageAreas.ofVolume(volume, host),
-                name != null ? name : volume.get(InstanceVolumeModel.NAME)));
+            StorageAreas.Area area = StorageAreas.ofVolume(volume, host);
+            used.add(new Used(area, name != null ? name : volume.get(InstanceVolumeModel.NAME),
+                InstanceVolumes.pathOn(area, volume.get(InstanceVolumeModel.INSTANCE_ID),
+                    volume.get(InstanceVolumeModel.NAME))));
         }
     }
 
@@ -196,9 +218,10 @@ public final class AreaData {
      *
      * @param restoring whether an area without an identity that shows none of its folders is about to be given them
      * @param recording whether the identity seen is kept: a start and the watch do, a look before other work does not
+     * @param needed    the folders that must not be gone while the area has no identity, null for every one ever filled
      */
     private static @NonNull Judged judge(@NonNull Row server, StorageAreas.@NonNull Area area, boolean restoring,
-                                         boolean recording) {
+                                         boolean recording, @Nullable Set<String> needed) {
         Row row = Models.get(StorageAreaModel.class).findById(area.id());
         String kept = row == null ? null : row.get(StorageAreaModel.DATA_IDENTITY);
         Shown shown = shown(server, area, kept == null);
@@ -218,14 +241,32 @@ public final class AreaData {
         if (shown.made().isEmpty()) {
             return Judged.THERE;
         }
-        if (!restoring && facts.seen().isEmpty() && facts.gone().containsAll(shown.made())) {
+        Set<String> gone = new HashSet<>(shown.made());
+        gone.retainAll(facts.gone());
+        if (!restoring && (gone.size() == shown.made().size()
+                || (needed == null ? !gone.isEmpty() : !Collections.disjoint(gone, needed)))) {
             return Judged.AWAY;
         }
         Set<String> wanted = shown.running().isEmpty() ? shown.made() : shown.running();
-        if (recording && shown.identity() != null && facts.seen().containsAll(wanted)) {
+        boolean waits = row != null && row.get(StorageAreaModel.AWAY_SINCE) != null;
+        if (recording && shown.identity() != null && facts.seen().containsAll(wanted) && (!waits || gone.isEmpty())) {
             record(server, area, shown.identity());
+        } else if (recording) {
+            sayUnseen(server, area, shown, facts);
         }
         return Judged.THERE;
+    }
+
+    /** Logs, once per finding, which folders keep the area's data from being known, as they could not be looked into. */
+    private static void sayUnseen(@NonNull Row server, StorageAreas.@NonNull Area area, @NonNull Shown shown,
+                                  @NonNull RootFacts facts) {
+        Set<String> unseen = new LinkedHashSet<>(shown.made());
+        unseen.removeAll(facts.seen());
+        unseen.removeAll(facts.gone());
+        if (!unseen.isEmpty() && !unseen.equals(UNSEEN.put(area.id(), unseen))) {
+            Blast.log("VOLUMES: the data at", area.root(), "of", server.get(HostModel.NAME), "is not known by anything"
+                + " yet: whether these folders are there could not be looked into:", String.join(", ", unseen));
+        }
     }
 
     private static @NonNull Shown shown(@NonNull Row server, StorageAreas.@NonNull Area area, boolean withFolders) {
@@ -348,7 +389,9 @@ public final class AreaData {
             }
             looked++;
             try {
-                if (judge(server, area, false, true).there() && awaySince != null) {
+                // What waited is back once none of its folders is gone, or its kept identity is shown.
+                if (judge(server, area, false, true, awaySince == null ? Set.of() : null).there()
+                        && awaySince != null) {
                     back(server, area, awaySince);
                 }
             } catch (RuntimeException failed) {

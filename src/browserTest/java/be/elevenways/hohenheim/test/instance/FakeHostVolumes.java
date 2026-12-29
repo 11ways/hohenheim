@@ -99,6 +99,10 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** The storage area roots the fake hosts show as not mounted: a release under one is refused, as the helper does. */
     public static final Set<String> UNMOUNTED = ConcurrentHashMap.newKeySet();
 
+    /** The folders a machine cannot look into, and those it shows gone while others are there. */
+    public static final Set<String> CLOSED = ConcurrentHashMap.newKeySet();
+    public static final Set<String> AWAY = ConcurrentHashMap.newKeySet();
+
     /** The file system a storage area's root shows instead of its host's own, by its root: another disk put there. */
     public static final Map<String, String> FILE_SYSTEMS = new ConcurrentHashMap<>();
 
@@ -748,7 +752,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             }
         }
 
-        /** A file system of this host's own at the root; the machine's own disk, without folders, while unmounted. */
+        /** A file system of this host's own at the root, a {@link #CLOSED} folder neither seen nor gone; the machine's own disk, without folders, while unmounted. */
         @Override
         public @Nullable RootFacts rootFacts(@NonNull String root, @NonNull Collection<String> folders) {
             if (UNMOUNTED.contains(root)) {
@@ -756,7 +760,11 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             }
             Set<String> seen = new HashSet<>();
             Set<String> gone = new HashSet<>();
-            folders.forEach(folder -> (Files.exists(dir(folder)) ? seen : gone).add(folder));
+            for (String folder : folders) {
+                if (!CLOSED.contains(folder)) {
+                    (Files.exists(dir(folder)) && !AWAY.contains(folder) ? seen : gone).add(folder);
+                }
+            }
             return new RootFacts("btrfs", FILE_SYSTEMS.getOrDefault(root, "volumes-of-" + this.server), root,
                 seen, gone);
         }

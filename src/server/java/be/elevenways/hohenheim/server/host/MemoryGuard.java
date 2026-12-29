@@ -93,6 +93,9 @@ public final class MemoryGuard {
     /** The arm's line for a guard that does not. */
     public static final String RESTS_LINE = "guard off";
 
+    /** The arm's line for a machine that is a container itself: no guard is started there. */
+    public static final String CONTAINED_LINE = "guard contained";
+
     /** The outcome of a process seen gone; every other but {@link #NOBODY} says it was not established. */
     public static final String ENDED = "ended";
 
@@ -152,9 +155,11 @@ public final class MemoryGuard {
      * @param refusal why it was refused, in the helper's words, null where it was not
      * @param wrote   when the list was last told
      * @param since   since when it should run and does not, null while it does or need not
+     * @param contained whether the machine is a container itself, whose memory the server it runs on looks after
      */
     public record State(@Nullable Boolean runs, @NonNull String list, long told, @NonNull List<String> last,
-                        @Nullable String refusal, @NonNull Instant wrote, @Nullable Instant since) {
+                        @Nullable String refusal, @NonNull Instant wrote, @Nullable Instant since,
+                        boolean contained) {
 
         public State {
             last = List.copyOf(last);
@@ -177,7 +182,7 @@ public final class MemoryGuard {
 
     /** Settles a machine's minute on the record given (not saved), only where its machine is driven through it. */
     public static void settle(@NonNull Row server, @NonNull Instant at) {
-        if (!SshPenalties.drives(server)) {
+        if (!watches(server)) {
             return;
         }
         State before = stateOf(server);
@@ -185,8 +190,9 @@ public final class MemoryGuard {
         String apps = listOf(server);
         String list = (on ? ON : OFF) + Integer.toHexString(apps.hashCode());
         boolean write = before == null || !before.list().equals(list)
+            || HelperRefusals.outgrown(server, VERB, before.refusal())
             || !at.isBefore(before.wrote().plus(before.refusal() == null ? LOOK : RETRY));
-        if (!write && before.refusal() != null) {
+        if (!write && (before.refusal() != null || before.contained())) {
             return;
         }
         // The first ask tells nothing of before it: a guard left behind by another Hohenheim told its own.
@@ -198,10 +204,11 @@ public final class MemoryGuard {
             : shell.run(PrivilegedHelper.throughHelper(shell, VERB, "state", String.valueOf(mark)), ASK_SECONDS);
         Instant wrote = write ? at : before.wrote();
         String text = result.text();
+        HelperRefusals.heard(server, VERB, result.ok() ? null : text);
         if (!result.ok()) {
             String said = PrivilegedHelper.saidBy(text);
             Blast.log("MEMORY GUARD:", server.get(HostModel.NAME), "-", said);
-            boolean old = text.contains(PrivilegedHelper.TOO_OLD) || text.contains(PrivilegedHelper.MISSING);
+            boolean old = PrivilegedHelper.lacks(text);
             if (!old && !text.contains(REFUSED)) {
                 return;
             }
@@ -209,7 +216,13 @@ public final class MemoryGuard {
             // guard; refused while it need not run, nothing is wrong with it.
             Instant since = !on ? null : before != null && before.since() != null ? before.since() : old ? null : at;
             keep(server, new State(before == null ? null : before.runs(), list, mark, before == null ? List.of()
-                : before.last(), said.isBlank() ? "-" : said.replaceFirst("\\.$", ""), wrote, since), at);
+                : before.last(), said.isBlank() ? "-" : said.replaceFirst("\\.$", ""), wrote, since,
+                false), at);
+            return;
+        }
+        if (text.lines().anyMatch(line -> line.trim().equals(CONTAINED_LINE))) {
+            keep(server, new State(false, list, mark, before == null ? List.of() : before.last(), null, wrote, null,
+                true), at);
             return;
         }
         Boolean runs = null;
@@ -237,7 +250,15 @@ public final class MemoryGuard {
         String told = runs == on ? list : "";
         Instant since = !on || runs ? null : before != null && before.since() != null ? before.since() : at;
         keep(server, new State(runs, told, mark, last.subList(0, Math.min(KEPT_EVENTS, last.size())), null, wrote,
-            since), at);
+            since, false), at);
+    }
+
+    /**
+     * @return whether the server's machine is driven through this record and lets it run the helper; one that does not
+     *         has no guard of this Hohenheim, whoever else looks after it
+     */
+    static boolean watches(@NonNull Row server) {
+        return SshPenalties.drives(server) && !PrivilegedHelperCheck.runsNone(server);
     }
 
     /**
@@ -361,7 +382,13 @@ public final class MemoryGuard {
         return wrote == null ? null : new State(stored.get("runs") instanceof Boolean runs ? runs : null,
             Objects.toString(stored.get("list"), ""), told.longValue(), last,
             stored.get("refusal") instanceof String refusal ? refusal : null, wrote,
-            HeldSetting.instant(stored.get("since")));
+            HeldSetting.instant(stored.get("since")), Boolean.TRUE.equals(stored.get("contained")));
+    }
+
+    /** @return whether the server's machine said it is a container itself, so it runs no guard */
+    public static boolean contained(@NonNull Row server) {
+        State state = stateOf(server);
+        return state != null && state.contained();
     }
 
     private static void keep(@NonNull Row server, @NonNull State state, @NonNull Instant at) {
@@ -373,6 +400,7 @@ public final class MemoryGuard {
         map.put("refusal", state.refusal());
         map.put("wrote", state.wrote().toString());
         map.put("since", state.since() == null ? null : state.since().toString());
+        map.put("contained", state.contained());
         HostPreflight.recordKeyed(server, Map.of(KEY, map), at);
     }
 
@@ -385,6 +413,7 @@ public final class MemoryGuard {
         Chosen chosen = chosenOf(through);
         List<Microcopy> said = new ArrayList<>();
         said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of(state.refusal() != null ? "memory_guard_read_refused"
+                : state.contained() ? "memory_guard_read_contained"
                 : !chosen.on() ? chosen.by() == null ? "memory_guard_read_off" : "memory_guard_read_off_by"
                 : Boolean.TRUE.equals(state.runs()) ? "memory_guard_read_on" : "memory_guard_read_rests")
             .withArg("words", Objects.toString(state.refusal(), "")).withArg("by", Objects.toString(chosen.by(), ""))

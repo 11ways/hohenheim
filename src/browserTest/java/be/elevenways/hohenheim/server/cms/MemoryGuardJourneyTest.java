@@ -10,9 +10,11 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.host.HostAlerts;
+import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -277,6 +279,59 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
             assertThat(ProgramUses.MEMORY_GUARD.neededOn(CoolingWorld.server(id))).as("step 6c: on")
                 .containsExactly(ServerPrograms.PERL);
 
+            // 6d. A helper older than the guard, as a deploy leaves it for a minute: refused and left alone while that one
+            //     stays, told in the first minute of a newer one.
+            int since = PrivilegedHelper.Verb.MEMORY_GUARD.since();
+            helperOf(id, new PrivilegedHelper.Standing(since - 1));
+            box.rests = false;
+            box.older = true;
+            MemoryGuard.switchTo(server, true);
+            minutes.readWith(id, 108, "");
+            int asked = box.calls.size();
+            minutes.readWith(id, 109, "");
+            assertThat(box.calls).as("step 6d: the same helper is left alone").hasSize(asked);
+            box.older = false;
+            helperOf(id, new PrivilegedHelper.Standing(since));
+            minutes.readWith(id, 110, "");
+            assertThat(box.calls).as("step 6d: a newer one is told at once").hasSize(asked + 1);
+            assertThat(line(id, operator)).as("step 6d").startsWith("Memory guard: on");
+
+            // 6e. An account that may not run the helper there: nothing asked, nothing wrong, no program wanted for it.
+            helperOf(id, new PrivilegedHelper.Standing(since, false));
+            minutes.readWith(id, 190, "");
+            assertThat(box.calls).as("step 6e: not asked").hasSize(asked + 1);
+            assertThat(attention(id)).as("step 6e: no fault").isEmpty();
+            assertThat(ProgramUses.MEMORY_GUARD.neededOn(CoolingWorld.server(id))).as("step 6e: no program").isEmpty();
+            HostPreflight.storeCheck(CoolingWorld.server(id), PrivilegedHelperCheck.NAME, null);
+
+            // 6f. A server driven as root stores no helper check: the version its minute's reading found tells a newer one.
+            String helper = "@@hh helper\n";
+            box.older = true;
+            MemoryGuard.switchTo(server, true);
+            minutes.readWith(id, 191, helper + (since - 1) + "\n");
+            asked = box.calls.size();
+            minutes.readWith(id, 192, helper + (since - 1) + "\n");
+            assertThat(box.calls).as("step 6f: the same helper is left alone").hasSize(asked);
+            box.older = false;
+            minutes.readWith(id, 193, helper + since + "\n");
+            assertThat(box.calls).as("step 6f: THE ASSERTION, a newer one is told at once").hasSize(asked + 1);
+            assertThat(line(id, operator)).as("step 6f").startsWith("Memory guard: on");
+
+            // 6g. The server is a container itself: no guard there, nothing wrong, no program wanted for it, and said so.
+            box.contained = true;
+            MemoryGuard.switchTo(server, true);
+            minutes.readWith(id, 194, "");
+            asked = box.calls.size();
+            minutes.readWith(id, 195, "");
+            assertThat(box.calls).as("step 6g: not asked every minute").hasSize(asked);
+            assertThat(line(id, operator)).as("step 6g: THE ASSERTION").startsWith("Memory guard: this server is a container");
+            assertThat(attention(id)).as("step 6g: no fault").isEmpty();
+            assertThat(ProgramUses.MEMORY_GUARD.neededOn(CoolingWorld.server(id))).as("step 6g: no program").isEmpty();
+            box.contained = false;
+            MemoryGuard.switchTo(server, false);
+            MemoryGuard.switchTo(server, true);
+            assertThat(line(id, operator)).as("step 6g: no container any more").startsWith("Memory guard: on");
+
             // 7. An alert that cannot be queued leaves its latch where it was, so the next judgement says it.
             HostAlerts.Judged trouble = UsageTrouble.Strain.WARNING;
             HostAlerts.of(server).judge("proof", trouble, UsageTrouble.Strain::ofToken, "proof", () -> {
@@ -313,6 +368,12 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
 
     private static boolean guarded(int serverId) {
         return MemoryGuard.chosenOf(CoolingWorld.server(serverId)).on();
+    }
+
+    /** Stores what the server's helper answered of itself, as a boot and a read do. */
+    private static void helperOf(int serverId, PrivilegedHelper.Standing standing) {
+        HostPreflight.storeCheck(CoolingWorld.server(serverId), PrivilegedHelperCheck.NAME,
+            PrivilegedHelperCheck.of(standing, "level it"));
     }
 
     private static String line(int serverId, AccessContext operator) {
@@ -352,7 +413,11 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
         final List<String> events = new ArrayList<>();
         String list;
         String refusal;
+        /** Whether the machine's helper is older than the guard. */
+        boolean older;
         long after;
+        /** Whether the machine is a container itself. */
+        boolean contained;
         /** Whether the machine's guard does not stay up, whatever it is told. */
         boolean rests;
         private String runs = MemoryGuard.RESTS_LINE;
@@ -364,8 +429,14 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
                 return new Result(1, "not on this machine");
             }
             this.calls.add(call.group(1) + (call.group(2) == null ? "" : " " + call.group(2)));
+            if (this.older) {
+                return new Result(1, PrivilegedHelper.TOO_OLD);
+            }
             if (this.refusal != null) {
                 return new Result(77, "hohenheim-helper: refused: " + this.refusal);
+            }
+            if (this.contained) {
+                return new Result(0, MemoryGuard.CONTAINED_LINE + "\n");
             }
             if (call.group(2) != null) {
                 this.runs = call.group(2).equals("on") ? MemoryGuard.RUNS_LINE : MemoryGuard.RESTS_LINE;

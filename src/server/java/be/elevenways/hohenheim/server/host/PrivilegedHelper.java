@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 80;
+    public static final int VERSION = 81;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -311,6 +311,30 @@ public final class PrivilegedHelper {
         + " if [ -z \"$d\" ] || [ \"$(lsblk -dnr -o SERIAL \"/dev/$d\")\" != \"$serial\" ]; then"
         + " echo 'hohenheim-helper: refused: not exactly one whole disk has that serial' >&2; exit 77; fi;"
         + " smartctl -t \"$kind\" \"/dev/$d\"";
+
+    /**
+     * The lines the helper's {@code area-look} arm runs, the very text a controller runs itself as a root shell or
+     * where no helper does it: with an area's root and the folders asked for as its parameters, the file system there,
+     * where it is mounted, and which of the folders are in it ({@link RootFacts}).
+     *
+     * AIDEV-NOTE: POSIX and {@code set -eu} safe. A device's name (/dev/loop0, /dev/sdb1) is no identity: it changes
+     * between two starts of a machine. A file system on a device whose UUID is not read (udev has not seen it yet, an
+     * unprivileged container) therefore has no name here, which its reader takes as not known and never as another
+     * file system. A type that lies on no device and has no UUID (a joined pool's mergerfs) is named by its type
+     * alone, as its source lists its drives. The root is looked into first, so a mount made on first use (an
+     * automount) is there when it is read.
+     */
+    public static final String AREA_LOOK_LINES = "p=\"$1\"; shift; ls -d \"$p/.\" >/dev/null 2>&1 || true; while [ ! -e \"$p\" ] && [ \"$p\" != / "
+        + "]; do p=$(dirname \"$p\"); done; t=$(findmnt -no FSTYPE --target \"$p\" || true); u=$(findmnt "
+        + "-no UUID --target \"$p\" || true); s=$(findmnt -no SOURCE --target \"$p\" || true); if [ -z "
+        + "\"$u\" ]; then case \"$t:$s\" in *:/dev/*) ;; zfs:*) u=\"$s\" ;; *) u=\"$t\" ;; esac; fi; echo "
+        + "\"type=$t\"; echo \"source=$u\"; echo \"mount=$(findmnt -no TARGET --target \"$p\" || true)\"; "
+        + "for f in \"$@\"; do if [ -e \"$f\" ]; then echo \"seen=$f\"; else d=\"${f%/*}\"; while [ -n "
+        + "\"$d\" ] && [ ! -e \"$d\" ]; do d=\"${d%/*}\"; done; [ -n \"$d\" ] || d=/; if [ -d \"$d\" ] && "
+        + "[ -x \"$d\" ]; then echo \"gone=$f\"; fi; fi; done; true";
+
+    /** Prints the version a helper's file declares, read without running it; nothing where it cannot be read. */
+    static final String DECLARED_VERSION = "sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + HostShell.quote(PATH);
 
     /** Where Incus mounts each of its storage pools, {@code <root>/<pool>}: where {@link Verb#INCUS_QUOTA} acts. */
     public static final String INCUS_POOLS = "/var/lib/incus/storage-pools";
@@ -785,6 +809,12 @@ public final class PrivilegedHelper {
         MEMORY_GUARD("memory-guard", 79, false, true),
 
         /**
+         * {@code <area root> <volume>...}: what file system is at the root and which of the volumes are in it
+         * ({@link #AREA_LOOK_LINES}), read as root, since an app's folder may be closed to the service (since 81).
+         */
+        AREA_LOOK("area-look", 81, false, true),
+
+        /**
          * {@code <area root>}: the area's {@link #BACKUPS_FOLDER}, made when missing and given to the account sudo
          * names as its caller, mode 0700, as {@link #STAGING_OWN} makes its folder; a root that is none of the
          * helper's areas or mounted pools is refused, and so is a further area that is not mounted (since 59, as
@@ -1122,7 +1152,7 @@ public final class PrivilegedHelper {
             return null;
         }
         String helper = HostShell.quote(PATH);
-        String declared = "sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + helper + " | head -n 1";
+        String declared = DECLARED_VERSION + " | head -n 1";
         HostShell.Result result = shell.run("if [ -x " + helper + " ]; then if sudo -n -l " + helper
             + " >/dev/null 2>&1; then echo \"$(sudo -n " + helper + " " + Verb.HELPER_VERSION.token()
             + " 2>/dev/null || " + declared + ") 1\"; else echo \"$(" + declared + ") 0\"; fi; else echo '0 1'; fi");
@@ -1295,6 +1325,24 @@ public final class PrivilegedHelper {
             args);
     }
 
+    /**
+     * The script of a read this controller can also make itself, seeing less: through the helper where it does the verb
+     * and sudo lets it, else the same lines as this controller's own account.
+     *
+     * @param lines the lines the verb's arm runs, reading {@code args} as its parameters
+     */
+    public static @NonNull String readAsRoot(@NonNull HostShell shell, @NonNull Verb verb, @NonNull String lines,
+                                             @NonNull List<String> args) {
+        String quoted = HostShell.quoteEach(args);
+        String own = "set --" + quoted + "; " + lines;
+        if (shell.elevated()) {
+            return own;
+        }
+        return "if [ -x " + HostShell.quote(PATH) + " ] && " + answersTest(verb.since(), verb) + " && r=$(sudo -n "
+            + HostShell.quote(PATH) + ' ' + verb.token() + quoted + " 2>/dev/null); then printf '%s\\n' \"$r\"; else "
+            + own + "; fi";
+    }
+
     private static @NonNull String guarded(@NonNull String prefix, int since, @NonNull Verb verb,
                                            @NonNull String legacy, @NonNull String... args) {
         StringBuilder call = new StringBuilder(prefix).append(HostShell.quote(PATH))
@@ -1313,8 +1361,7 @@ public final class PrivilegedHelper {
         String helper = HostShell.quote(PATH);
         String answers = "grep -qxF " + HostShell.quote(dispatchArm(verb)) + ' ' + helper;
         if (since > 1) {
-            answers += " && [ \"$(sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + helper + ")\" -ge "
-                + since + " ] 2>/dev/null";
+            answers += " && [ \"$(" + DECLARED_VERSION + ")\" -ge " + since + " ] 2>/dev/null";
         }
         return answers;
     }
@@ -1344,6 +1391,15 @@ public final class PrivilegedHelper {
     public static @NonNull String probe(@NonNull Verb verb) {
         return "if [ -x " + HostShell.quote(PATH) + " ]; then if " + answersTest(verb.since(), verb)
             + "; then echo answers; else echo older; fi; else echo missing; fi";
+    }
+
+    /**
+     * @param said what a script said, or what was kept of it without its final dot; null for nothing
+     * @return whether it was refused for want of a helper that does the verb: none installed, or an older one
+     */
+    public static boolean lacks(@Nullable String said) {
+        return said != null && (said.contains(TOO_OLD.substring(0, TOO_OLD.length() - 1))
+            || said.contains(MISSING.substring(0, MISSING.length() - 1)));
     }
 
     /** @return what a helper's run said, as an operator reads it: its last line, without the helper's own prefix */

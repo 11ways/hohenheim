@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.host;
 
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.hohenheim.server.host.system.SystemStarts;
@@ -42,6 +43,8 @@ public final class StandInUpdates implements HostShell {
     public volatile String services;
     /** Whether it refuses to start an install. */
     public volatile boolean refuses;
+    /** Whether its helper is older than every verb of the updates. */
+    public volatile boolean older;
 
     public StandInUpdates(@NonNull String state) {
         this.state = state;
@@ -77,6 +80,9 @@ public final class StandInUpdates implements HostShell {
             if (at >= 0) {
                 String call = script.substring(at).split("[;<}]")[0].replace("'", "").strip();
                 this.calls.add(call);
+                if (this.older) {
+                    return new Result(1, PrivilegedHelper.TOO_OLD);
+                }
                 return new Result(this.refuses && verb.equals("updates-start") ? 77 : 0, switch (verb) {
                     case "updates-read" -> call.endsWith("packages") ? this.installed : this.state;
                     case "updates-follow" -> this.fromLine(call);

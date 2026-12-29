@@ -26,7 +26,8 @@ public final class SystemWords {
     private static final Set<String> SKIPPED = Set.of("backup", "dump", "deploy", "silent");
 
     /** Why something came to nothing, where the helper or this Hohenheim says it by a word of its own. */
-    private static final Set<String> REASONS = Set.of("unreachable", "broke-off", "no-answer", "not-read", "fetch",
+    private static final Set<String> REASONS = Set.of("unreachable", SystemUpdates.NOT_OURS,
+        "broke-off", "no-answer", "not-read", "fetch",
         "install", "no-copy", "copy", "whole");
 
     private static final Pattern KERNEL = Pattern.compile("^\\d+(\\.\\d+)+(-\\d+)?(?![\\w.])");
@@ -42,6 +43,11 @@ public final class SystemWords {
     private static final int NAMES = 4;
 
     private SystemWords() {
+    }
+
+    /** @return whether a server is not read for its account running no helper there, which is no fault of it */
+    public static boolean notOurs(@Nullable String trouble) {
+        return SystemUpdates.NOT_OURS.equals(trouble);
     }
 
     /** @return a reason in words: one of {@link #REASONS}, else what the machine printed */
