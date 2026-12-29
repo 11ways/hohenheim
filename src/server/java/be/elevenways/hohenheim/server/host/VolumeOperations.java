@@ -19,6 +19,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -372,6 +373,14 @@ public interface VolumeOperations {
     @Nullable DiskSpace space(@NonNull String path);
 
     /**
+     * What the machine shows at an area's root now ({@link RootFacts}), and which of these folders are in it. Every
+     * member answers, as {@link #space}.
+     *
+     * @return the facts, null when the machine did not answer
+     */
+    @Nullable RootFacts rootFacts(@NonNull String root, @NonNull Collection<String> folders);
+
+    /**
      * Measures the filesystem holding a path's deepest existing ancestor, so a volume root that is created on first use
      * still reads.
      *
@@ -530,5 +539,8 @@ public interface VolumeOperations {
         }
 
         @Override public @Nullable DiskSpace space(@NonNull String path) { return spaceOver(this.shell, path); }
+        @Override public @Nullable RootFacts rootFacts(@NonNull String root, @NonNull Collection<String> folders) {
+            return RootFacts.read(this.shell, root, folders);
+        }
     }
 }

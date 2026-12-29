@@ -103,6 +103,10 @@ case "$script" in
             printf '@@rc 0\n'
         fi
         ;;
+    *"--mount-wait-only"*)
+        log "mount-wait"
+        printf '@@installer\n@@rc %s\n' "${FAKE_WAIT_RC:-0}"
+        ;;
     *"--host-installer"*)
         log "helper-level"
         printf '%s\n' "$script" > "$LEVEL_SCRIPT"
@@ -384,7 +388,7 @@ LOG="$(cat "$SSH_LOG")"
 ORDER="$(/usr/bin/grep -v '^scp ' "$SSH_LOG" | tr '\n' ' ')"
 expect "the jar is uploaded before anything is verified on the host" "$LOG" "scp "
 expect "backup, rehearsal, swap, helper and second restart happen in that order, pruning only at the very end" \
-    "$ORDER" "space verify-upload backup rehearse swap health migrations-after helper-ask offline-command restart2 health cleanup prune"
+    "$ORDER" "space verify-upload backup rehearse swap health migrations-after helper-ask offline-command mount-wait restart2 health cleanup prune"
 if [ "$(wc -l < "$DEPLOYED_CALLS")" = "2" ]; then
     ok "zenit-dev deployed is asked before and after"
 else
@@ -965,7 +969,7 @@ expect "a pruned path is reported" "$OUT" "pruned /root/hohenheim-preflight-2026
 OUT="$(FAKE_HELPER=old run_lane testbox "$JAR")" || no "the lane levelling an older helper exits 0"
 expect "an older helper is levelled, in one line" "$OUT" "   helper 3 -> 15"
 expect "the helper is levelled before the second restart" "$(/usr/bin/grep -v '^scp ' "$SSH_LOG" | tr '\n' ' ')" \
-    "migrations-after helper-ask helper-level offline-command restart2"
+    "migrations-after helper-ask helper-level offline-command mount-wait restart2"
 expect "the installer comes from the new jar in place" "$(cat "$LEVEL_SCRIPT")" \
     "-jar '/opt/hohenheim/hohenheim-server.jar' --host-installer > \"\$f\""
 expect "it runs as root with exactly the printed arguments" "$(cat "$LEVEL_SCRIPT")" \
@@ -994,6 +998,13 @@ OUT="$(FAKE_OFFLINE=fail run_lane testbox "$JAR")" || no "an unwritten offline c
 expect "that is a warning naming why" "$OUT" \
     "WARNING: hohenheim-offline could not be written (Unknown option: --offline-command-only)"
 expect "the deploy goes on to its end" "$(cat "$SSH_LOG")" "prune"
+
+# The wait for the volume root's mount comes with every deploy too, for the root the jar names.
+OUT="$(run_lane testbox "$JAR")" || no "the lane writing the wait exits 0"
+expect "the service waits for its volume root" "$OUT" "starts after the mount of /srv/hoh volumes"
+OUT="$(FAKE_WAIT_RC=1 run_lane testbox "$JAR")" || no "an unwritten wait still ends the deploy green"
+expect "that is a warning" "$OUT" "WARNING: that "
+expect "and the deploy goes on" "$(cat "$SSH_LOG")" "prune"
 
 # The generated levelling under POSIX sh: the installer the jar printed receives the arguments as separate words, and
 # an installer the jar could not print is never run.

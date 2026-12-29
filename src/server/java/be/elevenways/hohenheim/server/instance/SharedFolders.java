@@ -1860,9 +1860,13 @@ public final class SharedFolders {
 
     /**
      * @return whether an app (a release: its application) uses a folder that may be away, taken away or not: one on
-     *         another machine, or one whose place is a pool of its server, which closes while a drive is away
+     *         another machine, or one whose place is a pool of its server, which closes while a drive is away; or keeps
+     *         a folder of its own on a file system mounted on its own ({@link AreaData#mayBeAway})
      */
     public static boolean usesFolderThatMayBeAway(int instanceId) {
+        if (AreaData.mayBeAway(instanceId)) {
+            return true;
+        }
         List<Row> uses = Models.get(SharedFolderUseModel.class).findOfApp(ownerOf(instanceId));
         if (uses.isEmpty()) {
             return false;

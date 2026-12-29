@@ -141,14 +141,18 @@ public final class InstanceVolumes {
          * Whether a path is established absent: a further area is mounted and its area answers it is not there.
          *
          * AIDEV-NOTE: unknown is never absent. A further area whose drive is away shows its empty mount point, where
-         * every path reads as not there, so it is asked first (AreaStorages.making judges the same; the first area
-         * lies on the machine's own disk); a shell that did not answer, or an area that cannot tell, is unknown.
+         * every path reads as not there, so it is asked first (AreaStorages.making judges the same); so does any
+         * area, the first included, that keeps its data's identity and shows another (AreaData); a shell that did
+         * not answer, or an area that cannot tell, is unknown.
          */
         boolean absent(@NonNull String path) {
             try {
                 StorageAreas.Area area = areaOf(path);
                 if (!area.first() && !HostShell.forHost(this.server).run("mountpoint -q -- "
                         + HostShell.quote(area.root())).ok()) {
+                    return false;
+                }
+                if (AreaData.hides(this.server, area)) {
                     return false;
                 }
                 return Boolean.FALSE.equals(of(area).present(path));

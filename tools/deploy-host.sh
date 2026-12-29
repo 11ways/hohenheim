@@ -1228,6 +1228,20 @@ $HELPER_ASK")" || LEVELLED=""
     else
         warn "hohenheim-offline could not be written ($(section "$OFFLINE" installer | paste -sd ' ' -)); the deploy goes on, and a recovery sheet's restore command needs it"
     fi
+
+    # The unit's drop-in that starts the service after the mount of its volume root: order alone, never a requirement,
+    # so it cannot keep the service from starting; a failure is a warning.
+    ROOT_NAMED="$(helper_fact "$LEVEL" argument | sed -n '/^--volume-root$/{n;p;q;}')"
+    if [ -z "$ROOT_NAMED" ]; then
+        warn "the new jar did not name the volume root, so whether $SERVICE starts after its mount was left as it is"
+    else
+        WAIT="$(remote "$(installer_run " --mount-wait-only $(sh_quote "$SERVICE") --volume-root $(sh_quote "$ROOT_NAMED")")")" || WAIT=""
+        if [ "$(printf '%s\n' "$WAIT" | sed -n 's/^@@rc //p')" = "0" ]; then
+            info "$SERVICE starts after the mount of $ROOT_NAMED"
+        else
+            warn "that $SERVICE starts after the mount of $ROOT_NAMED could not be written ($(section "$WAIT" installer | paste -sd ' ' -)); the deploy goes on, and an app still waits for its data"
+        fi
+    fi
 fi
 
 # --- 10. second restart -----------------------------------------------------

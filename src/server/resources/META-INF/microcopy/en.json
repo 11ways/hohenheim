@@ -23312,6 +23312,17 @@
   "registered": {"text": "{$server} keeps folders on {$area} now: {$read}.", "scope": "storage_area"},
   "renamed": {"text": "That storage area of {$server} is {$area} now.", "scope": "storage_area"},
   "unregistered": {"text": "{$area} is no storage area of {$server} any more; its mount point and its files stay as they are.", "scope": "storage_area"},
+  "data_away": {"text": "its data at {$root} is not there yet: another file system is there than the one its folders were made on, or none. It starts by itself once the data is back. If you put the data on another disk yourself, say so on the server (by tool: server_area_set accept_data=true)", "scope": "storage_area"},
+  "data_unknown": {"text": "whether its data at {$root} is there could not be read; it is asked again every minute", "scope": "storage_area"},
+  "data_accepted": {"text": "What is at {$area} of {$server} now is its data: {$seen :number} of its {$folders :number} known app folders are in it.", "scope": "storage_area"},
+  "storage_area_data_not_there": {"text": "{$area}: nothing is mounted there and none of its app folders is there, so this is not its data. Mount the disk with the data first.", "scope": "violations"},
+  "storage_area_data_unread": {"text": "{$area}: the server did not say which file system is there, so nothing was changed.", "scope": "violations"},
+  "accept_storage_area_data": [
+    {"text": "Take what is there as its data", "scope": "hohenheim"},
+    {"text": "{$actor} took what is at a storage area of {$subject} now as its data", "scope": "hohenheim", "target": "happened"}
+  ],
+  "accept_storage_area_data_description": {"text": "Says that the file system now at a storage area holds its data, after you put it on another disk; the apps that waited for it start.", "scope": "hohenheim"},
+  "mcp_accept_area_data": {"text": "true: take the file system that is at the area (area) now as its data, after a person put the data on another disk; the apps waiting for it start. Never to get an app going while its disk is away: it would start empty", "scope": "hohenheim"},
   "helper_missing": {"text": "no privileged helper is installed there", "scope": "storage_area"},
   "helper_ungranted": {"text": "its privileged helper is installed but sudo does not run it", "scope": "storage_area"},
   "helper_older": {"text": "its privileged helper is older than this Hohenheim", "scope": "storage_area"},

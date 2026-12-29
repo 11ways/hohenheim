@@ -41,6 +41,7 @@ WITH_DOCKER="no"
 DRY_RUN="no"
 HELPER_ONLY="no"
 OFFLINE_ONLY="no"
+MOUNT_WAIT_ONLY="no"
 INCUS_POOLS=()
 LAN_BRIDGE_RAW=""
 LAN_BRIDGE_DNS_NAME=""
@@ -250,6 +251,8 @@ Options:
                             (what a server's page asks after an upgrade); needs no --jar or --roles
   --offline-command-only    write only /usr/local/sbin/hohenheim-offline, which runs the jar's offline
                             commands as the service would (what a deploy asks); needs no --jar or --roles
+  --mount-wait-only <unit>  write only the drop-in that starts that service after the mount of its volume root
+                            (what a deploy asks); needs --volume-root, no --jar or --roles
   --help                    this text
 
 Root surface: the service user gets NO unrestricted root binary. Every nftables
@@ -263,6 +266,53 @@ Every sudoers file is validated with visudo -cf BEFORE it is installed.
 The first administrator is created through the panel's /setup page after the
 service is up; this script prints that step and never writes to the database.
 USAGE
+}
+
+# The service starts after the mount of its volume root, whichever folder above it is the mount point: a drop-in beside
+# the unit, so a unit changed by hand on a server that exists stays as it is.
+# AIDEV-NOTE: After alone, never RequiresMountsFor (or Requires): a mount that fails would then keep the panel from
+# starting, which has to come up to say what is wrong (seen on hht2 2026-12-29). After waits for the mount's
+# job while it runs, a slow or missing disk included, and starts the service whether that ended well or not; a unit
+# that does not exist is waited for by nobody. WantsMountsFor says this too, but Debian 12's systemd (252) lacks it.
+# What keeps an app from starting without its data is Hohenheim itself (AreaData), not this.
+MOUNT_WAIT_NAME="hohenheim-volume-root.conf"
+write_mount_wait() {
+    local folder units="" unit file dir body before="" after
+    folder="$(realpath -ms -- "$VOLUME_ROOT_DIR")"
+    while [ "$folder" != "/" ]; do
+        unit="$(systemd-escape -p --suffix=mount -- "$folder")" || fail "systemd names no mount unit for $folder"
+        units="$unit${units:+ $units}"
+        folder="$(dirname -- "$folder")"
+    done
+    [ -n "$units" ] || return 0
+    dir="/etc/systemd/system/$SERVICE_NAME.service.d"
+    file="$dir/$MOUNT_WAIT_NAME"
+    # systemd-escape's \x2d for a dash stands as it is: a dependency line keeps its backslashes.
+    body="# Written by tools/install-host.sh: start after the volume root is mounted, or its mount failed.
+[Unit]
+After=$units
+"
+    if [ -f "$file" ] && [ "$(cat "$file" 2>/dev/null)" = "$(printf '%s' "$body")" ]; then
+        skip "$file up to date"
+        return 0
+    fi
+    [ -f "$file" ] && before="$(cat "$file")"
+    run mkdir -p "$dir"
+    write_file "$file" 0644 root:root "$body"
+    run systemctl daemon-reload
+    [ "$DRY_RUN" = "no" ] || return 0
+    # The unit must still be read whole, with the wait in it; else what was there comes back.
+    # systemctl quotes a name that has a backslash, and doubles it.
+    after="$(systemctl show "$SERVICE_NAME" -p After --value 2>/dev/null)"
+    after="${after//\"/}"
+    after="${after//\\\\/\\}"
+    if [ "$(systemctl show "$SERVICE_NAME" -p LoadState --value 2>/dev/null)" = "loaded" ] \
+            && [[ " $after " == *" ${units##* } "* ]]; then
+        return 0
+    fi
+    if [ -n "$before" ]; then printf '%s\n' "$before" > "$file"; else rm -f -- "$file"; fi
+    systemctl daemon-reload
+    fail "systemd did not take $file; it was put back as it was"
 }
 
 # THE way a person runs one of the jar's offline commands on this host (a restore of the recovery archive, which the
@@ -333,6 +383,7 @@ while [ $# -gt 0 ]; do
         --dry-run) DRY_RUN="yes"; shift ;;
         --helper-only) HELPER_ONLY="yes"; shift ;;
         --offline-command-only) OFFLINE_ONLY="yes"; shift ;;
+        --mount-wait-only) MOUNT_WAIT_ONLY="yes"; MOUNT_WAIT_SERVICE="${2:-}"; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) fail "Unknown option: $1 (--help for usage)" ;;
     esac
@@ -340,6 +391,14 @@ done
 
 if [ "$OFFLINE_ONLY" = "yes" ]; then
     write_offline_command
+    exit 0
+fi
+
+if [ "$MOUNT_WAIT_ONLY" = "yes" ]; then
+    [[ "$MOUNT_WAIT_SERVICE" =~ ^[A-Za-z0-9_@-][A-Za-z0-9_@.-]*$ ]] || fail "--mount-wait-only needs the service's name"
+    SERVICE_NAME="${MOUNT_WAIT_SERVICE%.service}"
+    [[ "$VOLUME_ROOT_DIR" = /?* ]] || fail "--mount-wait-only needs --volume-root, an absolute path"
+    write_mount_wait
     exit 0
 fi
 
@@ -10906,6 +10965,7 @@ else
     run systemctl daemon-reload
     CHANGED_UNIT="yes"
 fi
+( write_mount_wait ) || info "the service starts without waiting for the mount of $VOLUME_ROOT_DIR; an app still waits for its data"
 
 write_offline_command
 

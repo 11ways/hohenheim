@@ -517,15 +517,29 @@ public final class ServerStarts {
         if (before == after || serverId == null || kind == null) {
             return;
         }
-        Models.get(InstanceModel.class).getResolvedDatasource().afterCommit(() ->
-            HandlerSupport.inBackgroundLogged("SERVER START: the start policy of server " + serverId, () -> {
-                try {
-                    InstanceService.runtimeFor(kind, HostModel.nameOf(serverId))
-                        .applyServerStartPolicy(ordersStarts(serverId));
-                } catch (IOException refused) {
-                    Blast.log("SERVER START: the daemon of server", serverId, "refused its start policy -",
-                        refused.getMessage());
-                }
-            }));
+        Models.get(InstanceModel.class).getResolvedDatasource().afterCommit(() -> applyPolicy(serverId, kind));
+    }
+
+    /** Tells the server's daemon, in the background, which guests it leaves to Hohenheim's start; none without an app. */
+    static void applyPolicy(int serverId) {
+        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(serverId)).all()) {
+            InstanceKindHandler kind = InstanceKinds.handlerOf(app);
+            if (kind != null && !InstanceModel.SOFT_DELETE.isTrashed(app)) {
+                applyPolicy(serverId, kind);
+                return;
+            }
+        }
+    }
+
+    private static void applyPolicy(int serverId, @NonNull InstanceKindHandler kind) {
+        HandlerSupport.inBackgroundLogged("SERVER START: the start policy of server " + serverId, () -> {
+            try {
+                InstanceService.runtimeFor(kind, HostModel.nameOf(serverId))
+                    .applyServerStartPolicy(ordersStarts(serverId));
+            } catch (IOException refused) {
+                Blast.log("SERVER START: the daemon of server", serverId, "refused its start policy -",
+                    refused.getMessage());
+            }
+        });
     }
 }

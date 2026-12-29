@@ -177,6 +177,9 @@ public final class HostParts {
     /** Gives up an empty storage area of a host. */
     public static final Operation<Row, ?, Microcopy> UNREGISTER_AREA = StorageAreaActions.UNREGISTER;
 
+    /** Takes what is at a storage area's root now as its data. */
+    public static final Operation<Row, ?, Microcopy> ACCEPT_AREA_DATA = StorageAreaActions.ACCEPT;
+
     /** Gives a storage area of a host another name. */
     public static final Operation<Row, ?, Microcopy> RENAME_AREA = StorageAreaActions.RENAME;
 

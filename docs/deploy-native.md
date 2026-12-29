@@ -237,6 +237,12 @@ What each step does, in order:
    hour; one whose helper gave no answer too, or at Hohenheim's next start. Nothing
    is said while it works. Where the disk refuses direct I/O, this script's closing
    words, the server's page and the attention list say so.
+   A drop-in beside the unit, `hohenheim.service.d/hohenheim-volume-root.conf`
+   (every deploy writes it too), starts Hohenheim after the mount of the volume
+   root. It is an order (`After=`), never a requirement: with a mount that fails
+   the panel still comes up. An app whose folders lie there waits until the file
+   system they were made on is back; after moving the data to another disk, say so
+   with `server_area_set accept_data=true`.
 8b. **btrfs compression** -- with `--btrfs-compress <algo[:level]>` (`zstd:1` to `zstd:15`, `lzo`, `zlib:1` to
    `zlib:9`; `zstd` and `zlib` alone are level 3; anything else is refused before anything changes): every btrfs
    filesystem holding the volume root, a btrfs `--area` or an `--incus-pool` place gets `compress=<algo[:level]>` on

@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.AreaData;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.operation.Operation;
@@ -78,7 +79,15 @@ final class StorageAreaActions {
             values -> new GivenArea(values.get(VolumeOperations.AREA))))
         .result(Microcopy.class).register();
 
+    /** Takes what is at an area's root now as its data, after a person put it on another disk. */
+    static final Operation<Row, GivenArea, Microcopy> ACCEPT = declared("accept_storage_area_data")
+        .input(OperationInput.of(FormSpec.builder().add(VolumeOperations.AREA).build(), GivenArea.class,
+            values -> new GivenArea(values.get(VolumeOperations.AREA))))
+        .result(Microcopy.class).register();
+
     static {
+        OperationHandlers.attach(ACCEPT).handle(call -> AreaData.accept(call.subject(),
+            Objects.requireNonNull(Objects.requireNonNull(call.input()).area())));
         OperationHandlers.attach(REGISTER).handle(call -> {
             Row server = call.subject();
             Named input = Objects.requireNonNull(call.input());

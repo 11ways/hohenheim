@@ -185,6 +185,8 @@ public final class InstanceInstalls {
             resolved.handler().isolation(),
             resolved.row().get(InstanceModel.QUOTA_BUCKET));
 
+        RemoteFolders.requireThere(resolved.row().get(InstanceModel.ID));
+
         String installImage = template.get(InstanceTemplateModel.INSTALL_IMAGE);
         if (installImage == null || installImage.isBlank()) {
             // The workload's own image is a legitimate install environment default.

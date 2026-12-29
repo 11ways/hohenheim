@@ -58,6 +58,16 @@ expect "a person's offline command is written root-owned 0755" "$PLAN" "write /u
 OFFLINE_PLAN="$(bash "$SCRIPT" --dry-run --offline-command-only 2>&1)"
 expect "a deploy's ask writes the offline command alone" "$(grep -c 'PLAN' <<<"$OFFLINE_PLAN")" "1"
 expect "and it is that command" "$OFFLINE_PLAN" "write /usr/local/sbin/hohenheim-offline (mode 0755, owner root:root"
+# The service starts after the mount of its volume root, whichever folder above it is mounted: order alone, never a
+# requirement, which would keep the panel from starting beside a mount that fails.
+WAIT_BODY="$(sed -n '/^write_mount_wait() {/,/^}/p' "$SCRIPT")"
+expect "the drop-in orders the service after the mounts" "$WAIT_BODY" 'After=$units'
+expect "and requires none" "$(grep -cE '^(Requires|RequiresMountsFor|BindsTo)=' <<<"$WAIT_BODY")" "0"
+expect "an install writes it" "$PLAN" "write /etc/systemd/system/hohenheim.service.d/hohenheim-volume-root.conf (mode 0644, owner root:root"
+WAIT_PLAN="$(bash "$SCRIPT" --dry-run --mount-wait-only hoh-two.service --volume-root /srv/a-b/volumes 2>&1)"
+expect "a deploy's ask writes it beside the unit it names" "$WAIT_PLAN" "write /etc/systemd/system/hoh-two.service.d/hohenheim-volume-root.conf"
+expect "and touches nothing else" "$(grep -c 'PLAN' <<<"$WAIT_PLAN")" "3"
+expect "without a volume root it refuses" "$(bash "$SCRIPT" --dry-run --mount-wait-only hohenheim 2>&1 || true)" "needs --volume-root"
 sed -n "/^    body=.*<<'OFFLINE'\$/,/^OFFLINE\$/p" "$SCRIPT" | sed '1d;$d; s/@SERVICE@/hohenheim/g' > "$WORK/offline"
 mkdir -p "$WORK/offline-bin" "$WORK/place"
 cat > "$WORK/offline-bin/systemctl" <<'SHIM'

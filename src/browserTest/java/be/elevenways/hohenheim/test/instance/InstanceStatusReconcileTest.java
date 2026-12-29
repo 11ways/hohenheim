@@ -1,5 +1,10 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.AreaData;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.hohenheim.instance.ReadinessKind;
@@ -1122,6 +1127,106 @@ class InstanceStatusReconcileTest {
                 FakeNativeDaemons.DURING_START.set(null);
             }
         });
+    }
+
+    /**
+     * An app never starts while the file system its folder was made on is not at its place: it waits in words, no start
+     * tried, whatever else lies there, and starts by itself once its data is back (Robbedoes 2026-12-29: its volume
+     * root is an image file a boot may mount after Hohenheim starts). A person who put the data
+     * on another disk says so.
+     */
+    @Test
+    void anAppWaitsForTheFileSystemItsFolderWasMadeOn() throws Exception {
+        FakeHostVolumes.install();
+        try {
+            Db.run(datasource, InstanceStatusReconcileTest::waitsForItsData);
+        } finally {
+            FakeNativeDaemons.FAIL_NEXT_START.set(null);
+            FakeHostVolumes.UNMOUNTED.clear();
+            FakeHostVolumes.FILE_SYSTEMS.clear();
+            FakeHostVolumes.uninstall();
+            Db.run(datasource, () -> forgetIdentity(null));
+        }
+    }
+
+    private static void waitsForItsData() {
+        InstanceStatusReconciler reconciler = new InstanceStatusReconciler();
+        Row server = Models.get(HostModel.class).findById(hostId);
+        StorageAreas.Area area = StorageAreas.first(server);
+        String root = area.root();
+        int id = BackupLaneFixture.instanceRecord("reconcile-data", hostId);
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+            .assign(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART).updateAll();
+        InstanceVolumes.declare(id, "data", "/data", null, false);
+        InstanceService service = new InstanceService();
+        service.deploy(id);
+        StorageAreas.operations(server, area).create(InstanceVolumes.pathOn(area, id, "data"));
+        Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(id))
+            .assign(InstanceVolumeModel.FILLED_AT, Now.instant()).updateAll();
+        String handle = FakeNativeDaemons.handleOf(id);
+
+        // 1. An older install kept no identity: the next look records the file system its folder is seen in.
+        assertThat(identity(area)).as("step 1: none yet").isNull();
+        AreaData.watch();
+        String known = "btrfs volumes-of-" + server.get(HostModel.NAME) + " " + root;
+        assertThat(identity(area)).as("step 1: THE ASSERTION, recorded as seen").isEqualTo(known);
+
+        // 2. The machine came up without the mount: the app waits, no start tried, and its record says why.
+        FakeHostVolumes.UNMOUNTED.add(root);
+        FakeNativeDaemons.daemonOf(hostId).get(handle).running = false;
+        FakeNativeDaemons.FAIL_NEXT_START.set(new IOException("started without its data"));
+        assertThat(reconciler.reconcile(id).verdict()).as("step 2: it is to come back").isEqualTo(Verdict.DUE);
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 2: decided").isTrue();
+        assertThat(FakeNativeDaemons.FAIL_NEXT_START.get()).as("step 2: THE ASSERTION, no start was tried").isNotNull();
+        assertThat(InstanceModel.stoppageCauseOf(Models.get(InstanceModel.class).findById(id)))
+            .as("step 2: refused, no crash").isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED);
+        assertThatThrownBy(() -> service.start(id, DeployTrigger.SYSTEM)).as("step 2: in words")
+            .isInstanceOf(Violations.class).hasMessageContaining("its data at " + root + " is not there yet");
+
+        assertThatThrownBy(() -> AreaData.accept(server, root)).as("step 2: an empty mount point is never taken")
+            .isInstanceOf(Violations.class);
+        assertThat(identity(area)).as("step 2: what it is known by stays").isEqualTo(known);
+
+        // 3. Another file system at the same place is not its data either.
+        FakeHostVolumes.UNMOUNTED.clear();
+        FakeHostVolumes.FILE_SYSTEMS.put(root, "another");
+        AreaData.watch();
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 3: looked").isTrue();
+        assertThat(FakeNativeDaemons.FAIL_NEXT_START.get()).as("step 3: THE ASSERTION, no start").isNotNull();
+
+        // 4. Its data is back: it starts by itself at the next look, and nothing waits any more.
+        FakeHostVolumes.FILE_SYSTEMS.clear();
+        FakeNativeDaemons.FAIL_NEXT_START.set(null);
+        AreaData.watch();
+        awaitRedeployed(id, "step 4: THE ASSERTION, the app is back");
+        assertThat((Object) Models.get(StorageAreaModel.class).findById(area.id()).get(StorageAreaModel.AWAY_SINCE))
+            .as("step 4: nothing waits").isNull();
+
+        // 5. A person put the data on another disk: refused until they say so, then what is there is its data.
+        FakeHostVolumes.FILE_SYSTEMS.put(root, "new-disk");
+        assertThatThrownBy(() -> service.deploy(id)).as("step 5: refused").isInstanceOf(Violations.class);
+        AreaData.accept(server, root);
+        assertThat(identity(area)).as("step 5: taken").isEqualTo("btrfs new-disk " + root);
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 5: settled").isTrue();
+        service.deploy(id);
+        assertThat(statusOf(id)).as("step 5: THE ASSERTION, it runs").isEqualTo(InstanceModel.STATUS_RUNNING);
+
+        // 6. No identity yet and none of the area's folders there: held, and nothing is guessed.
+        forgetIdentity(area);
+        FakeHostVolumes.UNMOUNTED.add(root);
+        assertThatThrownBy(() -> service.deploy(id)).as("step 6: refused").isInstanceOf(Violations.class);
+        assertThat(identity(area)).as("step 6: THE ASSERTION, not recorded").isNull();
+    }
+
+    private static @Nullable String identity(StorageAreas.Area area) {
+        return Models.get(StorageAreaModel.class).findById(area.id()).get(StorageAreaModel.DATA_IDENTITY);
+    }
+
+    private static void forgetIdentity(StorageAreas.@Nullable Area area) {
+        int areaId = area != null ? area.id()
+            : Models.get(StorageAreaModel.class).firstOf(hostId).get(StorageAreaModel.ID);
+        Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(areaId))
+            .assign(StorageAreaModel.DATA_IDENTITY, null).assign(StorageAreaModel.AWAY_SINCE, null).updateAll();
     }
 
     /** The workload is down and its next start fails: a sweep's bring-back of it, refused. */

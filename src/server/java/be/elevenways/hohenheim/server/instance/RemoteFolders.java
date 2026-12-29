@@ -662,6 +662,15 @@ public final class RemoteFolders {
      *                    {@code instance_place_away} naming the app, its own folder and why
      */
     public static void requireThere(int instanceId) {
+        requireThere(instanceId, false);
+    }
+
+    /**
+     * {@link #requireThere(int)}, the data of its own folders and of its database servers included (AreaData).
+     *
+     * @param restoring whether the start puts the app's folders in their place itself
+     */
+    static void requireThere(int instanceId, boolean restoring) {
         Row instance = Models.get(InstanceModel.class).findById(instanceId);
         Integer hostId = instance == null ? null : instance.get(InstanceModel.HOST_ID);
         Row host = hostId == null ? null : Models.get(HostModel.class).findById(hostId);
@@ -694,6 +703,9 @@ public final class RemoteFolders {
                 Row app = Models.get(InstanceModel.class).findById(instanceId);
                 throw refusal(app == null ? String.valueOf(instanceId) : InstanceModel.nameOf(app), folder, away);
             }
+        }
+        if (instance != null && host != null) {
+            AreaData.requireThere(instance, host, restoring);
         }
         List<Row> folders = SharedFolders.remoteFoldersMountedBy(instanceId);
         if (folders.isEmpty()) {

@@ -690,13 +690,15 @@ table migration:be.elevenways.hohenheim@2026_12_28_000001
   op data:make every program's ban in force one over everything, one for each address@1
   superseded a827a10af2c41cb8231940b0c19be4e0ca409f6c4c99bf462ac5105077e39d10
 table migration:be.elevenways.hohenheim@2026_12_29_000001
-  checksum 77e1586aedb1504fed6c360836cf1e08ef987a26f532ba9b7fdfa27591daab86
+  checksum d69542f27880932a97b7adcf3d26c3f475468e0054ae575bc9d88b8da2b642ab
   class be.elevenways.hohenheim.migration.M033_SystemUpdates
   name system_updates
   op add_column:servers:security_updates_at|string|null=true|uniq=false|pk=false|auto=false|def=none|len=5|prec=null,null
   op add_column:servers:security_updates_set_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:servers:security_updates|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:servers:system|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:storage_areas:away_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:storage_areas:data_identity|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
   op add_index:server_systems:server_systems_machine_unique(machine):unique
   op add_index:system_update_runs:system_update_runs_machine_started(machine,started_at)
   op add_index:system_update_runs:system_update_runs_outcome(outcome)

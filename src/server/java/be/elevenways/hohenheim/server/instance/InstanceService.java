@@ -541,6 +541,7 @@ public final class InstanceService {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("release_pre_deploy_unavailable"));
             }
             this.leases.requireFence(resolved.serverId());
+            RemoteFolders.requireThere(instanceId);
             Map<String, String> env = new LinkedHashMap<>(resolved.spec().env());
             env.putAll(resolved.variables());
             try {
@@ -745,8 +746,9 @@ public final class InstanceService {
                 resolved.row().get(InstanceModel.QUOTA_BUCKET));
         }
         // An app that uses a folder on another machine never starts on its empty mount point: the folder is mounted now,
-        // or the start is refused in words, before anything is stopped (RemoteFolders).
-        RemoteFolders.requireThere(instanceId);
+        // or the start is refused in words, before anything is stopped (RemoteFolders). So is one whose own data, or a
+        // database server's it needs, is not at its place (AreaData).
+        RemoteFolders.requireThere(instanceId, restoreVolumes != null);
         // An app whose named volumes are not moved: made anew it is refused, started it starts the container it has,
         // and one whose container is gone is refused; each decided here, before anything is stopped (R14 U2, U3).
         InstanceStatus existing = switch (bring) {
@@ -1231,7 +1233,8 @@ public final class InstanceService {
         // Hohenheim, so no write after it can fail and leave a made guest with the daemon's own start (ServerStarts).
         // Its cards on networks of one's own are read from its member rows at every create, each network written to
         // its machine first, so a change of them takes at the next start (OwnNetworks).
-        // A guest using a folder on another machine is left to Hohenheim's start too, which waits for that folder.
+        // A guest using a folder on another machine, or on a file system mounted on its own, is left to Hohenheim's
+        // start too, which waits for that folder.
         InstanceSpec spec = declared.withControllerStarts(ServerStarts.ordersStarts(resolved.serverId())
                 || SharedFolders.usesFolderThatMayBeAway(instanceId))
             .withNetworkCards(OwnNetworks.cardsFor(instanceId));

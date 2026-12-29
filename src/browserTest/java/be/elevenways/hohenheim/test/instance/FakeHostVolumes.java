@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.host.AccessWalk;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.RootFacts;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.util.CountingOutputStream;
@@ -29,8 +30,10 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.function.Consumer;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -95,6 +98,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
     /** The storage area roots the fake hosts show as not mounted: a release under one is refused, as the helper does. */
     public static final Set<String> UNMOUNTED = ConcurrentHashMap.newKeySet();
+
+    /** The file system a storage area's root shows instead of its host's own, by its root: another disk put there. */
+    public static final Map<String, String> FILE_SYSTEMS = new ConcurrentHashMap<>();
 
     /** The folder paths whose removal the fake host refuses, as a helper meeting a busy mount does. */
     public static final Set<String> DESTROY_FAILS = ConcurrentHashMap.newKeySet();
@@ -185,6 +191,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         SHARED_GROUPS.clear();
         SHARE_FAILS.clear();
         UNMOUNTED.clear();
+        FILE_SYSTEMS.clear();
         DESTROY_FAILS.clear();
         accounting = Accounting.ON;
         realPaths = false;
@@ -739,6 +746,19 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             if (ownerUid != null) {
                 RESTORED_OWNERS.put(this.server + ":" + hostPath, ownerUid);
             }
+        }
+
+        /** A file system of this host's own at the root; the machine's own disk, without folders, while unmounted. */
+        @Override
+        public @Nullable RootFacts rootFacts(@NonNull String root, @NonNull Collection<String> folders) {
+            if (UNMOUNTED.contains(root)) {
+                return new RootFacts("ext4", "disk-of-" + this.server, "/", Set.of(), Set.copyOf(folders));
+            }
+            Set<String> seen = new HashSet<>();
+            Set<String> gone = new HashSet<>();
+            folders.forEach(folder -> (Files.exists(dir(folder)) ? seen : gone).add(folder));
+            return new RootFacts("btrfs", FILE_SYSTEMS.getOrDefault(root, "volumes-of-" + this.server), root,
+                seen, gone);
         }
 
         @Override

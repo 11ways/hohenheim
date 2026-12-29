@@ -80,10 +80,21 @@ public final class M033_SystemUpdates extends HohenheimMigration {
                 column -> column.nullable(true).ifNotExists());
             table.addColumn("system", ColumnType.TEXT, column -> column.nullable(true).ifNotExists());
         });
+        // What a storage area's data is known by, and since when an app waits for it (lane hh-system, 2026-12-29).
+        builder.alterTable("storage_areas", table -> {
+            table.addColumn("data_identity", ColumnType.STRING,
+                column -> column.nullable(true).maxLength(1024).ifNotExists());
+            table.addColumn("away_since", ColumnType.DATETIME, column -> column.nullable(true).ifNotExists());
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // What a storage area's data is known by (lane hh-system, 2026-12-29).
+        builder.alterTable("storage_areas", table -> {
+            table.dropColumn("away_since");
+            table.dropColumn("data_identity");
+        });
         // The operating system's updates (lane hh-system, 2026-12-28).
         builder.alterTable("servers", table -> {
             table.dropColumn("system");

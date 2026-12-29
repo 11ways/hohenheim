@@ -113,6 +113,17 @@ public class StorageAreaModel extends Model {
     public static final DateTimeField PROBED_AT = SCHEMA.addField(
         DateTimeField.builder().name("probed_at").build());
 
+    /**
+     * What the area's data is known by: the file system its folders were made on and where it is mounted; null until
+     * they were seen in one (AreaData).
+     */
+    public static final StringField DATA_IDENTITY = SCHEMA.addField(
+        StringField.builder().name("data_identity").nullable(true).build());
+
+    /** Since when an app waits for the area's data; null while none does. */
+    public static final DateTimeField AWAY_SINCE = SCHEMA.addField(
+        DateTimeField.builder().name("away_since").nullable(true).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(
@@ -123,7 +134,7 @@ public class StorageAreaModel extends Model {
      * evidence, its room) is bookkeeping no change captures.
      */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
-        .except(KIND, KIND_DETAIL, SIZE_BYTES, FREE_BYTES, PROBED_AT));
+        .except(KIND, KIND_DETAIL, SIZE_BYTES, FREE_BYTES, PROBED_AT, DATA_IDENTITY, AWAY_SINCE));
 
     /** @return the area's name: the typed one, else its planted default in the reader's language */
     public static @NonNull Microcopy nameOf(@NonNull Row area) {
