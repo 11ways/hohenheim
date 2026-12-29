@@ -26864,6 +26864,7 @@
   "container_made_again_gateway": {"text": "Its container was made again from the image it ran, as it became or stopped being the way out of a network.", "scope": "instance"},
   "deploy_failed_own_network_ports": {"text": "its connection is a network of one's own, which nothing outside it reaches, so it publishes no port of its own: take its published ports away and keep its container port, the app port it is reached on at {$address} on that network", "scope": "violations"},
   "deploy_failed_network": {"text": "its network {$network} could not be set up on its server: {$reason}", "scope": "violations"},
+  "deploy_failed_local_network": {"text": "its server's local network cannot be used: {$reason}", "scope": "violations"},
   "deploy_failed_device_missing": {"text": "a device file it is given is not on its server, as the server's log names it. Check the app's devices; the way out of a network is given the server's tunnel device too", "scope": "violations"},
   "deploy_failed_catalog_image": {"text": "its image {$image} is not one {$server} offers. A system container from the catalog names an image of that server, such as debian/13", "scope": "violations"},
   "deploy_failed_spam_key_unmoved": {"text": "its encryption key or its settings lie in the container it has now and could not be copied to its data folder. That container was not replaced; deploy it again once this is solved: {$reason}", "scope": "violations"},

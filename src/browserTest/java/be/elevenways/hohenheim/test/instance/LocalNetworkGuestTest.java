@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.incus.IncusLanParent;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
@@ -28,8 +29,10 @@ import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.edit.FieldFormEntryRegistry;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -439,8 +442,11 @@ class LocalNetworkGuestTest extends HohenheimTestBase {
 
         // 4. The driver asks the same rule: a LAN guest on a down parent, or on a host declaring none, is never
         //    created at all.
-        assertThat(catchThrowable(() -> runtime(daemon, "ens20").create(lanSpec(PREFIX + "down", null))))
-            .as("step 4: the driver refuses the down parent").isInstanceOf(IncusLanParent.Unusable.class);
+        Throwable down = catchThrowable(() -> runtime(daemon, "ens20").create(lanSpec(PREFIX + "down", null)));
+        assertThat(down).as("step 4: the driver refuses the down parent").isInstanceOf(IncusLanParent.Unusable.class);
+        assertThat(DeployFailure.reasonOf(down).resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver()))
+            .as("step 4: and the failed deploy says which interface and why")
+            .isEqualTo("its server's local network cannot be used: ens20 is not up (state down)");
         assertThat(catchThrowable(() -> runtime(daemon, null).create(lanSpec(PREFIX + "none", null))))
             .as("step 4: and a host declaring no parent").hasMessageContaining("declares no lan_parent");
         assertThat(daemon.instances).as("step 4: nothing was created").isEmpty();

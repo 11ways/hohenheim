@@ -68,8 +68,8 @@ class IncusGuestOptionsLiveTest {
     // Unique across live classes: the product's authorized_keys comment is hohenheim-<name>.
     private static final String HOST = "live-incus-guest-options";
 
-    /** The daemon host's uplink, read on daystrom: physical, unmanaged, up. */
-    private static final String PARENT = "ens18";
+    /** The daemon host's uplink, read from the host: physical, unmanaged, up. */
+    private static String uplink;
 
     private static final String FIRST_MAC = "02:70:78:61:00:01";
     private static final String SECOND_MAC = "02:70:78:61:00:02";
@@ -83,6 +83,7 @@ class IncusGuestOptionsLiveTest {
     @BeforeAll
     static void setUp() throws Exception {
         remote = LiveIncusHost.requirePrimary();
+        uplink = remote.uplink();
         datasource = APP.database();
         Db.run(datasource, () -> {
             remote.enrollThroughProduct(HOST, "hohenheim-live-guest-options");
@@ -103,7 +104,7 @@ class IncusGuestOptionsLiveTest {
     void aProxmoxContainersSettingsRunOnIncusAndChangeWhileItRuns() {
         Db.run(datasource, () -> {
             Row host = Models.get(HostModel.class).findByName(HOST);
-            host.set(HostModel.LAN_PARENT, PARENT);
+            host.set(HostModel.LAN_PARENT, uplink);
             Models.get(HostModel.class).save(host);
             HostPreflight.runAndStore(HOST);
             InstanceService service = new InstanceService();
@@ -121,14 +122,14 @@ class IncusGuestOptionsLiveTest {
                 assertThat(host("incus", "config", "device", "get", handle, "eth0", "nictype"))
                     .as("step 1: macvlan").isEqualTo("macvlan");
                 assertThat(host("incus", "config", "device", "get", handle, "eth0", "parent"))
-                    .as("step 1: on the uplink").isEqualTo(PARENT);
+                    .as("step 1: on the uplink").isEqualTo(uplink);
                 assertThat(host("incus", "config", "device", "get", handle, "eth0", "hwaddr"))
                     .as("step 1: the fixed address").isEqualTo(FIRST_MAC);
                 Poll.until("eth0 up in " + handle, Duration.ofSeconds(60), POLL_INTERVAL,
                     () -> execQuietly(handle, "ip -br link show eth0").contains(FIRST_MAC));
                 boolean leased = poll(handle, "ip -4 -o addr show eth0", "inet 10.47.", Duration.ofSeconds(90));
                 LiveLane.require(LiveLane.Need.INCUS_HOST, leased, "the LAN guest (MAC " + FIRST_MAC + " on "
-                    + PARENT + ") took no DHCP lease within 90s, so it cannot reach apt or Docker Hub");
+                    + uplink + ") took no DHCP lease within 90s, so it cannot reach apt or Docker Hub");
 
                 // 2. /dev/fuse is there already, and Docker installed inside runs a container; a FUSE filesystem
                 //    mounts and serves a file with no setting (the Proxmox FUSE feature is every guest's here).

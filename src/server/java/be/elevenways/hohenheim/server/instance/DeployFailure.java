@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.host.IncusStores;
+import be.elevenways.hohenheim.server.incus.IncusLanParent;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
@@ -179,6 +180,9 @@ public enum DeployFailure {
     /** A network of one's own the workload is on could not be set up on its server: the words name it and say why. */
     NETWORK_UNWRITTEN("deploy_failed_network", failure -> false),
 
+    /** The interface the server's local network is declared on cannot be joined: the words say which and why. */
+    LOCAL_NETWORK_UNUSABLE("deploy_failed_local_network", failure -> failure instanceof IncusLanParent.Unusable),
+
     /** The daemon found no device file the container is given on its server (a device row's, or a way out's tunnel). */
     DEVICE_MISSING("deploy_failed_device_missing", daemonSaid("error gathering device information")),
 
@@ -300,6 +304,9 @@ public enum DeployFailure {
                 Tar.CopyDiffers differs = AsyncFailures.first(carry, Tar.CopyDiffers.class);
                 Microcopy carried = words.withArg("path", carry.path());
                 return differs == null ? carried : carried.withArg("how", differs.difference().words());
+            }
+            if (link instanceof IncusLanParent.Unusable unusable) {
+                return words.withArg("reason", unusable.found().words());
             }
             if (link instanceof IncusMachineImport.StoreFull full) {
                 return words.withArg("store", full.store()).withArg("argument",
@@ -453,7 +460,7 @@ public enum DeployFailure {
                  VOLUME_CARRY_ROOM, VOLUME_CARRY_DIFFERS, DEPENDENCY_UNKNOWN, DEPENDENCY_UNCHECKED,
                  DEPENDENCY_UNHEALTHY, NOTHING_TO_ROLL_BACK, GUEST_GROUP_TOOLS, GUEST_GROUP_TAKEN,
                  PINNED_BUILD_GONE, OWN_NETWORK_PORTS, NETWORK_UNWRITTEN, DEVICE_MISSING, CATALOG_IMAGE_MISSING,
-                 SPAM_SERVICE_KEY_UNMOVED,
+                 LOCAL_NETWORK_UNUSABLE, SPAM_SERVICE_KEY_UNMOVED,
                  SPAM_SERVICE_KEY_LOST -> report.asFinalReport();
             case DAEMON_UNREACHABLE, ROOT_DISK_UNCOUNTED, VOLUME_CARRY_FAILED, DEPENDENCY_TIMED_OUT,
                  DEPENDENCY_WAIT_ENDED, INTERRUPTED, GUEST_GROUP_FAILED, UNKNOWN -> outcomeUnknown(report);

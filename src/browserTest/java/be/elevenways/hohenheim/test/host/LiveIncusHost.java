@@ -955,6 +955,16 @@ public final class LiveIncusHost {
         return ssh(List.of(command)).trim();
     }
 
+    /** @return the host's uplink, the interface its default route leaves by */
+    public String uplink() throws IOException {
+        List<String> route = List.of(this.hostCommand("ip", "-4", "-o", "route", "show", "default").split("\\s+"));
+        int device = route.indexOf("dev");
+        if (device < 0 || device + 1 >= route.size()) {
+            throw new IOException("the host has no default route: " + route);
+        }
+        return route.get(device + 1);
+    }
+
     /** @return a plain ssh shell on the host itself, as the volume live tests reach it */
     public HostShell shell() {
         return HostFixtures.plainSsh(this.trustTarget);

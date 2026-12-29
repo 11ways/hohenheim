@@ -59,8 +59,8 @@ class IncusLanGuestLiveTest {
     // Unique across live classes: the product's authorized_keys comment is hohenheim-<name>.
     private static final String HOST = "live-incus-lan";
 
-    /** The daemon host's uplink, read on daystrom: physical, unmanaged, up. */
-    private static final String PARENT = "ens18";
+    /** The daemon host's uplink, read from the host: physical, unmanaged, up. */
+    private static String uplink;
 
     private static final Duration POLL_INTERVAL = Duration.ofMillis(3000);
 
@@ -70,6 +70,7 @@ class IncusLanGuestLiveTest {
     @BeforeAll
     static void setUp() throws Exception {
         remote = LiveIncusHost.requirePrimary();
+        uplink = remote.uplink();
         datasource = APP.database();
         Db.run(datasource, () -> {
             remote.enrollThroughProduct(HOST, "hohenheim-live-lan");
@@ -91,7 +92,7 @@ class IncusLanGuestLiveTest {
         Db.run(datasource, () -> {
             // 1. The operator declares the uplink; the host check admits it as macvlan.
             Row host = Models.get(HostModel.class).findByName(HOST);
-            host.set(HostModel.LAN_PARENT, PARENT);
+            host.set(HostModel.LAN_PARENT, uplink);
             Models.get(HostModel.class).save(host);
             HostPreflight.Report report = HostPreflight.runAndStore(HOST);
             HostPreflight.Check lan = report.checks().stream()
@@ -109,8 +110,8 @@ class IncusLanGuestLiveTest {
                 // 2. Deploy writes eth0 as a macvlan NIC on the parent: no managed network, no ACL.
                 service.deploy(id);
                 String definition = query("/1.0/instances/" + handle);
-                assertThat(definition).as("step 2: eth0 is macvlan on " + PARENT)
-                    .contains("\"nictype\": \"macvlan\"").contains("\"parent\": \"" + PARENT + "\"")
+                assertThat(definition).as("step 2: eth0 is macvlan on " + uplink)
+                    .contains("\"nictype\": \"macvlan\"").contains("\"parent\": \"" + uplink + "\"")
                     .doesNotContain(IncusNetworkPolicy.aclName());
                 String mac = hostCommand("incus", "config", "get", handle, "volatile.eth0.hwaddr");
                 System.out.println("=== LAN guest " + handle + " eth0 MAC " + mac);
@@ -122,8 +123,8 @@ class IncusLanGuestLiveTest {
                 if (address == null) {
                     String seen = execQuietly(handle, "ip -4 -o addr show; ip link show");
                     System.out.println("=== NO LEASE for " + handle + " (MAC " + mac + "): " + seen);
-                    Assumptions.abort("the LAN guest (MAC " + mac + " on " + PARENT + ") took no DHCP lease within"
-                        + " 180s: the upstream of " + PARENT + " does not pass a second MAC address (a Proxmox NIC"
+                    Assumptions.abort("the LAN guest (MAC " + mac + " on " + uplink + ") took no DHCP lease within"
+                        + " 180s: the upstream of " + uplink + " does not pass a second MAC address (a Proxmox NIC"
                         + " firewall or MAC filter on the outer host), which no product change can fix");
                 }
                 System.out.println("=== LAN guest " + handle + " leased " + address);
@@ -162,7 +163,7 @@ class IncusLanGuestLiveTest {
                 if (!nic.primary()) {
                     continue;
                 }
-                assertThat(nic.network()).as("the main NIC names its parent").isEqualTo(PARENT);
+                assertThat(nic.network()).as("the main NIC names its parent").isEqualTo(uplink);
                 for (String address : nic.addresses()) {
                     if (address.startsWith("10.47.")) {
                         return address;
