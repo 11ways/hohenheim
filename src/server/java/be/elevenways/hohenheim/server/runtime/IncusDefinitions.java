@@ -80,6 +80,9 @@ public final class IncusDefinitions {
         spec.ownerLabels().forEach((key, value) -> config.put(USER_PREFIX + key, value));
         spec.env().forEach((name, value) -> config.put("environment." + name, value));
         applyLimits(spec.limits(), config);
+        if (type == IncusWorkloadType.CONTAINER) {
+            config.put(CORE_LIMIT_KEY, "0");
+        }
         // Cloud-init rides the daemon's own config key; the guest's cloud-init reads it
         // from the config drive on first boot (and only first boot -- instance-id bound).
         if (spec.cloudInitUserData() != null && !spec.cloudInitUserData().isBlank()) {
@@ -271,6 +274,16 @@ public final class IncusDefinitions {
      * untouched; the command lane's own group holds a bomb below it, see IncusCommandLane).
      */
     static final String PROCESS_LIMIT_KEY = "limits.processes";
+
+    /**
+     * The largest core file a crashing process of a container may leave, soft and hard alike: none.
+     *
+     * AIDEV-NOTE: the same rule and reason as Docker's (ContainerHardening's ulimits): on a host whose core pattern is
+     * a plain file name, a crash writes a file the size of the program's memory into the app's own folder. The daemon
+     * takes the key for a container alone (a VM has its own kernel) and applies it at the container's next start, never
+     * to a running one: it is no ceiling of {@link #CEILING_KEYS}, and nothing is restarted for it.
+     */
+    static final String CORE_LIMIT_KEY = "limits.kernel.core";
 
     /**
      * The config keys {@link #applyLimits} writes, the memory, swap and cpu ceilings and nothing else.

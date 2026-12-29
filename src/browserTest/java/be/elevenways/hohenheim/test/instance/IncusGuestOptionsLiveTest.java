@@ -227,6 +227,8 @@ class IncusGuestOptionsLiveTest {
                     .isEqualTo(String.valueOf(64L * 1024 * 1024));
                 assertThat(host("incus", "config", "get", boxHandle, "boot.autostart"))
                     .as("step 1: the daemon leaves its start to Hohenheim").isEqualTo("false");
+                assertThat(exec(boxHandle, "cat /proc/1/limits")).as("step 1: a crash inside leaves no core file")
+                    .containsPattern("Max core file size\\s+0\\s+0\\s");
 
                 // 2. No swap at all, saved as the form saves it while it runs: applied in place, the same process.
                 String pid = pidOf(boxHandle);

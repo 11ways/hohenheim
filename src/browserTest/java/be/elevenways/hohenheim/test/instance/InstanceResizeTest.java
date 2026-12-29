@@ -388,10 +388,20 @@ class InstanceResizeTest {
         assertThat(vm.updatesCeilingsInPlace()).as("step 7: a virtual machine").isFalse();
         assertThat(vm.updatesPublicationsInPlace()).as("step 7: nor its ports").isFalse();
 
+        //    A crash in a container leaves no core file: the daemon's limit, said when it is made. A virtual machine
+        //    has a kernel of its own, and the daemon would refuse the key there.
         // 8. The in-place lane writes the ceiling keys and nothing else: nesting and the NIC stay as they are, and a
         //    fractional core count is a time quota (a percentage would only be a weight).
         InstanceSpec before = containerSpec(new ResourceLimits(512, 1.0, null, null, null, null));
         lxc.create(before);
+        assertThat(configOf(daemon, before.handle())).as("step 7: no core file of a crashed program")
+            .containsEntry("limits.kernel.core", "0");
+        InstanceSpec plainVm = InstanceSpec.builder(PREFIX + "core-machine", "debian/12",
+            new ResourceLimits(512, null, null, null, null, null), SystemContainerKind.UNPRIVILEGED,
+            OwnerLabels.of(InstanceModel.MODEL_ID, 4723)).build();
+        vm.create(plainVm);
+        assertThat(configOf(daemon, plainVm.handle())).as("step 7: never written on a virtual machine")
+            .doesNotContainKey("limits.kernel.core");
         Object nic = devicesOf(daemon, before.handle()).get("eth0");
         lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, 256, null, null)));
         Map<String, Object> config = configOf(daemon, before.handle());
