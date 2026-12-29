@@ -32,9 +32,8 @@ public enum DeviceHolder {
     RELEASES;
 
     /**
-     * @return whether its container is made with exactly the device files Hohenheim lists for it (Docker), so a
-     *         graphics card it shares can also be given the door its maker's compute programs go through
-     *         (HostDevices.seen), and its read says what that container sees
+     * @return whether its container is made with exactly the device files Hohenheim lists for it (Docker), so its read
+     *         says what that container sees (HostDevices.seen)
      */
     public boolean givenFiles() {
         return switch (this) {

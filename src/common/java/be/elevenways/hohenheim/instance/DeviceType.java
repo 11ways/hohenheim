@@ -39,7 +39,7 @@ public enum DeviceType {
 
     /**
      * The server's graphics card with every function of its slot (its sound output): whole, or shared; shared with a
-     * container Docker makes, it may also compute ({@link DeviceDetail#COMPUTES}).
+     * container, it may also compute ({@link DeviceDetail#COMPUTES}).
      */
     GPU(InstanceDeviceModel.TYPE_GPU, QuotaCharge.NONE, false, true, false,
         List.of(DeviceDetail.HOST_DEVICE, DeviceDetail.COMPUTES)),

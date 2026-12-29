@@ -241,7 +241,7 @@ public final class InstanceDevices {
      * create or its next release writes. An application owns no container, so it is never resolved here.
      *
      * @param device   what the server's read prints for it, or a device file's path
-     * @param computes whether a graphics card a container Docker makes shares also computes
+     * @param computes whether a graphics card a container shares also computes
      *                 ({@link InstanceDeviceModel#COMPUTES})
      * @return when the device reaches the app
      * @throws Violations {@code instance_not_permitted}, {@code device_exists}, {@code device_attach_failed}, plus
@@ -316,12 +316,16 @@ public final class InstanceDevices {
     }
 
     /**
-     * Sets whether a graphics card the app shares computes: judged as a give judges it, written to the row alone, so
-     * it reaches the app as the card did (its next restart or deploy).
+     * Sets whether a graphics card the app shares computes: judged as a give judges it, and it reaches the app as the
+     * card did, a system container at once, any other with its next restart or deploy.
+     *
+     * AIDEV-NOTE: a system container's card is written whole again, so a card given before its files had a mode
+     * (IncusDeviceLane.SHARED_CARD_MODE) gets it with the door: without it no account inside but root opens the render
+     * file computing needs too. Incus then takes the card's files off the running container and puts them back; a
+     * program holding one open keeps it (Incus unmounts them detached).
      *
      * @return when it reaches the app
-     * @throws Violations {@code device_not_found}
-     * @throws DomainRefusal {@code device_refused}, in the words of why computing is not offered
+     * @throws Violations {@code device_not_found}, {@code device_attach_failed}
      */
     public DeviceType.@NonNull Arrival setComputes(int instanceId, @NonNull String name, boolean computes) {
         HohenheimAccess.requireOperatorOperation();
@@ -343,14 +347,28 @@ public final class InstanceDevices {
             requireComputes(holder, kind, type, kind == null ? DeviceType.Holding.NONE : type.holding(kind), listed,
                 reading, server == null ? "-" : String.valueOf((Object) server.get(HostModel.NAME)));
         }
+        boolean changed = computes != HostDevices.computes(row);
         row.set(InstanceDeviceModel.COMPUTES, computes);
+        DeviceType.Arrival arrival = kind == null ? DeviceType.Arrival.NEXT_RESTART : type.arrives(kind);
+        if (changed && arrival == DeviceType.Arrival.AT_ONCE) {
+            this.instances.leases().requireFence(holder.serverId());
+            Resolved resolved = this.instances.resolve(instanceId);
+            if (!workloadAbsent(resolved)) {
+                try {
+                    requireSupport(resolved).ensureServerDevice(resolved.spec(), name, reconciled(resolved, type, row));
+                } catch (IOException e) {
+                    throw Violations.ofForm(HohenheimViolations.instanceRefusalText("device_attach_failed",
+                        resolved.row(), e).withArg("device", name));
+                }
+            }
+        }
         Models.get(InstanceDeviceModel.class).save(row);
-        return kind == null ? DeviceType.Arrival.NEXT_RESTART : type.arrives(kind);
+        return arrival;
     }
 
     /**
-     * Refuses computing where it is not offered: on any device but a graphics card, on a card held whole or by a kind
-     * of app whose container Docker does not make with the files Hohenheim lists, and on a card whose maker's door is
+     * Refuses computing where it is not offered: on any device but a graphics card, on a card held whole, and on a
+     * card whose maker's door is
      * not proven ({@link CardCompute}).
      *
      * @throws DomainRefusal {@code device_refused}, in the words of why
@@ -362,7 +380,7 @@ public final class InstanceDevices {
         if (type != DeviceType.GPU) {
             throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_compute_kind").withArg("kind", type.words()));
         }
-        if (kind == null || holding != DeviceType.Holding.SHARED || !kind.givenFiles()) {
+        if (kind == null || holding != DeviceType.Holding.SHARED) {
             throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_compute_not_for").withArg("app", app));
         }
         if (reading == null) {
@@ -434,7 +452,7 @@ public final class InstanceDevices {
             Microcopy invalid = invalidFile(device);
             if (invalid != null) throw refused(invalid);
             return new Given(device, Objects.requireNonNull(holder),
-                new GivenDevice(type, List.of(), null, null, null, device, true), Map.of(), false);
+                new GivenDevice(type, List.of(), null, null, null, device, true, List.of()), Map.of(), false);
         }
         HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
         HostDevices.Listed listed = reading == null ? null : reading.find(device);
@@ -488,22 +506,25 @@ public final class InstanceDevices {
                 }
             }
         }
+        List<String> doors = computes ? CardCompute.of(listed, reading, serverName).files() : List.of();
         return new Given(listed.identity(), Objects.requireNonNull(holder), givenDevice(type, listed.identity(),
-            addresses, listed.path(), shared), aside, whole && reading.settable() && !reading.prepared().written());
+            addresses, listed.path(), shared, doors), aside,
+            whole && reading.settable() && !reading.prepared().written());
     }
 
     /** @return what a driver writes for a row: the identity carries a USB device's ids and a card's first address */
     private static @NonNull GivenDevice givenDevice(@NonNull DeviceType type, @NonNull String identity,
                                                     @NonNull List<String> addresses, @Nullable String path,
-                                                    boolean shared) {
+                                                    boolean shared, @NonNull List<String> doors) {
         String[] usb = identity.split(":", 4);
         return switch (type) {
             case USB -> new GivenDevice(type, List.of(), usb.length > 1 ? usb[1] : null, usb.length > 2 ? usb[2] : null,
-                usb.length > 3 ? usb[3] : null, null, false);
+                usb.length > 3 ? usb[3] : null, null, false, doors);
             case GPU, CARD -> new GivenDevice(type, addresses.isEmpty()
-                ? List.of(identity.substring(identity.indexOf(':') + 1)) : addresses, null, null, null, null, shared);
+                ? List.of(identity.substring(identity.indexOf(':') + 1)) : addresses, null, null, null, null, shared,
+                doors);
             case DRIVE, DEVICE_FILE -> new GivenDevice(type, List.of(), null, null, null,
-                path != null ? path : identity, shared);
+                path != null ? path : identity, shared, doors);
             case DISK, NIC, CDROM -> throw new IllegalStateException("a " + type.token() + " is no device of a server");
         };
     }
@@ -1066,7 +1087,7 @@ public final class InstanceDevices {
                 };
                 case GPU, CARD, USB, DRIVE, DEVICE_FILE -> waitsForItsServer(resolved, type, row) ? () -> { }
                     : () -> support.ensureServerDevice(resolved.spec(), name,
-                        reconciled(resolved, type, Objects.toString(row.get(InstanceDeviceModel.HOST_DEVICE), "")));
+                        reconciled(resolved, type, row));
             };
             ensure.run();
         }
@@ -1318,10 +1339,12 @@ public final class InstanceDevices {
 
     /**
      * @return what a driver writes for a given row at a start: as the server's read lists the device now, else as the
-     *         row names it (a USB device unplugged is written by its ids, optional)
+     *         row names it (a USB device unplugged is written by its ids, optional); for a card that computes the door
+     *         to that with it, where that read lists it
      */
     private static @NonNull GivenDevice reconciled(@NonNull Resolved resolved, @NonNull DeviceType type,
-                                                   @NonNull String identity) {
+                                                   @NonNull Row row) {
+        String identity = Objects.toString(row.get(InstanceDeviceModel.HOST_DEVICE), "");
         DeviceHolder holder = resolved.handler().deviceHolder();
         boolean shared = holder != null && type.holding(holder) == DeviceType.Holding.SHARED;
         Row server = Models.get(HostModel.class).findById(resolved.serverId());
@@ -1331,7 +1354,9 @@ public final class InstanceDevices {
         if (listed != null && !shared) {
             reading.mates(listed).forEach(mate -> addresses.addAll(mate.addresses()));
         }
-        return givenDevice(type, identity, addresses, listed == null ? null : listed.path(), shared);
+        List<String> doors = listed == null || !HostDevices.computes(row) ? List.of()
+            : CardCompute.of(listed, reading, "-").files();
+        return givenDevice(type, identity, addresses, listed == null ? null : listed.path(), shared, doors);
     }
 
     /**

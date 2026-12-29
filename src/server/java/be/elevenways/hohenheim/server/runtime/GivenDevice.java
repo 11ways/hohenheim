@@ -17,13 +17,17 @@ import java.util.List;
  * @param serial    a USB device's serial, null where it reports none
  * @param path      a whole drive's or a device file's path on the server, null for any other kind
  * @param shared    whether the app holds it beside the server and other apps (a graphics card in a container)
+ * @param doors     the device files given beside a shared graphics card so its maker's programs compute on it, by their
+ *                  path on the server; empty for a card that does not compute and for any other kind
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record GivenDevice(@NonNull DeviceType type, @NonNull List<String> addresses, @Nullable String vendorId,
-                          @Nullable String productId, @Nullable String serial, @Nullable String path, boolean shared) {
+                          @Nullable String productId, @Nullable String serial, @Nullable String path, boolean shared,
+                          @NonNull List<String> doors) {
 
     public GivenDevice {
         addresses = List.copyOf(addresses);
+        doors = List.copyOf(doors);
     }
 }

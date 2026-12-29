@@ -625,6 +625,20 @@ final class IncusDeviceLane {
     static final String FUNCTION_SEPARATOR = InstanceDeviceModel.FUNCTION_SEPARATOR;
 
     /**
+     * The mode a shared graphics card's files, and the door to computing on it, have in a container.
+     *
+     * AIDEV-NOTE: a container runs no udev, so what Incus makes keeps the owner Incus gives it, root:root 0660 where
+     * nothing else is said, and no account in the container opens it. On an ordinary machine udev gives the render
+     * file to the group render, with 0666 (systemd's own rule, Arch) or 0660 (Debian). The group cannot be used here:
+     * its number differs per system and Incus takes a number (gid). 0666 is the one mode that opens the file for every
+     * account whatever the system inside, and it is what systemd's own rule gives the render file and /dev/kfd. Incus'
+     * {@code gpu} has one mode for all files of the card, so its card file (cardN, 0660 of group video elsewhere)
+     * gets it too. Who is inside the container is the app's own business; who may reach the card is decided by giving
+     * it. The option is a container's alone: Incus refuses it for a virtual machine.
+     */
+    static final String SHARED_CARD_MODE = "0666";
+
+    /**
      * AIDEV-NOTE: a card's functions are ONE row. A {@code pci} device hands a virtual machine exactly the one
      * address it names, so every further function of a card given as one is a {@code pci} device of its own named
      * {@code <row>--<n>}: written, read back, taken back and copied as part of its row, never as a row of its own
@@ -642,6 +656,9 @@ final class IncusDeviceLane {
             case GPU -> {
                 main.put("gputype", "physical");
                 main.put("pci", device.addresses().getFirst());
+                if (device.shared()) {
+                    main.put("mode", SHARED_CARD_MODE);
+                }
             }
             case CARD -> main.put("address", device.addresses().getFirst());
             case USB -> {
@@ -673,6 +690,13 @@ final class IncusDeviceLane {
                 written.put(deviceName + FUNCTION_SEPARATOR + index,
                     new LinkedHashMap<>(Map.of("type", "pci", "address", address)));
             }
+        }
+        // The door is part of the card's row, named as a further function is: taken back, copied and restored with it.
+        // Not required: the container starts without it where the server's driver did not make it, and gets it then.
+        for (String door : device.doors()) {
+            written.put(deviceName + FUNCTION_SEPARATOR + door.substring(door.lastIndexOf('/') + 1),
+                new LinkedHashMap<>(Map.of("type", DeviceType.DEVICE_FILE.incusType(), "source", door, "path", door,
+                    "mode", SHARED_CARD_MODE, "required", "false")));
         }
         this.incus.editInstance(spec.handle(), (config, devices) -> {
             devices.keySet().removeIf(name -> String.valueOf(name).startsWith(deviceName + FUNCTION_SEPARATOR));

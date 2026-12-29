@@ -224,7 +224,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             elsewhere(dockerHostId);
             drive(officeId, "C02D4270PN5T", "[{\"kind\":\"system\"}]");
             drive(officeId, "S7KXNS0W401182", "[]");
-            Map<Integer, String> answers = Map.of(officeId, OFFICE_SHELL, machineHostId, MACHINE_SHELL,
+            Map<Integer, String> answers = Map.of(officeId, OFFICE_SHELL.replace("@@names",
+                    "@@nodes\n/dev/kfd 105 render\n@@names"), machineHostId, MACHINE_SHELL,
                 dockerHostId, DOCKER_SHELL);
             HostShell.SHELLS.install(server -> server != null && answers.containsKey(server.get(HostModel.ID))
                 ? (script, timeoutSeconds) -> new HostShell.Result(0, answers.get(server.get(HostModel.ID)))
@@ -304,12 +305,36 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             int photosId = app("photos", "hohenheim:system_container", officeId, Map.of("image", "images:debian/12"),
                 office, "container", apps);
             String vm = McpCalls.code(InstanceModel.MODEL_ID, vmId, operator);
+            // 3'. A container shares the AMD card first: its files open for every account inside, as no udev there
+            //     gives them a group; switched on by tool, computing puts the door beside it at once, and off or the
+            //     card taken back takes it away.
+            InstanceDevices devices = new InstanceDevices();
+            assertThat(devices.give(photosId, DeviceType.GPU, "amd", "pci:0000:01:00.0"))
+                .as("step 3': a container at once").isEqualTo(DeviceType.Arrival.AT_ONCE);
+            Map<String, Object> amd = Map.of("type", "gpu", "gputype", "physical", "pci", "0000:01:00.0", "mode",
+                "0666");
+            Map<String, Object> door = Map.of("type", "unix-char", "source", "/dev/kfd", "path", "/dev/kfd", "mode",
+                "0666", "required", "false");
+            assertThat(definition(office, photosId)).as("step 3': video only").isEqualTo(Map.of("amd", amd));
+            String amdCode = McpCalls.code(InstanceDeviceModel.MODEL_ID, rows(photosId).getFirst()
+                .get(InstanceDeviceModel.ID), operator);
+            McpHttpSession.Answer on = admin.call("app_device_set", Map.of("code", amdCode, "computes", true));
+            assertThat(on.error()).as("step 3': switched on: " + on.text()).isFalse();
+            assertThat(definition(office, photosId)).as("step 3': THE ASSERTION, the door beside the card, at once")
+                .isEqualTo(Map.of("amd", amd, "amd--kfd", door));
+            admin.call("app_device_set", Map.of("code", amdCode, "computes", false));
+            assertThat(definition(office, photosId)).as("step 3': off again").isEqualTo(Map.of("amd", amd));
+            devices.detach(photosId, "amd");
+            devices.give(photosId, DeviceType.GPU, "amd", "pci:0000:01:00.0", true);
+            assertThat(definition(office, photosId)).as("step 3': given computing").containsEntry("amd--kfd", door);
+            devices.detach(photosId, "amd");
+            assertThat(definition(office, photosId)).as("step 3': taken back, the door with it").isEmpty();
+
             McpHttpSession.Answer gpu = admin.call("app_device_set", Map.of("app", vm, "kind", "gpu", "name", "gpu",
                 "device", "pci:0000:01:00.0"));
             assertThat(gpu.error()).as("step 3: the card given by tool: " + gpu.text()).isFalse();
             assertThat(gpu.text()).as("step 3: its code and when it reaches the machine").contains("DV")
                 .contains("reaches: at its next start");
-            InstanceDevices devices = new InstanceDevices();
             assertThat(devices.give(vmId, DeviceType.USB, "key", "usb:096e:0006:KEY1"))
                 .as("step 3: a USB device reaches a machine at once").isEqualTo(DeviceType.Arrival.AT_ONCE);
             devices.give(vmId, DeviceType.DRIVE, "spare", "S7KXNS0W401182");
@@ -343,7 +368,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(attached).isPositive();
             assertThat(OperationPipeline.invoke(corrected).value()).as("step 3a: same device").isEqualTo(attached);
             assertThat(definition(office, filmsId)).as("step 3: the container's definition").isEqualTo(Map.of(
-                "screen", Map.of("type", "gpu", "gputype", "physical", "pci", "0000:00:02.0"),
+                "screen", Map.of("type", "gpu", "gputype", "physical", "pci", "0000:00:02.0", "mode", "0666"),
                 "device-file", Map.of("type", "unix-char", "source", "/dev/ttyS0", "path", "/dev/ttyS0")));
             assertThat(definition(office, photosId)).as("step 3: the other container shares it")
                 .containsKey("screen");
@@ -433,8 +458,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
 
             // 4b. Each refusal in its words, nothing written: a device file is not for an application (two of its
             //     releases would hold it at once), computing on a card whose maker's door is not proven here (Intel:
-            //     nothing more to give; NVIDIA: its own runtime), on anything but a graphics card, and for a container
-            //     whose devices Incus writes.
+            //     nothing more to give; NVIDIA: its own runtime), on anything but a graphics card, and for a virtual
+            //     machine, which holds its card whole.
             assertThat(words(() -> devices.give(ampId, DeviceType.DEVICE_FILE, "tty", "/dev/ttyUSB2")))
                 .as("step 4b: no device file for an application")
                 .isEqualTo(PREFIX + "amp cannot hold a device of this kind: Device file. An application runs each"
@@ -453,9 +478,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(words(() -> devices.give(jellyId, DeviceType.DEVICE_FILE, "radio", "/dev/ttyUSB3", true)))
                 .as("step 4b: only a graphics card computes")
                 .isEqualTo("Only a graphics card computes, not this kind: Device file");
-            assertThat(words(() -> devices.give(photosId, DeviceType.GPU, "screen2", "pci:0000:00:02.0", true)))
-                .as("step 4b: not where Incus writes the devices").startsWith(PREFIX + "photos is given no door to"
-                    + " computing");
+            assertThat(words(() -> devices.give(vmId, DeviceType.GPU, "screen2", "pci:0000:00:02.0", true)))
+                .as("step 4b: not for a virtual machine").startsWith(PREFIX + "win is given no door to computing");
             assertThat(rows(jellyId)).as("step 4b: none of the refusals left a row").hasSize(1);
 
             // 4c. Computing is switched off by tool on the device's code, and the next deploy's files drop the door;
