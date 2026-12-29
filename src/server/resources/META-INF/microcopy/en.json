@@ -28685,7 +28685,7 @@
   "memory_guard_press": {"text": "Set the memory guard", "scope": "server_overview"},
   "memory_guard_set_on": {"text": "{$server} is told to run its memory guard.", "scope": "server_overview"},
   "memory_guard_set_off": {"text": "{$server} is told to stop its memory guard.", "scope": "server_overview"},
-  "memory_guard_read_on": {"text": "Memory guard: on (memory_guard=on). It ends one process of the app farthest above its reservation when all work stood still for memory for half of 10 seconds.", "scope": "server_overview"},
+  "memory_guard_read_on": {"text": "Memory guard: on (memory_guard=on). It ends one process of the app farthest above its reservation when all work stood still for memory for 12 of 30 seconds.", "scope": "server_overview"},
   "memory_guard_read_rests": {"text": "Memory guard: it should run and does not yet; Hohenheim tells the server again each minute (memory_guard=on).", "scope": "server_overview"},
   "memory_guard_read_off": {"text": "Memory guard: off since {$since :datetime style=numeric} (memory_guard=off).", "scope": "server_overview"},
   "memory_guard_read_off_by": {"text": "Memory guard: off since {$since :datetime style=numeric}, as {$by} chose (memory_guard=off).", "scope": "server_overview"},

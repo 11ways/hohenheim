@@ -28685,7 +28685,7 @@
   "memory_guard_press": {"text": "Geheugenbewaking instellen", "scope": "server_overview"},
   "memory_guard_set_on": {"text": "{$server} kreeg de opdracht zijn geheugenbewaking te laten lopen.", "scope": "server_overview"},
   "memory_guard_set_off": {"text": "{$server} kreeg de opdracht zijn geheugenbewaking te stoppen.", "scope": "server_overview"},
-  "memory_guard_read_on": {"text": "Geheugenbewaking: aan (memory_guard=on). Ze beëindigt één proces van de app die het verst boven haar reservering zit wanneer al het werk de helft van 10 seconden stilstond door geheugentekort.", "scope": "server_overview"},
+  "memory_guard_read_on": {"text": "Geheugenbewaking: aan (memory_guard=on). Ze beëindigt één proces van de app die het verst boven haar reservering zit wanneer al het werk 12 van 30 seconden stilstond door geheugentekort.", "scope": "server_overview"},
   "memory_guard_read_rests": {"text": "Geheugenbewaking: ze hoort te lopen en doet dat nog niet; Hohenheim vraagt het de server elke minuut opnieuw (memory_guard=on).", "scope": "server_overview"},
   "memory_guard_read_off": {"text": "Geheugenbewaking: uit sinds {$since :datetime style=numeric} (memory_guard=off).", "scope": "server_overview"},
   "memory_guard_read_off_by": {"text": "Geheugenbewaking: uit sinds {$since :datetime style=numeric}, zoals {$by} koos (memory_guard=off).", "scope": "server_overview"},

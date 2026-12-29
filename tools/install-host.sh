@@ -2116,7 +2116,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=79
+HELPER_VERSION=80
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3743,12 +3743,22 @@ MEMORY_KEPT_INIT=64
 # the machine stands still it asks no daemon, starts no process and writes to no disk: it reads /proc and /sys alone,
 # its own memory is locked, it loads no module beyond strict and warnings, and what it did is written once the stall
 # is over. /proc/<pid>/status is read and never cmdline or smaps, which wait for the process's own memory lock.
-# AIDEV-NOTE: allocstall_* counts the machine's own direct reclaim, not that of an app at its own limit: such an app
-# stalls everything it runs, but nothing is ended for it here (HungWorkloads is its cure).
-# AIDEV-NOTE: "full" and never "some" near all of the time: the kernel counts both per processor and weighs them by
-# the processors that had work (kernel/sched/psi.c), so one busy virtual machine lowers either by its share alone.
-# Kumulus, frozen on 2026-12-29: some 0.91 to 0.96 of a minute, full about 0.73 of some, so 0.67 to 0.70; in the 22
-# days before it no minute but those of two standstills (12-23 00:06, 12-28 15:46) held some over 0.36.
+# AIDEV-NOTE: pgscan_kswapd and pgscan_direct count what the MACHINE looked through for memory, pgscan_anon and
+# pgscan_file that and what every app at its own limit did: such an app stalls everything it runs, but nothing is ended
+# for it here (HungWorkloads is its cure). Never allocstall_*: once the swap is full kswapd alone reclaims, and a
+# frozen machine counted none a second for as long as it stood (Debian 13's 6.12, 2026-12-29).
+# AIDEV-NOTE: the figures behind the trigger, 2026-12-29, a virtual machine of 2 GB with the host's part kept, "full"
+# over windows of 30 seconds: frozen, 0.50 to 0.72 (over 10 seconds as low as 0.41) with 10% of the memory available;
+# heavy builds that swap and stay usable, 0.17 to 0.34, but up to 0.65 over 10 seconds, so 10 would end a process of a
+# busy machine. An app at its own limit: 0.28 to 0.40, the machine's own share of the looking 0.11, 74% available. An
+# app reading more files than fit: 0.70, but 81% available, which ending a process does not cure. Kumulus, frozen the
+# same day: some 0.61 to 0.96 of a minute and full about 0.73 of some, so 0.45 to 0.70, with 3 to 21% available.
+# AIDEV-NOTE: not seen by it: apps whose lost file pages the kernel does not count as lost, as their files stood in the
+# host's own kept part. They wait as long, for the disk by the kernel's count (io 0.99, full 0.20 to 0.30), which no
+# figure here tells from a busy machine; sshd answered within a second and the kernel ended a process after 4 minutes.
+# AIDEV-NOTE: "full" and never "some" near all of the time: a machine that swaps and stays usable reached some 0.99
+# over 5 seconds. The kernel counts both per processor and weighs them by the processors that had work
+# (kernel/sched/psi.c), so one busy virtual machine lowers either by its share alone.
 memory_guard_program() {
     cat <<'MEMORYGUARD'
 use strict;
@@ -3759,7 +3769,7 @@ my $look = @ARGV && $ARGV[0] eq 'look';
 my $root = $look ? ($ARGV[1] // '') : '';
 my ($LIST, $HOME) = ("$root/etc/hohenheim/memory-guard.apps", "$root/var/lib/hohenheim-memory-guard");
 my ($CG, $PROC) = ("$root/sys/fs/cgroup", "$root/proc");
-my ($WINDOW, $STILL, $STALLED_SECONDS) = (10, 0.5, 8);
+my ($WINDOW, $STILL, $SHORT_SECONDS) = (30, 0.4, 24);
 my ($docker_root, @apps, %docker, @untold) = ('/var/lib/docker');
 my $listed = -1;
 my $CLOSE;
@@ -3929,13 +3939,32 @@ sub meminfo {
     return map { ($kb{$_} // 0) * 1024 } qw(MemTotal MemAvailable SwapTotal SwapFree);
 }
 
+# How long all work stood still, how much the machine itself and how much everybody looked through for memory, so far.
 sub stall_now {
     my ($full) = (slurp("$PROC/pressure/memory") // '') =~ /^full .*total=(\d+)/m;
-    my $waits = 0;
+    my %seen = (own => 0, all => 0);
     my $vmstat = slurp("$PROC/vmstat") // '';
-    $waits += $1 while $vmstat =~ /^allocstall_\w+ (\d+)$/mg;
+    $seen{$1 eq 'kswapd' || $1 eq 'direct' ? 'own' : 'all'} += $2
+        while $vmstat =~ /^pgscan_(kswapd|direct|anon|file) (\d+)$/mg;
     my ($at) = (slurp("$PROC/uptime") // '') =~ /^([\d.]+)/;
-    return defined $full && defined $at ? { at => $at, full => $full, waits => $waits } : undef;
+    return defined $full && defined $at ? { at => $at, full => $full, %seen } : undef;
+}
+
+# Whether the machine as a whole stands still over the looks in @_ for memory that cannot be thrown away: all work
+# waited $STILL of the time, the machine itself looked for memory nearly every second and did most of the looking, and
+# less than half of its memory is available.
+sub stands_still {
+    my ($first, $now) = @_[0, -1];
+    my $span = $now->{at} - $first->{at};
+    return 0 if $span < $WINDOW || ($now->{full} - $first->{full}) / 1e6 < $STILL * $span;
+    # A look that itself had to wait covers the seconds it waited, so seconds are counted, never looks.
+    my $short = 0;
+    for my $i (1 .. $#_) {
+        $short += $_[$i]{at} - $_[$i - 1]{at} if $_[$i]{own} > $_[$i - 1]{own};
+    }
+    return 0 if $short < $SHORT_SECONDS || ($now->{own} - $first->{own}) * 2 < $now->{all} - $first->{all};
+    my ($total, $available) = meminfo();
+    return $available * 2 < $total;
 }
 
 # What was done, on the disk and in the journal: only once the machine moves again, or at the guard's own end.
@@ -3965,6 +3994,7 @@ my %calls = (x86_64 => [151, 3], aarch64 => [230, 57]);
 my $calls = $calls{$arch} or die "this processor's mlockall is not known, so the guard cannot stay in memory\n";
 $CLOSE = $calls->[1];
 stall_now() or die "this kernel counts no memory pressure (/proc/pressure/memory), so there is nothing to act on\n";
+(slurp("$PROC/meminfo") // '') =~ /^MemAvailable:/m or die "this kernel does not say how much memory is available\n";
 my $end = 0;
 $SIG{TERM} = $SIG{INT} = sub { $end = 1 };
 read_list();
@@ -3979,24 +4009,20 @@ while (!$end) {
         shift @seen while @seen > 1 && $seen[1]{at} <= $now->{at} - $WINDOW;
         my $span = $now->{at} - $seen[0]{at};
         my $still = $span > 0 ? ($now->{full} - $seen[0]{full}) / 1e6 / $span : 0;
-        # A look that itself had to wait covers the seconds it waited, so seconds are counted, never looks.
-        my $stalled = 0;
-        for my $i (1 .. $#seen) {
-            $stalled += $seen[$i]{at} - $seen[$i - 1]{at} if $seen[$i]{waits} > $seen[$i - 1]{waits};
-        }
-        if ($span >= $WINDOW && $still >= $STILL && $stalled >= $STALLED_SECONDS) {
+        if (stands_still(@seen)) {
             read_list();
             my $chosen = choose();
             my $outcome = $chosen ? end_process($chosen) : 'none';
             my $process = $chosen ? $chosen->{process} : {};
-            # Nobody above its reservation is told once a stall, never every ten seconds of it.
+            # Nobody above its reservation is told once a stall, never every half minute of it.
             my $again = !$chosen && @untold && $untold[-1] =~ /^event\t\d+\tnone\t/;
             push @untold, join("\t", 'event', time(), $outcome, $chosen ? $chosen->{key} : '-',
                 $process->{pid} // 0, ($process->{name} // '-') =~ s/[\t\n]/ /gr, $process->{held} // 0,
                 $chosen ? $chosen->{held} : 0, $chosen ? $chosen->{reserved} : 0, sprintf('%.2f', $still), meminfo())
                 if !$again && @untold < 1000;
             @seen = ();
-        } elsif (@seen > 2 && $still < $STILL / 2) {
+        } elsif ($span >= $WINDOW && $still < $STILL) {
+            # Below the trigger, not only in full calm: an app thrashing at its own limit holds full near 0.3 for hours.
             tell_events();
             if (++$turn % 10 == 0) { read_list(); read_docker(); }
         }

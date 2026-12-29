@@ -6,18 +6,24 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The memory guard on a real kernel: one throwaway Incus virtual machine of 2 GB with its own swap, which fills only
- * itself. An app at its own limit ends nothing; the machine standing still ends one process, of the app farthest above
- * its reservation, while sshd answers.
+ * The memory guard on a real kernel, in the state Kumulus froze in on 2026-12-29: one throwaway Incus virtual machine
+ * of 2 GB whose small swap is full, whose memory is nearly all anonymous and whose programs need more file pages than
+ * the rest holds, so that the kernel goes on reclaiming and ends nothing. An app at its own limit ends nothing either;
+ * the frozen machine ends processes of the app farthest above its reservation, one at a time, while sshd answers.
  *
- * AIDEV-NOTE: it fills a machine's memory. The virtual machine cannot take more than its 2 GB from its host, but its
- * swap is written to that host's disk for some minutes: only on a host its owner chose, at a moment he chose. The apps
+ * AIDEV-NOTE: it fills a machine's memory. The virtual machine cannot take more than its 2 GB from its host, and what
+ * it reads and writes there is limited on its root device: only on a host its owner chose, at a moment he chose. It
+ * asks for the SECOND enrolled host, never the first: that one lives on a machine people work on. The apps
  * are cgroups made by hand under the names Incus gives (lxc.payload.<handle>), as the guard reads nothing else of them.
+ *
+ * AIDEV-NOTE: the guard is held still (SIGSTOP) for 80 seconds, by which the swap is full. While it still fills,
+ * allocations stall too, and a guard that went by that alone passed here and would have watched Kumulus stand still.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -25,9 +31,62 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("slow") // live lane: a real Incus host and a virtual machine; runs only when asked for by class
 class MemoryGuardLiveTest {
 
-    /** Holds $1 MB and keeps every page of it in use, so that what is put out comes back at once. */
-    private static final String HOG = "my $n = shift; my $x = \"x\" x ($n * 1048576);"
-        + " while (1) { for (my $i = 0; $i < length($x); $i += 4096) { substr($x, $i, 1) = \"y\" } }";
+    /**
+     * "anon MB" holds that much and keeps every page of it in use, so that what is put out comes back at once; "files
+     * N" is N processes that map every file of /srv/files and read them at random, as programs do their own pages.
+     */
+    private static final String LOAD = """
+        import mmap, os, random, sys, time
+        if sys.argv[1] == "anon":
+            size = int(sys.argv[2]) << 20
+            held, block = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS), os.urandom(4096)
+            for at in range(0, size, 4096):
+                held[at:at + 4096] = block
+            while True:
+                for at in range(0, size, 4096):
+                    held[at] = 121
+                time.sleep(0.5)
+        for _ in range(int(sys.argv[2]) - 1):
+            if os.fork() == 0:
+                break
+        random.seed(os.getpid())
+        maps = [mmap.mmap(os.open(f.path, os.O_RDONLY), 0, prot=mmap.PROT_READ) for f in os.scandir("/srv/files")]
+        while True:
+            one = random.choice(maps)
+            at = random.randrange(0, len(one) - 65536)
+            for page in range(at, at + 65536, 4096):
+                one[page]
+        """;
+
+    /**
+     * Holds the guard still for $1 seconds, its own memory locked, and lets it go on; says in /root/frozen how the last
+     * twenty of them were: the share all work stood still, the stalled allocations, the kernel's kills, the free swap.
+     */
+    private static final String WAKE = """
+        use strict; use warnings;
+        sub slurp { open(my $in, '<', $_[0]) or return ''; local $/; my $text = <$in>; close $in; return $text // ''; }
+        sub now {
+            my %now = slurp('/proc/vmstat') =~ /^(\\w+) (\\d+)$/mg;
+            ($now{full}) = slurp('/proc/pressure/memory') =~ /^full .*total=(\\d+)/m;
+            ($now{swap}) = slurp('/proc/meminfo') =~ /^SwapFree:\\s+(\\d+)/m;
+            ($now{at}) = split / /, slurp('/proc/uptime');
+            $now{stalls} = 0;
+            $now{stalls} += $now{$_} for grep { /^allocstall_/ } keys %now;
+            return \\%now;
+        }
+        my ($pid) = `systemctl show -p MainPID --value hohenheim-memory-guard` =~ /^([1-9]\\d*)$/ or die;
+        now();
+        syscall(151, 3) == 0 && kill('STOP', $pid) or die;
+        my $end = time + shift;
+        sleep 1 while time < $end - 20;
+        my $first = now();
+        sleep 1 while time < $end;
+        my $last = now();
+        kill('CONT', $pid);
+        open(my $out, '>', '/root/frozen') or die;
+        printf {$out} "full %.2f stalls %d kills %d swapfree %d\\n", ($last->{full} - $first->{full}) / 1e6
+            / ($last->{at} - $first->{at}), $last->{stalls} - $first->{stalls}, $last->{oom_kill}, $last->{swap} >> 10;
+        """;
 
     private static LiveIncusHost host;
     private static String guest;
@@ -35,20 +94,23 @@ class MemoryGuardLiveTest {
 
     @Test
     void aMachineStandingStillForMemoryEndsOneProcessAndStaysUsable() throws Exception {
-        host = LiveIncusHost.requirePrimary();
+        host = LiveIncusHost.requireSecondary();
         guest = "mg-" + UUID.randomUUID().toString().substring(0, 8);
         host.hostCommand(600, "incus", "launch", "images:debian/13", guest, "--vm", "-c", "limits.memory=2GiB", "-c",
-            "limits.cpu=2", "-c", "security.secureboot=false");
+            "limits.cpu=2", "-c", "security.secureboot=false", "-d", "root,limits.read=60MB", "-d",
+            "root,limits.write=40MB");
         root = host.guestShell(guest);
         host.hostCommand(330, "timeout", "300", "incus", "wait", guest, "agent", "--interval", "2");
         host.guestRun(guest, "for i in $(seq 30); do ip -4 route | grep -q default && break; sleep 1; done;"
             + " apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends"
-            + " openssh-server openssh-client sudo iproute2 >/dev/null && mkdir -p /srv/hoh-volumes"
-            + " && fallocate -l 3G /swap && chmod 600 /swap && mkswap -q /swap && swapon /swap"
+            + " openssh-server openssh-client sudo iproute2 python3 >/dev/null && mkdir -p /srv/hoh-volumes /srv/files"
+            + " && for i in $(seq 24); do head -c 32M /dev/urandom > /srv/files/$i || exit 1; done"
+            + " && fallocate -l 512M /swap && chmod 600 /swap && mkswap -q /swap && swapon /swap"
             + " && ssh-keygen -q -t ed25519 -N '' -f /root/key && mkdir -p /root/.ssh"
             + " && cp /root/key.pub /root/.ssh/authorized_keys", 600);
         host.installHelper(guest, "--volume-root /srv/hoh-volumes");
-        host.guestRun(guest, "cat > /root/hog.pl <<'HOG'\n" + HOG + "\nHOG", 30);
+        host.guestRun(guest, "cat > /root/load.py <<'LOAD'\n" + LOAD + "LOAD\ncat > /root/wake.pl <<'WAKE'\n" + WAKE
+            + "WAKE\n", 30);
 
         // 1. The guard runs, and the kernel says sshd and the slice above it keep their part.
         String kept = arm("app\t1\tincus\tcapped\t" + mb(100) + "\napp\t2\tincus\tquiet\t" + mb(100)
@@ -58,29 +120,42 @@ class MemoryGuardLiveTest {
             .containsPattern("kept init\\.scope [1-9]\\d*\\n");
 
         // 2. An app that thrashes at its own limit, with the machine's memory free: a minute long nothing is ended,
-        //    as the machine itself never had to stall (allocstall_*).
-        start("capped", "echo " + mb(200) + " > $g/memory.max", "perl /root/hog.pl 500");
-        String waited = host.guestRun(guest, "sleep 60; cat /proc/pressure/memory; grep allocstall /proc/vmstat", 90);
+        //    as it is the app and not the machine that looks for memory (pgscan_kswapd and pgscan_direct).
+        start("capped", "echo " + mb(200) + " > $g/memory.max", "python3 /root/load.py anon 400");
+        String waited = host.guestRun(guest, "sleep 60; cat /proc/pressure/memory; grep pgscan /proc/vmstat", 90);
         assertThat(state()).as("step 2: nothing ended; " + waited).doesNotContain(MemoryGuard.EVENT + "\t");
-        host.guestRun(guest, "echo 1 > /sys/fs/cgroup/lxc.payload.capped/cgroup.kill", 30);
+        assertThat(alive("capped", "python3")).as("step 2: nor is an end still untold").isEqualTo("1");
+        host.guestRun(guest, "echo 1 > /sys/fs/cgroup/lxc.payload.capped/cgroup.kill; rm -f /root/logins", 30);
 
-        // 3. One app a little above its reservation, one that takes more than the machine has: the machine stands
-        //    still, and within a minute the greedy one's child is ended, its first process and the other app live on.
-        start("quiet", "true", "perl /root/hog.pl 150");
-        start("greedy", "true", "perl /root/hog.pl 2600");
-        String ended = host.guestRun(guest, "for i in $(seq 90); do grep -q . /var/lib/hohenheim-memory-guard/events"
-            + " 2>/dev/null && break; sleep 1; done; cat /var/lib/hohenheim-memory-guard/events; cat /proc/pressure/memory",
-            300);
-        assertThat(ended).as("step 3: the greedy app's process, seen gone")
-            .containsPattern("event\\t\\d+\\tended\\t3\\t\\d+\\tperl\\t");
-        assertThat(ended.lines().filter(line -> line.startsWith("event\t"))).as("step 3: one process").hasSize(1);
-        assertThat(alive("greedy")).as("step 3: its first process lives").isEqualTo("1");
-        assertThat(alive("quiet")).as("step 3: the other app is whole").isEqualTo("2");
+        // 3. The state Kumulus froze in, the guard held still: all work stands still, the swap is full, the kernel ends
+        //    nothing. One app reads files and holds next to nothing, the other holds nearly all of the memory.
+        // AIDEV-NOTE: the cache is dropped first, so that the app itself reads its files: this shell wrote them, inside
+        // system.slice, whose part is kept, and as long as they stand there the wait counts as the disk's (full 0.2).
+        host.guestRun(guest, "sync; echo 3 > /proc/sys/vm/drop_caches; systemd-run -q --unit wake"
+            + " -p LimitMEMLOCK=infinity -p CPUSchedulingPolicy=rr"
+            + " -p CPUSchedulingPriority=20 -p OOMScoreAdjust=-1000 perl /root/wake.pl 80", 30);
+        start("quiet", "true", "python3 /root/load.py files 32");
+        start("greedy", "true", "for i in 1 2 3 4 5; do python3 /root/load.py anon 375 & done; true");
+        String ended = host.guestRun(guest, "for i in $(seq 120); do [ -s /var/lib/hohenheim-memory-guard/events ]"
+            + " && break; sleep 2; done; cat /root/frozen /var/lib/hohenheim-memory-guard/events; dmesg"
+            + " | grep -c 'Out of memory' || true", 300);
+        assertThat(ended).as("step 3: it stood still")
+            .containsPattern("full (?:0\\.[4-9]|1\\.)\\d+ stalls \\d+ kills 0 swapfree 1?\\d\\n");
 
-        // 4. While it stood still sshd let somebody in: the logins of start() below, each timed.
+        // 4. Let go on, the guard ends processes of the greedy app alone, and as few as let the machine move again; the
+        //    first process of that app and all of the other live on, and the kernel still ended nothing.
+        List<String> events = ended.lines().filter(line -> line.startsWith("event\t")).toList();
+        assertThat(events).as("step 4: the greedy app's processes, each seen gone: " + ended).hasSizeBetween(1, 3)
+            .allSatisfy(event -> assertThat(event).matches("event\\t\\d+\\tended\\t3\\t\\d+\\tpython3\\t.*"));
+        assertThat(ended.lines().toList().getLast()).as("step 4: the kernel ended nothing").isEqualTo("0");
+        assertThat(alive("greedy", "sh")).as("step 4: its first process lives").isEqualTo("1");
+        assertThat(alive("greedy", "python3")).as("step 4: and what was not ended").isEqualTo("" + (5 - events.size()));
+        assertThat(alive("quiet", "python3")).as("step 4: the other app is whole").isEqualTo("32");
+
+        // 5. While it stood still sshd let everybody in: the logins of start() above, each timed.
         String logins = host.guestRun(guest, "cat /root/logins", 30);
-        assertThat(logins.lines()).as("step 4: every login within 20 s: " + logins).isNotEmpty()
-            .allSatisfy(took -> assertThat(Integer.parseInt(took)).isLessThan(20));
+        assertThat(logins.lines()).as("step 5: every login within 30 s: " + logins).hasSizeGreaterThan(20)
+            .allSatisfy(took -> assertThat(Integer.parseInt(took)).isLessThan(30));
     }
 
     /**
@@ -97,10 +172,10 @@ class MemoryGuardLiveTest {
             + " then echo $(($(date +%s) - s)); else echo 99; fi >> /root/logins; sleep 2; done'", 60);
     }
 
-    /** @return how many of an app's shell and hog run */
-    private static @NonNull String alive(@NonNull String handle) {
+    /** @return how many processes of that name an app runs */
+    private static @NonNull String alive(@NonNull String handle, @NonNull String name) {
         return host.guestRun(guest, "for p in $(cat /sys/fs/cgroup/lxc.payload." + handle + "/cgroup.procs); do"
-            + " cat /proc/$p/comm; done | grep -c -e '^sh$' -e '^perl$' || true", 30);
+            + " cat /proc/$p/comm; done | grep -cx " + name + " || true", 30);
     }
 
     private static @NonNull String arm(@NonNull String apps) {
