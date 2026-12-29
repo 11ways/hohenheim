@@ -12673,6 +12673,7 @@
     {"text": "ZFS: een dataset per map met een groottelimiet en directe snapshots; elke schrijfactie wordt gekopieerd.", "scope": "volume_backend_description"}
   ],
   "unchecked": [
+    {"text": "Wacht op controle", "scope": "backup_status"},
     {"text": "Niet gecontroleerd", "scope": "volume_backend"},
     {"text": "Nog niet gecontroleerd, of de server antwoordde niet op de controle.", "scope": "volume_backend_description"}
   ],
@@ -27991,6 +27992,11 @@
   "back_up_removed": {"text": ".match {$count :integer}\n0 {{{$checkpoints :integer} onafgewerkt deel van een eerdere back-up van {$app} verwijderd}}\none {{1 back-up van {$app} verwijderd: {$dates}}}\n* {{{$count :integer} back-ups van {$app} verwijderd: {$dates}}}", "scope": "instance"},
   "back_up_file_sent": {"text": "Bewaard als een bestand van {$size :bytes}", "scope": "instance"},
   "back_up_file_found": {"text": "De opslag las ze terug, met dezelfde controlesom", "scope": "instance"},
+  "back_up_unchecked": {"text": "{$storage} antwoordde niet meer terwijl deze back-up verzonden of teruggelezen werd. Of ze daar volledig staat, is nog niet bekend: ze blijft staan en wordt vanzelf opnieuw bekeken zodra {$storage} antwoordt.", "scope": "instance"},
+  "back_up_not_there": {"text": "De opslag antwoordt weer en heeft ze niet: het verzenden is nooit voltooid.", "scope": "instance"},
+  "back_up_not_whole": {"text": "De opslag antwoordt weer, en wat er staat is niet wat verzonden werd.", "scope": "instance"},
+  "backups_last_unchecked": {"text": "Nieuwste wacht op controle, {$ago}", "scope": "instance_overview"},
+  "settle_sent_backups": [{"text": "De back-ups controleren waarvoor een opslag niet antwoordde", "scope": "hohenheim", "target": "task_label"}, {"text": "Een back-up die verzonden werd terwijl de opslag wegviel, wordt teruggelezen zodra de opslag antwoordt, en wat een mislukte back-up daar achterliet, wordt verwijderd.", "scope": "hohenheim", "target": "task_description"}],
   "back_up_file_kept": {"text": "Oudere back-ups boven het aantal dat de installatie bewaart, zijn verwijderd", "scope": "instance"},
   "borg_backup_not_saved": {"text": "{$storage} is nog niet als Borg-repository bewaard: test en bewaar ze eerst.", "scope": "violations"},
   "borg_backup_unresolved": {"text": "{$storage} antwoordt niet: {$reason} heeft geen adres dat ze mag bereiken. De back-up is niet gemaakt, en er werd niets voor gestopt of vastgehouden.", "scope": "violations"},

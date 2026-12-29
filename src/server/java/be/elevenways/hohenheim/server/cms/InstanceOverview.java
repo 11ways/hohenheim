@@ -501,7 +501,9 @@ public final class InstanceOverview {
         }
         boolean made = InstanceBackupModel.STATUS_COMPLETE.equals(newest.get(InstanceBackupModel.STATUS));
         Long size = newest.get(InstanceBackupModel.SIZE_BYTES);
-        Microcopy words = !made ? HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups_last_failed")
+        Microcopy words = InstanceBackupModel.STATUS_UNCHECKED.equals(newest.get(InstanceBackupModel.STATUS))
+            ? HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups_last_unchecked")
+            : !made ? HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups_last_failed")
             : size == null ? HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups_last_unsized")
             : HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups_last").withArg("size", size);
         return WidgetFact.of(label, words.withArg("ago", Wording.relative(Reader.of(locales, resolver), at, resolver))

@@ -22,12 +22,18 @@ public enum BackupStatus {
     /** The artifact is being built or uploaded. */
     UPLOADING("uploading", "Uploading", "cloud-arrow-up", ColorHue.BLUE),
 
+    /**
+     * Sent, or nearly, when its storage stopped answering: whether it lies there whole is not known, so it is neither
+     * kept as a backup nor removed until the storage answered (UploadLedger.lookAgain).
+     */
+    UNCHECKED("unchecked", "Waiting for its check", "hourglass-half", ColorHue.YELLOW),
+
     /** Committed on the target and verified end to end. */
     COMPLETE("complete", "Complete", "circle-check", ColorHue.GREEN),
 
     /**
-     * Capture or upload failed; artifact removed, row kept as evidence. The one exception: a boot settle that could
-     * not reach the target stamps FAILED with the possibly-surviving key named in the row's error.
+     * Capture or upload failed; row kept as evidence. It names a key only while something may still lie under it,
+     * which is removed once the storage answers (UploadLedger.sweepLeftovers).
      */
     FAILED("failed", "Failed", "circle-exclamation", ColorHue.RED),
 
@@ -58,14 +64,14 @@ public enum BackupStatus {
     public boolean restorable() {
         return switch (this) {
             case COMPLETE -> true;
-            case UPLOADING, FAILED, GONE -> false;
+            case UPLOADING, UNCHECKED, FAILED, GONE -> false;
         };
     }
 
     /** Whether a row in this status is settled: no upload of it runs any more, so its artifact may be removed. */
     public boolean settled() {
         return switch (this) {
-            case COMPLETE, FAILED, GONE -> true;
+            case UNCHECKED, COMPLETE, FAILED, GONE -> true;
             case UPLOADING -> false;
         };
     }

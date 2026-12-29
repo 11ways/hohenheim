@@ -1,5 +1,10 @@
 package be.elevenways.hohenheim.test.instance;
 
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+import java.util.function.Supplier;
+import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.zenit.server.storage.StorageKinds;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.test.support.ServedApp;
@@ -2884,6 +2889,123 @@ class InstanceBackupsTest {
 
             service.destroy(instanceId);
         });
+    }
+
+    /**
+     * A storage that stops answering costs no backup and no second sending: a short break is waited out, after a long
+     * one the backup waits for its check, and only what the storage answered then ends it.
+     */
+    @Test
+    void aStorageThatStopsAnsweringIsAskedAgainAndABackupItHoldsIsNeverThrownAwayUnseen() throws IOException {
+        AwayStorageKind kind = new AwayStorageKind();
+        StorageKinds.register(kind);
+        Path folder = Files.createTempDirectory("away-storage");
+        Duration offset = Now.offset();
+        try {
+            Db.run(datasource, () -> {
+                InstanceService service = new InstanceService();
+                InstanceBackups backups = new InstanceBackups();
+                InstanceBackupModel ledger = Models.get(InstanceBackupModel.class);
+                int instanceId = instanceRecord("backup-away", hostId);
+                service.deploy(instanceId);
+                Row storage = Models.get(BackupTargetModel.class).createEmptyRow();
+                storage.set(BackupTargetModel.NAME, "away-nas");
+                storage.set(BackupTargetModel.KIND, AwayStorageKind.ID.toString());
+                storage.set(BackupTargetModel.SETTINGS, new LinkedHashMap<>(Map.of("folder", folder.toString())));
+                Models.get(BackupTargetModel.class).save(storage);
+                int storageId = storage.get(BackupTargetModel.ID);
+                Supplier<Integer> backUp = () -> backups.backupNow(instanceId, storageId,
+                    BackupStorages.forTarget(storageId));
+
+                // 1. Two unanswered reads while it is read back: asked again, complete, sent once.
+                kind.unansweredReads = 2;
+                Row waited = Objects.requireNonNull(ledger.findById(backUp.get()));
+                assertThat((String) waited.get(InstanceBackupModel.STATUS)).as("step 1: complete")
+                    .isEqualTo(InstanceBackupModel.STATUS_COMPLETE);
+                assertThat(kind.puts).as("step 1: sent once").isEqualTo(1);
+
+                // 2. Gone past the wait once the archive landed: neither made nor failed, and nothing is removed.
+                kind.leavesAfterPut = true;
+                Throwable unknown = catchThrowable(backUp::get);
+                assertThat(unknown).as("step 2: its outcome is not known").isInstanceOfSatisfying(DomainRefusal.class,
+                    refusal -> {
+                        assertThat(refusal.is(ZenitRefusalReason.OUTCOME_UNKNOWN)).isTrue();
+                        assertThat(refusal.words().key()).isEqualTo("back_up_unchecked");
+                        assertThat(refusal.words().args().get("storage")).isEqualTo("away-nas");
+                    });
+                Row unchecked = Objects.requireNonNull(newestBackup(instanceId));
+                Path held = folder.resolve(String.valueOf((Object) unchecked.get(InstanceBackupModel.REMOTE_KEY)));
+                assertThat((String) unchecked.get(InstanceBackupModel.STATUS)).as("step 2: it waits for its check")
+                    .isEqualTo(InstanceBackupModel.STATUS_UNCHECKED);
+                assertThat(InstanceBackupModel.isRestorable(unchecked)).as("step 2: no restore reads it").isFalse();
+                assertThat(held).as("step 2: what was sent stays").exists();
+
+                // 3. Looked at while it is still away: nothing is decided.
+                InstanceBackups.settleSent();
+                assertThat((String) ledger.findById(unchecked.get(InstanceBackupModel.ID))
+                    .get(InstanceBackupModel.STATUS)).as("step 3").isEqualTo(InstanceBackupModel.STATUS_UNCHECKED);
+
+                // 4. It answers again: read back whole, the backup is made, without being sent again.
+                kind.away = false;
+                InstanceBackups.settleSent();
+                Row made = Objects.requireNonNull(ledger.findById(unchecked.get(InstanceBackupModel.ID)));
+                assertThat((String) made.get(InstanceBackupModel.STATUS)).as("step 4: complete")
+                    .isEqualTo(InstanceBackupModel.STATUS_COMPLETE);
+                assertThat((Object) made.get(InstanceBackupModel.ERROR)).as("step 4: nothing left to say").isNull();
+                assertThat(kind.puts).as("step 4: two backups, two sendings").isEqualTo(2);
+
+                // 5. What it holds is not what was sent: failed then, removed, and its key forgotten.
+                kind.leavesAfterPut = true;
+                catchThrowable(backUp::get);
+                Row torn = Objects.requireNonNull(newestBackup(instanceId));
+                Path tornFile = folder.resolve(String.valueOf((Object) torn.get(InstanceBackupModel.REMOTE_KEY)));
+                writeOver(tornFile);
+                kind.away = false;
+                InstanceBackups.settleSent();
+                Row lost = Objects.requireNonNull(ledger.findById(torn.get(InstanceBackupModel.ID)));
+                assertThat((String) lost.get(InstanceBackupModel.STATUS)).as("step 5: failed")
+                    .isEqualTo(InstanceBackupModel.STATUS_FAILED);
+                assertThat((String) lost.get(InstanceBackupModel.ERROR)).as("step 5: why")
+                    .contains("back_up_not_whole");
+                assertThat(tornFile).as("step 5: removed").doesNotExist();
+                assertThat((Object) lost.get(InstanceBackupModel.REMOTE_KEY)).as("step 5: no key left").isNull();
+
+                // 6. A sending it refused, away before the leftover could be removed: failed at once, and the leftover
+                //    is removed once it answers.
+                kind.refusesPut = true;
+                assertThat(catchThrowable(backUp::get)).as("step 6: failed").isInstanceOf(Violations.class);
+                Row refused = Objects.requireNonNull(newestBackup(instanceId));
+                Path leftover = folder.resolve(String.valueOf((Object) refused.get(InstanceBackupModel.REMOTE_KEY)));
+                assertThat((String) refused.get(InstanceBackupModel.STATUS)).as("step 6: failed")
+                    .isEqualTo(InstanceBackupModel.STATUS_FAILED);
+                assertThat(leftover).as("step 6: its leftover could not be removed").exists();
+                kind.away = false;
+                InstanceBackups.settleSent();
+                assertThat(leftover).as("step 6: removed once it answered").doesNotExist();
+                assertThat((Object) Objects.requireNonNull(ledger.findById(refused.get(InstanceBackupModel.ID)))
+                    .get(InstanceBackupModel.REMOTE_KEY)).as("step 6: its key forgotten").isNull();
+
+                ledger.find().where(InstanceBackupModel.INSTANCE_ID.eq(instanceId)).delete();
+                Models.get(BackupTargetModel.class).delete((Object) storageId);
+                service.destroy(instanceId);
+            });
+        } finally {
+            Now.setOffset(offset);
+            FileTrees.deleteQuietly(folder);
+        }
+    }
+
+    private static @Nullable Row newestBackup(int instanceId) {
+        return Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(instanceId))
+            .orderBy(InstanceBackupModel.ID, SortOrder.DESC).first();
+    }
+
+    private static void writeOver(@NonNull Path file) {
+        try {
+            Files.writeString(file, "torn");
+        } catch (IOException failed) {
+            throw new IllegalStateException(failed);
+        }
     }
 
     /**

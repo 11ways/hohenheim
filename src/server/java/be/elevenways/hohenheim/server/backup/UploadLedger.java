@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.backup;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.BootSettle;
@@ -14,6 +15,7 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.storage.StorageKindInfo;
 import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.validation.Violations;
@@ -23,8 +25,10 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 
 /**
@@ -40,6 +44,11 @@ import be.elevenways.zenit.server.storage.StorageAdapter;
  * its copy was written is not known while nothing can be read there, so it stays uploading with its error saying so,
  * its stamps untouched, and is settled once a backup or dump opens that storage again ({@link #settleOpened}).
  *
+ * AIDEV-NOTE: a row whose artifact was being sent names the artifact's checksum. Its storage gone, or this process,
+ * before the artifact was read back leaves it {@link BackupStatus#UNCHECKED}: never failed and never removed because
+ * nobody could look (40 GB was sent anew for a proxy's restart of 20 s, 2026-12-29). {@link #lookAgain} judges it.
+ *
+ * @param sha256 the checksum of the artifact as it was made, written before it is sent
  * @param lane the log prefix ("BACKUP", "DUMP")
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -47,12 +56,109 @@ import be.elevenways.zenit.server.storage.StorageAdapter;
 public record UploadLedger(@NonNull Class<? extends Model> model, @NonNull IntegerField id,
                            @NonNull IntegerField targetId,
                            @NonNull EnumField status, @NonNull StringField remoteKey, @NonNull TextField error,
-                           @NonNull DateTimeField createdAt, @NonNull DateTimeField updatedAt,
-                           @NonNull String lane) {
+                           @NonNull StringField sha256, @NonNull DateTimeField createdAt,
+                           @NonNull DateTimeField updatedAt, @NonNull String lane) {
 
     /** What a row interrupted while its storage was closed says until it is settled. */
     public static final String UNKNOWN = "Interrupted by a controller restart mid-upload while its storage was closed:"
         + " whether its copy was written is not known; it is settled when the storage is open again";
+
+    /** What a later look at the artifact of an {@link BackupStatus#UNCHECKED} row established. */
+    public interface Looked {
+
+        /** The storage holds it whole: its row is complete. */
+        void whole(@NonNull Row row);
+
+        /** The storage does not hold it whole: its row is failed, {@code why} on it. */
+        void lost(@NonNull Row row, @NonNull Microcopy why);
+    }
+
+    /** @return what a row says while its artifact waits for its check */
+    public static @NonNull Microcopy uncheckedWords(@Nullable Integer storageId) {
+        Row storage = storageId == null ? null : Models.get(BackupTargetModel.class).findById(storageId);
+        return HohenheimMicrocopy.INSTANCE.of("back_up_unchecked")
+            .withArg("storage", storage == null ? "-" : String.valueOf((Object) storage.get(BackupTargetModel.NAME)));
+    }
+
+    /**
+     * Reads back every artifact whose check its storage did not answer, and judges what was read: whole, or not there
+     * or not whole. A storage that still does not answer keeps its rows as they are, asked once per call.
+     */
+    public void lookAgain(@NonNull Looked looked) {
+        this.eachStorage(BackupStatus.UNCHECKED, (row, storage) -> {
+            String key = row.get(this.remoteKey);
+            Microcopy why = null;
+            if (!BackupStorages.exists(storage, key)) {
+                why = HohenheimMicrocopy.INSTANCE.of("back_up_not_there");
+            } else if (!BackupStorages.storedSha256(storage, key).equals(row.get(this.sha256))) {
+                why = HohenheimMicrocopy.INSTANCE.of("back_up_not_whole");
+            }
+            BackupStatus status = why == null ? BackupStatus.COMPLETE : BackupStatus.FAILED;
+            // Guarded: a person may have removed the row while its artifact was read. The leftover of a lost one is
+            // removed with every other (sweepLeftovers).
+            long judged = Models.get(this.model).find().where(this.id.eq(row.get(this.id)))
+                .where(this.status.eq(BackupStatus.UNCHECKED.key()))
+                .assign(this.status, status.key())
+                .assign(this.error, why == null ? null : StoredRefusalWords.line(why)).updateAll();
+            if (judged == 0) {
+                return;
+            }
+            Blast.log(this.lane + ": the storage answered again,", key, why == null ? "is there whole"
+                : "is not there whole");
+            if (why == null) {
+                looked.whole(row);
+            } else {
+                looked.lost(row, why);
+            }
+        });
+    }
+
+    /**
+     * Removes what a failed row's artifact may have left on its storage, then forgets its key: a removal its storage
+     * did not answer is owed until it did.
+     */
+    public void sweepLeftovers() {
+        this.eachStorage(BackupStatus.FAILED, (row, storage) -> {
+            String key = row.get(this.remoteKey);
+            BackupStorages.delete(storage, key);
+            String said = row.get(this.error);
+            Models.get(this.model).find().where(this.id.eq(row.get(this.id)))
+                .where(this.status.eq(BackupStatus.FAILED.key()))
+                .assign(this.remoteKey, null)
+                .assign(this.error, said == null ? null : said.replace(leftWords(key), "")).updateAll();
+            Blast.log(this.lane + ": nothing is left of the failed", key);
+        });
+    }
+
+    /** What is done with one row and its storage; an IOException is the storage's failure. */
+    @FunctionalInterface
+    private interface StorageWork {
+        void on(@NonNull Row row, @NonNull StorageAdapter storage) throws IOException;
+    }
+
+    /** Runs the work on every row of the status that names a key, a storage that failed once asked no more. */
+    private void eachStorage(@NonNull BackupStatus status, @NonNull StorageWork work) {
+        Set<Integer> silent = new HashSet<>();
+        for (Row row : Models.get(this.model).find().where(this.status.eq(status.key())).all()) {
+            Integer storageId = row.get(this.targetId);
+            String key = row.get(this.remoteKey);
+            if (storageId == null || key == null || key.isBlank() || silent.contains(storageId)
+                    || !keepsFiles(storageId)) {
+                continue;
+            }
+            try {
+                work.on(row, BackupStorages.forTarget(storageId));
+            } catch (IOException | RuntimeException failed) {
+                silent.add(storageId);
+                Blast.log(this.lane + ": could not settle", key, "yet -", HohenheimViolations.reasonOf(failed));
+            }
+        }
+    }
+
+    /** What an interrupted row's error adds while its artifact could not be removed. */
+    private static @NonNull String leftWords(@NonNull String key) {
+        return "; the possibly-committed artifact could not be removed and may remain on the target under " + key;
+    }
 
     /** Settles every row of this ledger an earlier process left uploading, but those whose storage is closed. */
     public void settleInterrupted() {
@@ -115,6 +221,14 @@ public record UploadLedger(@NonNull Class<? extends Model> model, @NonNull Integ
     private void settle(@NonNull Row row, @Nullable StorageAdapter opened) {
         Model ledger = Models.get(this.model);
         String key = row.get(this.remoteKey);
+        if (key != null && !key.isBlank() && row.get(this.sha256) != null) {
+            // It was being sent or read back: what its storage holds is judged by its checksum, never thrown away.
+            row.set(this.status, BackupStatus.UNCHECKED.key());
+            row.set(this.error, StoredRefusalWords.line(uncheckedWords(row.get(this.targetId))));
+            ledger.saveWritten(row);
+            Blast.log(this.lane + ": interrupted upload", key, "waits for its check");
+            return;
+        }
         if (opened == null) {
             Integer storageId = row.get(this.targetId);
             Row storage = storageId == null ? null : Models.get(BackupTargetModel.class).findById(storageId);
@@ -131,9 +245,9 @@ public record UploadLedger(@NonNull Class<? extends Model> model, @NonNull Integ
         if (key != null && !key.isBlank()) {
             try {
                 BackupStorages.delete(opened != null ? opened : BackupStorages.forTarget(row.get(this.targetId)), key);
+                row.set(this.remoteKey, null);
             } catch (IOException | RuntimeException unreachable) {
-                error += "; the possibly-committed artifact could not be removed"
-                    + " and may remain on the target under " + key;
+                error += leftWords(key);
                 Blast.log(this.lane + ": could not remove interrupted upload", key);
             }
         }

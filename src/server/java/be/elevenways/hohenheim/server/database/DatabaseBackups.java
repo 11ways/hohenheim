@@ -40,6 +40,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.io.DurableFiles;
 import be.elevenways.zenit.server.storage.StorageAdapter;
@@ -127,6 +128,7 @@ public final class DatabaseBackups {
     private static final UploadLedger LEDGER = new UploadLedger(DatabaseDumpModel.class, DatabaseDumpModel.ID,
         DatabaseDumpModel.TARGET_ID,
         DatabaseDumpModel.STATUS, DatabaseDumpModel.REMOTE_KEY, DatabaseDumpModel.ERROR,
+        DatabaseDumpModel.SHA256,
         DatabaseDumpModel.CREATED_AT, DatabaseDumpModel.UPDATED_AT, "DUMP");
 
     /**
@@ -306,6 +308,7 @@ public final class DatabaseBackups {
         // failure settles the row FAILED instead of leaving it uploading until a restart.
         Path staging = null;
         String key = null;
+        boolean sending = false;
         try {
             staging = stagingDirectory("dump-");
             Stored previous = newest(databaseId);
@@ -334,20 +337,32 @@ public final class DatabaseBackups {
             long size = Files.size(sealed);
             requireTargetRoom(target, name, size);
             dump.set(DatabaseDumpModel.REMOTE_KEY, key);
+            // Before it is sent: whatever ends this process or the storage meanwhile, what lies there can be judged.
+            dump.set(DatabaseDumpModel.SHA256, localSha);
+            dump.set(DatabaseDumpModel.SIZE_BYTES, size);
             dumps.saveWritten(dump);
+            sending = true;
             BackupStorages.store(target, key, sealed);
             String storedSha = BackupStorages.storedSha256(target, key);
             if (!storedSha.equals(localSha)) {
                 throw new BackupStorages.Failure(HohenheimMicrocopy.VIOLATIONS.of("database_dump_failed_check"));
             }
             dump.set(DatabaseDumpModel.STATUS, BackupStatus.COMPLETE.key());
-            dump.set(DatabaseDumpModel.SHA256, storedSha);
-            dump.set(DatabaseDumpModel.SIZE_BYTES, size);
             dumps.saveWritten(dump);
         } catch (IOException | RuntimeException failed) {
+            if (sending && BackupStorages.Failure.unanswered(failed)) {
+                // Nobody could look: the dump stays where it may lie, and is judged once its storage answers.
+                Microcopy waits = UploadLedger.uncheckedWords(destination.targetId());
+                dump.set(DatabaseDumpModel.STATUS, BackupStatus.UNCHECKED.key());
+                dump.set(DatabaseDumpModel.ERROR, StoredRefusalWords.line(waits));
+                dumps.saveWritten(dump);
+                throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN, "The storage stopped answering before "
+                    + key + " was read back", waits);
+            }
             if (key != null) {
                 try {
                     BackupStorages.delete(target, key);
+                    dump.set(DatabaseDumpModel.REMOTE_KEY, null);
                 } catch (IOException | RuntimeException cleanupFailed) {
                     Blast.log("DUMP: could not remove partial artifact", key, ":",
                         causeText(databaseId, cleanupFailed));
@@ -577,16 +592,21 @@ public final class DatabaseBackups {
      * @param reason why, redacted, as an administrator reads it
      * @param line   the failure in one line that names the database
      * @param again  whether a second try can end otherwise ({@link #mayChange})
+     * @param unknown whether its dump was sent and waits for its check, so it did not fail (yet)
      */
-    public record Missed(@NonNull String name, @NonNull Microcopy reason, @NonNull String line, boolean again) {
+    public record Missed(@NonNull String name, @NonNull Microcopy reason, @NonNull String line, boolean again,
+                         boolean unknown) {
 
         /**
-         * Raises the {@code BACKUP_FAILED} alert: this is how the database's backup ended.
+         * Raises the {@code BACKUP_FAILED} alert: this is how the database's backup ended; none while that is not
+         * known ({@link #unknown}), which the later look tells ({@link #settleSent}).
          *
          * @return {@link #line}
          */
         public @NonNull String told() {
-            sendAlert(this.name, this.reason);
+            if (!this.unknown) {
+                sendAlert(this.name, this.reason);
+            }
             return this.line;
         }
     }
@@ -608,7 +628,9 @@ public final class DatabaseBackups {
             return null;
         } catch (Exception e) {
             Microcopy reason = logged(name, e);
-            return new Missed(name, reason, name + ": " + HohenheimViolations.textOf(reason), mayChange(e));
+            boolean unknown = e instanceof DomainRefusal refused && refused.is(ZenitRefusalReason.OUTCOME_UNKNOWN);
+            return new Missed(name, reason, name + ": " + HohenheimViolations.textOf(reason), !unknown && mayChange(e),
+                unknown);
         }
     }
 
@@ -626,7 +648,7 @@ public final class DatabaseBackups {
         Microcopy reason = HohenheimMicrocopy.ATTENTION_TITLE.of(title).withArg("name", name);
         String line = HohenheimViolations.textOf(reason);
         Blast.log("BACKUP: database", name, "failed:", line);
-        return new Missed(name, reason, line, true);
+        return new Missed(name, reason, line, true, false);
     }
 
     /**
@@ -889,6 +911,30 @@ public final class DatabaseBackups {
             return;
         }
         LEDGER.delete(dump);
+    }
+
+    /**
+     * Judges every dump whose storage stopped answering before it was read back, and removes what failed ones left on
+     * a storage that did not answer then ({@link UploadLedger#lookAgain}, {@link UploadLedger#sweepLeftovers}).
+     */
+    public static void settleSent() {
+        LEDGER.lookAgain(new UploadLedger.Looked() {
+            @Override
+            public void whole(@NonNull Row dump) {
+                Integer databaseId = dump.get(DatabaseDumpModel.DATABASE_ID);
+                Row database = databaseId == null ? null : Models.get(DatabaseModel.class).findById(databaseId);
+                if (database != null) {
+                    RETENTION.sweep(databaseId, database.get(DatabaseModel.DUMPS_KEPT), keepingFiles(),
+                        DatabaseBackups::delete);
+                }
+            }
+
+            @Override
+            public void lost(@NonNull Row dump, @NonNull Microcopy why) {
+                sendAlert(dump.get(DatabaseDumpModel.DATABASE_NAME), why);
+            }
+        });
+        LEDGER.sweepLeftovers();
     }
 
     /**

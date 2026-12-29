@@ -307,6 +307,7 @@ public class BackupTargetModel extends Model {
             }
             Criteria held = Criteria.or(
                 InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE),
+                InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_UNCHECKED),
                 InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_UPLOADING));
             long backups = Models.get(InstanceBackupModel.class).find()
                 .where(InstanceBackupModel.TARGET_ID.eq(targetId))

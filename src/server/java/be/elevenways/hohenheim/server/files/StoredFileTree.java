@@ -382,7 +382,7 @@ public final class StoredFileTree implements InstanceFileSupport {
             throw switch (failed.kind()) {
                 case NOT_FOUND -> new FileNotFoundException(failed.key());
                 case INVALID_KEY -> new InvalidName(failed.key());
-                case IO -> new IOException(failed.getMessage(), failed);
+                case UNAVAILABLE, IO -> new IOException(failed.getMessage(), failed);
             };
         }
     }

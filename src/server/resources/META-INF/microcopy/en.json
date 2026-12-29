@@ -12673,6 +12673,7 @@
     {"text": "ZFS: a dataset per folder with a size limit and instant snapshots; it copies every write.", "scope": "volume_backend_description"}
   ],
   "unchecked": [
+    {"text": "Waiting for its check", "scope": "backup_status"},
     {"text": "Not checked", "scope": "volume_backend"},
     {"text": "Not checked yet, or the server did not answer the check.", "scope": "volume_backend_description"}
   ],
@@ -27991,6 +27992,11 @@
   "back_up_removed": {"text": ".match {$count :integer}\n0 {{Removed {$checkpoints :integer} unfinished part of an earlier backup of {$app}}}\none {{Removed 1 backup of {$app}: {$dates}}}\n* {{Removed {$count :integer} backups of {$app}: {$dates}}}", "scope": "instance"},
   "back_up_file_sent": {"text": "Stored as one file of {$size :bytes}", "scope": "instance"},
   "back_up_file_found": {"text": "The storage read it back, its checksum the same", "scope": "instance"},
+  "back_up_unchecked": {"text": "{$storage} stopped answering while this backup was sent or read back. Whether it lies there whole is not known yet: it stays, and is looked at again by itself once {$storage} answers.", "scope": "instance"},
+  "back_up_not_there": {"text": "Its storage answered again and does not hold it: the sending never ended.", "scope": "instance"},
+  "back_up_not_whole": {"text": "Its storage answered again, and what it holds is not what was sent.", "scope": "instance"},
+  "backups_last_unchecked": {"text": "Newest waits for its check, {$ago}", "scope": "instance_overview"},
+  "settle_sent_backups": [{"text": "Check the backups a storage stopped answering for", "scope": "hohenheim", "target": "task_label"}, {"text": "A backup that was sent while its storage went away is read back once the storage answers, and what a failed backup left there is removed.", "scope": "hohenheim", "target": "task_description"}],
   "back_up_file_kept": {"text": "Older backups past the number the installation keeps were removed", "scope": "instance"},
   "borg_backup_not_saved": {"text": "{$storage} is not saved as a Borg repository yet: test and save it first.", "scope": "violations"},
   "borg_backup_unresolved": {"text": "{$storage} does not answer: {$reason} has no address it may reach. The backup was not made, and nothing was stopped or held for it.", "scope": "violations"},

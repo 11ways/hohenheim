@@ -150,7 +150,8 @@ import java.util.function.Supplier;
  *
  * The whole honesty budget lives here: a row goes COMPLETE only after the TARGET
  * confirmed the committed artifact's sha256; any failure removes the artifact and
- * leaves a FAILED row, and restore refuses everything but COMPLETE. Restore-to-new
+ * leaves a FAILED row, and restore refuses everything but COMPLETE. A target that stopped
+ * answering leaves it UNCHECKED, judged once it answers (settleSent). Restore-to-new
  * runs the FULL create story -- quota reservation via the ordinary save pipeline,
  * host admission, network policy, hardening, fenced deploy -- because a restore that
  * bypasses any of it is a hole.
@@ -1312,6 +1313,7 @@ public final class InstanceBackups {
         // counts (BackupStorages.list) and every removal of the key removes with it (BackupStorages.delete, so the
         // boot settle of an interrupted row too), and is renamed to its key only once it was read back whole.
         // Elsewhere it is the ONE file staged for the send: no tar of a folder lies beside it.
+        boolean sending = false;
         Path archive = inPlace != null ? BackupStorages.partialFile(inPlace, key) : staging.resolve("archive.hib");
         try {
             Map<String, Path> files = payloadFiles(applicationFiles, captured, disks, hostVolumes, List.of());
@@ -1354,6 +1356,15 @@ public final class InstanceBackups {
                 throw new BackupArchive.Stopped();
             }
             BackupManifest manifest = made[0];
+            Map<String, Object> summary = new LinkedHashMap<>(manifest.toSummary());
+            if (taken != null) {
+                taken.into(summary);
+            }
+            // The databases it uses now, by the facts that name them: what an app restored from it waits for, also once
+            // the app and its databases are gone (RestoreWaits).
+            summary.put(InstanceBackupModel.SUMMARY_DATABASES, RestoreWaits.summaryOf(instanceId));
+            backup.set(InstanceBackupModel.SUMMARY, summary);
+            backup.set(InstanceBackupModel.SIZE_BYTES, size);
             // Read whole: the snapshots are let go before the archive is sent or read back.
             release(streamedVolumes);
             release(heldFolders);
@@ -1365,6 +1376,10 @@ public final class InstanceBackups {
                 attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_sent").withArg("size", size));
             } else {
                 String localSha = BackupArchive.sha256Of(archive);
+                // Before it is sent: whatever ends this process or the storage meanwhile, what lies there can be judged.
+                backup.set(InstanceBackupModel.SHA256, localSha);
+                Models.get(InstanceBackupModel.class).saveWritten(backup);
+                sending = true;
                 BackupStorages.store(storage, key, archive);
                 attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_sent").withArg("size", size));
                 // Verification observes TARGET state: the committed artifact, re-hashed
@@ -1383,23 +1398,25 @@ public final class InstanceBackups {
             // refused by this capture.
             backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
             backup.set(InstanceBackupModel.SHA256, storedSha);
-            backup.set(InstanceBackupModel.SIZE_BYTES, size);
-            Map<String, Object> summary = new LinkedHashMap<>(manifest.toSummary());
             if (taken != null) {
-                taken.into(summary);
                 // The answer of every surface says how the app was held still for it, as the backup's read does.
                 OperationTold.tell(taken.words());
             }
-            // The databases it uses now, by the facts that name them: what an app restored from it waits for, also once
-            // the app and its databases are gone (RestoreWaits).
-            summary.put(InstanceBackupModel.SUMMARY_DATABASES, RestoreWaits.summaryOf(instanceId));
-            backup.set(InstanceBackupModel.SUMMARY, summary);
             backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
             this.instances.operations().afterRelease(instanceId, () -> {
                 publish(backup);
                 pruneForRetention(instanceId, targetId, target);
             });
         } catch (IOException | RuntimeException error) {
+            if (sending && BackupStorages.Failure.unanswered(error)) {
+                // Nobody could look: the archive stays where it may lie, and is judged once its storage answers.
+                Microcopy waits = UploadLedger.uncheckedWords(targetId);
+                backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_UNCHECKED);
+                backup.set(InstanceBackupModel.ERROR, stored(waits));
+                this.instances.operations().afterRelease(instanceId, () -> publish(backup));
+                throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN, "The storage stopped answering before "
+                    + key + " was read back", waits);
+            }
             // Cleanup must leave NOTHING a later restore would accept: remove the
             // artifact (and its staging debris) and leave the row FAILED.
             //
@@ -1409,22 +1426,26 @@ public final class InstanceBackups {
             // status that claims an upload is still running when nothing is. Nothing is
             // swallowed: a named refusal is rethrown UNCHANGED so its identity survives,
             // anything else becomes the instance_backup_failed refusal naming it.
+            boolean left = false;
             try {
                 BackupStorages.delete(storage, key);
                 if (inPlace != null) {
                     Files.deleteIfExists(archive);
                 }
+                backup.set(InstanceBackupModel.REMOTE_KEY, null);
             } catch (IOException | RuntimeException cleanupFailed) {
+                // Its failed row keeps the key, so the removal is done once the storage answers (sweepLeftovers).
+                left = true;
                 Blast.log("BACKUP: could not remove partial artifact", key);
             }
-            if (BackupArchive.Stopped.in(error)) {
+            if (BackupArchive.Stopped.in(error) && !left) {
                 // A person's stop ended it while its archive was written: its partial file is gone above, and so
                 // is its row, so nothing of it is kept and nothing reads as a failed backup.
                 Models.get(InstanceBackupModel.class).find()
                     .where(InstanceBackupModel.ID.eq(backup.get(InstanceBackupModel.ID))).delete();
                 throw OperationRuns.stopped(HohenheimMicrocopy.INSTANCE.of("back_up_stopped_file"));
             }
-            if (attempt.keepsFailed) {
+            if (attempt.keepsFailed || left) {
                 backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
                 backup.set(InstanceBackupModel.ERROR, ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, instanceId,
                     error));
@@ -1434,6 +1455,9 @@ public final class InstanceBackups {
                 // Nothing of it stays: its caller is answered why, and no failed row waits to be deleted.
                 Models.get(InstanceBackupModel.class).find()
                     .where(InstanceBackupModel.ID.eq(backup.get(InstanceBackupModel.ID))).delete();
+            }
+            if (BackupArchive.Stopped.in(error)) {
+                throw OperationRuns.stopped(HohenheimMicrocopy.INSTANCE.of("back_up_stopped_file"));
             }
             if (error instanceof Violations refused) {
                 throw refused;
@@ -4115,7 +4139,7 @@ public final class InstanceBackups {
     /** The instance backup ledger's columns, for the boot settle and the delete. */
     private static final UploadLedger LEDGER = new UploadLedger(InstanceBackupModel.class, InstanceBackupModel.ID,
         InstanceBackupModel.TARGET_ID, InstanceBackupModel.STATUS, InstanceBackupModel.REMOTE_KEY,
-        InstanceBackupModel.ERROR, InstanceBackupModel.CREATED_AT, InstanceBackupModel.UPDATED_AT, "BACKUP");
+        InstanceBackupModel.ERROR, InstanceBackupModel.SHA256, InstanceBackupModel.CREATED_AT, InstanceBackupModel.UPDATED_AT, "BACKUP");
 
     /**
      * Boot recovery: settle every backup row a killed controller left {@code uploading} ({@link UploadLedger}), the
@@ -4130,6 +4154,30 @@ public final class InstanceBackups {
         DatabaseBackups.sweepWork(stagingRoot(), entry -> abandonedWork(entry, named));
         // A Borg backup a stopped Hohenheim left goes on in its helper: followed again, never failed at boot.
         BorgBackups.settleInterrupted();
+    }
+
+    /**
+     * Judges every backup whose storage stopped answering before it was read back, and removes what failed ones left
+     * on a storage that did not answer then ({@link UploadLedger#lookAgain}, {@link UploadLedger#sweepLeftovers}).
+     */
+    public static void settleSent() {
+        LEDGER.lookAgain(new UploadLedger.Looked() {
+            @Override
+            public void whole(@NonNull Row row) {
+                int instanceId = row.get(InstanceBackupModel.INSTANCE_ID);
+                History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.BACKUP,
+                    Map.of(HohenheimActivityAction.BACKUP_KEY, row.get(InstanceBackupModel.ID))));
+                new InstanceBackups().pruneForRetention(instanceId);
+            }
+
+            @Override
+            public void lost(@NonNull Row row, @NonNull Microcopy why) {
+                History.event(Models.get(InstanceModel.class), row.get(InstanceBackupModel.INSTANCE_ID),
+                    Change.fact(HohenheimActivityAction.BACKUP_FAILED,
+                        Map.of(HohenheimActivityAction.REASON_KEY, stored(why))));
+            }
+        });
+        LEDGER.sweepLeftovers();
     }
 
     /** What every backup's staging folder is named by, its app and stamp following. */

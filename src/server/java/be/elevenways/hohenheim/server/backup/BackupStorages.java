@@ -5,7 +5,9 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageProblem;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Retry;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.diagnostic.AtomicFiles;
 import be.elevenways.protoblast.server.io.ContainedPaths;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -17,6 +19,8 @@ import be.elevenways.zenit.server.storage.CommonStorageProblem;
 import be.elevenways.zenit.server.storage.PutOptions;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.zenit.server.storage.StorageCheck;
+import be.elevenways.zenit.server.storage.StorageException;
+import be.elevenways.zenit.server.storage.StoragePatience;
 import be.elevenways.zenit.server.storage.StorageRoom;
 import be.elevenways.zenit.server.storage.Storages;
 import be.elevenways.zenit.server.storage.StorageReadings;
@@ -33,6 +37,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -60,26 +65,42 @@ public final class BackupStorages {
      */
     public static final String PARTIAL_SUFFIX = ".part";
 
+    /**
+     * How long a file is sent anew from its first byte after its storage stopped answering.
+     *
+     * AIDEV-NOTE: counted from the start of the sending and shorter than {@link StoragePatience#LIMIT}: a long sending
+     * that broke off is never begun again (S3 already asked for that whole time with the broken part alone), a short
+     * one that met a restart is.
+     */
+    private static final Retry SEND_ANEW = StoragePatience.RETRY.within(Duration.ofMinutes(2));
+
     private BackupStorages() {}
 
     /** A storage refusal carrying only its public category, never an adapter exception or endpoint. */
     public static final class Failure extends IOException {
         private final transient Microcopy words;
         private final boolean lasting;
+        private final boolean unanswered;
 
         public Failure(@NonNull Microcopy words) {
-            this(words, false);
+            this(words, false, false);
         }
 
-        private Failure(@NonNull Microcopy words, boolean lasting) {
+        private Failure(@NonNull Microcopy words, boolean lasting, boolean unanswered) {
             super(HohenheimViolations.textOf(words));
             this.words = words;
             this.lasting = lasting;
+            this.unanswered = unanswered;
+        }
+
+        /** @return whether the storage stopped answering, so what it was asked may have happened or not */
+        public static boolean unanswered(@NonNull Throwable failure) {
+            return AsyncFailures.first(failure, Failure.class, told -> told.unanswered) != null;
         }
 
         /** @return the refusal of work whose storage nobody set, or whose set one is gone */
         public static @NonNull Failure notSet(@NonNull Microcopy words) {
-            return new Failure(words, true);
+            return new Failure(words, true, false);
         }
 
         public @NonNull Microcopy words() {
@@ -116,7 +137,7 @@ public final class BackupStorages {
             }
         }
         Blast.log("BACKUP: a storage could not", doing, "-", said);
-        return new Failure(unavailable());
+        return new Failure(unavailable(), false, StorageException.unanswered(cause));
     }
 
     /** A receipt must match a shipped diagnosis in full, including its scope, fallback and absence of arguments. */
@@ -213,20 +234,29 @@ public final class BackupStorages {
 
     /**
      * Stores a local file under the key so it survives a power loss once this returns; nothing is under the key
-     * until every byte landed.
+     * until every byte landed. A storage that does not answer is asked again for some minutes
+     * ({@link StoragePatience}); one that takes an object in parts is sent the broken part alone (S3).
      *
-     * @throws IOException when the file cannot be read or the storage fails
+     * @throws IOException when the file cannot be read or the storage fails; {@link Failure#unanswered} when whether it
+     *                     holds the file is not known
      */
     public static void store(@NonNull StorageAdapter storage, @NonNull String key, @NonNull Path file)
             throws IOException {
         try {
-            storage.put(key, file, PutOptions.builder().contentLength(Files.size(file)).durable().build());
+            PutOptions options = PutOptions.builder().contentLength(Files.size(file)).durable().build();
+            SEND_ANEW.run(() -> storage.put(key, file, options));
         } catch (RuntimeException failed) {
             throw storageFailed("store " + key, failed);
         }
     }
 
-    /** @throws IOException when the key is absent or the storage fails */
+    /**
+     * The checksum of what the storage holds under the key, read back to its end although it stops answering for a
+     * while meanwhile.
+     *
+     * @throws IOException when the key is absent or the storage fails; {@link Failure#unanswered} when it could not be
+     *                     read, which says nothing of what it holds
+     */
     public static @NonNull String storedSha256(@NonNull StorageAdapter storage, @NonNull String key)
             throws IOException {
         try {
@@ -268,7 +298,7 @@ public final class BackupStorages {
      */
     public static @NonNull InputStream open(@NonNull StorageAdapter storage, @NonNull String key) throws IOException {
         try {
-            return storage.get(key);
+            return storage.getPatiently(key);
         } catch (RuntimeException failed) {
             throw storageFailed("open " + key, failed);
         }

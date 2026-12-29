@@ -138,7 +138,7 @@ public class DatabaseDumpModel extends Model {
         return BackupStatus.restorable(dump.get(STATUS), dump.get(REMOTE_KEY));
     }
 
-    /** Whether this dump is settled (complete or failed), the one state its delete applies to; unknown is not. */
+    /** Whether no sending of this dump runs any more, so a person may delete it; a status nobody knows is not. */
     public static boolean isSettled(@NonNull Row dump) {
         BackupStatus status = BackupStatus.parse(dump.get(STATUS));
         return status != null && status.settled();

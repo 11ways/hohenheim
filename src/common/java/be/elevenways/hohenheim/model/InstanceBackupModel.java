@@ -64,6 +64,7 @@ public class InstanceBackupModel extends Model {
     }
 
     public static final String STATUS_UPLOADING = BackupStatus.UPLOADING.key();
+    public static final String STATUS_UNCHECKED = BackupStatus.UNCHECKED.key();
     public static final String STATUS_COMPLETE = BackupStatus.COMPLETE.key();
     public static final String STATUS_FAILED = BackupStatus.FAILED.key();
 
