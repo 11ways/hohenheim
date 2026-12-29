@@ -35,9 +35,11 @@ import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.OperationSteps;
 import be.elevenways.zenit.common.operation.OperationVerb;
 import be.elevenways.zenit.common.operation.SubjectType;
+import be.elevenways.zenit.common.orm.code.RecordModels;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
@@ -78,10 +80,12 @@ public final class RuntimeImageParts {
         .gate(HohenheimSources.OPERATOR)
         .result(Integer.class).facts(OperationFact.DESTRUCTIVE).command(CmsCommands.TRANSACTIONAL).register();
 
-    /** The server a runtime image is built on, by its name as the servers list shows it. */
+    /** The server a runtime image is built on, by its code or by its name as the servers list shows it. */
     public static final StringField SERVER = StringField.builder("server")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("runtime_image_build_server"))
-        .help(HohenheimMicrocopy.HELP.of("runtime_image_build_server")).required().build();
+        .help(HohenheimMicrocopy.HELP.of("runtime_image_build_server"))
+        .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.of(HostModel.MODEL_ID))
+        .attribute(FieldAttributes.NAMES_RECORD_BY, HostModel.NAME).required().build();
 
     /** @param server the name of the server to build on */
     public record BuildAsked(@Nullable String server) {

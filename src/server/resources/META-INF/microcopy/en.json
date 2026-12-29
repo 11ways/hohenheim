@@ -13137,7 +13137,7 @@
     "scope": "violations"
   },
   "runtime_image_unknown": {
-    "text": "Runtime image {$id} does not exist any more. Pick another one for this app.",
+    "text": "The runtime image of this app does not exist any more. Pick another one for this app.",
     "scope": "violations"
   },
   "runtime_image_disabled": {
@@ -27600,7 +27600,7 @@
   "build_runtime_image_description": {"text": "Builds the runtime image from its recipe on one server, as a run of its own: its first build there, or a refresh that takes the packages' current versions for security updates. A release finds it built and only adds its app's file, with no package downloads.", "scope": "hohenheim"},
   "runtime_image_build_server": [
     { "text": "Server", "scope": "hohenheim_field" },
-    { "text": "The server to build the runtime image on, by its name as the servers list shows it; it must run Docker.", "scope": "help" }
+    { "text": "The server to build the runtime image on, by its code or its name as the servers list shows it; it must run Docker.", "scope": "help" }
   ],
   "runtime_image_build_step": {"text": "Build the runtime image from its recipe", "scope": "runtime_image"},
   "runtime_image_built": {"text": "Runtime image {$name} is built on {$server} as {$reference} (build {$build}); releases on it now only add their app's file.", "scope": "runtime_image"},

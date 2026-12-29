@@ -110,6 +110,20 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
                     .error()).as("step 1: a built-in image is not changed").isTrue();
             }
 
+            //    Its recipe is built on a server named by the code the tools show for it: read as that server, whose
+            //    name the run's words say (it runs Incus, so nothing is built there).
+            Models.get(RuntimeImageModel.class).find().where(RuntimeImageModel.ID.eq(imageId))
+                .assign(RuntimeImageModel.BUILD_CONTEXT, "node").updateAll();
+            McpHttpSession.Answer built = admin.call("runtime_image_set", Map.of("code", image, "build", true,
+                "server", incus));
+            Matcher run = Pattern.compile("\\bRUN\\d+\\b").matcher(built.text());
+            assertThat(run.find()).as("step 1: a run of its own: %s", built.text()).isTrue();
+            assertThat(McpCalls.followed(admin, run.group(), "step 1").text())
+                .as("step 1: THE ASSERTION, %s is that server", incus)
+                .contains("No server named " + PREFIX + "incus-" + tag + " runs Docker here");
+            Models.get(RuntimeImageModel.class).find().where(RuntimeImageModel.ID.eq(imageId))
+                .assign(RuntimeImageModel.BUILD_CONTEXT, null).updateAll();
+
             // 2. A workspace runs inside it: a create without the image is refused in the spec's words.
             assertThat(admin.call("app_workspace_set", Map.of("name", PREFIX + "ws-" + tag)).text())
                 .as("step 2: a workspace needs its image").contains("runtime_image");

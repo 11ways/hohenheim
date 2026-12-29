@@ -123,8 +123,7 @@ public final class RuntimeImages {
 
         if (image == null) {
             throw Violations.ofField(InstanceModel.RUNTIME_IMAGE_ID.getName(), imageId,
-                HohenheimMicrocopy.VIOLATIONS.of("runtime_image_unknown")
-                    .withArg("id", String.valueOf(imageId)));
+                HohenheimMicrocopy.VIOLATIONS.of("runtime_image_unknown"));
         }
 
         return image;
