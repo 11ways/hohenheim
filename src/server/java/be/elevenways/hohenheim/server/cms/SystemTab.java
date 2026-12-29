@@ -113,7 +113,7 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
     private static final PanelAction<Row> CHECK = PanelAction.<Row, Microcopy>placesRun(SystemOperations.CHECK,
             ActionPlacement.ROW)
         .startedRunOpens(Row.class, SystemTab::tabOf).finishedRunOpens(Row.class, SystemTab::tabOf)
-        .label(words("look_again")).style(ActionStyle.DEFAULT).build();
+        .label(words("look_for_updates")).style(ActionStyle.DEFAULT).build();
 
     private static final PanelAction<Row> INSTALL = PanelAction.<Row, Microcopy>placesRun(SystemOperations.INSTALL,
             ActionPlacement.ROW)
@@ -343,7 +343,9 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
         }
         SystemCard.Verdict verdict = going != null ? null : verdict(seen, state, packages);
         return new SystemCard(action(seen, CHECK, null, null), verdict, going == null ? null : running(seen, going),
-            going != null ? List.of() : notes(seen, state, packages, Objects.requireNonNull(verdict)), nightly(seen),
+            going != null ? List.of() : notes(seen, state, packages, Objects.requireNonNull(verdict)),
+            // Nothing goes in at night where the packages cannot be read, so no switch claims it.
+            state != null && packages == null ? null : nightly(seen),
             going != null || packages == null ? List.of() : groups(seen, packages, verdict),
             going != null || packages == null ? null : CmsRoutes.subpage(seen.request().panelSlug(),
                 HohenheimSlugs.HOSTS, keyOf(seen.server()), ServerPackagesPage.SLUG).toUrl(),
@@ -396,7 +398,9 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
         String under = under(seen, state);
         if (packages == null) {
             return plain(seen, "unreadable", "circle-question", BadgeVariant.SECONDARY,
-                seen.named("verdict_unreadable"), under, null, null, null);
+                state.os() == null ? seen.named("verdict_unreadable")
+                    : seen.named("verdict_unreadable_system").withArg("system", systemOf(state)), under, null, null,
+                null);
         }
         if (!packages.broken().isEmpty()) {
             return plain(seen, "broken", "triangle-exclamation", BadgeVariant.DESTRUCTIVE, seen.named(
@@ -466,13 +470,16 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
             .withArg("kernel", told ? SystemWords.kernel(kernel) : kernel);
     }
 
+    /** @return the server's system by its name and number: "Debian 13" of "Debian GNU/Linux 13 (trixie)" */
+    private static @NonNull String systemOf(@NonNull SystemState state) {
+        return state.os() == null ? "Linux" : state.os().replace(" GNU/Linux", "").replaceAll(" \\([^)]*\\)$", "");
+    }
+
     /** @return "Debian 13, kernel 6.12.94. Looked for updates 2026-12-28 20:04." */
     private static @NonNull String under(@NonNull Seen seen, @NonNull SystemState state) {
-        String system = state.os() == null ? "Linux" : state.os().replace(" GNU/Linux", "")
-            .replaceAll(" \\([^)]*\\)$", "");
         Instant read = Objects.requireNonNull(seen.view().readAt());
         return seen.text((state.kernel() == null ? words("under_plain") : words("under").withArg("kernel",
-            SystemWords.kernel(state.kernel()))).withArg("system", system).withArg("at", read));
+            SystemWords.kernel(state.kernel()))).withArg("system", systemOf(state)).withArg("at", read));
     }
 
     private static @NonNull List<SystemCard.Note> notes(@NonNull Seen seen, @Nullable SystemState state,

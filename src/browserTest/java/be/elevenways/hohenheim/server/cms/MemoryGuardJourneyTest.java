@@ -1,5 +1,11 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.test.TabPresses;
+import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
+import be.elevenways.zenit.cms.common.render.panel.RecordHeadState;
+import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
+import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
@@ -213,6 +219,27 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
             assertThat(box.calls.getLast()).as("step 5").isEqualTo("write off");
             assertThat(line(id, operator)).as("step 5").startsWith("Memory guard: off since ");
 
+            // 5a. Pressed by a person: in the menu of the server's page stands what a press does now, asked in the same
+            //     words and in no field; a page drawn before the guard was switched never does the opposite of its words.
+            InvokeActionState on = press(id, operator);
+            assertThat(CoolingWorld.say(on.label())).as("step 5a").isEqualTo("Switch the memory guard on");
+            assertThat(CoolingWorld.say(on.confirmation().title())).as("step 5a: the dialog").isEqualTo(
+                "Switch the memory guard on");
+            assertThat(CoolingWorld.say(on.confirmation().confirmLabel())).as("step 5a: its button").isEqualTo(
+                "Switch the memory guard on");
+            TabPresses.press(on, Map.of(), operator);
+            assertThat(guarded(id)).as("step 5a: on").isTrue();
+            assertThat(box.calls.getLast()).as("step 5a: the machine told").isEqualTo("write on");
+            TabPresses.press(on, Map.of(), operator);
+            assertThat(guarded(id)).as("step 5a: on from an outdated page, never off").isTrue();
+            InvokeActionState off = press(id, operator);
+            assertThat(CoolingWorld.say(off.label())).as("step 5a").isEqualTo("Switch the memory guard off");
+            TabPresses.press(off, Map.of(), operator);
+            assertThat(guarded(id)).as("step 5a: off").isFalse();
+            TabPresses.press(off, Map.of(), operator);
+            assertThat(guarded(id)).as("step 5a: off from an outdated page, never on").isFalse();
+            assertThat(box.calls.getLast()).as("step 5a: nor is the machine told").isEqualTo("write off");
+
             // 6. The machine refuses it: said in its words.
             box.refusal = "perl is missing, so the memory guard cannot run";
             MemoryGuard.fromTool(server, MemoryGuard.ON).run();
@@ -269,6 +296,23 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
     private static String event(long at, String outcome, String app) {
         return String.join("\t", MemoryGuard.EVENT, String.valueOf(at), outcome, app, "4711", "blender",
             "9000000000", "12000000000", "268435456", "0.70", "64000000000", "900000000", "16000000000", "0");
+    }
+
+    /** @return the guard's press as the menu of the server's page draws it now, which stands nowhere beside it */
+    private static InvokeActionState press(int serverId, AccessContext operator) {
+        RenderTemplateResult tab = (RenderTemplateResult) PanelResourceCalls.tab(HohenheimSlugs.ADMIN,
+            HohenheimSlugs.HOSTS, serverId, HohenheimSlugs.Tab.SYSTEM, operator).result();
+        RecordHeadState head = (RecordHeadState) Objects.requireNonNull(tab).get().get("head");
+        assertThat(head.invokes()).as("not lifted into the heading").extracting(InvokeActionState::id)
+            .doesNotContain(SystemOperations.SET_MEMORY_GUARD.id());
+        assertThat(head.band().inlineInvokes()).as("not beside the menu").extracting(InvokeActionState::id)
+            .doesNotContain(SystemOperations.SET_MEMORY_GUARD.id());
+        return head.band().overflowInvokes().stream().filter(one -> one.id().equals(SystemOperations.SET_MEMORY_GUARD.id()))
+            .findFirst().orElseThrow();
+    }
+
+    private static boolean guarded(int serverId) {
+        return MemoryGuard.chosenOf(CoolingWorld.server(serverId)).on();
     }
 
     private static String line(int serverId, AccessContext operator) {

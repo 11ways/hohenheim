@@ -1,5 +1,5 @@
 {#- A server's System tab (SystemTab, board FO282) as one live part (hh-server-system), which draws the record head
-    too: the heading's Check again waits while an install runs. -#}
+    too: the heading's Look for updates waits while an install runs. -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare part: Live<SystemCard> %}

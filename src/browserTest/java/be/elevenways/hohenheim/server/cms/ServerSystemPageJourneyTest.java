@@ -294,7 +294,7 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             BoundedAssertions.assertThat(page.locator("[data-hh-system-under]")).containsText("No route to host");
             assertThat(page.locator("[data-hh-system-note]").count()).as("step 1: no note of an earlier reading")
                 .isZero();
-            assertThat(button("Check again").isEnabled()).as("step 1: it can be asked again").isTrue();
+            assertThat(button("Look for updates").isEnabled()).as("step 1: it can be asked again").isTrue();
             shoot("unread-silent");
             this.helper.answers = true;
 
@@ -378,7 +378,7 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
                 .containsText("31 of " + security + ": ca-certificates");
             assertThat(page.locator("cms-operation-run").isVisible()).as("step 5: the install is said once").isFalse();
             assertThat(page.locator("[data-hh-system-verdict]").count()).as("step 5: no verdict beside it").isZero();
-            assertThat(button("Check again").isDisabled()).as("step 5: it stands, and waits for the install").isTrue();
+            assertThat(button("Look for updates").isDisabled()).as("step 5: it stands, and waits for the install").isTrue();
             shoot("installing");
 
             // 6. It ends: only the restart is left of it, with the others; the run is the press's own page.
@@ -505,8 +505,9 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             // 10. Packages this Hohenheim cannot read: said, and nothing claimed.
             open(HostModel.localHostId());
             says("@@ os\nPRETTY_NAME=\"Arch Linux\"\n@@ kernel\n6.18.1-arch1-1\n@@ end\n");
-            verdict("unreadable", "Hohenheim cannot read the updates of Merlina");
-            assertThat(button("Check again").isEnabled()).as("step 10: still asked again").isTrue();
+            verdict("unreadable", "Hohenheim installs updates on Debian only; Merlina runs Arch Linux");
+            assertThat(page.locator("[data-hh-system-nightly]").count()).as("step 10: no night it installs in").isZero();
+            assertThat(button("Look for updates").isEnabled()).as("step 10: still asked again").isTrue();
             shoot("unreadable");
             assertThat(tabReads()).as("step 10: the tab reads flat, one install more").isEqualTo(reads);
 
@@ -566,7 +567,7 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             waitForHydration();
             assertThat(page.getByText("Show the run").count()).as("step 12: no run of its own is kept here").isZero();
             shoot("managed");
-            assertThat(button("Check again").isEnabled()).as("step 12: it can be asked again").isTrue();
+            assertThat(button("Look for updates").isEnabled()).as("step 12: it can be asked again").isTrue();
             button("Install it").click();
             page.waitForCondition(() -> !pressed.isEmpty());
             assertThat(String.valueOf(pressed.getFirst())).as("step 12: the press travels as the button's own choice")

@@ -34,6 +34,7 @@ import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TimeField;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -87,6 +88,12 @@ public final class SystemOperations {
         .help(HohenheimMicrocopy.SYSTEM_UPDATES.of("nightly_help"))
         .nullable(true).build();
 
+    /** Whether a server's memory guard runs; left out it stays what it was. */
+    public static final BooleanField GUARD_RUNS = BooleanField.builder("guard")
+        .label(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_switch"))
+        .help(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_does"))
+        .nullable(true).build();
+
     /** When, by the office clock; left out it stays what it was. */
     public static final TimeField AT = TimeField.builder("at")
         .label(HohenheimMicrocopy.SYSTEM_UPDATES.of("nightly_at")).build();
@@ -121,7 +128,7 @@ public final class SystemOperations {
     }
 
     /** What the memory guard is switched to. */
-    public record Guard(@Nullable Boolean on) {
+    public record Guard(@Nullable Boolean guard) {
     }
 
     /** Reads the package lists anew and the server's state after it. */
@@ -180,8 +187,8 @@ public final class SystemOperations {
     public static final Operation<Row, Guard, Microcopy> SET_MEMORY_GUARD = StorageAreaActions
         .onServer("set_server_memory_guard")
         .icon(Icon.of("memory"))
-        .input(OperationInput.of(FormSpec.builder().add(ON).build(), Guard.class,
-            values -> new Guard(values.get(ON))))
+        .input(OperationInput.of(FormSpec.builder().add(GUARD_RUNS).build(), Guard.class,
+            values -> new Guard(values.get(GUARD_RUNS))))
         .result(Microcopy.class)
         .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
         .command(CmsCommands.EXTERNAL)
@@ -222,7 +229,7 @@ public final class SystemOperations {
         });
         OperationHandlers.attach(SET_MEMORY_GUARD).handle(call -> {
             Guard asked = Objects.requireNonNull(call.input());
-            boolean on = asked.on() != null ? asked.on() : MemoryGuard.chosenOf(call.subject()).on();
+            boolean on = asked.guard() != null ? asked.guard() : guarded(call.subject());
             MemoryGuard.fromTool(call.subject(), on ? MemoryGuard.ON : MemoryGuard.OFF).run();
             return HohenheimMicrocopy.SERVER_OVERVIEW.of(on ? "memory_guard_set_on" : "memory_guard_set_off")
                 .withArg("server", nameOf(call.subject()));
@@ -233,15 +240,42 @@ public final class SystemOperations {
     private SystemOperations() {
     }
 
-    /** @return the press that switches a server's memory guard, on its page */
+    /**
+     * @return the press that switches a server's memory guard the other way, in the menu of its own page
+     *
+     * AIDEV-NOTE: the choice its words were drawn for is the version it carries, so a page drawn before somebody
+     * switched the guard is refused as out of date and never does the opposite of what its button says. A server
+     * another Hohenheim keeps does not send its choice along, so it is switched there or through server_set.
+     */
     static @NonNull PanelAction<Row> memoryGuardPlaced() {
         return PanelAction.<Row, Microcopy>placesToasting(SET_MEMORY_GUARD, ActionPlacement.ROW, said -> said)
-            .label(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_press"))
-            .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_press"))
-                .body(HohenheimMicrocopy.HELP.of("server_memory_guard"))
-                .confirmLabel(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_press")).build())
+            .dynamicLabel(SystemOperations::guardPress)
+            .confirmation(guardQuestion(HohenheimMicrocopy.HOHENHEIM.of("set_server_memory_guard")))
+            .dynamicConfirmation(server -> guardQuestion(guardPress(server)))
+            .preset(server -> new Guard(!guarded(server)))
+            .version(server -> guarded(server) ? 2 : 1)
+            .hiddenWhen(server -> server instanceof HeldRow)
+            .onRecordPageOnlyWhen((server, access) -> true)
+            .inlineInRow(false).inlineOnRecord(false)
             .style(ActionStyle.OUTLINE)
             .build();
+    }
+
+    private static @NonNull ConfirmationSpec guardQuestion(@NonNull Microcopy press) {
+        return ConfirmationSpec.builder().title(press).confirmLabel(press)
+            .body(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_does")).build();
+    }
+
+    /** @return what a press on the server's memory guard does now */
+    private static @NonNull Microcopy guardPress(@NonNull Row server) {
+        return HohenheimMicrocopy.SERVER_OVERVIEW.of(guarded(server) ? "memory_guard_switch_off"
+            : "memory_guard_switch_on");
+    }
+
+    /** @return whether the guard of the server's machine is on, by the record that keeps its choice */
+    private static boolean guarded(@NonNull Row server) {
+        Row through = server instanceof HeldRow ? null : ServerMachines.shellRecord(ServerMachines.recordsOf(server));
+        return MemoryGuard.chosenOf(through == null ? server : through).on();
     }
 
     /**

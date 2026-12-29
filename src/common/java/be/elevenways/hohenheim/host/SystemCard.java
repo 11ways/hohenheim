@@ -13,7 +13,7 @@ import java.util.List;
 /**
  * A server's System tab (board FO282) as its one live part, every word already in the reader's language.
  *
- * @param check    the heading's "Check again", null for a reader who may not
+ * @param check    the heading's "Look for updates", null for a reader who may not
  * @param verdict  what its state asks, null while an install runs
  * @param running  the install going on, null when none
  * @param notes    what is wrong beside the verdict, one line each
