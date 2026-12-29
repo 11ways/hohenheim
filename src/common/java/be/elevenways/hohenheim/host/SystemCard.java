@@ -93,9 +93,9 @@ public record SystemCard(@Nullable InvokeActionState check, @Nullable Verdict ve
     public record WaitingUpdate(String name, String what, String now, String next, boolean restart, boolean held) {
     }
 
-    /** @param badge the word for one that went wrong, empty for one that did not */
+    /** @param badge the word for one that went wrong or whose end is not known, empty for any other */
     @HawkeyeClass
-    public record Past(String title, String badge, String meta, @Nullable String runUrl) {
+    public record Past(String title, String badge, BadgeVariant tone, String meta, @Nullable String runUrl) {
     }
 
     /** The field that tells an invoke its input was filled in on the tab, so it asks nothing again, and its value. */

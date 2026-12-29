@@ -103,14 +103,11 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
     /** The address parameter that picks the charted number. */
     public static final ParameterDefinition<String> NUMBER = HohenheimParams.SPEED_NUMBER;
 
-    /** The tab's content as one live part, its parameter {@code panel,serverId,page}, heard on its own server only. */
+    /** The tab's content as one live part, its parameter {@code panel,serverId,page}, heard on its own server. */
     public static final LiveRead<String, SpeedCard> PART =
         LiveRead.of(HohenheimIds.id("server_speed"), String.class, SpeedCard.class)
-            .heard(part -> {
-                RecordTabPart.At at = SpeedTab.TAB_PART.at(part);
-                return at == null ? List.of() : List.of(LiveFeed.keyed(AccessContext::actsAsPerson, at.key(),
-                    SpeedRuns.CHANGED));
-            });
+            .heard(part -> SpeedTab.TAB_PART.heard(part, at -> List.of(LiveFeed.keyed(AccessContext::actsAsPerson,
+                at.key(), SpeedRuns.CHANGED))));
 
     /** Where {@link #PART} lives: the Speed tab of a server record. */
     private static final RecordTabPart TAB_PART = new RecordTabPart(HohenheimSlugs.HOSTS, HohenheimSlugs.Tab.SPEED);

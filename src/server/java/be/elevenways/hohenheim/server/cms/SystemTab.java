@@ -87,15 +87,15 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
 
     private static final RecordTabPart TAB_PART = new RecordTabPart(HohenheimSlugs.HOSTS, HohenheimSlugs.Tab.SYSTEM);
 
-    /** The tab's content, heard on its own machine and its own record. */
+    /** The tab's content, heard on its own machine and its own record; a managed server's on what that server tells. */
     public static final LiveRead<String, SystemCard> PART =
-        LiveRead.of(HohenheimIds.id("server_system"), String.class, SystemCard.class).heard(part -> {
-            RecordTabPart.At at = SystemTab.TAB_PART.at(part);
-            Row server = at == null ? null : serverOf(at.key());
-            return server == null ? List.of() : List.of(LiveFeed.keyed(AccessContext::actsAsPerson,
-                ServerMachines.keyOf(server), SystemUpdateRunModel.MODEL_ID, ServerSystemModel.MODEL_ID),
-                LiveFeed.keyed(AccessContext::actsAsPerson, at.key(), HostModel.MODEL_ID));
-        });
+        LiveRead.of(HohenheimIds.id("server_system"), String.class, SystemCard.class).heard(part ->
+            SystemTab.TAB_PART.heard(part, at -> {
+                Row server = serverOf(at.key());
+                return server == null ? List.of() : List.of(LiveFeed.keyed(AccessContext::actsAsPerson,
+                    ServerMachines.keyOf(server), SystemUpdateRunModel.MODEL_ID, ServerSystemModel.MODEL_ID),
+                    LiveFeed.keyed(AccessContext::actsAsPerson, at.key(), HostModel.MODEL_ID));
+            }));
 
     /** What an install would do, rehearsed by the server now; its parameter {@code server,choice}. */
     public static final LiveRead<String, SystemCard.InstallEffects> EFFECTS =
@@ -212,8 +212,13 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
 
     /** @return its name; a managed server's own machine by the name of that server */
     static @NonNull String nameOf(@NonNull Row server) {
+        return nameOf(server, HostModel.localHostId());
+    }
+
+    /** {@link #nameOf(Row)} for a caller naming many servers, which reads this server's own record once. */
+    static @NonNull String nameOf(@NonNull Row server, int controllerId) {
         if (!(server instanceof KeptRow held)) {
-            return ServerPrograms.nameOf(server);
+            return ServerPrograms.nameOf(server, controllerId);
         }
         HeldRecords.Holder holder = ClusterLists.holderOf(held);
         return holder != null && ServerMachines.LOCAL.equals(ServerMachines.keyOf(held)) ? holder.name()
@@ -264,7 +269,9 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
             under.add(request.access().text(words("silent_told").withArg("what", String.join(", ",
                 last.stream().map(request.access()::text).toList()))));
         }
-        return new SystemCard(action(request, held, CHECK, null, null, null),
+        return new SystemCard(holder == null ? null : LinkedServerParts.checkButton(request, holder.key(),
+            words("look_again"), CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.HOSTS, keyOf(held),
+                HohenheimSlugs.Tab.SYSTEM).toUrl()),
             new SystemCard.Verdict("silent", "circle-question", BadgeVariant.WARNING,
                 request.access().text(words("verdict_silent").withArg("server", name)), String.join(" ", under), null,
                 null, SystemCard.Proof.PLAIN, null), null, List.of(), null, List.of(), null, "", List.of());
@@ -300,8 +307,9 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
                 seen.named("verdict_unreadable"), under, null, null, null);
         }
         if (!packages.broken().isEmpty()) {
-            return plain(seen, "broken", "triangle-exclamation", BadgeVariant.DESTRUCTIVE, seen.named("verdict_broken"),
-                packages.broken().getFirst().strip(), action(seen, REPAIR, null, null),
+            return plain(seen, "broken", "triangle-exclamation", BadgeVariant.DESTRUCTIVE, seen.named(
+                SystemWords.interrupted(packages.broken()) ? "verdict_interrupted" : "verdict_broken"),
+                seen.text(SystemWords.broken(packages.broken())), action(seen, REPAIR, null, null),
                 packages.copy() == null ? null : action(seen, RESTORE, null, null), null);
         }
         int security = packages.security().size();
@@ -386,6 +394,16 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
                 words("note_silent_detail").withArg("at", view.triedAt())
                     .withArg("reason", SystemWords.reason(view.trouble())))));
         }
+        SystemHeld.Run last = view.runs().stream().findFirst().orElse(null);
+        if (last != null && last.startedAt() != null && last.outcome().trouble() && !verdict.key().equals("broken")
+                && (last.outcome() == SystemOutcome.PART || !verdict.key().equals("fine"))) {
+            String key = switch (last.outcome()) {
+                case FULL, PART, INTERRUPTED, UNKNOWN -> "last_" + last.outcome().key();
+                default -> "last_wrong";
+            };
+            notes.add(new SystemCard.Note("last", seen.text(words(key).withArg("at", last.startedAt())),
+                String.join(" ", outcomeOf(seen, last))));
+        }
         if (packages != null && !packages.sources().isEmpty()) {
             notes.add(new SystemCard.Note("source", seen.text(words("note_source")),
                 String.join(" ", packages.sources()).strip()));
@@ -428,7 +446,8 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
                     : seen.text((seen.apps() == null || seen.apps() == 0 ? seen.named("group_away")
                         : seen.named(others.size() == 1 ? "group_away_it" : "group_away_count")
                             .withArg("count", seen.apps()))
-                        .withArg("packages", String.join(", ", away))),
+                        .withArg("among", words("among").withArg("count", away.size())
+                        .withArg("packages", String.join(", ", away)))),
                 verdict != null && verdict.key().equals("broken") ? null : action(seen.request(), seen.server(),
                     INSTALL, SystemUpdates.Choice.ALL, words(security.isEmpty() ? "install_these" : "install_all")
                         .withArg("count", packages.updates().size()), ActionStyle.OUTLINE),
@@ -559,16 +578,16 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
             List<String> said = new ArrayList<>();
             said.add((run.askedBy() != null ? run.askedBy() : seen.text(words(
                 SystemUpdates.Trigger.NIGHTLY.key().equals(run.trigger()) ? "past_night" : "past_pressed"))) + ".");
-            if (run.outcome() != SystemOutcome.OK) {
-                said.add(sentence(seen.text(SystemWords.ended(run.outcome(), run.reason()))));
-            }
-            run.story().failed().forEach(left -> said.add(sentence(seen.text(SystemWords.left(left)))));
-            run.story().left().forEach(left -> said.add(sentence(seen.text(SystemWords.left(left)))));
+            said.addAll(outcomeOf(seen, run));
+            run.story().left().forEach(left -> said.add(seen.text(SystemWords.left(left)) + "."));
             int in = run.story().total() - run.story().failed().size();
             Microcopy title = run.outcome() == SystemOutcome.OK && in > 0 ? words("past_title").withArg("count", in)
                 : words("past_named").withArg("choice", words("choice_" + run.choice()));
             past.add(Map.entry(new SystemCard.Past(seen.text(title.withArg("at", run.startedAt())),
-                run.outcome().trouble() ? seen.text(words("past_wrong")) : "", String.join(" ", said),
+                run.outcome() == SystemOutcome.UNKNOWN ? seen.text(words("past_unknown"))
+                    : run.outcome().trouble() ? seen.text(words("past_wrong")) : "",
+                run.outcome() == SystemOutcome.UNKNOWN ? BadgeVariant.WARNING : BadgeVariant.DESTRUCTIVE,
+                String.join(" ", said),
                 runUrl(seen, run)), run.startedAt()));
         }
         for (SystemState.Change change : packages == null ? List.<SystemState.Change>of() : packages.changes()) {
@@ -579,12 +598,25 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
             String by = seen.text(seen.named(change.itself() ? "past_itself" : "past_hand"));
             past.add(Map.entry(new SystemCard.Past(seen.text(words("past_title").withArg("at", change.at())
                 .withArg("count", count)), change.error() == null ? "" : seen.text(words("past_wrong")),
-                change.error() == null ? by : change.error().strip() + ". " + by, null), change.at()));
+                BadgeVariant.DESTRUCTIVE, change.error() == null ? by : change.error().strip() + ". " + by, null), change.at()));
         }
         return past.stream().sorted(Map.Entry.<SystemCard.Past, Instant>comparingByValue(
             Comparator.reverseOrder())).limit(LISTED).map(Map.Entry::getKey).toList();
     }
 
+    /** @return what came of an install in sentences: how it ended, what lacked room, went wrong or stays down */
+    private static @NonNull List<String> outcomeOf(@NonNull Seen seen, SystemHeld.@NonNull Run run) {
+        List<String> said = new ArrayList<>();
+        if (run.outcome() != SystemOutcome.OK) {
+            said.add(sentence(seen.text(SystemWords.ended(run.outcome(), run.reason()))));
+        }
+        run.story().rooms().forEach(room -> said.add(sentence(seen.text(SystemWords.room(room)))));
+        run.story().failed().forEach(left -> said.add(seen.text(SystemWords.left(left)) + "."));
+        run.story().down().forEach(service -> said.add(seen.text(words("stays_down").withArg("service", service))));
+        return said;
+    }
+
+    /** @return the words as a sentence of their own; one that starts with a package's name stays as it is spelled */
     private static @NonNull String sentence(@NonNull String words) {
         return words.isEmpty() ? "" : Character.toUpperCase(words.charAt(0)) + words.substring(1)
             + (words.endsWith(".") ? "" : ".");

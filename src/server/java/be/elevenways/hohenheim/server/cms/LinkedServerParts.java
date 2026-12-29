@@ -21,6 +21,11 @@ import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.system.SystemSummary;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.zenit.common.routing.ReturnPath;
+import be.elevenways.zenit.cms.server.panel.PanelActionOffers;
+import be.elevenways.zenit.cms.server.render.action.RowOffer;
+import be.elevenways.zenit.cms.common.panel.PanelRequest;
+import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
@@ -343,6 +348,33 @@ public final class LinkedServerParts {
             .icon(Icon.of("rotate"))
             .hiddenWhen(ServerRow::own)
             .build();
+    }
+
+    /**
+     * The check of one linked server as a page of one of its things offers it: the Servers list's own action, in the
+     * page's words.
+     *
+     * @param key     the linked server's key
+     * @param pageUrl the page it returns to
+     * @return null when the viewer is offered none
+     */
+    @SuppressWarnings("unchecked")
+    static @Nullable InvokeActionState checkButton(@NonNull PanelRequest request, @NonNull String key,
+                                                   @NonNull Microcopy label, @NonNull String pageUrl) {
+        List<ServerRow> server = rows().stream().filter(row -> row.key().equals(key)).toList();
+        if (server.isEmpty() || !(request.panel().entryBySlug(HohenheimSlugs.SERVERS) instanceof PanelResource<?> list)) {
+            return null;
+        }
+        for (RowOffer offer : PanelActionOffers.rowsForRender(request, (PanelResource<ServerRow>) list, null, server,
+                request.access(), ReturnPath.of(pageUrl)).apply(server.getFirst())) {
+            InvokeActionState check = offer.invoke();
+            if (check != null && CHECK.id().equals(check.id())) {
+                return new InvokeActionState(check.id(), label, Icon.NONE, ActionStyle.DEFAULT, check.target(),
+                    check.confirmation(), check.description(), check.disabledReason(), check.menuGroup(),
+                    check.repeats());
+            }
+        }
+        return null;
     }
 
     /**

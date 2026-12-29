@@ -22,6 +22,10 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.testsupport.browser.BoundedAssertions;
+import be.elevenways.hohenheim.server.host.system.SystemStates;
+import be.elevenways.zenit.common.peer.SharedRowsReader;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.peer.SharedRows;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.OperationRunModel;
@@ -183,6 +187,36 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
         return linked;
     }
 
+    /** The managed server, which is this one, tells where its updates stand, as its own nudge has its master ask. */
+    private static void tells(@NonNull Row linked) {
+        // The reads are made as its master makes them: only a reader declared once mints that caller.
+        var wired = SharedRowsReader.SEAM.installed();
+        SharedRowsReader.SEAM.uninstall();
+        AccessContext master = AccessContext.detached(SharedRowsReader.declare(ServerSystemPageJourneyTest.class)
+            .principal(UUID.randomUUID(), "Master"));
+        try {
+            told(linked, master);
+        } finally {
+            SharedRowsReader.SEAM.restoreInstalled(wired);
+        }
+    }
+
+    private static void told(@NonNull Row linked, @NonNull AccessContext master) {
+        PeerRecords.sync(ClusterRecords.peerKey(linked), new PeerWire() {
+            @Override
+            public Map<Identifier, Long> generations() {
+                return Map.of(HostModel.MODEL_ID, 1L, CarriedOperations.OFFERS, 1L, SystemStates.KIND,
+                    Objects.requireNonNull(SharedRows.generations(master)
+                        .get(SystemStates.KIND)));
+            }
+
+            @Override
+            public SharedRowsPage rows(Identifier model, String after, int limit) {
+                return SharedRows.rows(master, model, after, limit);
+            }
+        });
+    }
+
     /** The link of the managed servers, which are this one: a read of them is done here, a press is only kept. */
     private record Loopback(boolean answering, @NonNull List<Map<String, Object>> pressed)
             implements PeerCalls.Carrier {
@@ -256,8 +290,10 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
                     + " 6.12.122. You choose when.", "Left out: pr-foo would remove pr-bar."});
             assertThat(this.helper.count("updates-start")).as("step 2: nothing was started").isZero();
             assertThat(page.locator("[data-hh-system-group='others'] [data-hh-system-group-lead]").textContent())
-                .as("step 2: what the others take away").isEqualTo("docker-ce is among them: installing these takes all"
-                    + " 2 apps on Merlina away for about a minute.");
+                .as("step 2: what the others take away").isEqualTo("docker-ce is among them: installing these takes both"
+                    + " apps on Merlina away for about a minute.");
+            assertThat(page.locator("h1").first().textContent().strip()).as("step 2: the page is headed by the name its"
+                + " sentences say").isEqualTo("Merlina");
             assertThat(page.locator("[data-hh-system-update]").count()).as("step 2: five of each").isEqualTo(10);
             shoot("waiting");
             page.locator("[data-hh-system-more='security']").click();
@@ -315,6 +351,8 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[data-hh-system-under]").textContent()).as("step 6: which kernel, and the apps")
                 .isEqualTo("Kernel 6.12.122 is installed, 6.12.38 still runs. Its 2 apps stop and come back in their"
                     + " start order.");
+            // The press's run ends a moment after the install it followed; its line never stays beside the verdict.
+            BoundedAssertions.assertThat(page.locator("[data-cms-record-run]:visible")).hasCount(0);
             Locator past = page.locator("[data-hh-system-past]");
             Long run = SystemHeld.of(server()).runs().getFirst().operationRun();
             assertThat(past.first().locator("a").getAttribute("href")).as("step 6: the press's run")
@@ -354,9 +392,21 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             BoundedAssertions.assertThat(page.locator("[data-hh-system-note='source']")).containsText("deb.debian.org");
             shoot("source");
 
-            // 9. A package database that is not whole: Repair, and the daily copy behind a question that says its age.
-            says(FINE.replace("@@ audit\n", "@@ audit\nThe following packages are only half configured: libc6\n"));
-            verdict("broken", "The packages of Merlina are not whole");
+            // 9. A damaged package system says which package; an install that stopped halfway says that instead: Repair,
+            //    and the daily copy behind a question that says its age.
+            says(FINE.replace("@@ audit\n", "@@ audit\nThe following packages are in a mess due to serious problems"
+                + " during\ninstallation.  They must be reinstalled:\n libssl3t64:amd64     Secure Sockets Layer"
+                + " toolkit\n"));
+            verdict("broken", "The package system of Merlina is damaged");
+            assertThat(page.locator("[data-hh-system-under]").textContent()).as("step 9: which package")
+                .isEqualTo("Something is wrong with libssl3t64. Repair tries to put it right.");
+            shoot("damaged");
+            says(FINE.replace("@@ audit\n", "@@ audit\nThe following packages are only half configured, probably due to"
+                + " problems\nconfiguring them the first time:\n libc6:amd64          GNU C Library: Shared libraries\n"
+                + " locales              GNU C Library: National Language data\n"));
+            verdict("broken", "An install on Merlina was interrupted");
+            assertThat(page.locator("[data-hh-system-under]").textContent()).as("step 9: which packages")
+                .isEqualTo("libc6, locales went in only halfway. Repair finishes them.");
             shoot("broken");
             button("Put the daily copy back").click();
             BoundedAssertions.assertThat(page.locator(".pl-alertdialog-modal[data-open]"))
@@ -370,7 +420,49 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             assertThat(SystemHeld.of(server()).runs()).as("step 9: a repair ran").extracting(SystemHeld.Run::choice)
                 .contains("mend");
 
+            // 9b. An install that did not end well stands above what still waits, each in its own words; one whose end is
+            //     not known is never said to have gone wrong.
+            says(WAITING);
+            Locator last = page.locator("[data-hh-system-note='last']");
+            for (List<String> end : List.of(
+                    List.of("failed", "fetch", "1 step mend\n2 step fetch 52", "went wrong",
+                        "It failed (nothing could be downloaded)."),
+                    List.of("full", "", "1 step fetch 52\n2 room /var 1288490188 314572800",
+                        "There was too little room", "Not enough room; nothing was installed. /var needs"),
+                    List.of("part", "", "1 step fetch 52\n2 step install 52\n3 failed curl dpkg returned an error"
+                        + "\n4 again-failed cron.service", "Not everything of the install",
+                        "cron.service did not start again."),
+                    List.of("unknown", "", "1 step fetch 52\n2 step install 52", "is not known",
+                        "Its end is not known."))) {
+                Row ended = Models.get(SystemUpdateRunModel.class).createEmptyRow();
+                ended.set(SystemUpdateRunModel.MACHINE, machine);
+                ended.set(SystemUpdateRunModel.TOKEN, UUID.randomUUID().toString().replace("-", ""));
+                ended.set(SystemUpdateRunModel.TRIGGER, "nightly");
+                ended.set(SystemUpdateRunModel.CHOICE, "security");
+                ended.set(SystemUpdateRunModel.STARTED_AT, Now.instant().plus(Duration.ofSeconds(2)));
+                ended.set(SystemUpdateRunModel.OUTCOME, end.get(0));
+                ended.set(SystemUpdateRunModel.REASON, end.get(1).isEmpty() ? null : end.get(1));
+                ended.set(SystemUpdateRunModel.STORY, end.get(2));
+                Models.get(SystemUpdateRunModel.class).save(ended);
+                BoundedAssertions.assertThat(last).containsText(end.get(3));
+                BoundedAssertions.assertThat(last).containsText(end.get(4));
+                assertThat(page.locator("[data-hh-system-past] pl-badge").first().textContent().strip())
+                    .as("step 9b: %s", end.get(0)).isEqualTo(end.get(0).equals("unknown") ? "End not known" : "Went wrong");
+                shoot("ended-" + end.get(0));
+                Models.get(SystemUpdateRunModel.class).find().where(SystemUpdateRunModel.TOKEN.eq(
+                    ended.get(SystemUpdateRunModel.TOKEN))).delete();
+            }
+
+            // 9c. The same tab in Dutch.
+            page.context().setExtraHTTPHeaders(Map.of("Accept-Language", "nl"));
+            open(HostModel.localHostId());
+            verdict("waiting", security + " beveiligingsupdates wachten");
+            BoundedAssertions.assertThat(page.locator("[data-hh-system-verdict] [data-hh-system-effect]")).hasCount(4);
+            shoot("dutch");
+            page.context().setExtraHTTPHeaders(Map.of());
+
             // 10. Packages this Hohenheim cannot read: said, and nothing claimed.
+            open(HostModel.localHostId());
             says("@@ os\nPRETTY_NAME=\"Arch Linux\"\n@@ kernel\n6.18.1-arch1-1\n@@ end\n");
             verdict("unreadable", "Hohenheim cannot read the updates of Merlina");
             assertThat(button("Check again").isEnabled()).as("step 10: still asked again").isTrue();
@@ -412,9 +504,39 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             page.waitForCondition(() -> !pressed.isEmpty());
             assertThat(String.valueOf(pressed.getFirst())).as("step 12: the press travels as the button's own choice")
                 .contains(SystemOperations.INSTALL.id().toString()).contains("choice=all");
+
+            // 12b. An install going on there moves the tab here by itself, on what that server tells of it.
+            open(key);
+            assertThat(page.locator("h1").first().textContent().strip()).as("step 12b: named as the server it is")
+                .isEqualTo("Kuifje");
+            Row there = Models.get(SystemUpdateRunModel.class).createEmptyRow();
+            there.set(SystemUpdateRunModel.MACHINE, machine);
+            there.set(SystemUpdateRunModel.TOKEN, "1".repeat(32));
+            there.set(SystemUpdateRunModel.TRIGGER, "nightly");
+            there.set(SystemUpdateRunModel.CHOICE, "all");
+            there.set(SystemUpdateRunModel.PACKAGES, "docker-ce");
+            there.set(SystemUpdateRunModel.STARTED_AT, Now.instant().plus(Duration.ofSeconds(3)));
+            there.set(SystemUpdateRunModel.OUTCOME, "running");
+            there.set(SystemUpdateRunModel.STORY, "1 step mend\n2 step fetch 1");
+            Models.get(SystemUpdateRunModel.class).save(there);
+            tells(kuifje);
+            BoundedAssertions.assertThat(page.locator("[data-hh-system-step='fetch']")).containsText("1 package");
+            there.set(SystemUpdateRunModel.STORY, "1 step mend\n2 step fetch 1\n3 step install 1\n4 at 1 1 docker-ce");
+            Models.get(SystemUpdateRunModel.class).save(there);
+            tells(kuifje);
+            BoundedAssertions.assertThat(page.locator("[data-hh-system-step='install']")).containsText("docker-ce");
+            assertThat(page.locator("cms-operation-run:visible").count()).as("step 12b: said once").isZero();
+            shoot("managed-installing");
+            there.set(SystemUpdateRunModel.OUTCOME, "ok");
+            Models.get(SystemUpdateRunModel.class).save(there);
+            tells(kuifje);
+            verdict("restart", "Kuifje needs a restart");
+
+            // 12c. It falls silent: said by the tab itself, with the way to ask again.
             PeerCalls.SEAM.restoreInstalled(new Loopback(false, pressed));
             open(key);
             verdict("silent", "Kuifje cannot be asked now");
+            assertThat(button("Check again").isEnabled()).as("step 12c: it can be asked again").isTrue();
             assertThat(page.locator("[data-hh-system-under]").textContent()).as("step 12")
                 .matches("It last answered \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}\\. What it last said: Restart needed\\.");
             shoot("managed-silent");

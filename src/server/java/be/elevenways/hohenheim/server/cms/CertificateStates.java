@@ -3,10 +3,10 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.server.cluster.ToldStates;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.ModelChanges;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedStates;
@@ -48,13 +48,8 @@ public final class CertificateStates {
     public static void declare() {
         if (DECLARED.compareAndSet(false, true)) {
             SharedStates.declare(KIND, CertificateStates.class, CertificateModel.SCHEMA, CertificateStates::entries);
-            CertificateModel certificates = Models.get(CertificateModel.class);
-            ModelChanges.listenRows(certificates, rows -> {
-                Datasource datasource = certificates.getResolvedDatasource();
-                SharedStates.changed(KIND, datasource);
-                SharedStates.changed(SiteStates.SITE_KIND, datasource);
-                SharedStates.changed(SiteStates.ADDRESS_KIND, datasource);
-            });
+            ToldStates.movedBy(Models.get(CertificateModel.class), KIND, SiteStates.SITE_KIND,
+                SiteStates.ADDRESS_KIND);
         }
     }
 

@@ -8,8 +8,14 @@
     style {
         display: contents;
 
-        /* The install going on is the run the heading would name: it is said once, by its own steps. */
-        &:has([data-hh-system-own-run]) cms-operation-run {
+        /* An install going on is said once, by its own steps, never beside the heading's line of a press. */
+        &:has([data-hh-system-running]) cms-operation-run {
+            display: none;
+        }
+
+        /* What a press did is what the tab says now: its line stays for one going on or refused, never as "Succeeded"
+           above a state that moved on since. */
+        cms-operation-run:has([data-cms-record-run="succeeded"]) {
             display: none;
         }
     }
@@ -42,7 +48,7 @@
         {% /if %}
 
         {% if shown.running != null %}
-        <section class="hh-system-part" data-hh-system-running attr:data-hh-system-own-run={% shown.running.runUrl != null ? true : null %}>
+        <section class="hh-system-part" data-hh-system-running>
             <div class="hh-system-run"><strong>{{ shown.running.title }}</strong>{% if shown.running.runUrl != null %}<a href={% shown.running.runUrl %}>{{ t("show_run", scope: "system_updates") }}</a>{% /if %}</div>
             <p class="text-muted" data-hh-system-lead>{{ shown.running.lead }}{% if shown.running.asOf != "" %} {{ shown.running.asOf }}{% /if %}</p>
             <pl-list variant="card">
@@ -82,7 +88,7 @@
         <pl-list variant="card" data-hh-system-lately>
             {% each shown.lately as past %}
             <pl-list-item leading="none" data-hh-system-past>
-                <pl-list-item-title>{{ past.title }}{% if past.badge != "" %} <pl-badge variant="destructive" icon="triangle-exclamation">{{ past.badge }}</pl-badge>{% /if %}</pl-list-item-title>
+                <pl-list-item-title>{{ past.title }}{% if past.badge != "" %} <pl-badge variant={% past.tone %} icon="triangle-exclamation">{{ past.badge }}</pl-badge>{% /if %}</pl-list-item-title>
                 <pl-list-item-meta>{{ past.meta }}{% if past.runUrl != null %} <a href={% past.runUrl %}>{{ t("show_run", scope: "system_updates") }}</a>{% /if %}</pl-list-item-meta>
             </pl-list-item>
             {% /each %}

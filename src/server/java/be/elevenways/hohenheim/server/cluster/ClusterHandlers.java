@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.cms.DatabaseStates;
 import be.elevenways.hohenheim.server.cms.GitConnectionHolds;
 import be.elevenways.hohenheim.server.cms.SiteStates;
 import be.elevenways.hohenheim.server.outside.CheckRounds;
+import be.elevenways.hohenheim.server.host.system.SystemStates;
 import be.elevenways.hohenheim.server.speed.SpeedStates;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.Tree;
@@ -117,6 +118,7 @@ public final class ClusterHandlers {
         DatabaseStates.declare();
         GitConnectionHolds.declare();
         SpeedStates.declare();
+        SystemStates.declare();
     }
 
     /**

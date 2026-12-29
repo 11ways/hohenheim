@@ -2,11 +2,11 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.GitProviderModel;
+import be.elevenways.hohenheim.server.cluster.ToldStates;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.resource.HeldRecords.Holder;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.ModelChanges;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.peer.PeerRecords;
@@ -48,9 +48,7 @@ public final class GitConnectionHolds {
     public static void declare() {
         if (DECLARED.compareAndSet(false, true)) {
             SharedStates.declare(KIND, GitConnectionHolds.class, GitConnectionHolds::entries);
-            GitProviderModel connections = Models.get(GitProviderModel.class);
-            ModelChanges.listenRows(connections, rows -> SharedStates.changed(KIND,
-                connections.getResolvedDatasource()));
+            ToldStates.movedBy(Models.get(GitProviderModel.class), KIND);
         }
     }
 

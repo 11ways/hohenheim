@@ -374,7 +374,13 @@ public final class HostParts {
                 }).build())
             .list(hostList(tableSpec()))
             .reads(ResourceReads.rows().mapCells((row, column) -> "host_status".equals(column.name())
-                    ? statusCellOf(row) : null))
+                    ? statusCellOf(row) : null)
+                // The server Hohenheim itself runs on is the row "local", a linked one's too: named as that server is.
+                .titles(rows -> {
+                    int controllerId = HostModel.localHostId();
+                    return rows.stream().map(row -> Microcopy.literalOrNull(SystemTab.nameOf(row, controllerId)))
+                        .toList();
+                }))
             .writes(ResourceMutations.rows().create(call -> HostInventoryWrites.create(call.values(), call.merged()))
                 .update(call -> {
                     HostInventoryWrites.update(call.record(), call.values(), call.merged());

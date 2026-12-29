@@ -27,6 +27,8 @@ import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TimeField;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
@@ -250,8 +252,9 @@ public final class SystemOperations {
         SystemOutcome outcome = SystemOutcome.ofKey(run.get(SystemUpdateRunModel.OUTCOME));
         Microcopy ended = SystemWords.ended(outcome, run.get(SystemUpdateRunModel.REASON));
         if (outcome == SystemOutcome.RUNNING) {
-            // It goes on by itself: its end is written on its row once the server answers.
-            return words("goes_on").withArg("server", nameOf(server));
+            // It goes on by itself: its end is written on its row once the server answers, never claimed here.
+            throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN, "The install is no longer followed",
+                words("goes_on").withArg("server", nameOf(server)));
         }
         SystemStory story = SystemStory.of(heard);
         while (!steps.isEmpty()) {
@@ -264,6 +267,12 @@ public final class SystemOperations {
         }
         call.reportStepDone(sentence(refreshed(call, false)));
         Microcopy said = words("ended").withArg("server", nameOf(server)).withArg("outcome", ended);
+        if (outcome == SystemOutcome.UNKNOWN) {
+            throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN, "The install's end is not known", said);
+        }
+        if (outcome.trouble() && outcome != SystemOutcome.PART) {
+            throw OperationRuns.failed(said);
+        }
         call.reportOutcome(said);
         return said;
     }

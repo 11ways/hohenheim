@@ -39,6 +39,7 @@ import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.system.SystemAlerts;
 import be.elevenways.hohenheim.server.host.system.SystemSummary;
+import be.elevenways.hohenheim.server.host.system.SystemWords;
 import be.elevenways.hohenheim.server.runtime.IncusRootDiskCount;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
@@ -252,23 +253,36 @@ public final class HostAttention {
         for (SystemAlerts alert : SystemAlerts.values()) {
             List<String> named = new ArrayList<>();
             List<String> said = new ArrayList<>();
+            List<SystemSummary> summaries = new ArrayList<>();
             machines.forEach((machine, summary) -> {
                 if (alert.of(summary)) {
                     String name = names.get(machine);
                     named.add(name);
+                    summaries.add(summary);
                     said.add(alert == SystemAlerts.OVERDUE ? name + " " + summary.security()
-                        : alert == SystemAlerts.RESTART && summary.kernel() != null ? name + " " + summary.kernel()
+                        : alert == SystemAlerts.RESTART && summary.kernel() != null ? name + " " + SystemWords.kernel(summary.kernel())
                         : name);
                 }
             });
             if (!named.isEmpty()) {
                 items.add(item(AttentionSeverity.WARNING, "server",
                     HohenheimMicrocopy.ATTENTION_TITLE.of("system_" + alert.key()).withArg("count", named.size())
-                        .withArg("host", named.getFirst()), literal(String.join(", ", said)),
+                        .withArg("host", named.getFirst()),
+                    named.size() == 1 ? askedOf(alert, summaries.getFirst()) : literal(String.join(", ", said)),
                     CmsRoutes.list(ADMIN, HohenheimSlugs.SERVERS),
                     HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_linked_servers")));
             }
         }
+    }
+
+    /** @return what one server's updates ask, for a title that names the server already */
+    private static @NonNull Microcopy askedOf(@NonNull SystemAlerts alert, @NonNull SystemSummary summary) {
+        return switch (alert) {
+            case OVERDUE -> SystemTab.words("list_security").withArg("count", summary.security());
+            case RESTART -> summary.kernel() == null ? SystemTab.words("verdict_restart_asked")
+                : SystemTab.words("kernel_waits").withArg("kernel", SystemWords.kernel(summary.kernel()));
+            case UNWELL -> SystemTab.words(summary.healthy() ? "last_install_wrong" : "packages_damaged");
+        };
     }
 
     /** @return the item of one missing program something needs on the server named {@code server} */

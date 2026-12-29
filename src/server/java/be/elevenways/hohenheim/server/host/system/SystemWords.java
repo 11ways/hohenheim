@@ -5,6 +5,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -29,6 +30,16 @@ public final class SystemWords {
         "install", "no-copy", "copy", "whole");
 
     private static final Pattern KERNEL = Pattern.compile("^\\d+(\\.\\d+)+(-\\d+)?(?![\\w.])");
+
+    /** A package named on a line of dpkg's audit or of apt's check: " libc6:amd64   GNU C Library". */
+    private static final Pattern NAMED = Pattern.compile("^\\s+([a-z0-9][a-z0-9+.-]+)(?::[a-z0-9]+)?(?:\\s.*)?$");
+
+    /** What both say of an install that stopped halfway, which finishing it mends. */
+    private static final Pattern HALFWAY = Pattern.compile("only half (configured|installed)|unpacked but not yet"
+        + "|have been triggered|processing of triggers|dpkg was interrupted");
+
+    /** How many packages a sentence names before it counts the others. */
+    private static final int NAMES = 4;
 
     private SystemWords() {
     }
@@ -59,6 +70,27 @@ public final class SystemWords {
     public static @NonNull String kernel(@NonNull String release) {
         Matcher number = KERNEL.matcher(release);
         return number.find() ? number.group() : release;
+    }
+
+    /** @return whether all that is wrong with a package system is an install that stopped halfway */
+    public static boolean interrupted(@NonNull List<String> broken) {
+        return broken.stream().anyMatch(line -> HALFWAY.matcher(line).find())
+            && broken.stream().noneMatch(line -> line.contains("in a mess") || line.contains("parsing file"));
+    }
+
+    /** @return the packages its machine names, and what stands wrong with them; its own words where it names none */
+    public static @NonNull Microcopy broken(@NonNull List<String> broken) {
+        List<String> names = broken.stream().map(NAMED::matcher).filter(Matcher::matches).map(line -> line.group(1))
+            .distinct().toList();
+        boolean halfway = interrupted(broken);
+        if (names.isEmpty()) {
+            return halfway ? SystemUpdates.words("broken_halfway")
+                : SystemUpdates.words("broken_said").withArg("said", broken.getFirst().strip());
+        }
+        Microcopy named = Microcopy.literal(String.join(", ", names.subList(0, Math.min(NAMES, names.size()))));
+        return SystemUpdates.words(halfway ? "broken_halfway_named" : "broken_named").withArg("count", names.size())
+            .withArg("packages", names.size() <= NAMES ? named : SystemUpdates.words("and_others")
+                .withArg("packages", named).withArg("count", names.size() - NAMES));
     }
 
     /** @return a place too full for an install */
