@@ -151,7 +151,7 @@ final class SnapshotInstant {
             return snapshot.take();
         }
         return switch (pause) {
-            case LIVE, STOPPED -> snapshot.take();
+            case LIVE, WHILE_RUNNING, STOPPED -> snapshot.take();
             case PAUSED_SAVING -> {
                 GamePackage declared = GamePackages.of(instance);
                 GamePackage.Snapshot said = declared == null ? null : declared.snapshot();

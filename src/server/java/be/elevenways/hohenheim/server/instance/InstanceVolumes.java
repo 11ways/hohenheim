@@ -1718,16 +1718,30 @@ public final class InstanceVolumes {
      */
     public static boolean snapshotsInstantly(int ownerInstanceId, @NonNull String serverName) {
         List<Row> declared = keptFor(ownerInstanceId);
-        if (declared.isEmpty()) {
-            return true;
+        return declared.isEmpty() || firstCopied(declared, requireHost(serverName)) == null;
+    }
+
+    /** A kept folder whose area takes no instant snapshot, so its owner stands stopped while it is copied. */
+    record CopiedFolder(@NonNull String name, StorageAreas.@NonNull Area area) {
+
+        /** @return {@code words} naming the folder, its area and that area's kind */
+        @NonNull Microcopy in(@NonNull Microcopy words) {
+            return words.withArg("volume", this.name).withArg("area", this.area.words())
+                .withArg("backend", this.area.kind().label());
         }
-        Row server = requireHost(serverName);
-        for (Row volume : declared) {
-            if (!StorageAreas.ofVolume(volume, server).kind().supportsSnapshot()) {
-                return false;
+    }
+
+    /** @return the first kept one of an owner's folders whose area takes no instant snapshot, null when all do */
+    static @Nullable CopiedFolder firstCopied(@NonNull Collection<Row> volumes, @NonNull Row server) {
+        for (Row volume : volumes) {
+            if (kept(volume)) {
+                StorageAreas.Area area = StorageAreas.ofVolume(volume, server);
+                if (!area.kind().supportsSnapshot()) {
+                    return new CopiedFolder(String.valueOf((Object) volume.get(InstanceVolumeModel.NAME)), area);
+                }
             }
         }
-        return true;
+        return null;
     }
 
     /**

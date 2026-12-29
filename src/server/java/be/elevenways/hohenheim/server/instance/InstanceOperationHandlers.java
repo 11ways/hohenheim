@@ -670,9 +670,9 @@ public final class InstanceOperationHandlers {
             if (!volumes.containsKey(id) || handler == null) continue;
             List<RecordReadLines.Line> said = new ArrayList<>();
             GamePackage declared = packages.get(id);
-            said.add(new RecordReadLines.Line("backups taken", access.text(handler.snapshotPause(app, declared)
-                .how(declared == null ? null : declared.snapshot()))));
             Row host = hosts.get((Integer) app.get(InstanceModel.HOST_ID));
+            said.add(new RecordReadLines.Line("backups taken", access.text(BackupWhileRunning.howTaken(app, handler,
+                declared, volumes.get(id), host))));
             for (Row volume : volumes.get(id)) {
                 said.add(InstanceVolumes.readLine(volume, RecordCodes.codeUnjudged(InstanceVolumeModel.MODEL_ID,
                     String.valueOf((Object) volume.get(InstanceVolumeModel.ID))), handler.volumesOverwrittenInPlace(),

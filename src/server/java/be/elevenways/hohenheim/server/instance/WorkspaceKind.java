@@ -33,6 +33,7 @@ import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DoubleField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
@@ -160,6 +161,10 @@ public final class WorkspaceKind implements InstanceKindHandler {
     public static final IntegerField PROCESS_LIMIT = SETTINGS_SCHEMA.addField(
         InstanceKindFields.processLimit(HohenheimMicrocopy.HELP.of("workspace_process_limit")));
 
+    /** Whether its backups and snapshots copy its folders while it runs ({@link BackupWhileRunning}). */
+    public static final BooleanField BACKUP_WHILE_RUNNING =
+        SETTINGS_SCHEMA.addField(InstanceKindFields.backupWhileRunning());
+
     // What a person DECIDES when creating a workspace is where the code comes from, what
     // builds it, what starts it and which port it serves. Everything else has a working
     // default, so it folds -- in NAMED sections, because a fold whose header says "Build"
@@ -188,6 +193,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
                 MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), SHM_SIZE_MB.getName(), CPU_LIMIT.getName(),
                 PROCESS_LIMIT.getName(), CONSOLE_KIND.getName(), STORAGE_POOL.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.backups());
     }
 
     @Override public @NonNull Identifier typeId() { return ID; }

@@ -201,7 +201,8 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         Map<String, List<String>> takenBy = Map.of(
             "shm_size_mb", List.of("app_application_set", "app_docker_container_set", "app_workspace_set"),
             "process_limit", List.of("app_application_set", "app_docker_container_set", "app_system_container_set",
-                "app_workspace_set"));
+                "app_workspace_set"),
+            "backup_while_running", List.of("app_application_set", "app_docker_container_set", "app_workspace_set"));
         takenBy.forEach((limit, tools) -> assertThat(server.tools().stream().map(McpHostTool::name)
             .filter(name -> name.startsWith("app_"))
             .filter(name -> Objects.requireNonNull(server.tool(name)).inputSchema(TenantConduits.operator())
@@ -231,6 +232,13 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
             assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(appId)))
                 .as("step 6: stored").containsEntry("shm_size_mb", 1024).containsEntry("memory_limit_mb", 2048)
                 .containsEntry("process_limit", 2048);
+            // Whether its backups copy it while it runs is read by the next backup: nothing of it waits for a deploy.
+            McpHttpSession.Answer chosen = admin().call("app_application_set", Map.of("code", code,
+                "backup_while_running", true));
+            assertThat(chosen.text()).as("step 6: a backup's setting says when it counts")
+                .contains("The next backup or snapshot follows it; nothing restarts.").doesNotContain("next deploy");
+            assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(appId)))
+                .as("step 6: and is stored").containsEntry("backup_while_running", true);
         } finally {
             HardDeletes.byId(Models.get(InstanceModel.class), appId);
         }

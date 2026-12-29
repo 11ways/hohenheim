@@ -98,6 +98,8 @@ class ReleaseInputsVocabularyDriftTest {
         entry("instance_device.holder_release_containers", ReleaseInputs.DEVICES.key()),
         entry("stack.purge_volumes_hint", OTHER_KIND),
         entry("hohenheim.mcp_tool_app_docker_container_set", OTHER_KIND),
+        entry("hohenheim.mcp_tool_power", OTHER_KIND),
+        entry("instance.container_kept_its_image", OTHER_KIND),
         entry("hohenheim.mcp_tool_app_system_container_set", OTHER_KIND),
         entry("hohenheim.mcp_tool_app_vm_set", OTHER_KIND),
         entry("hohenheim.mcp_tool_app_workspace_set", OTHER_KIND),

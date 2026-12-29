@@ -2,6 +2,7 @@ package be.elevenways.hohenheim;
 
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FormSection;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -85,6 +86,9 @@ public final class HohenheimFormSections {
     /** When the app comes back after its server started: its start order and the wait before the next. */
     public static final String SERVER_START = "server_start";
 
+    /** How the app's backups and snapshots are taken. */
+    public static final String BACKUPS = "backups";
+
     /** How a watched web address is asked beyond its address: method, header, slow limit, and whether it is asked. */
     public static final String WATCH_MORE = "watch_more";
 
@@ -151,6 +155,12 @@ public final class HohenheimFormSections {
     public static @NonNull FormSection serverStart() {
         return collapsed(SERVER_START, HohenheimMicrocopy.FORM_SECTION.of("server_start_description"),
             StartOrder.SETTINGS);
+    }
+
+    /** @return the folded section of how an app's backups and snapshots are taken, saying from when it counts */
+    public static @NonNull FormSection backups() {
+        return collapsed(BACKUPS, HohenheimMicrocopy.FORM_SECTION.of("backups_description"),
+            List.of(InstanceKindFields.BACKUP_WHILE_RUNNING));
     }
 
     /** @return one list, so a section can name a shared group plus its own members */

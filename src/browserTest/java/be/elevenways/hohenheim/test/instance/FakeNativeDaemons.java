@@ -57,6 +57,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -2241,6 +2242,9 @@ public final class FakeNativeDaemons {
         static final IntegerField START_WAIT = SETTINGS_SCHEMA.addField(StartOrder.waitField());
         /** The most processes it may hold, declared as the container kinds declare it, so a backup carries it. */
         static final IntegerField PROCESS_LIMIT = SETTINGS_SCHEMA.addField(InstanceKindFields.processLimit());
+        /** Whether its backups copy its folders while it runs, declared as the container kinds declare it. */
+        static final BooleanField BACKUP_WHILE_RUNNING =
+            SETTINGS_SCHEMA.addField(InstanceKindFields.backupWhileRunning());
 
         static void register() {
             // Each kind on its own: a warm host's registry can hold one of them without the others (the volume kinds

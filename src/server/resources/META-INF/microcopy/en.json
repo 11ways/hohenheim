@@ -7459,7 +7459,7 @@
       "case": "sentence"
     }
   ],
-  "backups": [
+  "backups": [{"text": "Backups", "scope": "form_section"}, 
     {
       "text": "Backups",
       "scope": "capability"
@@ -28670,5 +28670,13 @@
   "list_restarting": {"text": "Restarting", "scope": "system_updates"},
   "list_rereading": {"text": "Being read again", "scope": "system_updates"},
   "read_restarting": {"text": "under way, ordered {$at :datetime style=numeric}", "scope": "system_updates"},
-  "read_rereading": {"text": "the server started after its last reading, so what is said here is of before that", "scope": "system_updates"}
+  "read_rereading": {"text": "the server started after its last reading, so what is said here is of before that", "scope": "system_updates"},
+  "backup_while_running": [{"text": "Back up while it runs", "scope": "hohenheim_field"}, {"text": "Backups and snapshots copy the app's folders while it runs, instead of stopping it for some seconds. Each folder is copied as it was at one instant, like pulling the plug at that moment. Databases such as SQLite and PostgreSQL recover from that; a program that keeps half-written files may not. An app whose data is in a database server of its own and whose folders hold uploads is safe. Several folders are copied one after another, so files in two folders that must match can be a moment apart. Only for folders on storage that takes instant snapshots (Btrfs, ZFS); elsewhere a backup stops the app as before and a snapshot is refused. An app whose image keeps Docker volumes of its own is stopped too. A game whose package says how to pause its saving keeps doing that.", "scope": "help"}],
+  "backups_description": {"text": "This counts from the next backup or snapshot; saving it restarts nothing.", "scope": "form_section"},
+  "backup_while_running_copied": {"text": "Folder {$volume} lies on {$area}, {$backend}, which takes no instant snapshot, so the app must be stopped while it is copied. Move the folder to storage that takes snapshots, or leave this off", "scope": "violations"},
+  "snapshot_how_while_running": {"text": "Backups and snapshots copy its folders while it runs, each as it was at one instant, as its own setting asks; Docker volumes its image keeps of its own still stop it.", "scope": "instance_backup"},
+  "snapshot_how_copied": {"text": "Backups stop it while its folders are copied and start it again: folder {$volume} lies on {$area}, {$backend}, which takes no instant snapshot.", "scope": "instance_backup"},
+  "snapshot_how_copied_though_chosen": {"text": "Backups stop it while its folders are copied and start it again, although it is set to be backed up while it runs: folder {$volume} lies on {$area}, {$backend}, which takes no instant snapshot.", "scope": "instance_backup"},
+  "snapshot_taken_while_running": {"text": "Its folders were snapshotted while it ran, each at one instant, as its own setting asks.", "scope": "instance_backup"},
+  "reaches_next_backup": {"text": "The next backup or snapshot follows it; nothing restarts.", "scope": "instance_variable"}
 }

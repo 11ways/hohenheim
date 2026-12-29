@@ -109,19 +109,19 @@ class InstanceSettingsSectionTest {
             .as("step 1: the start section says what starts it and where it listens")
             .containsExactly("start_command", "container_port");
 
-        // 2. And the rest sit in four folds that say what is inside them: previews ride the deployment lane they
+        // 2. And the rest sit in five folds that say what is inside them: previews ride the deployment lane they
         //    belong to (a collapsed bar costs as much height as three folded fields save), and the start order and
         //    wait fold as one "When the server starts" on every app kind.
         assertThat(WorkspaceKind.SETTINGS_SCHEMA.getSections())
-            .as("step 2: two open sections, then four named folds, never one 'advanced' drawer")
+            .as("step 2: two open sections, then five named folds, never one 'advanced' drawer")
             .extracting(FormSection::id)
             .containsExactly(HohenheimFormSections.SOURCE, HohenheimFormSections.START,
                 HohenheimFormSections.BUILD, HohenheimFormSections.DEPLOYMENT, HohenheimFormSections.RUNTIME,
-                HohenheimFormSections.SERVER_START);
+                HohenheimFormSections.SERVER_START, HohenheimFormSections.BACKUPS);
         assertThat(WorkspaceKind.SETTINGS_SCHEMA.getSections())
             .as("step 2: the decisions are open, everything with a working default starts folded")
             .extracting(FormSection::startsCollapsed)
-            .containsExactly(false, false, true, true, true, true);
+            .containsExactly(false, false, true, true, true, true, true);
         assertThat(sectionMembers(WorkspaceKind.SETTINGS_SCHEMA, HohenheimFormSections.SERVER_START))
             .as("step 2: where it comes back after its server started folds on its own, as on every app kind")
             .containsExactly(StartOrder.ORDER, StartOrder.WAIT);
@@ -147,10 +147,10 @@ class InstanceSettingsSectionTest {
             .as("step 3: source and variables lead, the folds follow")
             .containsExactly(HohenheimFormSections.SOURCE, HohenheimFormSections.VARIABLES,
                 HohenheimFormSections.BUILD, HohenheimFormSections.DEPLOYMENT, HohenheimFormSections.RUNTIME,
-                HohenheimFormSections.SERVER_START, HohenheimFormSections.SANDBOXES);
+                HohenheimFormSections.SERVER_START, HohenheimFormSections.BACKUPS, HohenheimFormSections.SANDBOXES);
         assertThat(ApplicationKind.SETTINGS_SCHEMA.getSections()).extracting(FormSection::startsCollapsed)
             .as("step 3: the two decisions are open, the rest folded")
-            .containsExactly(false, false, true, true, true, true, true);
+            .containsExactly(false, false, true, true, true, true, true, true);
         assertThat(sectionMembers(ApplicationKind.SETTINGS_SCHEMA, HohenheimFormSections.SOURCE))
             .as("step 3: the source section carries the repository, the builder, the artifact and deploy-on-push")
             .containsExactly("repository_url", "provider_id", "repository", "branch", "builder", "image", "tag",
@@ -186,7 +186,7 @@ class InstanceSettingsSectionTest {
             .as("step 4: the derived spec carries every declared section")
             .containsExactly(HohenheimFormSections.SOURCE, HohenheimFormSections.START,
                 HohenheimFormSections.BUILD, HohenheimFormSections.DEPLOYMENT, HohenheimFormSections.RUNTIME,
-                HohenheimFormSections.SERVER_START);
+                HohenheimFormSections.SERVER_START, HohenheimFormSections.BACKUPS);
         assertThat(derived.sectionOf("memory_limit_mb"))
             .as("step 4: and each member resolves to its section")
             .isNotNull()

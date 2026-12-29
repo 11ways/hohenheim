@@ -346,6 +346,10 @@ public final class ApplicationKind implements InstanceKindHandler {
     public static final IntegerField PROCESS_LIMIT = SETTINGS_SCHEMA.addField(
         InstanceKindFields.processLimit(HohenheimMicrocopy.HELP.of("application_process_limit")));
 
+    /** Whether its backups and snapshots copy its folders while it runs ({@link BackupWhileRunning}). */
+    public static final BooleanField BACKUP_WHILE_RUNNING =
+        SETTINGS_SCHEMA.addField(InstanceKindFields.backupWhileRunning());
+
     /**
      * The settings an operator alone writes, each declaring {@link #OPERATOR_ALLOWANCE}: the app's sandbox allowance.
      *
@@ -424,6 +428,7 @@ public final class ApplicationKind implements InstanceKindHandler {
                     WORKDIR.getName(),
                     RUNS_AS_OWN_USER.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.backups());
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.SANDBOXES, List.of(
             SANDBOXES.getName(), SANDBOX_MEMORY_MB.getName(), SANDBOX_IMAGES.getName(), SANDBOXES_ALLOWED.getName(),
             SANDBOX_MEMORY_ALLOWED_MB.getName(), COMPUTERS_ALLOWED.getName(), COMPUTER_MEMORY_ALLOWED_MB.getName(),

@@ -370,6 +370,10 @@ public final class AppKindWrites {
         }
         Set<String> waits = new HashSet<>(written);
         waits.removeAll(NOT_CARRIED);
+        // Read by the next backup or snapshot, never by the workload: nothing of it waits for a deploy.
+        if (waits.remove(InstanceKindFields.BACKUP_WHILE_RUNNING) && waits.isEmpty()) {
+            return caller.text(HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_next_backup"));
+        }
         if (inPlace) {
             waits.removeAll(IN_PLACE);
         }

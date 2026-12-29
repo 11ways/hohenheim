@@ -192,6 +192,10 @@ public final class DockerContainerKind implements InstanceKindHandler {
     public static final IntegerField PROCESS_LIMIT = SETTINGS_SCHEMA.addField(
         InstanceKindFields.processLimit(HohenheimMicrocopy.HELP.of("container_process_limit")));
 
+    /** Whether its backups and snapshots copy its folders while it runs ({@link BackupWhileRunning}). */
+    public static final BooleanField BACKUP_WHILE_RUNNING =
+        SETTINGS_SCHEMA.addField(InstanceKindFields.backupWhileRunning());
+
     // Image, tag, command, port and what the container carries are the create decisions;
     // HOW the port is published and what it may consume have safe defaults and fold.
     // AIDEV-NOTE: after the fields -- Schema.addSection validates membership eagerly.
@@ -210,6 +214,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
             List.of(CONSOLE_KIND.getName(), PLAY_PAGE.getName(), GAME_PACKAGE.getName(), STOP_COMMAND.getName(),
                 STOP_GRACE.getName(), CAPABILITIES.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
+        SETTINGS_SCHEMA.addSection(HohenheimFormSections.backups());
     }
 
     @Override

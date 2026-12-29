@@ -436,12 +436,15 @@ public interface InstanceKindHandler extends InstanceKindInfo {
 
     /**
      * How a running app of this kind is held still for the instant its folders are snapshotted (a backup, a
-     * snapshot): its game package's say, else stopped for the instant and started again.
+     * snapshot): its game package's say, else its own setting's ({@link BackupWhileRunning}), else stopped for the
+     * instant and started again.
      *
+     * @param instance the app itself, never the release serving it: its kind's settings are read
      * @param declared the app's game package ({@link GamePackages#of}), null for none
      */
     default @NonNull SnapshotPause snapshotPause(@NonNull Row instance, @Nullable GamePackage declared) {
-        return SnapshotPause.declaredBy(declared == null ? null : declared.snapshot());
+        return SnapshotPause.declaredBy(declared == null ? null : declared.snapshot(),
+            BackupWhileRunning.chosenFor(instance));
     }
 
     /**

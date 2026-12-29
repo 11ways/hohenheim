@@ -1053,8 +1053,9 @@ public final class InstanceBackups {
             //
             // AIDEV-NOTE: only the daemon's archive of a container's named volumes needs the app stopped for the whole
             // copy: it is no point in time. The declared host volumes are held still for their snapshot's instant
-            // alone (SnapshotPause: the kind's or its game package's say, else a stop) and archived from the read-only
-            // snapshots once the app runs again; never weaker than a stopped app's files (fork D, 2026-12-01).
+            // alone (SnapshotPause: the kind's, its game package's or its own setting's say, else a stop) and archived
+            // from the read-only snapshots once the app runs again; weaker than a stopped app's files only where the app's
+            // own setting asks it (fork D, 2026-12-01).
             payload = BackupManifest.PAYLOAD_VOLUME_TARS;
             boolean cold = !volumes.isEmpty();
             boolean holds = InstanceVolumes.keepsAny(instanceId);
@@ -6212,7 +6213,7 @@ public final class InstanceBackups {
     /** @return whether a snapshot was taken while its app ran on, never stopped for it */
     private static boolean keptRunning(SnapshotInstant.@NonNull Taken taken) {
         return taken.pause() != null && taken.stopped() == null && switch (taken.pause()) {
-            case LIVE, PAUSED_SAVING -> true;
+            case LIVE, WHILE_RUNNING, PAUSED_SAVING -> true;
             case STOPPED -> false;
         };
     }

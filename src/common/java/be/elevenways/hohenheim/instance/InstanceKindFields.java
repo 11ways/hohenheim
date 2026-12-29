@@ -84,6 +84,9 @@ public final class InstanceKindFields {
     /** The seconds a stop gives the app to exit before it is killed, set on the app itself; absent, its template's. */
     public static final String STOP_GRACE = "stop_grace_seconds";
 
+    /** The settings key of {@link #backupWhileRunning}. */
+    public static final String BACKUP_WHILE_RUNNING = "backup_while_running";
+
     /** An app's command before each forward deploy, declared on the app and carried onto each release. */
     public static final String PRE_DEPLOY_COMMAND = "pre_deploy_command";
 
@@ -234,6 +237,13 @@ public final class InstanceKindFields {
         return BooleanField.builder(PLAY_PAGE)
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(PLAY_PAGE))
             .help(HohenheimMicrocopy.HELP.of(PLAY_PAGE)).build();
+    }
+
+    /** Whether the app's backups and snapshots copy its folders while it runs, off unless a person chooses it. */
+    public static @NonNull BooleanField backupWhileRunning() {
+        return BooleanField.builder(BACKUP_WHILE_RUNNING).defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(BACKUP_WHILE_RUNNING))
+            .help(HohenheimMicrocopy.HELP.of(BACKUP_WHILE_RUNNING)).build();
     }
 
     public static @NonNull StringField stopCommand() {

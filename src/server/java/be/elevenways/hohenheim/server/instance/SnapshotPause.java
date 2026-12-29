@@ -12,9 +12,10 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * How a running app is held still for the instant its folders are snapshotted, for a backup or a snapshot: the one
  * vocabulary a backup records, its read and an app's read say.
  *
- * AIDEV-NOTE: never weaker than a stopped app, whose files are consistent: only an app whose game package says how
- * to pause its writing (or that it writes nothing a snapshot could tear) keeps running; any other is stopped for the
- * instant and started again. The archive is made from the read-only snapshot after it is let go, whichever.
+ * AIDEV-NOTE: an app keeps running only where somebody said it may: its game package, by how to pause its writing (or
+ * that it writes nothing a snapshot could tear), or a person, by its own setting (BackupWhileRunning), who accepts
+ * what a power cut leaves: weaker than a stopped app's files, and never assumed. Any other is stopped for the instant
+ * and started again. The archive is made from the read-only snapshot after it is let go, whichever.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -26,6 +27,9 @@ public enum SnapshotPause {
 
     /** Its package's lines pause its writing for the instant and resume it after. */
     PAUSED_SAVING("paused_saving"),
+
+    /** Its own setting has it copied while it runs ({@link BackupWhileRunning}): nothing pauses its writing. */
+    WHILE_RUNNING("while_running"),
 
     /** It says nothing of how it is held still: stopped for the instant and started again. */
     STOPPED("stopped");
@@ -47,9 +51,16 @@ public enum SnapshotPause {
             "snapshot pause", "a backup's summary");
     }
 
-    /** @return how an app whose package declares {@code declared} (null: says nothing) is held still */
-    public static @NonNull SnapshotPause declaredBy(GamePackage.@Nullable Snapshot declared) {
-        return declared == null ? STOPPED : declared.pauses() ? PAUSED_SAVING : LIVE;
+    /**
+     * @param declared what the app's package says of a snapshot, null for nothing; it wins, being the safer of the two
+     * @param chosen   whether the app's own setting has it copied while it runs ({@link BackupWhileRunning#chosenFor})
+     * @return how the app is held still
+     */
+    public static @NonNull SnapshotPause declaredBy(GamePackage.@Nullable Snapshot declared, boolean chosen) {
+        if (declared != null) {
+            return declared.pauses() ? PAUSED_SAVING : LIVE;
+        }
+        return chosen ? WHILE_RUNNING : STOPPED;
     }
 
     /** @return how the app's backups and snapshots are taken, as its read says it */

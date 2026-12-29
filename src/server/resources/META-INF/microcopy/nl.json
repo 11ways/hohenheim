@@ -7459,7 +7459,7 @@
       "case": "sentence"
     }
   ],
-  "backups": [
+  "backups": [{"text": "Back-ups", "scope": "form_section"}, 
     {
       "text": "Back-ups",
       "scope": "capability"
@@ -28670,5 +28670,13 @@
   "list_restarting": {"text": "Aan het herstarten", "scope": "system_updates"},
   "list_rereading": {"text": "Wordt opnieuw gelezen", "scope": "system_updates"},
   "read_restarting": {"text": "bezig, gevraagd {$at :datetime style=numeric}", "scope": "system_updates"},
-  "read_rereading": {"text": "de server startte na de laatste lezing, dus wat hier staat is van daarvoor", "scope": "system_updates"}
+  "read_rereading": {"text": "de server startte na de laatste lezing, dus wat hier staat is van daarvoor", "scope": "system_updates"},
+  "backup_while_running": [{"text": "Back-up maken terwijl hij draait", "scope": "hohenheim_field"}, {"text": "Back-ups en snapshots kopiëren de mappen van de app terwijl hij draait, in plaats van hem enkele seconden te stoppen. Elke map wordt gekopieerd zoals ze op één moment was, alsof u op dat moment de stekker uittrekt. Databases zoals SQLite en PostgreSQL herstellen daarvan; een programma dat half geschreven bestanden bewaart misschien niet. Een app met zijn gegevens in een eigen databaseserver en uploads in zijn mappen is veilig. Meerdere mappen worden na elkaar gekopieerd, dus bestanden in twee mappen die bij elkaar horen kunnen een ogenblik verschillen. Alleen voor mappen op opslag die directe snapshots neemt (Btrfs, ZFS); elders stopt een back-up de app zoals voorheen en wordt een snapshot geweigerd. Een app waarvan de image eigen Docker-volumes houdt, wordt ook gestopt. Een spel waarvan het pakket zegt hoe het opslaan pauzeert, blijft dat doen.", "scope": "help"}],
+  "backups_description": {"text": "Dit telt vanaf de volgende back-up of snapshot; opslaan herstart niets.", "scope": "form_section"},
+  "backup_while_running_copied": {"text": "Map {$volume} staat op {$area}, {$backend}, dat geen directe snapshot neemt, dus de app moet gestopt worden terwijl ze gekopieerd wordt. Verplaats de map naar opslag die snapshots neemt, of laat dit uit", "scope": "violations"},
+  "snapshot_how_while_running": {"text": "Back-ups en snapshots kopiëren zijn mappen terwijl hij draait, elk zoals ze op één moment was, zoals zijn eigen instelling vraagt; Docker-volumes die zijn image zelf houdt, stoppen hem nog wel.", "scope": "instance_backup"},
+  "snapshot_how_copied": {"text": "Back-ups stoppen hem terwijl zijn mappen gekopieerd worden en starten hem opnieuw: map {$volume} staat op {$area}, {$backend}, dat geen directe snapshot neemt.", "scope": "instance_backup"},
+  "snapshot_how_copied_though_chosen": {"text": "Back-ups stoppen hem terwijl zijn mappen gekopieerd worden en starten hem opnieuw, hoewel ingesteld is dat zijn back-up gemaakt wordt terwijl hij draait: map {$volume} staat op {$area}, {$backend}, dat geen directe snapshot neemt.", "scope": "instance_backup"},
+  "snapshot_taken_while_running": {"text": "Zijn mappen werden gesnapshot terwijl hij draaide, elk op één moment, zoals zijn eigen instelling vraagt.", "scope": "instance_backup"},
+  "reaches_next_backup": {"text": "De volgende back-up of snapshot volgt dit; er herstart niets.", "scope": "instance_variable"}
 }

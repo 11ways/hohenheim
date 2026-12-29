@@ -103,6 +103,7 @@ public final class InstanceDeclarations {
         collect(refused, () -> requireShmWithinMemory(row, stored));
         collect(refused, () -> requireShmOnDocker(row, stored));
         collect(refused, () -> requirePortsApart(row, stored));
+        collect(refused, () -> BackupWhileRunning.requireInstant(row, stored));
         collect(refused, () -> requireConfinement(row.get(InstanceModel.ID),
             RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
         collect(refused, () -> Computers.requireConfined(row, stored));

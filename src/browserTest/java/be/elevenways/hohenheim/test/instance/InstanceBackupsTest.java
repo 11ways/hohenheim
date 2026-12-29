@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.instance;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.function.Supplier;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.zenit.server.storage.StorageKinds;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -1676,6 +1677,54 @@ class InstanceBackupsTest {
                     assertThat(world).as("step 5: the snapshot's contents are back").hasContent("first");
                     assertThat(later).as("step 5: replaced, not merged").doesNotExist();
 
+                    // 5b. Set to be backed up while it runs, it is never stopped for its backup nor its snapshot, and
+                    //     the backup and the app's read say so. Its folder then on storage that takes no instant
+                    //     snapshot, it is stopped again and its read says which folder is why; there the setting is
+                    //     refused to an app without it, in words. Off, it is stopped as before.
+                    Map<String, Object> asWas = InstanceModel.settingsOf(Models.get(InstanceModel.class)
+                        .findById(liveId));
+                    backUpWhileRunning(liveId, true);
+                    watchInstant(handle);
+                    int whileRunning = backups.backupNow(liveId, targetId, target);
+                    assertThat(instantSeen()).as("step 5b: THE ASSERTION, the backup never stopped it")
+                        .containsExactly("running", "snapshot " + data, "archive " + data + "@");
+                    assertThat(McpCalls.readLines(InstanceBackupModel.MODEL_ID, whileRunning,
+                            TenantConduits.operator()).get("snapshot")).as("step 5b: the backup says how it was taken")
+                        .isEqualTo("Its folders were snapshotted while it ran, each at one instant, as its own setting"
+                            + " asks.");
+                    assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, liveId, TenantConduits.operator())
+                            .get("backups taken")).as("step 5b: and so does the app")
+                        .isEqualTo("Backups and snapshots copy its folders while it runs, each as it was at one"
+                            + " instant, as its own setting asks; Docker volumes its image keeps of its own still stop"
+                            + " it.");
+                    watchInstant(handle);
+                    snapshots.create(liveId, null);
+                    assertThat(instantSeen()).as("step 5b: nor did a snapshot stop it")
+                        .containsExactly("running", "snapshot " + data);
+                    HostFixtures.setVolumeRootKind(hostId, HostFixtures.xfs());
+                    try {
+                        watchInstant(handle);
+                        int copied = backups.backupNow(liveId, targetId, target);
+                        assertThat(instantSeen()).as("step 5b: on XFS it is stopped again").startsWith("stopped")
+                            .contains("start");
+                        assertThat(McpCalls.readLines(InstanceBackupModel.MODEL_ID, copied,
+                                TenantConduits.operator()).get("snapshot")).as("step 5b: and the backup says why")
+                            .startsWith("It was stopped for").contains("takes no instant snapshot");
+                        assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, liveId, TenantConduits.operator())
+                                .get("backups taken")).as("step 5b: as the app does, naming the folder")
+                            .contains("although it is set to be backed up while it runs: folder data lies on");
+                        backUpWhileRunning(liveId, false);
+                        assertThat(catchThrowable(() -> backUpWhileRunning(liveId, true)))
+                            .as("step 5b: refused where it cannot count").isInstanceOfSatisfying(Violations.class,
+                                refused -> assertThat(TenantConduits.operator().text(refused.all().getFirst()
+                                    .message())).startsWith("Folder data lies on"));
+                    } finally {
+                        HostFixtures.setVolumeRootKind(hostId, HostFixtures.btrfs());
+                    }
+                    assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(liveId)))
+                        .as("step 5b: off again, nothing else of its settings changed").containsAllEntriesOf(asWas)
+                        .containsEntry(InstanceKindFields.BACKUP_WHILE_RUNNING, false);
+
                     // 6. A snapshot that fails leaves the instance running and nothing of the backup behind.
                     long rowsBefore = Models.get(InstanceBackupModel.class).find()
                         .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE)).count();
@@ -2752,6 +2801,15 @@ class InstanceBackupsTest {
     /** An instance of the VOLUME-lane fake kind, with one logical volume declared. */
     private static int volumeInstanceRecord(String name, int serverId) {
         return volumeInstanceRecord(name, serverId, Map.of("image", "fake/image", "volumes", Map.of("data", "/var/data")));
+    }
+
+    /** Saves the app's own setting to be backed up while it runs, as a person's save does. */
+    private static void backUpWhileRunning(int instanceId, boolean on) {
+        Row app = Models.get(InstanceModel.class).findById(instanceId);
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(app));
+        settings.put(InstanceKindFields.BACKUP_WHILE_RUNNING, on);
+        app.set(InstanceModel.SETTINGS, settings);
+        Models.get(InstanceModel.class).save(app);
     }
 
     /** An instance of the VOLUME-lane fake kind with these settings. */
