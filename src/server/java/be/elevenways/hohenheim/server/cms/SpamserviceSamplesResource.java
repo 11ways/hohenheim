@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.server.HohenheimRecordSources;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.spamservice.client.SampleDetail;
@@ -181,7 +182,7 @@ public final class SpamserviceSamplesResource {
                         SpamserviceRemoteStore.booleanFilter(applied, "spam"),
                         SpamserviceRemoteStore.booleanFilter(applied, "confirmed"),
                         SpamserviceRemoteStore.textFilter(applied, "ip"))),
-                HohenheimSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
+                HohenheimRecordSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
                 .chrome(ListChrome.MINIMAL)
                 .unavailable(SpamserviceRemoteStore.NOT_ANSWERING, SpamserviceRemoteStore.unavailable(ID, clients))
                 .rowLinkToTab(HohenheimSlugs.Tab.ANALYSIS)

@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
+import be.elevenways.hohenheim.server.HohenheimRecordSources;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.protoblast.common.util.Uuids;
@@ -236,7 +237,7 @@ public final class SpamserviceClientsResource {
             .list(ResourceList.store(table, SpamserviceRemoteStore.pages(ID, clients, FIELDS, List.of("name"),
                     (client, applied, access) -> client.clients(applied.page(), applied.schema().pageSize(),
                         applied.searchTerm(), SpamserviceRemoteStore.booleanFilter(applied, "enabled"))),
-                    HohenheimSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
+                    HohenheimRecordSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
                 .search("name")
                 .chrome(ListChrome.MINIMAL)
                 .unavailable(SpamserviceRemoteStore.NOT_ANSWERING, SpamserviceRemoteStore.unavailable(ID, clients))

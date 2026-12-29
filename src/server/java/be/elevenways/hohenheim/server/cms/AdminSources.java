@@ -33,13 +33,9 @@ import java.util.Objects;
  * declared server-side so they can ALSO carry the two facets the derived default has and
  * an explicit replacement otherwise drops: the row's edit link and inline create.
  *
- * AIDEV-NOTE: these used to live in the common {@link HohenheimSources}, where neither
- * facet can be spelled (the edit link and the create provider are zenit-cms server
- * types), so every boot slogged {@code source_capability_dropped} for each of them and
- * every picker over them lost its edit link. Replacement is complete and never a merge,
- * so the facets must be declared HERE, on the explicit source; the browser registry does
- * not need these entries (registry membership is a server-authoritative question, and the
- * dependent pick rules carry their own mapping). A source whose explicit copy added
+ * AIDEV-NOTE: replacement is complete and never a merge, so a source without the edit link and the create provider
+ * (zenit-cms server types) slogs {@code source_capability_dropped} at every boot and every picker over it loses its
+ * edit link: the facets must be declared HERE, on the explicit source. A source whose explicit copy added
  * nothing over the derived default (dns_zone) is simply not declared: the derived default
  * IS the source. A model whose admin entry is a PanelResource gets its model-level source from
  * zenit-cms as well (CmsRecordSources: the entry's gate, search, edit link and inline create).

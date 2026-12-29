@@ -44,8 +44,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Robbedoes; ten kinds on Kuifje). A kind read here (RecordCodes.readThrough) is judged the same on every host: an
  * operator kind by the admin panel's admission its derived source carries, a kind with a /manage twin by that twin's
  * TenantScopes scope (which answers ALL for an operator). Every other coded kind is read through a source registered
- * whatever the roles (HohenheimSources, AdminSources, ManagePanel.declareSources -- the database servers' reference
- * policy among them --, DeployReads) or an entry no role
+ * whatever the roles (HohenheimRecordSources, AdminSources, ManagePanel.declareSources -- the database servers'
+ * reference policy among them --, DeployReads) or an entry no role
  * gates. ManageSourceRegistrationTest replays the boot for every live role shape and refuses a kind left out here.
  *
  * @author Jelle De Loecker

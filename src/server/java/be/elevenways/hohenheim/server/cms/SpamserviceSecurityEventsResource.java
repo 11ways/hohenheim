@@ -3,8 +3,8 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimIds;
-import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.HohenheimRecordSources;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.protoblast.common.util.Uuids;
@@ -126,7 +126,7 @@ public final class SpamserviceSecurityEventsResource {
                             SpamserviceRemoteStore.textFilter(applied, "ip"),
                             days == null ? null : Texts.trimmedOrNull(days.from()),
                             days == null ? null : Texts.trimmedOrNull(days.to()));
-                    }), HohenheimSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
+                    }), HohenheimRecordSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
                 .chrome(ListChrome.MINIMAL)
                 .unavailable(SpamserviceRemoteStore.NOT_ANSWERING, SpamserviceRemoteStore.unavailable(ID, clients))
                 .build())

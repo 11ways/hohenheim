@@ -5,10 +5,9 @@ import be.elevenways.zenit.common.Zenit;
 
 /**
  * Browser entry point for Hohenheim. TeaVM compiles this to /cms.js.
- * Models register at class-load (generated BlastAutoLoadInit), record
- * sources via the HohenheimSources module, which ClientZenitRuntime inits
- * pre-hydration, and plumage's terminal bridge installs itself at class-load
- * too -- no manual registration here.
+ * Models register at class-load (generated BlastAutoLoadInit) and plumage's
+ * terminal bridge installs itself at class-load too -- no manual registration
+ * here. Record sources are the server's alone.
  */
 public class ClientMain {
 

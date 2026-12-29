@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.HohenheimHostWiring;
+import be.elevenways.hohenheim.server.HohenheimRecordSources;
 import be.elevenways.hohenheim.server.cms.*;
 import be.elevenways.hohenheim.server.devtunnel.DevNamespaceOperations;
 import be.elevenways.hohenheim.server.devtunnel.DevNamespaces;
@@ -115,7 +116,7 @@ public final class HohenheimMcpModule implements ZenitModule {
     @Override
     public @NonNull Set<String> initializesAfter() {
         // The sources exist once these ran: the common registrations, then the server-side overrides and admin ones.
-        return Set.of(HohenheimSources.class.getName(), HohenheimHostWiring.class.getName());
+        return Set.of(HohenheimRecordSources.class.getName(), HohenheimHostWiring.class.getName());
     }
 
     @Override

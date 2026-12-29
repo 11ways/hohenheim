@@ -27,11 +27,10 @@ import java.util.Map;
  *
  * AIDEV-NOTE: the records are DECLARED and touched here (common) but the instances the
  * forms use are built SERVER-side with handler-derived data ({@code InstanceKinds}):
- * the kind facts live on the server handlers, and the browser-side registry has no
- * entries, so each resolver CARRIES its mapping as components. The {@code LOADED}
+ * the kind facts live on the server handlers and the browser holds none of them, so each
+ * resolver CARRIES its mapping as components. The {@code LOADED}
  * touch is what keeps the DRY revivers in the TeaVM bundle -- a record only ever
- * constructed server-side is dead code to the browser and its reviver is eliminated
- * (the DrpHostFixture lesson).
+ * constructed server-side is dead code to the browser and its reviver is eliminated.
  */
 @BlastAutoLoad
 public final class HohenheimPickRules {

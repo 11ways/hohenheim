@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.server.HohenheimRecordSources;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.spamservice.client.PageResult;
@@ -155,7 +156,7 @@ public final class SpamserviceWordsResource {
                 .title(entry -> Microcopy.literalOrNull(entry.word())))
             .list(ResourceList.store(table, SpamserviceRemoteStore.pages(ID, clients, FIELDS, List.of("word"),
                     (client, applied, access) -> client.spamWords(applied.page(), applied.schema().pageSize(),
-                        applied.searchTerm())), HohenheimSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
+                        applied.searchTerm())), HohenheimRecordSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
                 .search("word")
                 .chrome(ListChrome.MINIMAL)
                 .unavailable(SpamserviceRemoteStore.NOT_ANSWERING, SpamserviceRemoteStore.unavailable(ID, clients))

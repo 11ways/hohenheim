@@ -235,20 +235,12 @@ public final class ManagePanel extends Panel {
     /**
      * THE SiteModel default source, serving the admin pickers AND the /manage
      * tenant surface through one per-principal scope (admins unconstrained,
-     * tenants their granted sites, everyone else nothing). Registered
-     * server-side (not in HohenheimSources) because the scope reads zenit-auth
-     * record grants, which common code cannot see.
-     * AIDEV-NOTE: the browser registry legitimately lacks this source, and
-     * that is SAFE only because the framework treats the browser registry as
-     * a subset: widget-config revival tolerates browser-unresolvable tokens
-     * and client re-renders reach /zn/records/{token} by TOKEN (zenit-widget
-     * RecordsFunctions/ChartFunctions). Naming this token in a widget config
-     * used to kill soft navigation onto /admin/dashboard (revival rejected
-     * 'hohenheim.site' against the browser registry) -- pinned by
+     * tenants their granted sites, everyone else nothing).
+     * AIDEV-NOTE: a browser holds no record sources, so widget-config revival takes any well-formed token and client
+     * re-renders reach /zn/records/{token} by TOKEN (zenit-widget RecordsFunctions/ChartFunctions). Naming this token
+     * in a widget config once killed soft navigation onto /admin/dashboard -- pinned by
      * NavigationTest.softNavDashboardKeepsStatTitlesIconsAndAttentionEntries
-     * and zenit-cms's ServerOnlySourceSoftNavBrowserTest. The trade-off of
-     * staying server-only: client-side source pickers and rule vocabularies
-     * cannot offer it.
+     * and zenit-cms's ServerOnlySourceSoftNavBrowserTest.
      * AIDEV-NOTE: this replaced the separate "hohenheim.manage_site" source --
      * two sources with identical semantics over one model were a shadowing
      * hazard.
@@ -394,10 +386,8 @@ public final class ManagePanel extends Panel {
             .notForAssistants(KeptFromAssistants.DNS_RECORD);
         RecordSourceRegistry.INSTANCE.override(adminCreatable(dnsRecords, admin, HohenheimSlugs.DNS_RECORDS).build());
 
-        // Certificates: this REPLACES the common ADMIN_ACCESS-gated registration (which the
-        // browser registry keeps, legitimately -- the scope below reads zenit-auth record
-        // grants that common code cannot see). The base criteria is the SAME method the
-        // common registration uses, never a second copy of the ACME-account exclusion.
+        // Certificates: the internal ACME account row, never a pickable certificate, stays out by the scope's own
+        // base criteria (HohenheimSources.notTheAcmeAccountRow).
         RecordSourceRegistry.INSTANCE.override(RecordSource.of(CertificateModel.REF)
             .search(CertificateModel.NICE_NAME)
             .scopedBy(TenantScopes.CERTIFICATES)
@@ -456,8 +446,7 @@ public final class ManagePanel extends Panel {
             .scopedBy(TenantScopes.PROJECTS)
             .build());
 
-        // Managed databases: the common registration (HohenheimSources) is ADMIN_ACCESS
-        // with no accessCriteria, which the browser registry legitimately keeps. Here the
+        // Managed databases, which feed the site-database attachment picker: the
         // model is exposed by a SECOND resource (DatabaseParts#manage beside the admin
         // DatabaseParts#admin), so without this the widest of the two derived defaults
         // decides -- and it would name every tenant's database to whoever a picker

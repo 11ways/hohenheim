@@ -3,13 +3,13 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSlugs;
-import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StackModel;
+import be.elevenways.hohenheim.server.HohenheimRecordSources;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -157,23 +157,24 @@ class ManageSourceRegistrationTest extends HohenheimTestBase {
             // 1. A registry restored to empty (test isolation, a second boot in one JVM) holds none of the
             //    sources the first boot registered.
             resetRegistry();
-            assertThat(RecordSourceRegistry.INSTANCE.byId(HohenheimSources.SPAMSERVICE_SYSTEM_USERS))
+            assertThat(RecordSourceRegistry.INSTANCE.byId(HohenheimRecordSources.SPAMSERVICE_SYSTEM_USERS))
                 .as("step 1: the restored registry holds no spamservice user source").isNull();
 
             // 2. Registering again installs them, and the handle reads the source installed.
-            HohenheimSources.register();
-            RecordSource<?> installed = RecordSourceRegistry.INSTANCE.byId(HohenheimSources.SPAMSERVICE_SYSTEM_USERS);
+            HohenheimRecordSources.register();
+            RecordSource<?> installed =
+                RecordSourceRegistry.INSTANCE.byId(HohenheimRecordSources.SPAMSERVICE_SYSTEM_USERS);
             assertThat(installed)
                 .as("step 2: THE ASSERTION -- registering again installs the source over the restored registry")
                 .isNotNull();
-            assertThat(HohenheimSources.SPAMSERVICE_SYSTEM_USER_SOURCE.source())
+            assertThat(HohenheimRecordSources.SPAMSERVICE_SYSTEM_USER_SOURCE.source())
                 .as("step 2: the handle reads the source the registry installed").isSameAs(installed);
 
             // 3. A repeat registration keeps what it installed, even under the strict posture.
             RecordSourceRegistry.INSTANCE.setStrictRegistration(true);
-            assertThatCode(HohenheimSources::register)
+            assertThatCode(HohenheimRecordSources::register)
                 .as("step 3: registering twice is never refused").doesNotThrowAnyException();
-            assertThat(RecordSourceRegistry.INSTANCE.byId(HohenheimSources.SPAMSERVICE_SYSTEM_USERS))
+            assertThat(RecordSourceRegistry.INSTANCE.byId(HohenheimRecordSources.SPAMSERVICE_SYSTEM_USERS))
                 .as("step 3: the installed source stays").isSameAs(installed);
         } finally {
             RecordSourceRegistry.INSTANCE.setStrictRegistration(strictBefore);
@@ -319,7 +320,7 @@ class ManageSourceRegistrationTest extends HohenheimTestBase {
         PanelRegistry.restoreSnapshot(otherPanels);
         RecordSourceRegistry.INSTANCE.restoreSnapshot(others);
         CmsRecordSources.resetForTests();
-        HohenheimSources.register();
+        HohenheimRecordSources.register();
         Panel admin = new HohenheimPanel();
         Panel manage = new ManagePanel();
         AdminSources.declare();

@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
+import be.elevenways.hohenheim.server.HohenheimRecordSources;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.spamservice.client.CreatedClientKey;
@@ -339,7 +340,7 @@ public final class SpamserviceClientKeysResource {
                         return clientId != null
                             ? client.keys(clientId.toString(), applied.page(), applied.schema().pageSize())
                             : new PageResult<>(List.of(), applied.page(), applied.schema().pageSize(), 0);
-                    }), HohenheimSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
+                    }), HohenheimRecordSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
                 .chrome(ListChrome.MINIMAL)
                 .unavailable(SpamserviceRemoteStore.NOT_ANSWERING, SpamserviceRemoteStore.unavailable(ID, clients))
                 .build())

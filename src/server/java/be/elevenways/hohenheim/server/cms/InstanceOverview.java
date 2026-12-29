@@ -209,7 +209,7 @@ public final class InstanceOverview {
         // `zenit:activity` source's rules.
         // AIDEV-NOTE: OPERATOR-ONLY, and deliberately by omission rather than by an empty
         // list. The shared source is registered with HohenheimSources.ADMIN_ACCESS
-        // (HohenheimSources.register -> ActivitySources.register("admin", ADMIN_ACCESS)), so
+        // (HohenheimRecordSources.register -> ActivitySources.register("admin", ADMIN_ACCESS)), so
         // a tenant fails the source's own gate and would be shown a card that is always empty --
         // a censoring that looks like a bug. Widening the audience is a decision about the AUDIT
         // LOG, not about this page: the log carries every operator's actions on every record.
