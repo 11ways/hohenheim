@@ -41,8 +41,10 @@ import be.elevenways.hohenheim.model.SandboxModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
+import be.elevenways.hohenheim.model.ServerSystemModel;
 import be.elevenways.hohenheim.model.SpeedRunModel;
 import be.elevenways.hohenheim.model.SpeedWeeklyModel;
+import be.elevenways.hohenheim.model.SystemUpdateRunModel;
 import be.elevenways.hohenheim.server.cluster.ClusterHandlers;
 import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.CertificateStates;
@@ -147,6 +149,10 @@ class SharedKindsDriftTest {
             + " has a LAN parent, its range read from that server"),
         entry(SpeedRunModel.class, "produced: a measurement of a machine's speed and its result, kept by the server"
             + " that measured it and asked through its master"),
+        entry(ServerSystemModel.class, "produced: what a server's machine last said of its updates, asked through the"
+            + " carried read server_system; its summary travels on the server's own record"),
+        entry(SystemUpdateRunModel.class, "produced: an install of a server's own updates, kept where it runs and asked"
+            + " through the same read"),
         entry(SpeedWeeklyModel.class, "the install itself: the weekly hour a server measures its own machine at,"
             + " kept where the measuring runs"),
         // AIDEV-NOTE: the next three are declared by people, so the rule would share them; they are not shared

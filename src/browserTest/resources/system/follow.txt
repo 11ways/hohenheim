@@ -1,0 +1,11 @@
+said 1798497440 step mend
+said 1798497463 left incus-proof kept
+said 1798497463 left pr-foo removes pr-bar
+said 1798497463 left pr-pull pulls-kept
+said 1798497465 step fetch 2 800
+said 1798497467 step install 2
+said 1798497467 at 1 2 pr-conf
+said 1798497470 at 2 2 curl
+said 1798497473 step again
+said 1798497475 end ok
+end ok

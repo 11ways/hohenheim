@@ -452,6 +452,26 @@ never, as it comes with the ZFS pool made before the installer runs (a ZFS place
 its access never, as the SSH server a server is reached through is there before Hohenheim manages it (the controller's
 own machine may have none, and nothing asks it there).
 
+### The operating system's own updates
+
+Hohenheim reads each server's updates once a day and installs its security updates every night at 06:00 (office clock), on by default for
+every server whose helper is version 78 or newer (`server/host/system/SystemUpdates`). Each server's switch and hour are
+`server_updates_set action=nightly`.
+
+- A night waits while a backup, a dump or a deploy works, or while the server does not answer, for three hours at most; then it is
+  written down as skipped, with why. A backup a killed Hohenheim left at "uploading" holds up nothing, and a server that hangs
+  holds up no other server's night. The first night is the one after the server's first reading, never the night of a deploy.
+- Docker, containerd, runc, Podman, Incus, LXC and NetBird are never updated at night, no package is ever removed, a configuration file
+  changed by hand is kept, and the server is never restarted.
+- An update is a security update when any version newer than the installed one stands in a security archive.
+- The install runs in a unit of the server's own systemd (`hohenheim-updates-<number>.service`), so a restart of Hohenheim does not end
+  it. Its story and log stay in `/var/lib/hohenheim-updates/<number>` for a month.
+- Once a server was read with the switch on, its own `unattended-upgrades` is switched off by one file of the helper's,
+  `/etc/apt/apt.conf.d/zz-hohenheim-updates`; the switch turned off takes that file away and the server does what it did before.
+- **Taking Hohenheim off a server for good**: run `sudo /usr/local/libexec/hohenheim/hohenheim-helper updates-own off` before the
+  helper is removed (or delete that one file). Otherwise nobody installs that server's security updates any more. The installer has no
+  uninstall that could do it.
+
 ### A shared folder on another machine over NFS with Kerberos
 
 `server_kerberos_set` gives a server its NFS Kerberos (realm, KDCs, the domain owners are named in, its host

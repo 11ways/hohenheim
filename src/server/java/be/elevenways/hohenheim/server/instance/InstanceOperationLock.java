@@ -10,12 +10,14 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.lease.ClaimedRows;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
+import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -397,6 +399,12 @@ public final class InstanceOperationLock {
     /** Whether any thread is waiting for the record's claim (a test seam for the ordering proofs). */
     public boolean isQueued(int instanceId) {
         return this.waiting.containsKey(instanceId);
+    }
+
+    /** @return whether an operation holds any of the records' claims now, this controller's or a rival's */
+    public static boolean anyHeld(@NonNull Collection<Integer> instanceIds) {
+        return Leases.of(Models.get(InstanceModel.class).getResolvedDatasource())
+            .anyHeld(instanceIds.stream().map(KEYS::key).toList());
     }
 
     /** Whether this thread's own operation holds the record's claim, under this controller identity. */

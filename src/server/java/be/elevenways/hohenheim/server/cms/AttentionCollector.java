@@ -327,6 +327,7 @@ public final class AttentionCollector {
         HostAttention.storageInTrouble(items);
         HostAttention.helpersBehind(items);
         HostAttention.programsMissing(items);
+        HostAttention.systemsToUpdate(items);
         HostAttention.servedFoldersUnsettled(items);
         HostAttention.dynamicDnsNames(items);
         return items;

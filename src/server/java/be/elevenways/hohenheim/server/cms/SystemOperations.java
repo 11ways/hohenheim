@@ -1,0 +1,418 @@
+package be.elevenways.hohenheim.server.cms;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.SystemUpdateRunModel;
+import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.host.system.SystemHeld;
+import be.elevenways.hohenheim.server.host.system.SystemOutcome;
+import be.elevenways.hohenheim.server.host.system.SystemRehearsal;
+import be.elevenways.hohenheim.server.host.system.SystemState;
+import be.elevenways.hohenheim.server.host.system.SystemStory;
+import be.elevenways.hohenheim.server.host.system.SystemUpdates;
+import be.elevenways.hohenheim.server.host.system.SystemWords;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationCommand;
+import be.elevenways.zenit.common.operation.OperationFact;
+import be.elevenways.zenit.common.operation.OperationInput;
+import be.elevenways.zenit.common.operation.OperationSteps;
+import be.elevenways.zenit.common.orm.command.CommandExecution;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
+import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.TimeField;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationCall;
+import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.RecordReadLines;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * The updates of a server's own operating system as operations: look again, install, repair, put the package database
+ * back, and the nightly switch with its hour; the System tab's buttons and the assistant's tools run the same ones.
+ *
+ * AIDEV-NOTE: every one but the read RUNS WHERE ITS SUBJECT LIVES (the read's tool call is itself carried there, and a
+ * page reads through SystemHeld). An install's run follows it and says each step; one this
+ * Hohenheim stops following (a restart, a server that fell silent) goes on by itself, and the minute task writes its
+ * end on its row (SystemUpdates.runDue), which is what a page reads. The run itself is never picked up again.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class SystemOperations {
+
+    /** What an install is of: security, all or package. */
+    public static final StringField CHOICE = StringField.builder("choice")
+        .label(HohenheimMicrocopy.SYSTEM_UPDATES.of("choice")).help(HohenheimMicrocopy.SYSTEM_UPDATES.of("choice_help"))
+        .build();
+
+    /** The one package of an install of one. */
+    public static final StringField PACKAGE = StringField.builder("package_name")
+        .label(HohenheimMicrocopy.SYSTEM_UPDATES.of("package"))
+        .help(HohenheimMicrocopy.SYSTEM_UPDATES.of("package_help"))
+        .build();
+
+    /** Whether the security updates go in every night; left out it stays what it was. */
+    public static final BooleanField ON = BooleanField.builder("on")
+        .label(HohenheimMicrocopy.SYSTEM_UPDATES.of("nightly"))
+        .help(HohenheimMicrocopy.SYSTEM_UPDATES.of("nightly_help"))
+        .nullable(true).build();
+
+    /** When, by the office clock; left out it stays what it was. */
+    public static final TimeField AT = TimeField.builder("at")
+        .label(HohenheimMicrocopy.SYSTEM_UPDATES.of("nightly_at")).build();
+
+    /** What the assistant reads: updates, installed, or what an install of security, all or package would do. */
+    public static final StringField PART = StringField.builder("part")
+        .label(HohenheimMicrocopy.SYSTEM_UPDATES.of("part")).help(HohenheimMicrocopy.SYSTEM_UPDATES.of("part_help"))
+        .build();
+
+    private static final String UPDATES = "updates";
+    private static final String INSTALLED = "installed";
+
+    /** The most lines a read line names packages in. */
+    private static final int NAMED = 12;
+
+    /** @param choice security, all or package; @param package_name the package for the last */
+    public record Install(@Nullable String choice, @Nullable String package_name) {
+    }
+
+    /** @param part updates, installed, security, all or package; @param package_name the package for the last */
+    public record Read(@Nullable String part, @Nullable String package_name) {
+    }
+
+    /** @param on whether every night, null to leave it; @param at when, null to leave it */
+    public record Nightly(@Nullable Boolean on, @Nullable LocalTime at) {
+    }
+
+    /** Reads the package lists anew and the server's state after it. */
+    public static final Operation<Row, Void, Microcopy> CHECK = StorageAreaActions.onServer("check_server_updates")
+        .icon(Icon.of("rotate"))
+        .result(Microcopy.class)
+        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+        .command(OperationCommand.perVerbAndSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+        .background(OperationSteps.of(step("read")))
+        .register();
+
+    /** Installs the security updates, every update, or one named package. */
+    public static final Operation<Row, Install, Microcopy> INSTALL = StorageAreaActions
+        .onServer("install_server_updates")
+        .icon(Icon.of("download"))
+        .input(OperationInput.of(FormSpec.builder().add(Plain.of(CHOICE)).add(Plain.of(PACKAGE)).build(), Install.class,
+            values -> new Install(values.get(CHOICE), values.get(PACKAGE))))
+        .result(Microcopy.class)
+        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+        .command(OperationCommand.perVerbAndSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+        .background(OperationSteps.of(step("mend"), step("fetch"), step("install"), step("again"), step("read")))
+        .register();
+
+    /** Mends what an interrupted install or a damaged download left. */
+    public static final Operation<Row, Void, Microcopy> REPAIR = StorageAreaActions
+        .onServer("repair_server_packages")
+        .icon(Icon.of("hammer"))
+        .result(Microcopy.class)
+        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+        .command(OperationCommand.perVerbAndSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+        .background(OperationSteps.of(step("mend"), step("read")))
+        .register();
+
+    /** Puts the daily copy of the package database back, for one so damaged that nothing reads it. */
+    public static final Operation<Row, Void, Microcopy> RESTORE_DATABASE = StorageAreaActions
+        .onServer("restore_server_package_database")
+        .icon(Icon.of("clock-rotate-left"))
+        .result(Microcopy.class)
+        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+        .command(OperationCommand.perVerbAndSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+        .background(OperationSteps.of(step("mend"), step("read")))
+        .register();
+
+    /** Switches the nightly security updates on or off, or moves their hour. */
+    public static final Operation<Row, Nightly, Microcopy> SET_NIGHTLY = StorageAreaActions
+        .onServer("set_server_security_updates")
+        .icon(Icon.of("moon"))
+        .input(OperationInput.of(FormSpec.builder().add(ON).add(Plain.of(AT)).build(), Nightly.class,
+            values -> new Nightly(values.get(ON), values.get(AT))))
+        .result(Microcopy.class)
+        .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+        .command(CmsCommands.TRANSACTIONAL)
+        .register();
+
+    /** Says one part of the updates of a server this Hohenheim keeps in lines, for the assistant. */
+    public static final Operation<Row, Read, String> READ = StorageAreaActions.onServer("read_server_updates")
+        .icon(Icon.of("list"))
+        .input(OperationInput.of(FormSpec.builder().add(Plain.of(PART)).add(Plain.of(PACKAGE)).build(), Read.class,
+            values -> new Read(values.get(PART), values.get(PACKAGE))))
+        .result(String.class)
+        .facts(OperationFact.READ_ONLY, OperationFact.REACHES_OUTSIDE)
+        .register();
+
+    static {
+        OperationHandlers.attach(CHECK).availability((server, access) -> free(server)).handle(call -> {
+            SystemState state = refreshed(call, true);
+            call.reportStepDone(sentence(state));
+            return sentence(state);
+        });
+        OperationHandlers.attach(INSTALL).availability((server, access) -> free(server))
+            .handle(call -> {
+                Install asked = Objects.requireNonNull(call.input());
+                SystemUpdates.Choice choice = SystemUpdates.Choice.ofKey(asked.choice());
+                if (choice == SystemUpdates.Choice.MEND || choice == SystemUpdates.Choice.DATABASE) {
+                    throw Violations.ofField(CHOICE.getInputName(), asked.choice(), words("choice_unknown"));
+                }
+                return run(call, choice, asked.package_name());
+            });
+        OperationHandlers.attach(REPAIR).availability((server, access) -> free(server))
+            .handle(call -> run(call, SystemUpdates.Choice.MEND, null));
+        OperationHandlers.attach(RESTORE_DATABASE).availability((server, access) -> free(server))
+            .handle(call -> run(call, SystemUpdates.Choice.DATABASE, null));
+        OperationHandlers.attach(SET_NIGHTLY).handle(call -> {
+            Nightly asked = Objects.requireNonNull(call.input());
+            Row server = call.subject();
+            boolean on = asked.on() != null ? asked.on() : SystemUpdates.nightly(ServerMachines.recordsOf(server));
+            SystemUpdates.setNightly(server, on, asked.at());
+            return words(on ? "nightly_set" : "nightly_cleared").withArg("server", nameOf(server))
+                .withArg("at", SystemUpdates.nightlyAt(ServerMachines.recordsOf(server)));
+        });
+        OperationHandlers.attach(READ).handle(SystemOperations::read);
+    }
+
+    private SystemOperations() {
+    }
+
+    private static OperationSteps.@NonNull Step step(@NonNull String key) {
+        return OperationSteps.step(key, words("step_" + key));
+    }
+
+    private static @NonNull Microcopy words(@NonNull String key) {
+        return HohenheimMicrocopy.SYSTEM_UPDATES.of(key);
+    }
+
+    private static @NonNull String nameOf(@NonNull Row server) {
+        return ServerMachines.nameOf(ServerMachines.recordsOf(server));
+    }
+
+    private static @Nullable Microcopy free(@NonNull Row server) {
+        return SystemUpdates.running(ServerMachines.keyOf(server)) == null ? null : words("already_running");
+    }
+
+    private static @NonNull SystemState refreshed(@NonNull OperationCall<Row, ?> call, boolean lists) {
+        try {
+            return SystemUpdates.refresh(call.subject(), lists);
+        } catch (SystemUpdates.NotAnswered silent) {
+            throw Violations.ofForm(words("not_answered").withArg("server", nameOf(call.subject()))
+                .withArg("reason", SystemWords.reason(String.valueOf(silent.getMessage()))));
+        }
+    }
+
+    /** Starts it, follows it with its steps, and reads the server again after it. */
+    private static @NonNull Microcopy run(@NonNull OperationCall<Row, ?> call, SystemUpdates.@NonNull Choice choice,
+                                          @Nullable String name) {
+        Row server = call.subject();
+        Row run = SystemUpdates.start(server, SystemUpdates.Trigger.PERSON, choice, name,
+            SpeedOperations.askedBy(call.access()));
+        List<String> heard = new ArrayList<>();
+        List<String> steps = new ArrayList<>(choice == SystemUpdates.Choice.MEND
+            || choice == SystemUpdates.Choice.DATABASE ? List.of("mend")
+            : List.of("mend", "fetch", "install", "again"));
+        SystemUpdates.follow(server, run, line -> {
+            heard.add("0 " + line);
+            SystemStory story = SystemStory.of(heard);
+            while (!steps.isEmpty() && story.step() != null && steps.contains(story.step())
+                    && !steps.getFirst().equals(story.step())) {
+                call.reportStepDone(done(steps.removeFirst(), story));
+            }
+            if (line.startsWith("at ")) {
+                call.reportProgressMessage(words("installing").withArg("at", story.at())
+                    .withArg("total", story.total()).withArg("packages", String.join(", ", story.now())));
+            }
+        });
+        SystemOutcome outcome = SystemOutcome.ofKey(run.get(SystemUpdateRunModel.OUTCOME));
+        Microcopy ended = SystemWords.ended(outcome, run.get(SystemUpdateRunModel.REASON));
+        if (outcome == SystemOutcome.RUNNING) {
+            // It goes on by itself: its end is written on its row once the server answers.
+            return words("goes_on").withArg("server", nameOf(server));
+        }
+        SystemStory story = SystemStory.of(heard);
+        while (!steps.isEmpty()) {
+            String step = steps.removeFirst();
+            if (outcome == SystemOutcome.OK || outcome == SystemOutcome.PART) {
+                call.reportStepDone(done(step, story));
+            } else {
+                call.reportStepUndone(ended);
+            }
+        }
+        call.reportStepDone(sentence(refreshed(call, false)));
+        Microcopy said = words("ended").withArg("server", nameOf(server)).withArg("outcome", ended);
+        call.reportOutcome(said);
+        return said;
+    }
+
+    private static @NonNull Microcopy done(@NonNull String step, @NonNull SystemStory story) {
+        return switch (step) {
+            case "mend" -> story.mended().isEmpty() ? words("done_whole")
+                : words("done_mended").withArg("count", story.mended().size());
+            case "fetch" -> story.bytes() == null ? words("done_fetched_unsized").withArg("count", story.total())
+                : words("done_fetched").withArg("count", story.total()).withArg("bytes", story.bytes());
+            case "install" -> words("done_installed").withArg("count", story.total() - story.failed().size())
+                .withArg("failed", story.failed().size());
+            default -> words("done_again").withArg("count", story.again().size())
+                .withArg("waits", story.waits().size());
+        };
+    }
+
+    /** @return the one sentence of a server's state: what waits, or that nothing does, or that it is not known */
+    public static @NonNull Microcopy sentence(@Nullable SystemState state) {
+        if (state == null) {
+            return words("not_read");
+        }
+        SystemState.Packages packages = state.packages();
+        if (packages == null) {
+            return words("no_packages").withArg("system", state.os() == null ? "" : state.os());
+        }
+        return words(packages.updates().isEmpty() ? "up_to_date" : "waiting")
+            .withArg("system", state.os() == null ? "" : state.os())
+            .withArg("security", packages.security().size()).withArg("others", packages.others().size());
+    }
+
+    /** @return per server key, the lines its read says of its updates; nothing for anyone but an operator */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                      @NonNull AccessContext access) {
+        List<Integer> ids = keys.stream().map(RawValues::parsedInt).filter(Objects::nonNull).toList();
+        if (ids.isEmpty() || !access.hasPermission(HohenheimSources.ADMIN_ACCESS)) {
+            return Map.of();
+        }
+        Set<String> machines = new LinkedHashSet<>();
+        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
+            machines.add(ServerMachines.keyOf(server));
+        }
+        Map<String, Row> stored = SystemUpdates.storedOf(machines);
+        Map<String, Row> newest = SystemUpdates.newestOf(machines);
+        return ServerMachines.readLines(keys, (server, all, controllerId) -> {
+            String machine = ServerMachines.keyOf(server);
+            Row run = newest.get(machine);
+            List<RecordReadLines.Line> lines = new ArrayList<>();
+            for (String line : lines(SystemHeld.of(ServerMachines.recordsOf(server, all), stored.get(machine),
+                    run == null ? List.of() : List.of(run)), access, false)) {
+                int colon = line.indexOf(": ");
+                lines.add(new RecordReadLines.Line(line.substring(0, colon), line.substring(colon + 2)));
+            }
+            return lines;
+        });
+    }
+
+    private static @NonNull List<String> lines(SystemHeld.@NonNull View view, @NonNull AccessContext access,
+                                               boolean every) {
+        List<String> lines = new ArrayList<>();
+        SystemState state = view.state();
+        lines.add("updates: " + access.text(sentence(state)));
+        lines.add("updates nightly: " + (view.nightly() ? access.text(words("read_nightly")
+            .withArg("at", view.nightlyAt())) : access.text(words("read_nightly_off"))));
+        if (view.readAt() != null) {
+            lines.add("updates read: " + access.text(words("read_at").withArg("at", view.readAt())));
+        }
+        if (view.trouble() != null) {
+            lines.add("updates not read: " + access.text(SystemWords.reason(view.trouble())));
+        }
+        if (state != null && state.restartNeeded()) {
+            lines.add("updates restart: " + access.text(state.kernelWaits()
+                ? words("read_kernel").withArg("newest", String.valueOf(state.newest()))
+                    .withArg("kernel", String.valueOf(state.kernel()))
+                : words("read_restart")));
+        }
+        SystemState.Packages packages = state == null ? null : state.packages();
+        if (packages != null) {
+            each(lines, "updates broken", packages.broken(), every);
+            each(lines, "updates source not read", packages.sources(), every);
+            for (List<SystemState.Update> kind : List.of(packages.security(), packages.others())) {
+                each(lines, kind.stream().anyMatch(SystemState.Update::security) ? "updates security" : "updates other",
+                    kind.stream().map(update -> update.name() + " " + update.now() + " > " + update.next()
+                        + (update.held() ? " (held)" : "")).toList(), every);
+            }
+            each(lines, "updates configuration kept", packages.kept(), every);
+            each(lines, "updates after a restart", packages.stale().stream().map(stale -> stale.unit() + " "
+                + stale.program()).toList(), every);
+            if (every && packages.copy() != null) {
+                lines.add("updates database copy: " + access.text(words("read_copy").withArg("at", packages.copy().at())
+                    .withArg("count", packages.copy().changed().size())));
+            }
+        }
+        for (SystemHeld.Run run : view.runs()) {
+            lines.add("updates run: " + access.text(words("read_run").withArg("at",
+                    Objects.requireNonNull(run.startedAt())).withArg("choice", words("choice_" + run.choice()))
+                .withArg("outcome", SystemWords.ended(run.outcome(), run.reason()))));
+            List<SystemRehearsal.Left> left = new ArrayList<>(run.story().failed());
+            left.addAll(run.story().left());
+            each(lines, "updates run left out", left.stream().map(each -> access.text(SystemWords.left(each))).toList(),
+                every);
+        }
+        return lines;
+    }
+
+    /** One line naming the values, or one line per value where every one is asked for. */
+    private static void each(@NonNull List<String> lines, @NonNull String name, @NonNull List<String> values,
+                             boolean every) {
+        if (every) {
+            values.forEach(value -> lines.add(name + ": " + value.strip()));
+        } else if (!values.isEmpty()) {
+            lines.add(name + ": " + values.size() + ": " + String.join(", ", values.subList(0,
+                Math.min(NAMED, values.size())).stream().map(String::strip).toList())
+                + (values.size() > NAMED ? ", ..." : ""));
+        }
+    }
+
+    private static @NonNull String read(@NonNull OperationCall<Row, Read> call) {
+        Read asked = Objects.requireNonNull(call.input());
+        AccessContext access = Objects.requireNonNull(call.access());
+        String part = asked.part() == null || asked.part().isBlank() ? UPDATES : asked.part();
+        if (part.equals(UPDATES)) {
+            return String.join("\n", lines(SystemHeld.of(call.subject()), access, true));
+        }
+        try {
+            if (part.equals(INSTALLED)) {
+                return String.join("\n", SystemUpdates.installed(call.subject()).stream().map(each -> each.name() + " "
+                    + each.version() + " " + each.architecture() + ": " + each.what()).toList());
+            }
+            SystemRehearsal rehearsal = SystemUpdates.rehearse(call.subject(), SystemUpdates.Choice.ofKey(part),
+                asked.package_name());
+            List<String> lines = new ArrayList<>();
+            int count = rehearsal.takes().size();
+            lines.add(access.text(rehearsal.fetch() == null ? words("rehearsed_unsized").withArg("count", count)
+                : words("rehearsed").withArg("count", count).withArg("bytes", rehearsal.fetch())));
+            if (!rehearsal.appsAway().isEmpty()) {
+                lines.add(access.text(words("rehearsed_apps").withArg("packages",
+                    String.join(", ", rehearsal.appsAway()))));
+            }
+            if (rehearsal.restartAfter()) {
+                lines.add(access.text(words("rehearsed_restart")));
+            }
+            rehearsal.rooms().forEach(room -> lines.add(access.text(SystemWords.room(room))));
+            rehearsal.left().forEach(left -> lines.add("left out: " + access.text(SystemWords.left(left))));
+            rehearsal.again().forEach(unit -> lines.add("starts again: " + unit));
+            rehearsal.waits().forEach(stale -> lines.add("after a restart: " + stale.unit() + " " + stale.program()));
+            rehearsal.takes().forEach(taken -> lines.add("installs: " + taken.name() + " "
+                + (taken.now() == null ? "" : taken.now() + " > ") + taken.next()));
+            return String.join("\n", lines);
+        } catch (SystemUpdates.NotAnswered silent) {
+            throw Violations.ofForm(words("not_answered").withArg("server", nameOf(call.subject()))
+                .withArg("reason", SystemWords.reason(String.valueOf(silent.getMessage()))));
+        }
+    }
+}

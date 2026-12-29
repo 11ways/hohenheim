@@ -479,6 +479,15 @@ them is decided by permission alone today: an app's owners and grants are the li
 who is no administrator sees none of them until grants follow the master. The sidebar badge and the dashboard count
 this server's own apps only.
 
+### A managed server's own updates
+
+Each server keeps its machines' updates itself (`SystemUpdates`): it reads them, installs its nights by its own switch and hour, and keeps
+its installs. What its master shows without asking travels on the server's own shared record (`hosts`, the column `system`, read by
+`SystemSummary`): how many updates wait, a restart, the last outcome. The page of a managed server is read where it lives through the
+carried read `hohenheim:server_system` (`SystemHeld`: its state and installs, every installed package, or a rehearsal), and every
+operation of `SystemOperations` runs there. An older server does not know the read; its record has no `system`, which says "not
+read", never "up to date".
+
 ### How fast a managed server is
 
 Each server tells its master, per machine of its records, the runs a row of the side-by-side Speed view reads and

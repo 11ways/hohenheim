@@ -1167,6 +1167,11 @@ public final class BorgBackups {
         return false;
     }
 
+    /** @return whether this process sends the backup now, or follows the helper an earlier process left sending it */
+    public static boolean follows(int backupId) {
+        return FOLLOWING.containsKey(backupId);
+    }
+
     // -- reading the repository ------------------------------------------------------------------------------------
 
     /**

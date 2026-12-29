@@ -12,6 +12,7 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -70,9 +71,14 @@ public final class DatabaseContentLock {
      * @throws DomainRefusal {@code database_busy} while the lease is held, here or by a rival controller
      */
     public static void requireIdle(int databaseId) {
-        if (leases().anyHeld(List.of(KEYS.key(databaseId)))) {
+        if (anyHeld(List.of(databaseId))) {
             throw busy(databaseId);
         }
+    }
+
+    /** @return whether a dump, restore, destroy, move or provisioning of any of them runs, on any controller */
+    public static boolean anyHeld(@NonNull Collection<Integer> databaseIds) {
+        return leases().anyHeld(databaseIds.stream().map(KEYS::key).toList());
     }
 
     /**

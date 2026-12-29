@@ -295,6 +295,8 @@ public final class HostParts {
             SshPenalties.readLines(keys, access).forEach((key, ssh) -> lines.merge(key, ssh, both));
             // A storage root in a loop file it refuses to write directly, none while there is no such root.
             LoopDirectIo.readLines(keys, access).forEach((key, loops) -> lines.merge(key, loops, both));
+            // The updates of its operating system: what waits, the nightly switch, a restart, its newest installs.
+            SystemOperations.readLines(keys, access).forEach((key, updates) -> lines.merge(key, updates, both));
             // What it is doing as the minute sampler last read it, its filesystems and its apps' last minute.
             UsageReads.readLines(keys, access).forEach((key, usage) -> lines.merge(key, usage, both));
             // What removals left there that no app's page names: old volumes, removed shared folders' directories,

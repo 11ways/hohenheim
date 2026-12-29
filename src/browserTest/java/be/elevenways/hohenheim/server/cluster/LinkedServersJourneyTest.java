@@ -52,6 +52,7 @@ import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
+import be.elevenways.hohenheim.server.host.system.SystemHeld;
 import be.elevenways.hohenheim.server.speed.SpeedHeld;
 import be.elevenways.hohenheim.server.speed.SpeedKnown;
 import be.elevenways.hohenheim.server.speed.SpeedMachines;
@@ -3835,6 +3836,7 @@ class LinkedServersJourneyTest {
             TestAccessContexts.allAllowed(), List.of()).withOrder("order"), McpCarriedCalls.SURFACE, Map.of())));
         shapes.addAll(ClusterSftp.shapes());
         shapes.addAll(SpeedHeld.shapes());
+        shapes.addAll(SystemHeld.shapes());
         shapes.addAll(SpeedStates.shapes());
         shapes.add("shared row " + components(SharedRow.class));
         shapes.add("shared rows page " + components(SharedRowsPage.class));

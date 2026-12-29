@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.LoopDirectIo;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
@@ -36,6 +37,8 @@ import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.SystemMirror;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
+import be.elevenways.hohenheim.server.host.system.SystemAlerts;
+import be.elevenways.hohenheim.server.host.system.SystemSummary;
 import be.elevenways.hohenheim.server.runtime.IncusRootDiskCount;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
@@ -215,6 +218,56 @@ public final class HostAttention {
             ServerProgramCheck.neededAsTold(stored).forEach((program, uses) -> items.add(programItem(program, uses,
                 name, CmsRoutes.list(ADMIN, HohenheimSlugs.SERVERS),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_linked_servers"))));
+        }
+    }
+
+    /**
+     * One item per kind of what a server's own updates ask of somebody (SystemAlerts), naming every server it is so
+     * of: this install's machines, each once, and those of the servers it manages, off their kept records.
+     */
+    public static void systemsToUpdate(@NonNull List<AttentionItem> items) {
+        Map<String, SystemSummary> machines = new LinkedHashMap<>();
+        Map<String, String> names = new HashMap<>();
+        List<Row> all = Models.get(HostModel.class).find().all();
+        int controllerId = HostModel.localHostId();
+        for (Row server : all) {
+            SystemSummary summary = SystemSummary.of(server);
+            String machine = ServerMachines.keyOf(server);
+            if (summary != null && machines.putIfAbsent(machine, summary) == null) {
+                names.put(machine, ServerMachines.nameOf(ServerMachines.recordsOf(server, all), controllerId));
+            }
+        }
+        for (KeptRow kept : ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID)) {
+            SystemSummary summary = kept.readable() ? SystemSummary.of(kept) : null;
+            Holder holder = ClusterLists.holderOf(kept);
+            if (summary != null && holder != null) {
+                String key = ServerMachines.keyOf(kept);
+                String machine = holder.name() + "/" + key;
+                if (machines.putIfAbsent(machine, summary) == null) {
+                    names.put(machine, ServerMachines.LOCAL.equals(key) ? holder.name()
+                        : String.valueOf((Object) kept.get(HostModel.NAME)));
+                }
+            }
+        }
+        for (SystemAlerts alert : SystemAlerts.values()) {
+            List<String> named = new ArrayList<>();
+            List<String> said = new ArrayList<>();
+            machines.forEach((machine, summary) -> {
+                if (alert.of(summary)) {
+                    String name = names.get(machine);
+                    named.add(name);
+                    said.add(alert == SystemAlerts.OVERDUE ? name + " " + summary.security()
+                        : alert == SystemAlerts.RESTART && summary.kernel() != null ? name + " " + summary.kernel()
+                        : name);
+                }
+            });
+            if (!named.isEmpty()) {
+                items.add(item(AttentionSeverity.WARNING, "server",
+                    HohenheimMicrocopy.ATTENTION_TITLE.of("system_" + alert.key()).withArg("count", named.size())
+                        .withArg("host", named.getFirst()), literal(String.join(", ", said)),
+                    CmsRoutes.list(ADMIN, HohenheimSlugs.SERVERS),
+                    HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_linked_servers")));
+            }
         }
     }
 

@@ -1,0 +1,1071 @@
+@@ os
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+NAME="Debian GNU/Linux"
+VERSION_ID="13"
+VERSION="13 (trixie)"
+VERSION_CODENAME=trixie
+DEBIAN_VERSION_FULL=13.0
+ID=debian
+HOME_URL="https://www.debian.org/"
+SUPPORT_URL="https://www.debian.org/support"
+BUG_REPORT_URL="https://bugs.debian.org/"
+@@ kernel
+6.12.121+deb13-amd64
+6.12.38+deb13-amd64
+@@ lists
+1798496207
+@@ sources
+@@ audit
+@@ check
+@@ holds
+@@ upgradable
+apt/stable,stable-security 3.0.4 amd64 [upgradable from: 3.0.3]
+base-files/stable 13.8+deb13u8 amd64 [upgradable from: 13.8]
+bash/stable 5.2.37-2+b10 amd64 [upgradable from: 5.2.37-2+b5]
+bsdutils/stable,stable-security 1:2.41.5-0+deb13u1 amd64 [upgradable from: 1:2.41-5]
+ca-certificates/stable,stable-security 20250419+deb13u1 all [upgradable from: 20250419]
+curl/stable,stable-security 8.14.1-2+deb13u7 amd64 [upgradable from: 8.14.1-2]
+dbus-bin/stable-security 1.16.6-0+deb13u1 amd64 [upgradable from: 1.16.2-2]
+dbus-daemon/stable-security 1.16.6-0+deb13u1 amd64 [upgradable from: 1.16.2-2]
+dbus-session-bus-common/stable-security 1.16.6-0+deb13u1 all [upgradable from: 1.16.2-2]
+dbus-system-bus-common/stable-security 1.16.6-0+deb13u1 all [upgradable from: 1.16.2-2]
+dbus/stable-security 1.16.6-0+deb13u1 amd64 [upgradable from: 1.16.2-2]
+distro-info-data/stable 0.66+deb13u2 all [upgradable from: 0.66]
+dpkg-dev/stable 1.22.22 all [upgradable from: 1.22.21]
+dpkg/stable 1.22.22 amd64 [upgradable from: 1.22.21]
+gpgv/stable 2.4.7-21+deb13u1+b5 amd64 [upgradable from: 2.4.7-21+b3]
+gzip/stable 1.13-1+deb13u1 amd64 [upgradable from: 1.13-1]
+init-system-helpers/stable 1.69~deb13u1 all [upgradable from: 1.68]
+initramfs-tools-bin/stable 0.148.4 amd64 [upgradable from: 0.148.3]
+initramfs-tools-core/stable 0.148.4 all [upgradable from: 0.148.3]
+initramfs-tools/stable 0.148.4 all [upgradable from: 0.148.3]
+libapt-pkg7.0/stable,stable-security 3.0.4 amd64 [upgradable from: 3.0.3]
+libaudit-common/stable 1:4.0.2-2+deb13u1 all [upgradable from: 1:4.0.2-2]
+libaudit1/stable 1:4.0.2-2+deb13u1 amd64 [upgradable from: 1:4.0.2-2+b2]
+libblkid1/stable,stable-security 2.41.5-0+deb13u1 amd64 [upgradable from: 2.41-5]
+libbrotli1/stable,stable-security 1.1.0-2+deb13u1 amd64 [upgradable from: 1.1.0-2+b7]
+libc-bin/stable-security 2.41-12+deb13u6 amd64 [upgradable from: 2.41-12]
+libc-l10n/stable-security 2.41-12+deb13u6 all [upgradable from: 2.41-12]
+libc6/stable-security 2.41-12+deb13u6 amd64 [upgradable from: 2.41-12]
+libcap2-bin/stable 1:2.75-10+deb13u1+b3 amd64 [upgradable from: 1:2.75-10+b1]
+libcap2/stable 1:2.75-10+deb13u1+b3 amd64 [upgradable from: 1:2.75-10+b1]
+libcom-err2/stable 1.47.2-3+b12 amd64 [upgradable from: 1.47.2-3+b3]
+libcurl4t64/stable,stable-security 8.14.1-2+deb13u7 amd64 [upgradable from: 8.14.1-2]
+libdbus-1-3/stable-security 1.16.6-0+deb13u1 amd64 [upgradable from: 1.16.2-2]
+libdpkg-perl/stable 1.22.22 all [upgradable from: 1.22.21]
+libexpat1/stable,stable-security 2.9.0-1~deb13u1 amd64 [upgradable from: 2.7.1-2]
+libgcrypt20/stable,stable-security 1.11.0-7+deb13u1 amd64 [upgradable from: 1.11.0-7]
+libglib2.0-0t64/stable 2.84.4-3~deb13u5 amd64 [upgradable from: 2.84.3-1]
+libgnutls30t64/stable,stable-security 3.8.9-3+deb13u4 amd64 [upgradable from: 3.8.9-3]
+libgssapi-krb5-2/stable-security 1.21.3-5+deb13u2 amd64 [upgradable from: 1.21.3-5]
+libk5crypto3/stable-security 1.21.3-5+deb13u2 amd64 [upgradable from: 1.21.3-5]
+libkrb5-3/stable-security 1.21.3-5+deb13u2 amd64 [upgradable from: 1.21.3-5]
+libkrb5support0/stable-security 1.21.3-5+deb13u2 amd64 [upgradable from: 1.21.3-5]
+liblastlog2-2/stable,stable-security 2.41.5-0+deb13u1 amd64 [upgradable from: 2.41-5]
+liblzma5/stable,stable-security 5.8.1-1+deb13u2 amd64 [upgradable from: 5.8.1-1]
+libmount1/stable,stable-security 2.41.5-0+deb13u1 amd64 [upgradable from: 2.41-5]
+libnghttp2-14/stable 1.64.0-1.1+deb13u2 amd64 [upgradable from: 1.64.0-1.1]
+libpcre2-8-0/stable,stable-security 10.46-1~deb13u3 amd64 [upgradable from: 10.45-1]
+libperl5.40/stable 5.40.1-6+deb13u1 amd64 [upgradable from: 5.40.1-6]
+libpython3.13-minimal/stable 3.13.5-2+deb13u5 amd64 [upgradable from: 3.13.5-2]
+libpython3.13-stdlib/stable 3.13.5-2+deb13u5 amd64 [upgradable from: 3.13.5-2]
+libsmartcols1/stable,stable-security 2.41.5-0+deb13u1 amd64 [upgradable from: 2.41-5]
+libsqlite3-0/stable 3.46.1-7+deb13u2 amd64 [upgradable from: 3.46.1-7]
+libssh2-1t64/stable 1.11.1-1+deb13u2 amd64 [upgradable from: 1.11.1-1]
+libssl3t64/stable-security 3.5.10-1~deb13u1 amd64 [upgradable from: 3.5.1-1]
+libsystemd-shared/stable 257.13-1~deb13u1 amd64 [upgradable from: 257.7-1]
+libsystemd0/stable 257.13-1~deb13u1 amd64 [upgradable from: 257.7-1]
+libtasn1-6/stable 4.20.0-2+deb13u1 amd64 [upgradable from: 4.20.0-2]
+libudev1/stable 257.13-1~deb13u1 amd64 [upgradable from: 257.7-1]
+libuuid1/stable,stable-security 2.41.5-0+deb13u1 amd64 [upgradable from: 2.41-5]
+libwtmpdb0/stable 0.73.0-3+deb13u1 amd64 [upgradable from: 0.73.0-3]
+libzstd1/stable-security 1.5.7+dfsg-1+deb13u1 amd64 [upgradable from: 1.5.7+dfsg-1]
+linux-base/stable 4.12.1 all [upgradable from: 4.12]
+linux-image-amd64/stable-security 6.12.122-1 amd64 [upgradable from: 6.12.38-1]
+locales/stable-security 2.41-12+deb13u6 all [upgradable from: 2.41-12]
+login.defs/stable-security 1:4.17.5-0+deb13u1 all [upgradable from: 1:4.17.4-2]
+login/stable,stable-security 1:4.16.0-2+really2.41.5-0+deb13u1 amd64 [upgradable from: 1:4.16.0-2+really2.41-5]
+logsave/stable 1.47.2-3+b12 amd64 [upgradable from: 1.47.2-3+b3]
+mount/stable,stable-security 2.41.5-0+deb13u1 amd64 [upgradable from: 2.41-5]
+nginx-common/stable-security 1.26.3-3+deb13u12 all [upgradable from: 1.26.3-3]
+nginx-light/stable-security 1.26.3-3+deb13u12 all [upgradable from: 1.26.3-3]
+nginx/stable-security 1.26.3-3+deb13u12 amd64 [upgradable from: 1.26.3-3]
+openssh-client/stable 1:10.0p1-7+deb13u4 amd64 [upgradable from: 1:10.0p1-7]
+openssh-server/stable 1:10.0p1-7+deb13u4 amd64 [upgradable from: 1:10.0p1-7]
+openssh-sftp-server/stable 1:10.0p1-7+deb13u4 amd64 [upgradable from: 1:10.0p1-7]
+openssl-provider-legacy/stable-security 3.5.10-1~deb13u1 amd64 [upgradable from: 3.5.1-1]
+openssl/stable-security 3.5.10-1~deb13u1 amd64 [upgradable from: 3.5.1-1]
+passwd/stable-security 1:4.17.5-0+deb13u1 amd64 [upgradable from: 1:4.17.4-2]
+patch/stable 2.8-2+deb13u1 amd64 [upgradable from: 2.8-2]
+perl-base/stable 5.40.1-6+deb13u1 amd64 [upgradable from: 5.40.1-6]
+perl-modules-5.40/stable 5.40.1-6+deb13u1 all [upgradable from: 5.40.1-6]
+perl/stable 5.40.1-6+deb13u1 amd64 [upgradable from: 5.40.1-6]
+python3.13-minimal/stable 3.13.5-2+deb13u5 amd64 [upgradable from: 3.13.5-2]
+python3.13/stable 3.13.5-2+deb13u5 amd64 [upgradable from: 3.13.5-2]
+rsyslog/stable 8.2504.0-1+deb13u2 amd64 [upgradable from: 8.2504.0-1]
+sed/stable 4.9-2+deb13u1 amd64 [upgradable from: 4.9-2]
+sqv/stable 1.3.0-3+b2 amd64 [upgradable from: 1.3.0-3]
+sudo/stable-security 1.9.16p2-3+deb13u9 amd64 [upgradable from: 1.9.16p2-3]
+systemd-sysv/stable 257.13-1~deb13u1 amd64 [upgradable from: 257.7-1]
+systemd/stable 257.13-1~deb13u1 amd64 [upgradable from: 257.7-1]
+tzdata/stable,stable-updates 2026f-0+deb13u1 all [upgradable from: 2025b-4]
+udev/stable 257.13-1~deb13u1 amd64 [upgradable from: 257.7-1]
+util-linux/stable,stable-security 2.41.5-0+deb13u1 amd64 [upgradable from: 2.41-5]
+xz-utils/stable,stable-security 5.8.1-1+deb13u2 amd64 [upgradable from: 5.8.1-1]
+zlib1g/stable,stable-security 1:1.3.dfsg+really1.3.1-1+deb13u1 amd64 [upgradable from: 1:1.3.dfsg+really1.3.1-1+b1]
+@@ releases
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     release v=13,o=Debian,a=stable-security,n=trixie-security,l=Debian-Security,c=main,b=amd64
+     origin security.debian.org
+ 500 http://deb.debian.org/debian trixie-updates/main amd64 Packages
+     release v=13-updates,o=Debian,a=stable-updates,n=trixie-updates,l=Debian,c=main,b=amd64
+     origin deb.debian.org
+ 500 http://deb.debian.org/debian trixie/main amd64 Packages
+     release v=13.8,o=Debian,a=stable,n=trixie,l=Debian,c=main,b=amd64
+     origin deb.debian.org
+Pinned packages:
+@@ policy
+apt:
+  Installed: 3.0.3
+  Candidate: 3.0.4
+  Version table:
+     3.0.4 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 3.0.3 100
+        100 /var/lib/dpkg/status
+base-files:
+  Installed: 13.8
+  Candidate: 13.8+deb13u8
+  Version table:
+     13.8+deb13u8 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 13.8 100
+        100 /var/lib/dpkg/status
+bash:
+  Installed: 5.2.37-2+b5
+  Candidate: 5.2.37-2+b10
+  Version table:
+     5.2.37-2+b10 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 5.2.37-2+b5 100
+        100 /var/lib/dpkg/status
+bsdutils:
+  Installed: 1:2.41-5
+  Candidate: 1:2.41.5-0+deb13u1
+  Version table:
+     1:2.41.5-0+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1:2.41-5 100
+        100 /var/lib/dpkg/status
+ca-certificates:
+  Installed: 20250419
+  Candidate: 20250419+deb13u1
+  Version table:
+     20250419+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 20250419 100
+        100 /var/lib/dpkg/status
+curl:
+  Installed: 8.14.1-2
+  Candidate: 8.14.1-2+deb13u7
+  Version table:
+     8.14.1-2+deb13u7 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 8.14.1-2 100
+        100 /var/lib/dpkg/status
+dbus-bin:
+  Installed: 1.16.2-2
+  Candidate: 1.16.6-0+deb13u1
+  Version table:
+     1.16.6-0+deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1.16.2-2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+dbus-daemon:
+  Installed: 1.16.2-2
+  Candidate: 1.16.6-0+deb13u1
+  Version table:
+     1.16.6-0+deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1.16.2-2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+dbus-session-bus-common:
+  Installed: 1.16.2-2
+  Candidate: 1.16.6-0+deb13u1
+  Version table:
+     1.16.6-0+deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1.16.2-2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+dbus-system-bus-common:
+  Installed: 1.16.2-2
+  Candidate: 1.16.6-0+deb13u1
+  Version table:
+     1.16.6-0+deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1.16.2-2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+dbus:
+  Installed: 1.16.2-2
+  Candidate: 1.16.6-0+deb13u1
+  Version table:
+     1.16.6-0+deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1.16.2-2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+distro-info-data:
+  Installed: 0.66
+  Candidate: 0.66+deb13u2
+  Version table:
+     0.66+deb13u2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 0.66 100
+        100 /var/lib/dpkg/status
+dpkg-dev:
+  Installed: 1.22.21
+  Candidate: 1.22.22
+  Version table:
+     1.22.22 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.22.21 100
+        100 /var/lib/dpkg/status
+dpkg:
+  Installed: 1.22.21
+  Candidate: 1.22.22
+  Version table:
+     1.22.22 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.22.21 100
+        100 /var/lib/dpkg/status
+gpgv:
+  Installed: 2.4.7-21+b3
+  Candidate: 2.4.7-21+deb13u1+b5
+  Version table:
+     2.4.7-21+deb13u1+b5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 2.4.7-21+b3 100
+        100 /var/lib/dpkg/status
+gzip:
+  Installed: 1.13-1
+  Candidate: 1.13-1+deb13u1
+  Version table:
+     1.13-1+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.13-1 100
+        100 /var/lib/dpkg/status
+init-system-helpers:
+  Installed: 1.68
+  Candidate: 1.69~deb13u1
+  Version table:
+     1.69~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.68 100
+        100 /var/lib/dpkg/status
+initramfs-tools-bin:
+  Installed: 0.148.3
+  Candidate: 0.148.4
+  Version table:
+     0.148.4 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 0.148.3 100
+        100 /var/lib/dpkg/status
+initramfs-tools-core:
+  Installed: 0.148.3
+  Candidate: 0.148.4
+  Version table:
+     0.148.4 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 0.148.3 100
+        100 /var/lib/dpkg/status
+initramfs-tools:
+  Installed: 0.148.3
+  Candidate: 0.148.4
+  Version table:
+     0.148.4 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 0.148.3 100
+        100 /var/lib/dpkg/status
+libapt-pkg7.0:
+  Installed: 3.0.3
+  Candidate: 3.0.4
+  Version table:
+     3.0.4 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 3.0.3 100
+        100 /var/lib/dpkg/status
+libaudit-common:
+  Installed: 1:4.0.2-2
+  Candidate: 1:4.0.2-2+deb13u1
+  Version table:
+     1:4.0.2-2+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1:4.0.2-2 100
+        100 /var/lib/dpkg/status
+libaudit1:
+  Installed: 1:4.0.2-2+b2
+  Candidate: 1:4.0.2-2+deb13u1
+  Version table:
+     1:4.0.2-2+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1:4.0.2-2+b2 100
+        100 /var/lib/dpkg/status
+libblkid1:
+  Installed: 2.41-5
+  Candidate: 2.41.5-0+deb13u1
+  Version table:
+     2.41.5-0+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 2.41-5 100
+        100 /var/lib/dpkg/status
+libbrotli1:
+  Installed: 1.1.0-2+b7
+  Candidate: 1.1.0-2+deb13u1
+  Version table:
+     1.1.0-2+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1.1.0-2+b7 100
+        100 /var/lib/dpkg/status
+libc-bin:
+  Installed: 2.41-12
+  Candidate: 2.41-12+deb13u6
+  Version table:
+     2.41-12+deb13u6 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     2.41-12+deb13u5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 2.41-12 100
+        100 /var/lib/dpkg/status
+libc-l10n:
+  Installed: 2.41-12
+  Candidate: 2.41-12+deb13u6
+  Version table:
+     2.41-12+deb13u6 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     2.41-12+deb13u5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 2.41-12 100
+        100 /var/lib/dpkg/status
+libc6:
+  Installed: 2.41-12
+  Candidate: 2.41-12+deb13u6
+  Version table:
+     2.41-12+deb13u6 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     2.41-12+deb13u5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 2.41-12 100
+        100 /var/lib/dpkg/status
+libcap2-bin:
+  Installed: 1:2.75-10+b1
+  Candidate: 1:2.75-10+deb13u1+b3
+  Version table:
+     1:2.75-10+deb13u1+b3 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1:2.75-10+b1 100
+        100 /var/lib/dpkg/status
+libcap2:
+  Installed: 1:2.75-10+b1
+  Candidate: 1:2.75-10+deb13u1+b3
+  Version table:
+     1:2.75-10+deb13u1+b3 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1:2.75-10+b1 100
+        100 /var/lib/dpkg/status
+libcom-err2:
+  Installed: 1.47.2-3+b3
+  Candidate: 1.47.2-3+b12
+  Version table:
+     1.47.2-3+b12 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.47.2-3+b3 100
+        100 /var/lib/dpkg/status
+libcurl4t64:
+  Installed: 8.14.1-2
+  Candidate: 8.14.1-2+deb13u7
+  Version table:
+     8.14.1-2+deb13u7 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 8.14.1-2 100
+        100 /var/lib/dpkg/status
+libdbus-1-3:
+  Installed: 1.16.2-2
+  Candidate: 1.16.6-0+deb13u1
+  Version table:
+     1.16.6-0+deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1.16.2-2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdpkg-perl:
+  Installed: 1.22.21
+  Candidate: 1.22.22
+  Version table:
+     1.22.22 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.22.21 100
+        100 /var/lib/dpkg/status
+libexpat1:
+  Installed: 2.7.1-2
+  Candidate: 2.9.0-1~deb13u1
+  Version table:
+     2.9.0-1~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 2.7.1-2 100
+        100 /var/lib/dpkg/status
+libgcrypt20:
+  Installed: 1.11.0-7
+  Candidate: 1.11.0-7+deb13u1
+  Version table:
+     1.11.0-7+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1.11.0-7 100
+        100 /var/lib/dpkg/status
+libglib2.0-0t64:
+  Installed: 2.84.3-1
+  Candidate: 2.84.4-3~deb13u5
+  Version table:
+     2.84.4-3~deb13u5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 2.84.3-1 100
+        100 /var/lib/dpkg/status
+libgnutls30t64:
+  Installed: 3.8.9-3
+  Candidate: 3.8.9-3+deb13u4
+  Version table:
+     3.8.9-3+deb13u4 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 3.8.9-3 100
+        100 /var/lib/dpkg/status
+libgssapi-krb5-2:
+  Installed: 1.21.3-5
+  Candidate: 1.21.3-5+deb13u2
+  Version table:
+     1.21.3-5+deb13u2 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     1.21.3-5+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.21.3-5 100
+        100 /var/lib/dpkg/status
+libk5crypto3:
+  Installed: 1.21.3-5
+  Candidate: 1.21.3-5+deb13u2
+  Version table:
+     1.21.3-5+deb13u2 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     1.21.3-5+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.21.3-5 100
+        100 /var/lib/dpkg/status
+libkrb5-3:
+  Installed: 1.21.3-5
+  Candidate: 1.21.3-5+deb13u2
+  Version table:
+     1.21.3-5+deb13u2 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     1.21.3-5+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.21.3-5 100
+        100 /var/lib/dpkg/status
+libkrb5support0:
+  Installed: 1.21.3-5
+  Candidate: 1.21.3-5+deb13u2
+  Version table:
+     1.21.3-5+deb13u2 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     1.21.3-5+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.21.3-5 100
+        100 /var/lib/dpkg/status
+liblastlog2-2:
+  Installed: 2.41-5
+  Candidate: 2.41.5-0+deb13u1
+  Version table:
+     2.41.5-0+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 2.41-5 100
+        100 /var/lib/dpkg/status
+liblzma5:
+  Installed: 5.8.1-1
+  Candidate: 5.8.1-1+deb13u2
+  Version table:
+     5.8.1-1+deb13u2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 5.8.1-1 100
+        100 /var/lib/dpkg/status
+libmount1:
+  Installed: 2.41-5
+  Candidate: 2.41.5-0+deb13u1
+  Version table:
+     2.41.5-0+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 2.41-5 100
+        100 /var/lib/dpkg/status
+libnghttp2-14:
+  Installed: 1.64.0-1.1
+  Candidate: 1.64.0-1.1+deb13u2
+  Version table:
+     1.64.0-1.1+deb13u2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+     1.64.0-1.1+deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1.64.0-1.1 100
+        100 /var/lib/dpkg/status
+libpcre2-8-0:
+  Installed: 10.45-1
+  Candidate: 10.46-1~deb13u3
+  Version table:
+     10.46-1~deb13u3 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 10.45-1 100
+        100 /var/lib/dpkg/status
+libperl5.40:
+  Installed: 5.40.1-6
+  Candidate: 5.40.1-6+deb13u1
+  Version table:
+     5.40.1-6+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 5.40.1-6 100
+        100 /var/lib/dpkg/status
+libpython3.13-minimal:
+  Installed: 3.13.5-2
+  Candidate: 3.13.5-2+deb13u5
+  Version table:
+     3.13.5-2+deb13u5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 3.13.5-2 100
+        100 /var/lib/dpkg/status
+libpython3.13-stdlib:
+  Installed: 3.13.5-2
+  Candidate: 3.13.5-2+deb13u5
+  Version table:
+     3.13.5-2+deb13u5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 3.13.5-2 100
+        100 /var/lib/dpkg/status
+libsmartcols1:
+  Installed: 2.41-5
+  Candidate: 2.41.5-0+deb13u1
+  Version table:
+     2.41.5-0+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 2.41-5 100
+        100 /var/lib/dpkg/status
+libsqlite3-0:
+  Installed: 3.46.1-7
+  Candidate: 3.46.1-7+deb13u2
+  Version table:
+     3.46.1-7+deb13u2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 3.46.1-7 100
+        100 /var/lib/dpkg/status
+libssh2-1t64:
+  Installed: 1.11.1-1
+  Candidate: 1.11.1-1+deb13u2
+  Version table:
+     1.11.1-1+deb13u2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+     1.11.1-1+deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1.11.1-1 100
+        100 /var/lib/dpkg/status
+libssl3t64:
+  Installed: 3.5.1-1
+  Candidate: 3.5.10-1~deb13u1
+  Version table:
+     3.5.10-1~deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     3.5.9-1~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 3.5.1-1 100
+        100 /var/lib/dpkg/status
+libsystemd-shared:
+  Installed: 257.7-1
+  Candidate: 257.13-1~deb13u1
+  Version table:
+     257.13-1~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 257.7-1 100
+        100 /var/lib/dpkg/status
+libsystemd0:
+  Installed: 257.7-1
+  Candidate: 257.13-1~deb13u1
+  Version table:
+     257.13-1~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 257.7-1 100
+        100 /var/lib/dpkg/status
+libtasn1-6:
+  Installed: 4.20.0-2
+  Candidate: 4.20.0-2+deb13u1
+  Version table:
+     4.20.0-2+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 4.20.0-2 100
+        100 /var/lib/dpkg/status
+libudev1:
+  Installed: 257.7-1
+  Candidate: 257.13-1~deb13u1
+  Version table:
+     257.13-1~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 257.7-1 100
+        100 /var/lib/dpkg/status
+libuuid1:
+  Installed: 2.41-5
+  Candidate: 2.41.5-0+deb13u1
+  Version table:
+     2.41.5-0+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 2.41-5 100
+        100 /var/lib/dpkg/status
+libwtmpdb0:
+  Installed: 0.73.0-3
+  Candidate: 0.73.0-3+deb13u1
+  Version table:
+     0.73.0-3+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 0.73.0-3 100
+        100 /var/lib/dpkg/status
+libzstd1:
+  Installed: 1.5.7+dfsg-1
+  Candidate: 1.5.7+dfsg-1+deb13u1
+  Version table:
+     1.5.7+dfsg-1+deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1.5.7+dfsg-1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+linux-base:
+  Installed: 4.12
+  Candidate: 4.12.1
+  Version table:
+     4.12.1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 4.12 100
+        100 /var/lib/dpkg/status
+linux-image-amd64:
+  Installed: 6.12.38-1
+  Candidate: 6.12.122-1
+  Version table:
+     6.12.122-1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     6.12.117-1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 6.12.38-1 100
+        100 /var/lib/dpkg/status
+locales:
+  Installed: 2.41-12
+  Candidate: 2.41-12+deb13u6
+  Version table:
+     2.41-12+deb13u6 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     2.41-12+deb13u5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 2.41-12 100
+        100 /var/lib/dpkg/status
+login.defs:
+  Installed: 1:4.17.4-2
+  Candidate: 1:4.17.5-0+deb13u1
+  Version table:
+     1:4.17.5-0+deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1:4.17.4-2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+login:
+  Installed: 1:4.16.0-2+really2.41-5
+  Candidate: 1:4.16.0-2+really2.41.5-0+deb13u1
+  Version table:
+     1:4.16.0-2+really2.41.5-0+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1:4.16.0-2+really2.41-5 100
+        100 /var/lib/dpkg/status
+logsave:
+  Installed: 1.47.2-3+b3
+  Candidate: 1.47.2-3+b12
+  Version table:
+     1.47.2-3+b12 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.47.2-3+b3 100
+        100 /var/lib/dpkg/status
+mount:
+  Installed: 2.41-5
+  Candidate: 2.41.5-0+deb13u1
+  Version table:
+     2.41.5-0+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 2.41-5 100
+        100 /var/lib/dpkg/status
+nginx-common:
+  Installed: 1.26.3-3
+  Candidate: 1.26.3-3+deb13u12
+  Version table:
+     1.26.3-3+deb13u12 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     1.26.3-3+deb13u10 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.26.3-3 100
+        100 /var/lib/dpkg/status
+nginx-light:
+  Installed: 1.26.3-3
+  Candidate: 1.26.3-3+deb13u12
+  Version table:
+     1.26.3-3+deb13u12 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     1.26.3-3+deb13u10 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.26.3-3 100
+        100 /var/lib/dpkg/status
+nginx:
+  Installed: 1.26.3-3
+  Candidate: 1.26.3-3+deb13u12
+  Version table:
+     1.26.3-3+deb13u12 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     1.26.3-3+deb13u10 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.26.3-3 100
+        100 /var/lib/dpkg/status
+openssh-client:
+  Installed: 1:10.0p1-7
+  Candidate: 1:10.0p1-7+deb13u4
+  Version table:
+     1:10.0p1-7+deb13u4 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+     1:10.0p1-7+deb13u2 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1:10.0p1-7 100
+        100 /var/lib/dpkg/status
+openssh-server:
+  Installed: 1:10.0p1-7
+  Candidate: 1:10.0p1-7+deb13u4
+  Version table:
+     1:10.0p1-7+deb13u4 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+     1:10.0p1-7+deb13u2 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1:10.0p1-7 100
+        100 /var/lib/dpkg/status
+openssh-sftp-server:
+  Installed: 1:10.0p1-7
+  Candidate: 1:10.0p1-7+deb13u4
+  Version table:
+     1:10.0p1-7+deb13u4 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+     1:10.0p1-7+deb13u2 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1:10.0p1-7 100
+        100 /var/lib/dpkg/status
+openssl-provider-legacy:
+  Installed: 3.5.1-1
+  Candidate: 3.5.10-1~deb13u1
+  Version table:
+     3.5.10-1~deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     3.5.9-1~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 3.5.1-1 100
+        100 /var/lib/dpkg/status
+openssl:
+  Installed: 3.5.1-1
+  Candidate: 3.5.10-1~deb13u1
+  Version table:
+     3.5.10-1~deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     3.5.9-1~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 3.5.1-1 100
+        100 /var/lib/dpkg/status
+passwd:
+  Installed: 1:4.17.4-2
+  Candidate: 1:4.17.5-0+deb13u1
+  Version table:
+     1:4.17.5-0+deb13u1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1:4.17.4-2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+patch:
+  Installed: 2.8-2
+  Candidate: 2.8-2+deb13u1
+  Version table:
+     2.8-2+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 2.8-2 100
+        100 /var/lib/dpkg/status
+perl-base:
+  Installed: 5.40.1-6
+  Candidate: 5.40.1-6+deb13u1
+  Version table:
+     5.40.1-6+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 5.40.1-6 100
+        100 /var/lib/dpkg/status
+perl-modules-5.40:
+  Installed: 5.40.1-6
+  Candidate: 5.40.1-6+deb13u1
+  Version table:
+     5.40.1-6+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 5.40.1-6 100
+        100 /var/lib/dpkg/status
+perl:
+  Installed: 5.40.1-6
+  Candidate: 5.40.1-6+deb13u1
+  Version table:
+     5.40.1-6+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 5.40.1-6 100
+        100 /var/lib/dpkg/status
+python3.13-minimal:
+  Installed: 3.13.5-2
+  Candidate: 3.13.5-2+deb13u5
+  Version table:
+     3.13.5-2+deb13u5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 3.13.5-2 100
+        100 /var/lib/dpkg/status
+python3.13:
+  Installed: 3.13.5-2
+  Candidate: 3.13.5-2+deb13u5
+  Version table:
+     3.13.5-2+deb13u5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 3.13.5-2 100
+        100 /var/lib/dpkg/status
+rsyslog:
+  Installed: 8.2504.0-1
+  Candidate: 8.2504.0-1+deb13u2
+  Version table:
+     8.2504.0-1+deb13u2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 8.2504.0-1 100
+        100 /var/lib/dpkg/status
+sed:
+  Installed: 4.9-2
+  Candidate: 4.9-2+deb13u1
+  Version table:
+     4.9-2+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 4.9-2 100
+        100 /var/lib/dpkg/status
+sqv:
+  Installed: 1.3.0-3
+  Candidate: 1.3.0-3+b2
+  Version table:
+     1.3.0-3+b2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.3.0-3 100
+        100 /var/lib/dpkg/status
+sudo:
+  Installed: 1.9.16p2-3
+  Candidate: 1.9.16p2-3+deb13u9
+  Version table:
+     1.9.16p2-3+deb13u9 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+     1.9.16p2-3+deb13u5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 1.9.16p2-3 100
+        100 /var/lib/dpkg/status
+systemd-sysv:
+  Installed: 257.7-1
+  Candidate: 257.13-1~deb13u1
+  Version table:
+     257.13-1~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 257.7-1 100
+        100 /var/lib/dpkg/status
+systemd:
+  Installed: 257.7-1
+  Candidate: 257.13-1~deb13u1
+  Version table:
+     257.13-1~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 257.7-1 100
+        100 /var/lib/dpkg/status
+tzdata:
+  Installed: 2025b-4
+  Candidate: 2026f-0+deb13u1
+  Version table:
+     2026f-0+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://deb.debian.org/debian trixie-updates/main amd64 Packages
+ *** 2025b-4 100
+        100 /var/lib/dpkg/status
+udev:
+  Installed: 257.7-1
+  Candidate: 257.13-1~deb13u1
+  Version table:
+     257.13-1~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+ *** 257.7-1 100
+        100 /var/lib/dpkg/status
+util-linux:
+  Installed: 2.41-5
+  Candidate: 2.41.5-0+deb13u1
+  Version table:
+     2.41.5-0+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 2.41-5 100
+        100 /var/lib/dpkg/status
+xz-utils:
+  Installed: 5.8.1-1
+  Candidate: 5.8.1-1+deb13u2
+  Version table:
+     5.8.1-1+deb13u2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 5.8.1-1 100
+        100 /var/lib/dpkg/status
+zlib1g:
+  Installed: 1:1.3.dfsg+really1.3.1-1+b1
+  Candidate: 1:1.3.dfsg+really1.3.1-1+deb13u1
+  Version table:
+     1:1.3.dfsg+really1.3.1-1+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 1:1.3.dfsg+really1.3.1-1+b1 100
+        100 /var/lib/dpkg/status
+@@ words
+apt	commandline package manager
+base-files	Debian base system miscellaneous files
+bash	GNU Bourne Again SHell
+bsdutils	basic utilities from 4.4BSD-Lite
+ca-certificates	Common CA certificates
+curl	command line tool for transferring data with URL syntax
+dbus	simple interprocess messaging system (system message bus)
+dbus-bin	simple interprocess messaging system (command line utilities)
+dbus-daemon	simple interprocess messaging system (reference message bus)
+dbus-session-bus-common	simple interprocess messaging system (session bus configuration)
+dbus-system-bus-common	simple interprocess messaging system (system bus configuration)
+distro-info-data	information about the distributions' releases (data files)
+dpkg	Debian package management system
+dpkg-dev	Debian package development tools
+gpgv	GNU privacy guard - signature verification tool
+gzip	GNU compression utilities
+init-system-helpers	helper tools for all init systems
+initramfs-tools	generic modular initramfs generator (automation)
+initramfs-tools-bin	generic modular initramfs generator (binary tools)
+initramfs-tools-core	generic modular initramfs generator (core tools)
+libapt-pkg7.0	package management runtime library
+libaudit-common	Dynamic library for security auditing - common files
+libaudit1	Dynamic library for security auditing
+libblkid1	block device ID library
+libbrotli1	library implementing brotli encoder and decoder (shared libraries)
+libc-bin	GNU C Library: Binaries
+libc-l10n	GNU C Library: localization files
+libc6	GNU C Library: Shared libraries
+libcap2	POSIX 1003.1e capabilities (library)
+libcap2-bin	POSIX 1003.1e capabilities (utilities)
+libcom-err2	common error description library
+libcurl4t64	easy-to-use client-side URL transfer library (OpenSSL flavour)
+libdbus-1-3	simple interprocess messaging system (library)
+libdpkg-perl	Dpkg perl modules
+libexpat1	XML parsing C library - runtime library
+libgcrypt20	LGPL Crypto library - runtime library
+libglib2.0-0t64	GLib library of C routines
+libgnutls30t64	GNU TLS library - main runtime library
+libgssapi-krb5-2	MIT Kerberos runtime libraries - krb5 GSS-API Mechanism
+libk5crypto3	MIT Kerberos runtime libraries - Crypto Library
+libkrb5-3	MIT Kerberos runtime libraries
+libkrb5support0	MIT Kerberos runtime libraries - Support library
+liblastlog2-2	lastlog2 database shared library
+liblzma5	XZ-format compression library
+libmount1	device mounting library
+libnghttp2-14	library implementing HTTP/2 protocol (shared library)
+libpcre2-8-0	New Perl Compatible Regular Expression Library- 8 bit runtime files
+libperl5.40	shared Perl library
+libpython3.13-minimal	Minimal subset of the Python language (version 3.13)
+libpython3.13-stdlib	Interactive high-level object-oriented language (standard library, version 3.13)
+libsmartcols1	smart column output alignment library
+libsqlite3-0	SQLite 3 shared library
+libssh2-1t64	SSH2 client-side library
+libssl3t64	Secure Sockets Layer toolkit - shared libraries
+libsystemd-shared	systemd shared private library
+libsystemd0	systemd utility library
+libtasn1-6	Manage ASN.1 structures (runtime)
+libudev1	libudev shared library
+libuuid1	Universally Unique ID library
+libwtmpdb0	wtmp database shared library
+libzstd1	fast lossless compression algorithm
+linux-base	Linux image base package
+linux-image-amd64	Linux for 64-bit PCs (meta-package)
+locales	GNU C Library: National Language (locale) data [support]
+login	system login tools
+login.defs	system user management configuration
+logsave	save the output of a command in a log file
+mount	tools for mounting and manipulating filesystems
+nginx	small, powerful, scalable web/proxy server
+nginx-common	small, powerful, scalable web/proxy server - common files
+nginx-light	nginx web/proxy server (basic version)
+openssh-client	secure shell (SSH) client, for secure access to remote machines
+openssh-server	secure shell (SSH) server, for secure access from remote machines
+openssh-sftp-server	secure shell (SSH) sftp server module, for SFTP access from remote machines
+openssl	Secure Sockets Layer toolkit - cryptographic utility
+openssl-provider-legacy	Secure Sockets Layer toolkit - cryptographic utility
+passwd	change and administer password and group data
+patch	Apply a diff file to an original
+perl	Larry Wall's Practical Extraction and Report Language
+perl-base	minimal Perl system
+perl-modules-5.40	Core Perl modules
+python3.13	Interactive high-level object-oriented language (version 3.13)
+python3.13-minimal	Minimal subset of the Python language (version 3.13)
+rsyslog	reliable system and kernel logging daemon
+sed	GNU stream editor for filtering/transforming text
+sqv	OpenPGP signature verification program from Sequoia
+sudo	Provide limited super user privileges to specific users
+systemd	system and service manager
+systemd-sysv	system and service manager - SysV compatibility symlinks
+tzdata	time zone and daylight-saving time data
+udev	/dev/ and hotplug management daemon
+util-linux	miscellaneous system utilities
+xz-utils	XZ-format compression utilities
+zlib1g	compression library - runtime
+@@ installed
+209
+@@ stale
+@@ restart
+@@ auto
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+installed
+@@ kept
+@@ copy
+1798496208
+209
+@@ holders
+@@ history
+
+Start-Date: 2026-12-28  22:15:09
+Commandline: apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus cron openssl openssh-server nginx-light curl sudo ca-certificates gpgv python3 locales rsyslog dpkg-dev initramfs-tools linux-image-amd64 unattended-upgrades
+Install: lsb-release:amd64 (12.1-1, automatic), libperl5.40:amd64 (5.40.1-6, automatic), libwrap0:amd64 (7.6.q-36, automatic), libkeyutils1:amd64 (1.6.3-6, automatic), libxtables12:amd64 (1.8.11-2, automatic), initramfs-tools-core:amd64 (0.148.3, automatic), udev:amd64 (257.7-1, automatic), python3.13:amd64 (3.13.5-2, automatic), libffi8:amd64 (3.4.8-2, automatic), libgssapi-krb5-2:amd64 (1.21.3-5, automatic), netbase:amd64 (6.5, automatic), readline-common:amd64 (8.2-6, automatic), libnghttp2-14:amd64 (1.64.0-1.1, automatic), openssh-client:amd64 (1:10.0p1-7, automatic), libctf-nobfd0:amd64 (2.44-3, automatic), libldap2:amd64 (2.6.10+dfsg-1, automatic), libgdbm-compat4t64:amd64 (1.24-2, automatic), libtirpc3t64:amd64 (1.3.6+ds-1, automatic), perl:amd64 (5.40.1-6, automatic), libtirpc-common:amd64 (1.3.6+ds-1, automatic), libunistring5:amd64 (1.3-2, automatic), libidn2-0:amd64 (2.3.8-2, automatic), libtasn1-6:amd64 (4.20.0-2, automatic), python3-minimal:amd64 (3.13.5-1, automatic), ucf:amd64 (3.0052, automatic), libcap2-bin:amd64 (1:2.75-10+b1, automatic), libpsl5t64:amd64 (0.21.2-1.1+b1, automatic), libsasl2-2:amd64 (2.1.28+dfsg1-9, automatic), libexpat1:amd64 (2.7.1-2, automatic), libbinutils:amd64 (2.44-3, automatic), nginx:amd64 (1.26.3-3, automatic), libp11-kit0:amd64 (0.25.5-3, automatic), libcbor0.10:amd64 (0.10.2-2, automatic), nginx-common:amd64 (1.26.3-3, automatic), libpython3.13-stdlib:amd64 (3.13.5-2, automatic), initramfs-tools-bin:amd64 (0.148.3, automatic), patch:amd64 (2.8-2, automatic), libfido2-1:amd64 (1.15.0-1+b1, automatic), kmod:amd64 (34.2-2, automatic), dbus-daemon:amd64 (1.16.2-2, automatic), libjansson4:amd64 (2.14-2+b3, automatic), librtmp1:amd64 (2.4+20151223.gitfa8646d.1-2+b5, automatic), libproc2-0:amd64 (2:4.0.4-9, automatic), binutils-x86-64-linux-gnu:amd64 (2.44-3, automatic), bzip2:amd64 (1.0.8-6, automatic), libapparmor1:amd64 (4.1.0-1, automatic), libreadline8t64:amd64 (8.2-6, automatic), python3:amd64 (3.13.5-1), openssh-server:amd64 (1:10.0p1-7), libdbus-1-3:amd64 (1.16.2-2, automatic), runit-helper:amd64 (2.16.4, automatic), nginx-light:amd64 (1.26.3-3), dbus-bin:amd64 (1.16.2-2, automatic), libsasl2-modules-db:amd64 (2.1.28+dfsg1-9, automatic), dracut-install:amd64 (106-6, automatic), libpython3.13-minimal:amd64 (3.13.5-2, automatic), libkrb5support0:amd64 (1.21.3-5, automatic), libbpf1:amd64 (1:1.5.0-3, automatic), libfastjson4:amd64 (1.2304.0-2, automatic), libmnl0:amd64 (1.0.5-3, automatic), libgdbm6t64:amd64 (1.24-2, automatic), xz-utils:amd64 (5.8.1-1, automatic), python-apt-common:amd64 (3.0.0, automatic), systemd:amd64 (257.7-1), libgpg-error0:amd64 (1.51-4, automatic), libcom-err2:amd64 (1.47.2-3+b3, automatic), sensible-utils:amd64 (0.0.25, automatic), linux-image-6.12.38+deb13-amd64:amd64 (6.12.38-1, automatic), libssh2-1t64:amd64 (1.11.1-1, automatic), locales:amd64 (2.41-12), dpkg-dev:amd64 (1.22.21), klibc-utils:amd64 (2.0.14-1, automatic), libkrb5-3:amd64 (1.21.3-5, automatic), libnghttp3-9:amd64 (1.8.0-1, automatic), linux-image-amd64:amd64 (6.12.38-1), linux-base:amd64 (4.12, automatic), gpgv:amd64 (2.4.7-21+b3), libtext-charwidth-perl:amd64 (0.04-11+b4, automatic), libgcrypt20:amd64 (1.11.0-7, automatic), media-types:amd64 (13.0.0, automatic), make:amd64 (4.4.1-2, automatic), libklibc:amd64 (2.0.14-1, automatic), libctf0:amd64 (2.44-3, automatic), rsyslog:amd64 (8.2504.0-1), libk5crypto3:amd64 (1.21.3-5, automatic), python3-apt:amd64 (3.0.0, automatic), libtext-wrapi18n-perl:amd64 (0.06-10, automatic), libcurl4t64:amd64 (8.14.1-2, automatic), python3-distro-info:amd64 (1.13, automatic), dbus-session-bus-common:amd64 (1.16.2-2, automatic), adduser:amd64 (3.152, automatic), distro-info-data:amd64 (0.66, automatic), binutils-common:amd64 (2.44-3, automatic), ca-certificates:amd64 (20250419), liblognorm5:amd64 (2.0.6-5, automatic), procps:amd64 (2:4.0.4-9, automatic), libwtmpdb0:amd64 (0.73.0-3, automatic), libdpkg-perl:amd64 (1.22.21, automatic), libpython3-stdlib:amd64 (3.13.5-1, automatic), libestr0:amd64 (0.1.11-2, automatic), openssh-sftp-server:amd64 (1:10.0p1-7, automatic), libc-l10n:amd64 (2.41-12, automatic), libbrotli1:amd64 (1.1.0-2+b7, automatic), libsframe1:amd64 (2.44-3, automatic), cron-daemon-common:amd64 (3.0pl1-197, automatic), python3.13-minimal:amd64 (3.13.5-2, automatic), sudo:amd64 (1.9.16p2-3), libsystemd-shared:amd64 (257.7-1, automatic), libnginx-mod-http-echo:amd64 (1:0.63-7, automatic), libkmod2:amd64 (34.2-2, automatic), libgprofng0:amd64 (2.44-3, automatic), initramfs-tools:amd64 (0.148.3), libgnutls30t64:amd64 (3.8.9-3, automatic), cpio:amd64 (2.15+dfsg-2, automatic), systemd-sysv:amd64 (257.7-1), cron:amd64 (3.0pl1-197), unattended-upgrades:amd64 (2.12), curl:amd64 (8.14.1-2), logsave:amd64 (1.47.2-3+b3, automatic), perl-modules-5.40:amd64 (5.40.1-6, automatic), libncursesw6:amd64 (6.5+20250216-2, automatic), python3-dbus:amd64 (1.4.0-1, automatic), dbus-system-bus-common:amd64 (1.16.2-2, automatic), dbus:amd64 (1.16.2-2), libelf1t64:amd64 (0.192-4, automatic), libedit2:amd64 (3.1-20250104-1, automatic), iproute2:amd64 (6.15.0-1, automatic), binutils:amd64 (2.44-3, automatic), libatomic1:amd64 (14.2.0-19, automatic), openssl:amd64 (3.5.1-1), libglib2.0-0t64:amd64 (2.84.3-1, automatic)
+End-Date: 2026-12-28  22:15:56
+@@ end

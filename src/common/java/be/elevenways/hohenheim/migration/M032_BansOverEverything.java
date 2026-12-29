@@ -16,6 +16,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -33,6 +34,9 @@ import java.util.Set;
  * step 2 or higher was a program's, always. One over this server's own events is taken for a program's where the event
  * that tipped it is one only a program sets off and its step is not one of the first two, which are a person's alone;
  * an address on its third ban in a year over such an event is one too. Any other keeps what it refuses.
+ *
+ * The operating system's updates (lane hh-system, 2026-12-28): what each machine last said of them (server_systems),
+ * every install (system_update_runs), and on a server its nightly switch, its hour and what its last reading found.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -65,12 +69,56 @@ public final class M032_BansOverEverything extends HohenheimMigration {
         // Who comes through a banned address (lane hh-bans, 2026-12-29); null, so each ban in force is looked at once.
         builder.alterTable("bans", table ->
             table.addColumn("used_by", ColumnType.STRING, column -> column.nullable(true).maxLength(16)));
+        // The operating system's updates (lane hh-system, 2026-12-28).
+        builder.createTable("server_systems", table -> {
+            table.id();
+            table.addColumn("machine", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("read_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("tried_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("said", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("trouble", ColumnType.TEXT, column -> column.nullable(true));
+            table.timestamps();
+            table.unique("server_systems_machine_unique", List.of("machine"));
+        });
+        builder.createTable("system_update_runs", table -> {
+            table.id();
+            table.addColumn("machine", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("token", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
+            table.addColumn("trigger", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
+            table.addColumn("choice", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
+            table.addColumn("packages", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("asked_by", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("started_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("ended_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("outcome", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
+            table.addColumn("reason", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("story", ColumnType.TEXT, column -> column.nullable(true));
+            table.timestamps();
+            table.unique("system_update_runs_token_unique", List.of("token"));
+            table.addIndex("system_update_runs_machine_started", List.of("machine", "started_at"));
+            table.addIndex("system_update_runs_outcome", List.of("outcome"));
+        });
+        builder.alterTable("servers", table -> {
+            table.addColumn("security_updates", ColumnType.BOOLEAN, column -> column.nullable(true));
+            table.addColumn("security_updates_at", ColumnType.STRING, column -> column.nullable(true).maxLength(5));
+            table.addColumn("security_updates_set_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("system", ColumnType.TEXT, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
         // Who comes through a banned address (lane hh-bans, 2026-12-29).
         builder.alterTable("bans", table -> table.dropColumn("used_by"));
+        // The operating system's updates (lane hh-system, 2026-12-28).
+        builder.alterTable("servers", table -> {
+            table.dropColumn("system");
+            table.dropColumn("security_updates_set_at");
+            table.dropColumn("security_updates_at");
+            table.dropColumn("security_updates");
+        });
+        builder.dropTable("system_update_runs");
+        builder.dropTable("server_systems");
         // Bans over everything (lane hh-bans, 2026-12-28).
         builder.data("give every ban over everything the place it was seen at", "1", M032_BansOverEverything::narrow);
         builder.alterTable("bans", table -> {

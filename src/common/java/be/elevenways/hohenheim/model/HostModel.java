@@ -568,6 +568,30 @@ public class HostModel extends Model {
             .help(HohenheimMicrocopy.HELP.of("serves_sftp"))
             .build());
 
+    /**
+     * Whether Hohenheim installs the security updates of this server's operating system every night (SystemUpdates);
+     * null, the state of every server nobody switched, is ON (Jelle 2026-12-28).
+     */
+    public static final BooleanField SECURITY_UPDATES = SCHEMA.addField(
+        BooleanField.builder("security_updates").nullable(true)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("security_updates"))
+            .help(HohenheimMicrocopy.HELP.of("security_updates"))
+            .build());
+
+    /** When they go in, HH:MM by the office clock; null is 06:00, after the backups of the night. */
+    public static final StringField SECURITY_UPDATES_AT = SCHEMA.addField(
+        StringField.builder().name("security_updates_at").nullable(true)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("security_updates_at"))
+            .build());
+
+    /** When a person last set either: an hour set first comes at its next occurrence. */
+    public static final DateTimeField SECURITY_UPDATES_SET_AT = SCHEMA.addField(
+        DateTimeField.builder().name("security_updates_set_at").nullable(true).build());
+
+    /** What the server's last reading of its updates found, in short (SystemSummary); null while never read. */
+    public static final TextField SYSTEM = SCHEMA.addField(
+        TextField.builder().name("system").nullable(true).build());
+
     /** A Linux interface name: at most 15 characters, none of them a slash or whitespace. */
     private static final Pattern INTERFACE_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$");
 

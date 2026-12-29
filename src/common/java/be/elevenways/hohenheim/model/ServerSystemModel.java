@@ -1,0 +1,69 @@
+package be.elevenways.hohenheim.model;
+
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
+import be.elevenways.protoblast.common.i18n.wording.Noun;
+import be.elevenways.protoblast.common.i18n.wording.NounFact;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.zenit.common.orm.field.DateTimeField;
+import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.TextField;
+import be.elevenways.zenit.common.orm.model.Model;
+import be.elevenways.zenit.common.orm.model.Schema;
+import org.checkerframework.checker.nullness.qual.NonNull;
+
+import java.util.Map;
+
+/**
+ * What a machine last said of its operating system and its packages, one row per machine (ServerMachines.keyOf).
+ *
+ * AIDEV-NOTE: SAID is the helper's own words (updates-read), taken apart when read (PackageManager), so what a newer
+ * build learns to read from them it reads from what is stored already.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+@BlastAutoLoad
+public class ServerSystemModel extends Model {
+
+    public static final Identifier MODEL_ID = HohenheimIds.id("server_system");
+
+    public static final Schema SCHEMA = new Schema();
+
+    public static final IntegerField ID = SCHEMA.addField(IntegerField.builder().name("id").build());
+
+    /** The machine, by its key. */
+    public static final StringField MACHINE = SCHEMA.addField(StringField.builder().name("machine").required().build());
+
+    /** When it last said it, null while never. */
+    public static final DateTimeField READ_AT = SCHEMA.addField(DateTimeField.builder().name("read_at").nullable(true).build());
+
+    /** When it was last asked, answered or not. */
+    public static final DateTimeField TRIED_AT = SCHEMA.addField(DateTimeField.builder().name("tried_at").nullable(true).build());
+
+    /** What it said, whole. */
+    public static final TextField SAID = SCHEMA.addField(TextField.builder().name("said").nullable(true).build());
+
+    /** Why the last ask came to nothing, in its own words; null when it answered. */
+    public static final TextField TROUBLE = SCHEMA.addField(TextField.builder().name("trouble").nullable(true).build());
+
+    public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
+    public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
+
+    /** What a person does here is the server's operation, recorded there. */
+    public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.untracked());
+
+    private static final Noun NOUN = new Noun(Map.of(
+        "en", new Noun.Forms("operating system", "operating systems", Map.of(NounFact.ARTICLE, "an")),
+        "nl", new Noun.Forms("besturingssysteem", "besturingssystemen", Map.of(NounFact.GENDER, "neuter"))));
+
+    @Override public @NonNull Noun noun() { return NOUN; }
+    @Override public Identifier getModelId() { return MODEL_ID; }
+    @Override public Field<?, ?> getPrimaryKeyField() { return ID; }
+    @Override public String getModelName() { return "ServerSystem"; }
+    @Override public String getTableName() { return "server_systems"; }
+    @Override public Schema getSchema() { return SCHEMA; }
+}

@@ -681,10 +681,20 @@ table migration:be.elevenways.hohenheim@2026_12_24_000001
   name upload_refusals
   op add_column:artifact_operations:release_operation_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
 table migration:be.elevenways.hohenheim@2026_12_28_000001
-  checksum ae03a8d0a473941238213b69202e840943c5e769267f28c74b4565e222429c42
+  checksum a827a10af2c41cb8231940b0c19be4e0ca409f6c4c99bf462ac5105077e39d10
   class be.elevenways.hohenheim.migration.M032_BansOverEverything
   name bans_over_everything
   op add_column:bans:seen_at|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
   op add_column:bans:suspect|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
   op add_column:bans:used_by|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
+  op add_column:servers:security_updates_at|string|null=true|uniq=false|pk=false|auto=false|def=none|len=5|prec=null,null
+  op add_column:servers:security_updates_set_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:servers:security_updates|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:servers:system|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_index:server_systems:server_systems_machine_unique(machine):unique
+  op add_index:system_update_runs:system_update_runs_machine_started(machine,started_at)
+  op add_index:system_update_runs:system_update_runs_outcome(outcome)
+  op add_index:system_update_runs:system_update_runs_token_unique(token):unique
+  op create_table:server_systems[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,machine|string|null=false|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,read_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,tried_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,said|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,trouble|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
+  op create_table:system_update_runs[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,machine|string|null=false|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,token|string|null=false|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null,trigger|string|null=false|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null,choice|string|null=false|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null,packages|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,asked_by|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,started_at|datetime|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,ended_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,outcome|string|null=false|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null,reason|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,story|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
   op data:make every program's ban in force one over everything, one for each address@1

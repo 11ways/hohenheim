@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.cms.ServerScreenActions;
 import be.elevenways.hohenheim.server.cms.SpeedOperations;
 import be.elevenways.hohenheim.server.cms.SpeedParts;
 import be.elevenways.hohenheim.server.cms.StackOperations;
+import be.elevenways.hohenheim.server.cms.SystemOperations;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolVerbs;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolReadings;
@@ -74,6 +75,11 @@ final class HohenheimHostTools {
     private static final String WEEKLY_CLEAR = "weekly_clear";
     private static final String ADD_COMPUTER = "add_computer";
     private static final String REMOVE_COMPUTER = "remove_computer";
+    private static final String CHECK = "check";
+    private static final String INSTALL = "install";
+    private static final String REPAIR = "repair";
+    private static final String RESTORE_DATABASE = "restore_database";
+    private static final String NIGHTLY = "nightly";
 
     private HohenheimHostTools() {
     }
@@ -294,6 +300,25 @@ final class HohenheimHostTools {
         // Every machine side by side (board FO178 screen 2), and two of them beside each other when named.
         McpHostTool speedRead = McpCodeTool.single("speed_read", HohenheimTools.words("mcp_tool_speed_read"),
             McpHostTool.Annotations.ofReadOnly(), SpeedParts.READ_ALL, HohenheimHostTools::sideBySide);
+        // The updates of its operating system: look again, install (security, all or one package), repair, put the
+        // package database's daily copy back, or the nightly switch with its hour; a managed server's code is carried
+        // to it. The server's read says what waits; server_updates_read lists all of it, or rehearses an install.
+        McpHostTool updatesSet = McpCodeTool.builder("server_updates_set",
+                HohenheimTools.words("mcp_tool_host_updates_set"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_host"))
+            .choice(ACTION, HohenheimTools.words("mcp_updates_action"), List.of(CHECK, INSTALL, REPAIR,
+                RESTORE_DATABASE, NIGHTLY), null)
+            .route(SystemOperations.CHECK, null, ACTION, CHECK)
+            .route(SystemOperations.INSTALL, null, ACTION, INSTALL)
+            .route(SystemOperations.REPAIR, null, ACTION, REPAIR)
+            .route(SystemOperations.RESTORE_DATABASE, null, ACTION, RESTORE_DATABASE)
+            .route(SystemOperations.SET_NIGHTLY, HohenheimMcpAnswers::said, ACTION, NIGHTLY)
+            .build();
+        McpHostTool updatesRead = McpCodeTool.builder("server_updates_read",
+                HohenheimTools.words("mcp_tool_host_updates_read"), McpHostTool.Annotations.ofReadOnly())
+            .code(HohenheimTools.words("mcp_code_host"))
+            .route(SystemOperations.READ, HohenheimHostTools::sideBySide)
+            .build();
         // The names a server keeps pointing at its own changing address (DN1): one named by hostname and record_type (A
         // or AAAA) set with how and where it reports (way, update_url, username, token), or removed; the server's read
         // says where each one stands. A name is reported at once when set or changed.
@@ -304,10 +329,11 @@ final class HohenheimHostTools {
             .build();
         return List.of(hostSet, admission, trust, keyReset, areaSet, kerberosSet, poolSet, leftovers, programs, images,
             media, projectSet, personSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet,
-            purge, screenSet, brightnessSet, speedSet, speedRead, dyndnsSet);
+            purge, screenSet, brightnessSet, speedSet, speedRead, dyndnsSet, updatesSet,
+            updatesRead);
     }
 
-    /** The side-by-side list as the read words it, one line per machine. */
+    /** A read as it words itself, line by line. */
     private static @NonNull McpResponse sideBySide(@NonNull McpToolContext context, @Nullable String read) {
         McpResponse response = McpResponse.create();
         for (String line : (read == null ? "" : read).split("\n")) {

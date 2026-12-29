@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server;
 
+import be.elevenways.hohenheim.server.host.system.SystemHeld;
 import be.elevenways.hohenheim.server.instance.AppLinkOperationHandlers;
 import be.elevenways.hohenheim.server.instance.AppReach;
 import be.elevenways.hohenheim.server.instance.CertificateHandOverOperationHandlers;
@@ -129,6 +130,7 @@ public final class HohenheimHandlers {
         InstanceConsoleHandler.init();
         ConsoleEpisodes.init();
         SpeedHeld.init();
+        SystemHeld.init();
         InstanceFigureHandler.init();
         DeployLogHandler.init();
         TrafficActivityHandler.init();

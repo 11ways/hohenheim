@@ -138,6 +138,18 @@ public enum NotificationEvents {
     SSH_PENALTIES_UNSET("ssh_penalties_unset"),
     /** UsageTrouble raises this when that server's sshd exempts those addresses again. */
     SSH_PENALTIES_SET("ssh_penalties_set"),
+    /** SystemAlerts raises this ONCE when an install of a server's own updates failed or its package database is broken. */
+    SYSTEM_UPDATE_FAILED("system_update_failed"),
+    /** SystemAlerts raises this when that server's updates work again. */
+    SYSTEM_UPDATE_WORKS("system_update_works"),
+    /** SystemAlerts raises this ONCE when a server's security updates have waited for three days. */
+    SECURITY_UPDATES_WAIT("security_updates_wait"),
+    /** SystemAlerts raises this when they are in. */
+    SECURITY_UPDATES_IN("security_updates_in"),
+    /** SystemAlerts raises this ONCE when a server needs a restart to use what was installed. */
+    RESTART_NEEDED("restart_needed"),
+    /** SystemAlerts raises this when it was restarted. */
+    RESTART_DONE("restart_done"),
     /** ScheduleAlerts raises this ONCE when the system switches a schedule off (zenit's ScheduleEvents). */
     SCHEDULE_STOPPED("schedule_stopped"),
     /** ScheduleAlerts raises this ONCE when a schedule's runs start failing, never at every failed run. */
