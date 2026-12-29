@@ -62,7 +62,9 @@ class HohenheimSpamRecordToolsTest extends HohenheimHttpTestBase {
             assertThat(stored).as("step 2: the service holds it")
                 .containsEntry("name", "mail " + tag).containsEntry("allowed_languages", "nld,eng")
                 .containsEntry("spam_threshold", 60).containsEntry("enabled", true).containsEntry("trusted", false)
-                .containsEntry("reputation_limit", 9_000);
+                .containsEntry("reputation_limit", 9_000).containsEntry("decision_stage", false)
+                .containsEntry("remember_checks", true).containsEntry("check_limit", 300)
+                .containsEntry("decide_limit", 30).containsEntry("teach_limit", 30);
 
             // 3. Changed by what is sent alone; a wrong value and an argument it does not take refused by their names;
             //    a code naming nothing read as the tools' not-found.
@@ -75,12 +77,20 @@ class HohenheimSpamRecordToolsTest extends HohenheimHttpTestBase {
                 .containsEntry("trusted", true).containsEntry("spam_threshold", 70)
                 .containsEntry("name", "mail " + tag).containsEntry("allowed_languages", "nld,eng")
                 .containsEntry("enabled", true).containsEntry("reputation_limit", 9_000);
+            McpHttpSession.Answer staged = admin.call("spam_client_set", Map.of("code", client, "decision_stage", true,
+                "remember_checks", false, "check_limit", 400, "decide_limit", 40, "teach_limit", 50));
+            assertThat(staged.error()).as("step 3: " + staged.text()).isFalse();
+            assertThat(record(fake.clients(), client)).as("step 3: every setting the service's own panel has")
+                .containsEntry("decision_stage", true).containsEntry("remember_checks", false)
+                .containsEntry("check_limit", 400).containsEntry("decide_limit", 40).containsEntry("teach_limit", 50)
+                .containsEntry("spam_threshold", 70).containsEntry("reputation_limit", 9_000);
             Map<String, Object> emptied = new LinkedHashMap<>(Map.of("code", client));
             emptied.put("reputation_limit", null);
             McpHttpSession.Answer unlimited = admin.call("spam_client_set", emptied);
             assertThat(unlimited.error()).as("step 3: " + unlimited.text()).isFalse();
             assertThat(record(fake.clients(), client)).as("step 3: back to the service's default")
-                .containsEntry("reputation_limit", null).containsEntry("trusted", true);
+                .containsEntry("reputation_limit", null).containsEntry("trusted", true)
+                .containsEntry("decision_stage", true).containsEntry("check_limit", 400);
             McpHttpSession.Answer wrong = admin.call("spam_client_set", Map.of("code", client,
                 "spam_threshold", "high"));
             assertThat(wrong.error()).as("step 3: " + wrong.text()).isTrue();

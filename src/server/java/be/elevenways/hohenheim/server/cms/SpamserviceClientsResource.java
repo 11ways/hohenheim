@@ -109,6 +109,21 @@ public final class SpamserviceClientsResource {
     private static final IntegerField SPAM_THRESHOLD = IntegerField.builder("spam_threshold")
         .defaultValue(50).label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("spam_threshold"))
         .help(HohenheimMicrocopy.HELP.of("spam_client_spam_threshold")).build();
+    private static final BooleanField DECISION_STAGE = BooleanField.builder("decision_stage").defaultValue(false)
+        .label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("decision_stage"))
+        .help(HohenheimMicrocopy.HELP.of("spam_client_decision_stage")).build();
+    private static final BooleanField REMEMBER_CHECKS = BooleanField.builder("remember_checks").defaultValue(true)
+        .label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("remember_checks"))
+        .help(HohenheimMicrocopy.HELP.of("spam_client_remember_checks")).build();
+    private static final IntegerField CHECK_LIMIT = IntegerField.builder("check_limit")
+        .defaultValue(ManagedClient.DEFAULT_CHECK_LIMIT).label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("check_limit"))
+        .help(HohenheimMicrocopy.HELP.of("spam_client_check_limit")).build();
+    private static final IntegerField DECIDE_LIMIT = IntegerField.builder("decide_limit")
+        .defaultValue(ManagedClient.DEFAULT_DECIDE_LIMIT).label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("decide_limit"))
+        .help(HohenheimMicrocopy.HELP.of("spam_client_decide_limit")).build();
+    private static final IntegerField TEACH_LIMIT = IntegerField.builder("teach_limit")
+        .defaultValue(ManagedClient.DEFAULT_TEACH_LIMIT).label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("teach_limit"))
+        .help(HohenheimMicrocopy.HELP.of("spam_client_teach_limit")).build();
     private static final IntegerField REPUTATION_LIMIT = IntegerField.builder("reputation_limit").nullable(true)
         .label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("reputation_limit"))
         .help(HohenheimMicrocopy.HELP.of("spam_client_reputation_limit")).build();
@@ -118,12 +133,14 @@ public final class SpamserviceClientsResource {
 
     /** The fields the management API answers for one client. */
     private static final List<Field<?, ?>> FIELDS = List.of(NAME, ENABLED, TRUSTED, PROVISIONER, MANAGER, EXTERNAL_ID,
-        OWNER_ID, ALLOWED_LANGUAGES, SPAM_THRESHOLD, REPUTATION_LIMIT, NOTES);
+        OWNER_ID, ALLOWED_LANGUAGES, SPAM_THRESHOLD, DECISION_STAGE, REMEMBER_CHECKS, CHECK_LIMIT, DECIDE_LIMIT,
+        TEACH_LIMIT, REPUTATION_LIMIT, NOTES);
 
     /** What a create or a change writes, in the form's order; the external id and owner are the provisioner's. */
     private static final FormSpec WRITTEN = FormSpec.builder()
         .add(NAME).add(ENABLED).add(TRUSTED).add(PROVISIONER).add(MANAGER)
-        .add(ALLOWED_LANGUAGES).add(SPAM_THRESHOLD).add(REPUTATION_LIMIT).add(NOTES).build();
+        .add(ALLOWED_LANGUAGES).add(SPAM_THRESHOLD).add(DECISION_STAGE).add(REMEMBER_CHECKS).add(CHECK_LIMIT)
+        .add(DECIDE_LIMIT).add(TEACH_LIMIT).add(REPUTATION_LIMIT).add(NOTES).build();
 
     /**
      * Creates a client at the spam service, as the clients list's form does, and answers its id.
@@ -215,7 +232,8 @@ public final class SpamserviceClientsResource {
             .build();
         FormSpec form = FormSpec.builder()
             .add(NAME).add(ENABLED).add(TRUSTED).add(PROVISIONER).add(MANAGER)
-            .add(EXTERNAL_ID).add(OWNER_ID).add(ALLOWED_LANGUAGES).add(SPAM_THRESHOLD).add(REPUTATION_LIMIT)
+            .add(EXTERNAL_ID).add(OWNER_ID).add(ALLOWED_LANGUAGES).add(SPAM_THRESHOLD).add(DECISION_STAGE)
+            .add(REMEMBER_CHECKS).add(CHECK_LIMIT).add(DECIDE_LIMIT).add(TEACH_LIMIT).add(REPUTATION_LIMIT)
             .add(NOTES).build();
         return PanelResource.builder(ID, HohenheimSlugs.SPAMSERVICE_CLIENTS, CLIENT)
             .label(HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("plural"))
@@ -347,6 +365,11 @@ public final class SpamserviceClientsResource {
         values.put("manager", row.manager());
         values.put("allowed_languages", Objects.requireNonNullElse(row.allowedLanguages(), ""));
         values.put("spam_threshold", row.spamThreshold());
+        values.put("decision_stage", row.decisionStage());
+        values.put("remember_checks", row.rememberChecks());
+        values.put("check_limit", row.checkLimit());
+        values.put("decide_limit", row.decideLimit());
+        values.put("teach_limit", row.teachLimit());
         values.put("reputation_limit", row.reputationLimit());
         values.put("notes", Objects.requireNonNullElse(row.notes(), ""));
         return values;
@@ -359,7 +382,11 @@ public final class SpamserviceClientsResource {
             bool(values, ENABLED), bool(values, TRUSTED), bool(values, PROVISIONER), bool(values, MANAGER),
             nullable(values, ALLOWED_LANGUAGES),
             RawValues.intOr(values.get(SPAM_THRESHOLD.getName()), 50),
-            nullable(values, NOTES), null, null, null, null, null,
+            nullable(values, NOTES), bool(values, DECISION_STAGE),
+            RawValues.intOr(values.get(CHECK_LIMIT.getName()), ManagedClient.DEFAULT_CHECK_LIMIT),
+            RawValues.intOr(values.get(DECIDE_LIMIT.getName()), ManagedClient.DEFAULT_DECIDE_LIMIT),
+            RawValues.intOr(values.get(TEACH_LIMIT.getName()), ManagedClient.DEFAULT_TEACH_LIMIT),
+            bool(values, REMEMBER_CHECKS),
             limit(values.get(REPUTATION_LIMIT.getName())));
     }
 

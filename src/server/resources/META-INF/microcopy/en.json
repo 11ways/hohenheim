@@ -28414,6 +28414,46 @@
     "text": "Reputation requests a minute",
     "scope": "spamservice_client"
   },
+  "decision_stage": {
+    "text": "Decision stage",
+    "scope": "spamservice_client"
+  },
+  "spam_client_decision_stage": {
+    "text": "A decision model may judge what the rules are unsure of: a sample they hold, when this client asks, and during the check itself for a site that can hold nothing. The model's verdict never trains the learned rule.",
+    "scope": "help"
+  },
+  "remember_checks": {
+    "text": "Remember checks",
+    "scope": "spamservice_client"
+  },
+  "spam_client_remember_checks": {
+    "text": "Whether this client's checks are stored as samples. Off: every check is judged and answered, nothing of it kept, so it can be neither confirmed nor corrected; a request may always ask its own check forgotten.",
+    "scope": "help"
+  },
+  "check_limit": {
+    "text": "Checks a minute",
+    "scope": "spamservice_client"
+  },
+  "spam_client_check_limit": {
+    "text": "How many checks this client may send a minute from one address; more are refused until the minute is over.",
+    "scope": "help"
+  },
+  "decide_limit": {
+    "text": "Decisions a minute",
+    "scope": "spamservice_client"
+  },
+  "spam_client_decide_limit": {
+    "text": "How many held samples this client may ask decided a minute from one address.",
+    "scope": "help"
+  },
+  "teach_limit": {
+    "text": "Teach requests a minute",
+    "scope": "spamservice_client"
+  },
+  "spam_client_teach_limit": {
+    "text": "How many requests teaching an owner's past verdicts (up to 100 mails each) this client may send a minute.",
+    "scope": "help"
+  },
   "spam_client_reputation_limit": {
     "text": "How often a minute this client may ask about an address, and as often report events, take reports back and ask for other servers' bans, each counted on its own. Leave empty for the default: 6,000 for a trusted client, 120 for another.",
     "scope": "help"

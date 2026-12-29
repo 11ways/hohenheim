@@ -589,11 +589,14 @@ public final class FakeSpamservice implements AutoCloseable {
     /** Writes a client write's settings over the client, at its next revision. */
     private static void settings(Map<String, Object> client, String body, int revision) {
         client.put("name", field(body, "name"));
-        for (String flag : List.of("enabled", "trusted", "provisioner", "manager")) {
+        for (String flag : List.of("enabled", "trusted", "provisioner", "manager", "decision_stage", "remember_checks")) {
             client.put(flag, Boolean.parseBoolean(field(body, flag)));
         }
         client.put("allowed_languages", field(body, "allowed_languages"));
         client.put("spam_threshold", Integer.valueOf(field(body, "spam_threshold")));
+        for (String rate : List.of("check_limit", "decide_limit", "teach_limit")) {
+            client.put(rate, Integer.valueOf(field(body, rate)));
+        }
         String limit = field(body, "reputation_limit");
         client.put("reputation_limit", limit == null ? null : Integer.valueOf(limit));
         client.put("notes", field(body, "notes"));

@@ -28414,6 +28414,46 @@
     "text": "Reputatieverzoeken per minuut",
     "scope": "spamservice_client"
   },
+  "decision_stage": {
+    "text": "Beslissingsstap",
+    "scope": "spamservice_client"
+  },
+  "spam_client_decision_stage": {
+    "text": "Een beslissingsmodel mag beoordelen waar de regels over twijfelen: een voorbeeld dat ze tegenhouden, wanneer deze client erom vraagt, en al tijdens de controle voor een site die niets kan tegenhouden. Het oordeel van het model traint de aangeleerde regel nooit.",
+    "scope": "help"
+  },
+  "remember_checks": {
+    "text": "Controles onthouden",
+    "scope": "spamservice_client"
+  },
+  "spam_client_remember_checks": {
+    "text": "Of de controles van deze client als staal bewaard worden. Uit: elke controle wordt beoordeeld en beantwoord, er blijft niets van over, dus ze kan niet bevestigd of verbeterd worden; een verzoek mag altijd vragen zijn eigen controle te vergeten.",
+    "scope": "help"
+  },
+  "check_limit": {
+    "text": "Controles per minuut",
+    "scope": "spamservice_client"
+  },
+  "spam_client_check_limit": {
+    "text": "Hoeveel controles deze client per minuut vanaf een adres mag sturen; de rest wordt geweigerd tot de minuut voorbij is.",
+    "scope": "help"
+  },
+  "decide_limit": {
+    "text": "Beslissingen per minuut",
+    "scope": "spamservice_client"
+  },
+  "spam_client_decide_limit": {
+    "text": "Voor hoeveel tegengehouden voorbeelden deze client per minuut vanaf een adres een beslissing mag vragen.",
+    "scope": "help"
+  },
+  "teach_limit": {
+    "text": "Leerverzoeken per minuut",
+    "scope": "spamservice_client"
+  },
+  "spam_client_teach_limit": {
+    "text": "Hoeveel verzoeken die oude oordelen van een eigenaar aanleren (elk tot 100 e-mails) deze client per minuut mag sturen.",
+    "scope": "help"
+  },
   "spam_client_reputation_limit": {
     "text": "Hoe vaak per minuut deze client naar een adres mag vragen, en even vaak gebeurtenissen mag melden, meldingen mag terugnemen en de blokkades van andere servers mag opvragen, elk apart geteld. Laat leeg voor de standaard: 6.000 voor een vertrouwde client, 120 voor een andere.",
     "scope": "help"
