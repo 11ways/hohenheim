@@ -38,6 +38,10 @@ public class ServerSystemModel extends Model {
     /** The machine, by its key. */
     public static final StringField MACHINE = SCHEMA.addField(StringField.builder().name("machine").required().build());
 
+    /** When it first said it: the first night comes long enough after it for somebody to see what waits. */
+    public static final DateTimeField FIRST_READ_AT = SCHEMA.addField(
+        DateTimeField.builder().name("first_read_at").nullable(true).build());
+
     /** When it last said it, null while never. */
     public static final DateTimeField READ_AT = SCHEMA.addField(DateTimeField.builder().name("read_at").nullable(true).build());
 

@@ -460,7 +460,8 @@ every server whose helper is version 78 or newer (`server/host/system/SystemUpda
 
 - A night waits while a backup, a dump or a deploy works, or while the server does not answer, for three hours at most; then it is
   written down as skipped, with why. A backup a killed Hohenheim left at "uploading" holds up nothing, and a server that hangs
-  holds up no other server's night. The first night is the one after the server's first reading, never the night of a deploy.
+  holds up no other server's night. The first install waits for the first such hour at least twelve hours
+  after the server's first reading, so somebody can see beforehand what waits.
 - Docker, containerd, runc, Podman, Incus, LXC and NetBird are never updated at night, no package is ever removed, a configuration file
   changed by hand is kept, and the server is never restarted.
 - An update is a security update when any version newer than the installed one stands in a security archive.

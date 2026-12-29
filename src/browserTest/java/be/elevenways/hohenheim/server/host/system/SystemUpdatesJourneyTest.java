@@ -397,13 +397,27 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
             assertThat(SystemHeld.of(others.getFirst()).runs().getFirst().outcome()).as("step 11: the other's went in")
                 .isEqualTo(SystemOutcome.OK);
 
-            // 12. A server without a package manager this Hohenheim reads says its system and claims nothing.
+            // 12. The first night leaves twelve hours to see what waits: one read at 16:31 is left alone at 04:30.
+            Row late = another("updates-late");
+            others.add(late);
+            SystemUpdates.setNightly(late, true, LocalTime.of(4, 30));
+            clock(12, "16:31");
+            minute();
+            assertThat(SystemHeld.of(late).state()).as("step 12: read").isNotNull();
+            for (int day = 13; day < 15; day++) {
+                clock(day, "04:31");
+                minute();
+                minute();
+                assertThat(SystemHeld.of(late).runs()).as("step 12: nights of day %s", day).hasSize(day - 13);
+            }
+
+            // 13. A server without a package manager this Hohenheim reads says its system and claims nothing.
             helper.state = "@@ os\nPRETTY_NAME=\"Arch Linux\"\n@@ kernel\n6.18.1-arch1-1\n@@ end\n";
-            assertThat(SystemUpdates.refresh(server(), false).packages()).as("step 12: not read").isNull();
-            assertThat(Objects.requireNonNull(SystemSummary.of(server())).counted()).as("step 12: nothing counted")
+            assertThat(SystemUpdates.refresh(server(), false).packages()).as("step 13: not read").isNull();
+            assertThat(Objects.requireNonNull(SystemSummary.of(server())).counted()).as("step 13: nothing counted")
                 .isFalse();
             assertThat(TenantConduits.operator().text(SystemOperations.sentence(SystemHeld.of(server()).state())))
-                .as("step 12: in words").isEqualTo("Arch Linux: Hohenheim cannot read this system's updates.");
+                .as("step 13: in words").isEqualTo("Arch Linux: Hohenheim cannot read this system's updates.");
         } finally {
             letGo.countDown();
             SystemUpdates.awaitAsked(Duration.ofSeconds(20));

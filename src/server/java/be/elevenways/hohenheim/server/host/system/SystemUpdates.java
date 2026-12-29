@@ -65,6 +65,9 @@ public final class SystemUpdates {
     /** How long a night's install waits for a backup, dump or deploy, and for a server that does not answer. */
     static final Duration WINDOW = Duration.ofHours(3);
 
+    /** How long a server's updates can be seen before its first night installs them. */
+    static final Duration SEEN_FIRST = Duration.ofHours(12);
+
     /** How old a reading may get before the server is read again. */
     static final Duration DAILY = Duration.ofHours(24);
 
@@ -311,6 +314,9 @@ public final class SystemUpdates {
         if (said != null) {
             row.set(ServerSystemModel.SAID, said);
             row.set(ServerSystemModel.READ_AT, Now.instant());
+            if (row.get(ServerSystemModel.FIRST_READ_AT) == null) {
+                row.set(ServerSystemModel.FIRST_READ_AT, Now.instant());
+            }
         }
         systems.save(row);
     }
@@ -573,8 +579,8 @@ public final class SystemUpdates {
      * {@link #LISTS_SECONDS}) holds up nobody else's night. A machine still being asked gets no second ask.
      *
      * AIDEV-NOTE: a night is due from its hour on for {@link #WINDOW}, once per occurrence, and only one that comes
-     * after the machine's first reading and after a person last set the switch: a deploy or a change of the hour in
-     * those hours starts nothing that same night. The machine is read first and installs in a later minute, so never
+     * {@link #SEEN_FIRST} after the machine's first reading, so somebody can see beforehand what waits, and after a
+     * person last set the switch: a change of the hour in those hours starts nothing that same night. The machine is read first and installs in a later minute, so never
      * from yesterday's lists.
      *
      * @return how many machines are asked or got a night written down
@@ -588,7 +594,7 @@ public final class SystemUpdates {
         Map<String, Row> running = running(machines.keySet());
         Map<String, Row> stamps = byMachine(Models.get(ServerSystemModel.class).find().noCache().only(
             ServerSystemModel.MACHINE, ServerSystemModel.READ_AT, ServerSystemModel.TRIED_AT,
-            ServerSystemModel.CREATED_AT).all());
+            ServerSystemModel.FIRST_READ_AT).all());
         Instant now = Now.instant();
         Map<String, Instant> nights = new LinkedHashMap<>();
         int acted = 0;
@@ -712,7 +718,7 @@ public final class SystemUpdates {
         return ASKS.awaitIdle(timeout);
     }
 
-    /** @return the start of the night's install the clock stands in, null outside its hours or before its first */
+    /** @return the start of the night's install the clock stands in, null outside its hours or too soon after its first reading */
     private static @Nullable Instant slot(@NonNull List<Row> records, @NonNull Row stored, @NonNull Instant now) {
         ZonedDateTime office = now.atZone(OfficeZone.office());
         ZonedDateTime slot = office.with(nightlyAt(records));
@@ -720,14 +726,15 @@ public final class SystemUpdates {
             slot = slot.minusDays(1);
         }
         Instant start = slot.toInstant();
-        Instant first = stored.get(ServerSystemModel.CREATED_AT);
+        Instant first = stored.get(ServerSystemModel.FIRST_READ_AT);
         for (Row record : records) {
             Instant set = record.get(HostModel.SECURITY_UPDATES_SET_AT);
             if (set != null && !start.isAfter(set)) {
                 return null;
             }
         }
-        return now.isBefore(start.plus(WINDOW)) && (first == null || start.isAfter(first)) ? start : null;
+        return now.isBefore(start.plus(WINDOW)) && first != null && !start.isBefore(first.plus(SEEN_FIRST))
+            ? start : null;
     }
 
     private static void skipped(@NonNull String machine, @NonNull String why) {
