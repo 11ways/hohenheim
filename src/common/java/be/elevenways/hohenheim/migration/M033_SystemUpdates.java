@@ -39,6 +39,11 @@ public final class M033_SystemUpdates extends HohenheimMigration {
             table.addColumn("tried_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("said", ColumnType.TEXT, column -> column.nullable(true));
             table.addColumn("trouble", ColumnType.TEXT, column -> column.nullable(true));
+            // Which start of the machine it was said in, and the restart ordered (lane hh-bans, 2026-12-29).
+            table.addColumn("read_boot", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("seen_boot", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("restart_boot", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("restart_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.timestamps();
             table.unique("server_systems_machine_unique", List.of("machine"));
         });

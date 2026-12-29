@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.cluster.ClusterNudge;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolWatch;
+import be.elevenways.hohenheim.server.host.system.SystemStarts;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceMaintenanceWindow;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
@@ -148,6 +149,8 @@ public class ServerMain {
             // First: the stop is registered before any step starts, so a stop during the boot waits for the step
             // starting and stops what started (start's doc).
             HostStep.always("shutdown registration", ServerMain::registerShutdown),
+            // Before anything is served: a restart of the machine since its last reading makes that reading old.
+            HostStep.always("machine start", SystemStarts::lookHere),
             // Stacks: prove the Docker daemon is reachable, loudly, before anything
             // trusts it (a missing socket used to degrade completely silently); a
             // node without the stacks role never constructs a DockerClient here.

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.host;
 
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.system.SystemStarts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
@@ -24,6 +25,10 @@ public final class StandInUpdates implements HostShell {
     /** What it says of its state. */
     public volatile String state;
     /** What it says of the install that runs or ran. */
+    /** The start it is in, as its kernel names it. */
+    public volatile String boot = "00000000-0000-0000-0000-000000000001";
+    /** The restarts it was given. */
+    public volatile int restarts;
     public volatile String follow = "unknown\n";
     /** What it says an install would do. */
     public volatile String rehearsal = recorded("rehearsal");
@@ -52,6 +57,13 @@ public final class StandInUpdates implements HostShell {
     public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
         if (!this.answers) {
             return new Result(255, "ssh: connect to host: No route to host");
+        }
+        if (script.contains(SystemStarts.ASK)) {
+            return new Result(0, this.boot + "\n");
+        }
+        if (script.contains("server-restart")) {
+            this.restarts++;
+            return new Result(0, "");
         }
         for (String verb : List.of("updates-lists", "updates-read", "updates-rehearse", "updates-start",
                 "updates-follow", "updates-own")) {

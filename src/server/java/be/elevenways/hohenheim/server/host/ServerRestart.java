@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.server.RecordNames;
+import be.elevenways.hohenheim.server.host.system.SystemStarts;
 import be.elevenways.hohenheim.server.instance.ServerStarts;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -131,18 +132,23 @@ public final class ServerRestart {
     }
 
     /**
-     * Restarts the server through its helper, ten seconds on.
+     * Restarts the server through its helper, ten seconds on. While one ordered before is under way nothing more is.
      *
-     * @return what was started, in words: the server restarts, and the apps that stop come back in their order
+     * @return what was started, in words: the server restarts, and the apps that stop come back in their order; or
+     *         that it is restarting already
      * @throws DomainRefusal {@code server_restart_refused} in the helper's words
      */
     public static @NonNull Microcopy restart(@NonNull Row server) {
         String name = ServerPrograms.nameOf(server);
         Returning returning = returning(server);
+        if (!SystemStarts.ordered(server)) {
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_going").withArg("server", name);
+        }
         HostShell shell = HostShell.forHost(server);
         HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell,
             PrivilegedHelper.Verb.SERVER_RESTART));
         if (!result.ok()) {
+            SystemStarts.notRestarting(server);
             // A helper older than the restart refuses it: asked once again, the refusal says what it is now.
             Microcopy older = PrivilegedHelperCheck.verbRefusal(PrivilegedHelperCheck.askedNow(server),
                 PrivilegedHelper.Verb.SERVER_RESTART);

@@ -467,6 +467,8 @@ every server whose helper is version 78 or newer (`server/host/system/SystemUpda
 - An update is a security update when any version newer than the installed one stands in a security archive.
 - The install runs in a unit of the server's own systemd (`hohenheim-updates-<number>.service`), so a restart of Hohenheim does not end
   it. Its story and log stay in `/var/lib/hohenheim-updates/<number>` for a month.
+- A reading is of one start of the server (its kernel's boot id). After a restart by any hand it is read again within a minute, and
+  until then nothing says that a restart is needed.
 - Once a server was read with the switch on, its own `unattended-upgrades` is switched off by one file of the helper's,
   `/etc/apt/apt.conf.d/zz-hohenheim-updates`; the switch turned off takes that file away and the server does what it did before.
 - **Taking Hohenheim off a server for good**: run `sudo /usr/local/libexec/hohenheim/hohenheim-helper updates-own off` before the

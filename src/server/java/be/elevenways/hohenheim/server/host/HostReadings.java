@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.DataDirectory;
+import be.elevenways.hohenheim.server.host.system.SystemStarts;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -173,6 +174,7 @@ public final class HostReadings {
      *                       where they were not read
      * @param loops          each mount from a loop device and whether it is read and written directly (LoopDirectIo),
      *                       null where they were not read
+     * @param boot           the id of the machine's present start (SystemStarts), null when not read
      */
     public record Reading(@NonNull Memory memory, long freeBytes, long zfsCacheBytes, @Nullable Counters processor,
                           int cores, @Nullable Double load, @Nullable Double waitingDisk,
@@ -180,7 +182,8 @@ public final class HostReadings {
                           @NonNull List<Sensor> sensors, @NonNull List<Filesystem> filesystems,
                           @NonNull List<BtrfsFilesystem> btrfs, @NonNull List<Fan> fans,
                           ProcessorBoost.@Nullable Found boost, @NonNull List<Sensor> peaks,
-                          @Nullable List<CardSpeed.Card> graphics, @Nullable List<LoopDirectIo.Mounted> loops) {
+                          @Nullable List<CardSpeed.Card> graphics, @Nullable List<LoopDirectIo.Mounted> loops,
+                          @Nullable String boot) {
 
         public Reading {
             cards = List.copyOf(cards);
@@ -388,6 +391,7 @@ public final class HostReadings {
             + "'$2 == \"00000000\" { print $1 }' /proc/net/route 2>/dev/null | sort -u); do "
             + "[ -d \"/sys/class/net/$i\" ] && card \"/sys/class/net/$i\"; done; "
             + "echo '" + MARK + "uptime'; cat /proc/uptime; "
+            + "echo '" + MARK + "boot'; " + SystemStarts.ASK + "; "
             + "echo '" + MARK + "temp'; t() { b=${1%_input}; d=$(readlink -f \"${1%/*}/device\" 2>/dev/null); "
             + "d=${d##*/}; echo \"$(cat \"${1%/*}/name\" 2>/dev/null || echo -) $2 "
             + "$(cat \"${b}_max\" 2>/dev/null || echo -) $(cat \"${b}_crit\" 2>/dev/null || echo -) ${d:--} "
@@ -538,7 +542,8 @@ public final class HostReadings {
             sensors, filesystems, btrfs(parts.getOrDefault("btrfs", List.of())), fans,
             parts.containsKey("boost") ? ProcessorBoost.found(parts.get("boost")) : null, peaks,
             parts.containsKey(CardSpeed.PART) ? CardSpeed.found(parts.get(CardSpeed.PART)) : null,
-            parts.containsKey(LoopDirectIo.PART) ? LoopDirectIo.found(parts.get(LoopDirectIo.PART)) : null);
+            parts.containsKey(LoopDirectIo.PART) ? LoopDirectIo.found(parts.get(LoopDirectIo.PART)) : null,
+            SystemStarts.idOf(String.join("", parts.getOrDefault("boot", List.of()))));
     }
 
     /**

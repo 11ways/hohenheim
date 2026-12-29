@@ -379,7 +379,11 @@ public final class SystemOperations {
         if (view.trouble() != null) {
             lines.add("updates not read: " + access.text(SystemWords.reason(view.trouble())));
         }
-        if (state != null && state.restartNeeded()) {
+        if (view.restarting() != null) {
+            lines.add("updates restart: " + access.text(words("read_restarting").withArg("at", view.restarting())));
+        } else if (view.rereading()) {
+            lines.add("updates being read again: " + access.text(words("read_rereading")));
+        } else if (state != null && state.restartNeeded()) {
             lines.add("updates restart: " + access.text(state.kernelWaits()
                 ? words("read_kernel").withArg("newest", String.valueOf(state.newest()))
                     .withArg("kernel", String.valueOf(state.kernel()))

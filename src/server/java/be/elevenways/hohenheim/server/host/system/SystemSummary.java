@@ -22,17 +22,19 @@ import java.util.Map;
  * @param security      the security updates that wait
  * @param others        the other updates that wait
  * @param securitySince since when at least one security update waits, null while none does
- * @param restart       whether it needs a restart
+ * @param restart       whether it needs a restart, never claimed while one of the last two is so
  * @param kernel        the newer kernel that waits for that restart, null when it is no kernel's
  * @param healthy       whether its package database is whole
  * @param outcome       what came of its newest install, null when it never had one
+ * @param rereading     whether it started after its last reading and is being read again
+ * @param restarting    when the restart under way was ordered, null when none is
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record SystemSummary(@Nullable String system, boolean counted, int security, int others,
                             @Nullable Instant securitySince, boolean restart, @Nullable String kernel, boolean healthy,
-                            @Nullable SystemOutcome outcome) {
+                            @Nullable SystemOutcome outcome, boolean rereading, @Nullable Instant restarting) {
 
     /** How long a security update may wait before somebody is told: three nights. */
     static final Duration PATIENCE = Duration.ofDays(3);
@@ -44,23 +46,28 @@ public record SystemSummary(@Nullable String system, boolean counted, int securi
             return null;
         }
         Long since = RawValues.parsedLong(map.get("securitySince"));
+        Long restarting = RawValues.parsedLong(map.get("restarting"));
+        Instant ordered = restarting == null ? null : Instant.ofEpochSecond(restarting);
         return new SystemSummary(text(map.get("system")), Boolean.TRUE.equals(map.get("counted")),
             RawValues.intOr(map.get("security"), 0), RawValues.intOr(map.get("others"), 0),
             since == null ? null : Instant.ofEpochSecond(since), Boolean.TRUE.equals(map.get("restart")),
             text(map.get("kernel")), !Boolean.FALSE.equals(map.get("healthy")),
-            map.get("outcome") == null ? null : SystemOutcome.ofKey(text(map.get("outcome"))));
+            map.get("outcome") == null ? null : SystemOutcome.ofKey(text(map.get("outcome"))),
+            Boolean.TRUE.equals(map.get("rereading")), ordered != null && SystemStarts.within(ordered) ? ordered : null);
     }
 
     /** @return the summary of a reading, the wait of its security updates carried on from the one before */
     static @NonNull SystemSummary of(@NonNull SystemState state, @Nullable SystemOutcome outcome,
-                                     @Nullable SystemSummary before) {
+                                     @Nullable SystemSummary before, boolean rereading, @Nullable Instant restarting) {
         SystemState.Packages packages = state.packages();
         int security = packages == null ? 0 : packages.security().size();
         Instant since = security == 0 ? null
             : before != null && before.securitySince() != null ? before.securitySince() : Now.instant();
+        boolean told = !rereading && restarting == null;
         return new SystemSummary(state.os(), packages != null, security,
-            packages == null ? 0 : packages.others().size(), since, state.restartNeeded(),
-            state.kernelWaits() ? state.newest() : null, packages == null || packages.broken().isEmpty(), outcome);
+            packages == null ? 0 : packages.others().size(), since, told && state.restartNeeded(),
+            told && state.kernelWaits() ? state.newest() : null, packages == null || packages.broken().isEmpty(),
+            outcome, rereading, restarting);
     }
 
     @NonNull String json() {
@@ -74,6 +81,8 @@ public record SystemSummary(@Nullable String system, boolean counted, int securi
         map.put("kernel", this.kernel);
         map.put("healthy", this.healthy);
         map.put("outcome", this.outcome == null ? null : this.outcome.key());
+        map.put("rereading", this.rereading);
+        map.put("restarting", this.restarting == null ? null : this.restarting.getEpochSecond());
         return Zenit.DRY.toJson(map);
     }
 

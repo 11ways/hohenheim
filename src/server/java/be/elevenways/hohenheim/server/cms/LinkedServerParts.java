@@ -485,11 +485,18 @@ public final class LinkedServerParts {
         return values;
     }
 
-    /** @return the one word for a server that waits: a restart first, else its security updates; null for no other */
+    /**
+     * @return the one word for a server that waits: a restart under way or a reading after one first, then a restart
+     *         that is needed, else its security updates; null for no other
+     */
     private static @Nullable SystemWordCell systemWord(@NonNull ServerRow row) {
         SystemSummary system = row.system();
         String url = row.machine() == null ? null : CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS,
             row.machine(), HohenheimSlugs.Tab.SYSTEM).toUrl();
+        if (system != null && (system.restarting() != null || system.rereading())) {
+            return new SystemWordCell("rotate", SystemTab.words(system.restarting() != null ? "list_restarting"
+                : "list_rereading"), url);
+        }
         if (system != null && system.restart()) {
             return new SystemWordCell("power-off", SystemTab.words("list_restart"), url);
         }

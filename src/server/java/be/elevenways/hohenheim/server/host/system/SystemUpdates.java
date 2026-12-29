@@ -233,7 +233,8 @@ public final class SystemUpdates {
 
     /**
      * Reads the machine: its package lists anew when asked, its state, and whether its own nightly updates stand as the
-     * switch says; stores it, sums it up on every record of the machine and tells what changed.
+     * switch says; stores it with the start it was said in, sums it up on every record of the machine and tells what
+     * changed.
      *
      * AIDEV-NOTE: the machine's own nightly updates go off only here, after a reading that succeeded with the switch
      * on: from then on Hohenheim's are armed. With the switch off they are given back.
@@ -249,6 +250,8 @@ public final class SystemUpdates {
                 // A source that would not be read is named in the state; only no answer at all is a failure below.
                 shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.UPDATES_LISTS), LISTS_SECONDS);
             }
+            // Asked before the state: a machine that restarts in between is read again, never taken for read.
+            String boot = SystemStarts.ask(shell);
             String said = whole(shell);
             SystemState state = PackageManagers.read(said);
             SystemState.Packages packages = state.packages();
@@ -258,17 +261,11 @@ public final class SystemUpdates {
                 said = whole(shell);
                 state = PackageManagers.read(said);
             }
-            store(machine, said, null);
-            List<Row> runs = Models.get(SystemUpdateRunModel.class).find().noCache()
-                .where(SystemUpdateRunModel.MACHINE.eq(machine))
-                .and(SystemUpdateRunModel.OUTCOME.notIn(List.of(SystemOutcome.RUNNING.key(),
-                    SystemOutcome.SKIPPED.key()))).orderBy(SystemUpdateRunModel.STARTED_AT, SortOrder.DESC)
-                .orderBy(SystemUpdateRunModel.ID, SortOrder.DESC).limit(1).all();
-            summarize(records, state, runs.isEmpty() ? null
-                : SystemOutcome.ofKey(runs.getFirst().get(SystemUpdateRunModel.OUTCOME)));
+            store(machine, said, null, boot);
+            sumUp(server);
             return state;
         } catch (NotAnswered failed) {
-            store(machine, null, failed.getMessage());
+            store(machine, null, failed.getMessage(), null);
             throw failed;
         }
     }
@@ -302,35 +299,62 @@ public final class SystemUpdates {
         return result.text();
     }
 
-    private static synchronized void store(@NonNull String machine, @Nullable String said, @Nullable String trouble) {
-        ServerSystemModel systems = Models.get(ServerSystemModel.class);
+    /** @return the machine's row, a new one not saved yet when it has none */
+    static @NonNull Row storedOrNew(@NonNull String machine) {
         Row row = stored(machine);
         if (row == null) {
-            row = systems.createEmptyRow();
+            row = Models.get(ServerSystemModel.class).createEmptyRow();
             row.set(ServerSystemModel.MACHINE, machine);
         }
+        return row;
+    }
+
+    /** @param boot the start it was said in, null when the machine did not say it */
+    private static synchronized void store(@NonNull String machine, @Nullable String said, @Nullable String trouble,
+                                           @Nullable String boot) {
+        Row row = storedOrNew(machine);
         row.set(ServerSystemModel.TRIED_AT, Now.instant());
         row.set(ServerSystemModel.TROUBLE, trouble);
         if (said != null) {
             row.set(ServerSystemModel.SAID, said);
             row.set(ServerSystemModel.READ_AT, Now.instant());
+            row.set(ServerSystemModel.READ_BOOT, boot);
+            if (boot != null) {
+                row.set(ServerSystemModel.SEEN_BOOT, boot);
+            }
             if (row.get(ServerSystemModel.FIRST_READ_AT) == null) {
                 row.set(ServerSystemModel.FIRST_READ_AT, Now.instant());
             }
         }
-        systems.save(row);
+        Models.get(ServerSystemModel.class).save(row);
     }
 
-    private static void summarize(@NonNull List<Row> records, @NonNull SystemState state,
-                                  @Nullable SystemOutcome outcome) {
-        SystemSummary summary = SystemSummary.of(state, outcome, SystemSummary.of(records.getFirst()));
+    /** Sums up on every record of the server's machine what is stored of it, and tells what a present reading found. */
+    static synchronized void sumUp(@NonNull Row server) {
+        String machine = ServerMachines.keyOf(server);
+        List<Row> records = ServerMachines.recordsOf(server);
+        Row stored = stored(machine);
+        SystemState state = stateOf(stored);
+        if (state == null) {
+            return;
+        }
+        List<Row> runs = Models.get(SystemUpdateRunModel.class).find().noCache()
+            .where(SystemUpdateRunModel.MACHINE.eq(machine))
+            .and(SystemUpdateRunModel.OUTCOME.notIn(List.of(SystemOutcome.RUNNING.key(),
+                SystemOutcome.SKIPPED.key()))).orderBy(SystemUpdateRunModel.STARTED_AT, SortOrder.DESC)
+            .orderBy(SystemUpdateRunModel.ID, SortOrder.DESC).limit(1).all();
+        SystemSummary summary = SystemSummary.of(state, runs.isEmpty() ? null
+            : SystemOutcome.ofKey(runs.getFirst().get(SystemUpdateRunModel.OUTCOME)),
+            SystemSummary.of(records.getFirst()), SystemStarts.stale(stored), SystemStarts.restartingSince(stored));
         for (Row record : records) {
             if (!summary.json().equals(record.get(HostModel.SYSTEM))) {
                 record.set(HostModel.SYSTEM, summary.json());
                 ServerRecords.saveSet(record);
             }
         }
-        SystemAlerts.judge(records.getFirst(), ServerMachines.nameOf(records), summary);
+        if (!summary.rereading() && summary.restarting() == null) {
+            SystemAlerts.judge(records.getFirst(), ServerMachines.nameOf(records), summary);
+        }
     }
 
     /** @return every package installed on the machine, asked now */
@@ -573,8 +597,25 @@ public final class SystemUpdates {
     }
 
     /**
+     * Reads a machine that started after its last reading: its state at once, then its lists where they are older.
+     *
+     * @param since how new its package lists have to be
+     */
+    private static void afterStart(@NonNull Row server, @NonNull Instant since) {
+        try {
+            SystemState.Packages packages = refresh(server, false).packages();
+            if (packages != null && before(packages.listsAt(), since)) {
+                refresh(server, true);
+            }
+        } catch (NotAnswered silent) {
+            Blast.log("SYSTEM:", server.get(HostModel.NAME), "was not read after its start -", silent.getMessage());
+        }
+    }
+
+    /**
      * The minute's work, one step per machine: the end of an install nobody follows is read, a machine whose reading
-     * is a day old is read, and a night's install that is due is started, or written down as skipped with why once its
+     * is a day old or of an earlier start of it is read, and a night's install that is due is started, or written down
+     * as skipped with why once its
      * three hours are over.
      *
      * AIDEV-NOTE: what is due is judged here, in as many queries for a hundred machines as for one; every machine that
@@ -590,6 +631,7 @@ public final class SystemUpdates {
      */
     public static int runDue() {
         List<Row> all = Models.get(HostModel.class).find().all();
+        SystemStarts.lookHere(all);
         Map<String, List<Row>> machines = new LinkedHashMap<>();
         for (Row server : all) {
             machines.computeIfAbsent(ServerMachines.keyOf(server), key -> ServerMachines.recordsOf(server, all));
@@ -597,7 +639,8 @@ public final class SystemUpdates {
         Map<String, Row> running = running(machines.keySet());
         Map<String, Row> stamps = byMachine(Models.get(ServerSystemModel.class).find().noCache().only(
             ServerSystemModel.MACHINE, ServerSystemModel.READ_AT, ServerSystemModel.TRIED_AT,
-            ServerSystemModel.FIRST_READ_AT).all());
+            ServerSystemModel.FIRST_READ_AT, ServerSystemModel.READ_BOOT, ServerSystemModel.SEEN_BOOT,
+            ServerSystemModel.RESTART_BOOT, ServerSystemModel.RESTART_AT).all());
         Map<String, Row> newest = newestOf(machines.keySet());
         Instant now = Now.instant();
         Map<String, Instant> nights = new LinkedHashMap<>();
@@ -615,9 +658,16 @@ public final class SystemUpdates {
                 continue;
             }
             Row stored = stamps.get(key);
+            if (stored != null && stored.get(ServerSystemModel.RESTART_AT) != null
+                    && !SystemStarts.within(stored.get(ServerSystemModel.RESTART_AT))) {
+                SystemStarts.notRestarting(server);
+            }
             Instant slot = stored == null || !nightly(machine.getValue()) ? null
                 : slot(machine.getValue(), stored, now);
-            if (slot != null) {
+            if (SystemStarts.stale(stored) && before(stored.get(ServerSystemModel.TRIED_AT),
+                    now.minus(AGAIN_TONIGHT))) {
+                acted += asked(key, server, () -> afterStart(server, slot == null ? now.minus(DAILY) : slot)) ? 1 : 0;
+            } else if (slot != null) {
                 nights.put(key, slot);
             } else if (stored == null || (before(stored.get(ServerSystemModel.READ_AT), now.minus(DAILY))
                     || endedAfter(newest.get(key), stored.get(ServerSystemModel.READ_AT)))

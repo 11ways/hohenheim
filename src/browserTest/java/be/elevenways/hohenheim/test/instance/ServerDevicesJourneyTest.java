@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.ServerRestart;
 import be.elevenways.hohenheim.server.host.ServerScreens;
+import be.elevenways.hohenheim.server.host.system.SystemStarts;
 import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
@@ -1109,7 +1110,10 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
 
             // 7. Lambik started again with the card left alone from its first moment: the fact no longer holds, so
             //    the band, the read line and the waiting words are gone.
+            assertThat(admin.call("read", Map.of("codes", List.of(lambikCode))).text())
+                .as("step 7: under way until it is seen in another start").contains("updates restart: under way");
             lambik.restart();
+            SystemStarts.seen(lambikRow, "00000000-0000-0000-0000-000000000002");
             observe(lambikId);
             assertThat(admin.call("read", Map.of("codes", List.of(lambikCode))).text())
                 .as("step 7: nothing waits").doesNotContain("restart: ").doesNotContain("once " + lambikName)

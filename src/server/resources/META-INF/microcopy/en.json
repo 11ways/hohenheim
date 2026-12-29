@@ -24549,6 +24549,7 @@
   "restart_order_then": {"text": "{$ordered}, then together: {$together}", "scope": "server_overview"},
   "restart_started": {"text": ".match {$count :integer}\none {{{$server} restarts in 10 seconds. Its 1 app stops and comes back: {$order}.}}\n* {{{$server} restarts in 10 seconds. Its {$count} apps stop and come back in their start order: {$order}.}}", "scope": "server_overview"},
   "restart_started_empty": {"text": "{$server} restarts in 10 seconds. No app runs on it.", "scope": "server_overview"},
+  "restart_going": {"text": "{$server} is restarting already.", "scope": "server_overview"},
   "restart_server_description": {"text": "Restarts this server through its privileged helper, ten seconds on: its apps stop and come back in their start order. Operators only; nothing restarts a server by itself.", "scope": "hohenheim"},
   "server_restart_refused": {"text": "The server could not be restarted", "scope": "violations"},
   "server_restart_refused_said": {"text": "{$server} was not restarted: {$said}", "scope": "violations"},
@@ -28608,5 +28609,13 @@
   "stays_down": {"text": "{$service} did not start again.", "scope": "system_updates"},
   "kernel_waits": {"text": "Kernel {$kernel} is installed", "scope": "system_updates"},
   "last_install_wrong": {"text": "Its last install did not end well", "scope": "system_updates"},
-  "packages_damaged": {"text": "Its package system needs Repair", "scope": "system_updates"}
+  "packages_damaged": {"text": "Its package system needs Repair", "scope": "system_updates"},
+  "verdict_restarting": {"text": "{$server} is restarting", "scope": "system_updates"},
+  "verdict_restarting_under": {"text": "Ordered {$at :datetime style=numeric}. This page moves on by itself once it is back.", "scope": "system_updates"},
+  "verdict_rereading": {"text": "{$server} is being read again", "scope": "system_updates"},
+  "verdict_rereading_under": {"text": "It started after its last reading of {$at :datetime style=numeric}.", "scope": "system_updates"},
+  "list_restarting": {"text": "Restarting", "scope": "system_updates"},
+  "list_rereading": {"text": "Being read again", "scope": "system_updates"},
+  "read_restarting": {"text": "under way, ordered {$at :datetime style=numeric}", "scope": "system_updates"},
+  "read_rereading": {"text": "the server started after its last reading, so what is said here is of before that", "scope": "system_updates"}
 }

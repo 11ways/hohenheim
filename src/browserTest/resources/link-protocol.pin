@@ -41,6 +41,7 @@ decided 70c9c75a735e8998 ignores a new field left_site_files of the shared kind 
 decided b5d662d0deefb010 ignores (pinned late: they landed unpinned) three plan keys sent only when given: routes, what each moved name routes (an older target ignores it and judges by the name, a newer one does so too when none is given), sharers, the addresses that go along as they serve the same names (an older target's ticket answers it does not carry them, and the move is refused in words before anything stops), and slugs, the internal names a sign-in permission is named by (an older target ignores them and judges them at its landing); and a new field unanswered_since of the shared kind hohenheim:server, since when its daemon cannot be asked: an older master keeps it in the held document and reads nothing of it; a newer master holding a row of an older server finds it empty
 decided 61d2cd15de8ad188 ignores three new fields of the shared kind hohenheim:network, what its apps reach over the VPN (vpn_reaches), the ranges a route leads to now (vpn_reach_ranges) and the ids of the access made for them (vpn_reach_policies), and the new field vpn_routes of the shared kind hohenheim:network_member, the ranges an app was last given: an older master keeps them in the held document and reads nothing of them; a newer master holding a row of an older server finds them empty, a network reaching nothing over the VPN
 decided 70408c493a7cc539 ignores a new carried read hohenheim:server_system (an older managed server answers it as one it does not serve, which the page says as not known on that build) and four new fields of a kept server, security_updates, security_updates_at, security_updates_set_at and system: an older build drops a field it does not know, and one that a server does not send reads as never set and never read
+decided 883f16ed78e7adca ignores two new keys of the carried read hohenheim:server_system, rereading (its server started after its last reading) and restarting (when the restart under way was ordered): an older master draws the last reading as before, and a server that does not send them reads as neither
 shape call /api/cluster/ask
 shape call /api/cluster/call
 shape call /api/cluster/challenge
@@ -83,7 +84,7 @@ shape carried read hohenheim:server_speed kind=run askedBy folder id machine out
 shape carried read hohenheim:server_speed weekly hour minute weekday
 shape carried read hohenheim:server_system kind=piece text
 shape carried read hohenheim:server_system kind=run askedBy choice endedAt id outcome packages reason startedAt story trigger
-shape carried read hohenheim:server_system kind=system nightly nightlyAt readAt trouble triedAt
+shape carried read hohenheim:server_system kind=system nightly nightlyAt readAt rereading restarting trouble triedAt
 shape carried read hohenheim:server_system parts state installed rehearse
 shape join body base_url build code key name protocol ticket token
 shape join refusal busy

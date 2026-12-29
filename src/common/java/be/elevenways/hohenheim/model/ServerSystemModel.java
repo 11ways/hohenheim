@@ -55,6 +55,18 @@ public class ServerSystemModel extends Model {
     /** Why the last ask came to nothing, in its own words; null when it answered. */
     public static final TextField TROUBLE = SCHEMA.addField(TextField.builder().name("trouble").nullable(true).build());
 
+    /** The start of the machine it was said in, by the id its kernel made then; null when it did not say it. */
+    public static final StringField READ_BOOT = SCHEMA.addField(StringField.builder().name("read_boot").nullable(true).build());
+
+    /** The start the machine was last seen in: another than READ_BOOT, and what it said is of before. */
+    public static final StringField SEEN_BOOT = SCHEMA.addField(StringField.builder().name("seen_boot").nullable(true).build());
+
+    /** The start an ordered restart ends, null while none is ordered. */
+    public static final StringField RESTART_BOOT = SCHEMA.addField(StringField.builder().name("restart_boot").nullable(true).build());
+
+    /** When it was ordered. */
+    public static final DateTimeField RESTART_AT = SCHEMA.addField(DateTimeField.builder().name("restart_at").nullable(true).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

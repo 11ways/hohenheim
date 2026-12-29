@@ -101,6 +101,7 @@ import be.elevenways.constateur.Json;
 import be.elevenways.constateur.ReferenceTable;
 import be.elevenways.constateur.Workload;
 import be.elevenways.zenit.browsertest.ShownText;
+import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
@@ -463,7 +464,8 @@ class LinkedServersJourneyTest {
             assertThat(typed.statusCode()).as("step 2: the master's page of Kuifje's app").isEqualTo(200);
             assertThat(typed.body()).as("step 2: Kuifje's app, by Kuifje's facts").contains("later-site")
                 .contains("Kuifje").doesNotContain(OWN_SITE)
-                .contains("Protection, Traffic, Access log, Revisions, History and Access wait");
+                .contains("Protection, Traffic, Access log, " + english(CmsMicrocopy.of("revisions"))
+                    + ", History and Access wait");
             assertThat(pagesLinked(typed.body(), "/admin/" + HohenheimSlugs.SITES + "/" + peer + "-" + made))
                 .as("step 2: the overview, the Addresses tab, the kept redirects and the Move tab, no other")
                 .containsExactlyInAnyOrder(RecordOverview.SLUG, SiteParts.DOMAINS_TAB, HohenheimSlugs.REDIRECTS,

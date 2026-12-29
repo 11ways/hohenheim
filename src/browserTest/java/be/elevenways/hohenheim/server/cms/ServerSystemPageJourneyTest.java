@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.system.SystemHeld;
+import be.elevenways.hohenheim.server.host.system.SystemStarts;
 import be.elevenways.hohenheim.server.host.system.SystemState;
 import be.elevenways.hohenheim.server.host.system.SystemUpdates;
 import be.elevenways.hohenheim.test.FixtureRows;
@@ -631,6 +632,25 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[data-hh-system-under]").textContent()).as("step 12")
                 .matches("It last answered \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}\\. What it last said: Restart needed\\.");
             shoot("managed-silent");
+
+            // 12d. A restart ordered there: said here while that server is away, then that it is read again, and both
+            //      by themselves.
+            PeerCalls.SEAM.restoreInstalled(new Loopback(true, pressed));
+            says(RESTART);
+            open(key);
+            verdict("restart", "Kuifje needs a restart");
+            assertThat(SystemStarts.ordered(server())).as("step 12d: ordered").isTrue();
+            tells(kuifje);
+            verdict("restarting", "Kuifje is restarting");
+            assertThat(page.locator("[data-hh-system-verdict] button").count()).as("step 12d: nothing more to press").isZero();
+            shoot("managed-restarting");
+            this.helper.boot = "00000000-0000-0000-0000-000000000002";
+            SystemStarts.lookHere();
+            tells(kuifje);
+            verdict("rereading", "Kuifje is being read again");
+            says(FINE);
+            tells(kuifje);
+            verdict("fine", "Kuifje is up to date");
         } finally {
             PeerCalls.SEAM.restoreInstalled(carrier);
             for (Row linked : Models.get(LinkedServerModel.class).find().all()) {

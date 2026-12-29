@@ -261,6 +261,12 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
     private static @NonNull SystemCard silent(@NonNull PanelRequest request, @NonNull KeptRow held,
                                               @NonNull String name) {
         SystemSummary told = held.readable() ? SystemSummary.of(held) : null;
+        if (told != null && told.restarting() != null) {
+            return onlySaying(null, new SystemCard.Verdict("restarting", "rotate", BadgeVariant.INFO,
+                request.access().text(words("verdict_restarting").withArg("server", name)), request.access().text(
+                    words("verdict_restarting_under").withArg("at", told.restarting())), null, null,
+                SystemCard.Proof.PLAIN, null));
+        }
         List<Microcopy> last = new ArrayList<>();
         if (told != null && told.restart()) {
             last.add(words("list_restart"));
@@ -277,15 +283,27 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
             under.add(request.access().text(words("silent_told").withArg("what", String.join(", ",
                 last.stream().map(request.access()::text).toList()))));
         }
-        return new SystemCard(holder == null ? null : LinkedServerParts.checkButton(request, holder.key(),
+        return onlySaying(holder == null ? null : LinkedServerParts.checkButton(request, holder.key(),
             words("look_again"), CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.HOSTS, keyOf(held),
                 HohenheimSlugs.Tab.SYSTEM).toUrl()),
             new SystemCard.Verdict("silent", "circle-question", BadgeVariant.WARNING,
                 request.access().text(words("verdict_silent").withArg("server", name)), String.join(" ", under), null,
-                null, SystemCard.Proof.PLAIN, null), null, List.of(), null, List.of(), null, "", List.of());
+                null, SystemCard.Proof.PLAIN, null));
+    }
+
+    /** @return the tab of a server of which nothing more is said than this */
+    private static @NonNull SystemCard onlySaying(@Nullable InvokeActionState check,
+                                                  SystemCard.@NonNull Verdict verdict) {
+        return new SystemCard(check, verdict, null, List.of(), null, List.of(), null, "", List.of());
     }
 
     private static @NonNull SystemCard card(@NonNull Seen seen) {
+        Instant restarting = seen.view().restarting();
+        if (restarting != null) {
+            return onlySaying(null, plain(seen, "restarting", "rotate", BadgeVariant.INFO,
+                seen.named("verdict_restarting"), seen.text(words("verdict_restarting_under")
+                    .withArg("at", restarting)), null, null, null));
+        }
         SystemState state = seen.view().state();
         SystemState.Packages packages = state == null ? null : state.packages();
         SystemHeld.Run going = seen.view().runs().stream().filter(run -> run.outcome() == SystemOutcome.RUNNING)
@@ -296,6 +314,9 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
             going = ended;
         } else if (ended != null && packages != null) {
             packages = packages.without(wentIn(ended));
+        }
+        if (going == null && seen.view().rereading()) {
+            return onlySaying(action(seen, CHECK, null, null), rereading(seen));
         }
         SystemCard.Verdict verdict = going != null ? null : verdict(seen, state, packages);
         return new SystemCard(action(seen, CHECK, null, null), verdict, going == null ? null : running(seen, going),
@@ -329,6 +350,15 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
         ended.story().failed().forEach(left -> names.remove(left.name()));
         ended.story().left().forEach(left -> names.remove(left.name()));
         return names;
+    }
+
+    /** @return what stands of a server that started after its last reading, which is said of no present state */
+    private static SystemCard.@NonNull Verdict rereading(@NonNull Seen seen) {
+        SystemHeld.View view = seen.view();
+        String under = seen.text(words("verdict_rereading_under").withArg("at", Objects.requireNonNull(view.readAt())));
+        return plain(seen, "rereading", "rotate", BadgeVariant.INFO, seen.named("verdict_rereading"),
+            view.trouble() == null || view.triedAt() == null ? under : under + " " + seen.text(words("unread_silent")
+                .withArg("at", view.triedAt()).withArg("reason", SystemWords.reason(view.trouble()))), null, null, null);
     }
 
     private static SystemCard.@NonNull Verdict verdict(@NonNull Seen seen, @Nullable SystemState state,

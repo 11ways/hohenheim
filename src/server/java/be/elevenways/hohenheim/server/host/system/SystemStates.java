@@ -74,6 +74,9 @@ public final class SystemStates {
             marks.put("read", read == null ? null : read.toEpochMilli());
             marks.put("tried", system == null || system.get(ServerSystemModel.TRIED_AT) == null ? null
                 : system.get(ServerSystemModel.TRIED_AT).toEpochMilli());
+            Instant restarting = SystemStarts.restartingSince(system);
+            marks.put("rereading", SystemStarts.stale(system));
+            marks.put("restarting", restarting == null ? null : restarting.toEpochMilli());
             marks.put("run", run == null ? null : run.get(SystemUpdateRunModel.ID));
             marks.put("outcome", run == null ? null : run.get(SystemUpdateRunModel.OUTCOME));
             marks.put("said", run == null ? 0 : SystemUpdates.storyOf(run).size());

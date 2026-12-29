@@ -24549,6 +24549,7 @@
   "restart_order_then": {"text": "{$ordered}, daarna samen: {$together}", "scope": "server_overview"},
   "restart_started": {"text": ".match {$count :integer}\none {{{$server} herstart over 10 seconden. Zijn 1 app stopt en komt terug: {$order}.}}\n* {{{$server} herstart over 10 seconden. Zijn {$count} apps stoppen en komen terug in hun startvolgorde: {$order}.}}", "scope": "server_overview"},
   "restart_started_empty": {"text": "{$server} herstart over 10 seconden. Er draait geen app op.", "scope": "server_overview"},
+  "restart_going": {"text": "{$server} is al aan het herstarten.", "scope": "server_overview"},
   "restart_server_description": {"text": "Herstart deze server via zijn bevoorrechte helper, tien seconden later: zijn apps stoppen en komen terug in hun startvolgorde. Enkel voor beheerders; niets herstart een server vanzelf.", "scope": "hohenheim"},
   "server_restart_refused": {"text": "De server kon niet herstart worden", "scope": "violations"},
   "server_restart_refused_said": {"text": "{$server} werd niet herstart: {$said}", "scope": "violations"},
@@ -28608,5 +28609,13 @@
   "stays_down": {"text": "{$service} startte niet opnieuw.", "scope": "system_updates"},
   "kernel_waits": {"text": "Kernel {$kernel} is geïnstalleerd", "scope": "system_updates"},
   "last_install_wrong": {"text": "De laatste installatie liep niet goed af", "scope": "system_updates"},
-  "packages_damaged": {"text": "Het pakketsysteem heeft Herstel nodig", "scope": "system_updates"}
+  "packages_damaged": {"text": "Het pakketsysteem heeft Herstel nodig", "scope": "system_updates"},
+  "verdict_restarting": {"text": "{$server} is aan het herstarten", "scope": "system_updates"},
+  "verdict_restarting_under": {"text": "Gevraagd {$at :datetime style=numeric}. Deze pagina gaat vanzelf verder zodra hij terug is.", "scope": "system_updates"},
+  "verdict_rereading": {"text": "{$server} wordt opnieuw gelezen", "scope": "system_updates"},
+  "verdict_rereading_under": {"text": "Hij startte na de laatste lezing van {$at :datetime style=numeric}.", "scope": "system_updates"},
+  "list_restarting": {"text": "Aan het herstarten", "scope": "system_updates"},
+  "list_rereading": {"text": "Wordt opnieuw gelezen", "scope": "system_updates"},
+  "read_restarting": {"text": "bezig, gevraagd {$at :datetime style=numeric}", "scope": "system_updates"},
+  "read_rereading": {"text": "de server startte na de laatste lezing, dus wat hier staat is van daarvoor", "scope": "system_updates"}
 }

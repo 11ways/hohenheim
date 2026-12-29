@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.SystemUpdateRunModel;
 import be.elevenways.hohenheim.server.cms.SystemOperations;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.host.ServerRestart;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.host.StandInShells;
 import be.elevenways.hohenheim.test.host.StandInUpdates;
@@ -82,6 +83,19 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
             .where(HostAlertLatchModel.SERVER_ID.eq(HostModel.localHostId()))
             .and(HostAlertLatchModel.SUBJECT.eq("system:" + key)).first();
         return row == null ? "none" : row.get(HostAlertLatchModel.JUDGED);
+    }
+
+    private static @NonNull SystemSummary summary() {
+        return Objects.requireNonNull(SystemSummary.of(server()));
+    }
+
+    /** @return what the assistant's read says of this server's updates, a line each */
+    private static @NonNull String said() {
+        String key = String.valueOf(HostModel.localHostId());
+        StringBuilder said = new StringBuilder();
+        TenantConduits.as(null, () -> SystemOperations.readLines(List.of(key), TenantConduits.operator()).get(key)
+            .forEach(line -> said.append(line.name()).append(": ").append(line.value()).append('\n')));
+        return said.toString();
     }
 
     /** @return a new server on a machine of its own */
@@ -362,6 +376,63 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
                 .isFalse();
             assertThat(TenantConduits.operator().text(SystemOperations.sentence(SystemHeld.of(server()).state())))
                 .as("step 13: in words").isEqualTo("Arch Linux: Hohenheim cannot read this system's updates.");
+
+            // 14. It restarts, by whatever hand: from then on nothing claims that the restart is still needed, on its
+            //     record, in its lines or by an alert, until it is read again, which the next minute does.
+            helper.state = waiting.replace("@@ lists\n", "6.12.122+deb13-amd64\n@@ lists\n")
+                .replace("6.12.121+deb13-amd64\n", "6.12.38+deb13-amd64\n");
+            SystemUpdates.setNightly(server(), false, null);
+            SystemUpdates.refresh(server(), false);
+            assertThat(summary().restart()).as("step 14: a newer kernel waits").isTrue();
+            assertThat(latch("restart")).as("step 14: told").isEqualTo("trouble");
+            Instant before = SystemHeld.of(server()).readAt();
+            SystemStarts.lookHere();
+            assertThat(summary().rereading()).as("step 14: a start of Hohenheim alone is none of the machine").isFalse();
+            helper.boot = "00000000-0000-0000-0000-000000000002";
+            helper.answers = true;
+            SystemStarts.lookHere();
+            assertThat(summary().restart()).as("step 14: THE ASSERTION, no longer claimed").isFalse();
+            assertThat(summary().rereading()).as("step 14: said as what it is").isTrue();
+            assertThat(SystemHeld.of(server()).rereading()).as("step 14: and on its page").isTrue();
+            assertThat(said()).as("step 14: and by the assistant's read").contains("being read again")
+                .doesNotContain("updates restart");
+            assertThat(latch("restart")).as("step 14: an old reading ends no alert either").isEqualTo("trouble");
+            helper.state = helper.state.replace("6.12.38+deb13-amd64\n6.12.38", "6.12.122+deb13-amd64\n6.12.38");
+            minute();
+            SystemHeld.View again = SystemHeld.of(server());
+            assertThat(again.rereading()).as("step 14: read").isFalse();
+            assertThat(Objects.requireNonNull(again.readAt())).as("step 14: anew").isAfterOrEqualTo(before);
+            assertThat(Objects.requireNonNull(again.state()).restartNeeded()).as("step 14: it runs the new one")
+                .isFalse();
+            assertThat(latch("restart")).as("step 14: over, once that was read").isEqualTo("fine");
+
+            // 15. A restart is ordered here: said while it is under way, and a second press asks for nothing. One the
+            //     machine never made is no longer said after its time.
+            ServerRestart.restart(server());
+            assertThat(SystemHeld.of(server()).restarting()).as("step 15: under way").isNotNull();
+            assertThat(said()).as("step 15: and in its lines").contains("updates restart: under way");
+            assertThat(TenantConduits.operator().text(ServerRestart.restart(server()))).as("step 15: pressed again")
+                .endsWith("is restarting already.");
+            assertThat(helper.restarts).as("step 15: THE ASSERTION, one restart").isEqualTo(1);
+            clock(14, "05:00");
+            minute();
+            assertThat(SystemHeld.of(server()).restarting()).as("step 15: it did not restart").isNull();
+            assertThat(summary().restarting()).as("step 15: nor does its record say so").isNull();
+
+            // 16. One that does not answer after its start is asked again, and says why it is not read.
+            helper.boot = "00000000-0000-0000-0000-000000000003";
+            SystemStarts.lookHere();
+            String whole = helper.state;
+            helper.state = "cut off";
+            minute();
+            assertThat(SystemHeld.of(server()).trouble()).as("step 16: why").isEqualTo("broke-off");
+            long reads = helper.count("updates-read");
+            minute();
+            assertThat(helper.count("updates-read")).as("step 16: not every minute").isEqualTo(reads);
+            helper.state = whole;
+            clock(14, "05:11");
+            minute();
+            assertThat(SystemHeld.of(server()).rereading()).as("step 16: read in the end").isFalse();
         } finally {
             letGo.countDown();
             SystemUpdates.awaitAsked(Duration.ofSeconds(20));
