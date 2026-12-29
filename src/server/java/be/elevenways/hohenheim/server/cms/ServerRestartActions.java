@@ -5,7 +5,6 @@ import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
-import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.ServerRestart;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -16,6 +15,7 @@ import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -23,7 +23,9 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 /**
  * Restart a server: the one operation that restarts a machine (ServerRestart holds the mechanism), asked on the
  * server's record with the apps that stop and the order they come back in, and by the power tool with the server's
- * code. Operators only; nothing restarts a server by itself or as part of another action.
+ * code. Operators only; nothing restarts a server by itself or as part of another action. A linked server's is ordered
+ * over the link and run by that Hohenheim itself, once per press: its answer leaves before the machine goes, and one
+ * that does not arrive is said as not known, never pressed again by itself.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -35,7 +37,7 @@ final class ServerRestartActions {
         .icon(Icon.of("power-off"))
         .verb(HohenheimVerbs.RESTART)
         .result(Microcopy.class)
-        .facts(OperationFact.REACHES_OUTSIDE)
+        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
         .command(CmsCommands.EXTERNAL)
         .register();
 
@@ -61,13 +63,15 @@ final class ServerRestartActions {
             .style(ActionStyle.DESTRUCTIVE)
             .inlineInRow(false)
             .confirmation(asked)
+            // The apps of a server another Hohenheim keeps are not looked up here: its id names another server's.
             .dynamicConfirmation(server -> ConfirmationSpec.of(named(server), named(server),
-                ServerRestart.question(server), ActionStyle.DESTRUCTIVE))
+                server instanceof HeldRow ? HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_question_any")
+                    : ServerRestart.question(server), ActionStyle.DESTRUCTIVE))
             .build();
     }
 
     /** @return "Restart Lambik": the button, the dialog's title and its confirm button */
     static @NonNull Microcopy named(@NonNull Row server) {
-        return HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_named").withArg("server", ServerPrograms.nameOf(server));
+        return HohenheimMicrocopy.SERVER_OVERVIEW.of("restart_named").withArg("server", SystemTab.nameOf(server));
     }
 }

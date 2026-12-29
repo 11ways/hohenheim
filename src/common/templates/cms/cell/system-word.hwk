@@ -1,5 +1,10 @@
-{#- What a server's own system waits for, beside its state in the Servers list (LinkedServerParts). -#}
+{#- What a server's own system waits for, beside its state in the Servers list (LinkedServerParts), and the way
+    to its System tab. -#}
 {% declare value: SystemWordCell %}
 {% if value != null %}
+{% if value.url != null %}
+<a class="hh-system-word" href={% value.url %}><pl-badge variant="warning" icon={% value.icon %}>{{ value.label }}</pl-badge></a>
+{% else %}
 <pl-badge class="hh-system-word" variant="warning" icon={% value.icon %}>{{ value.label }}</pl-badge>
+{% /if %}
 {% /if %}

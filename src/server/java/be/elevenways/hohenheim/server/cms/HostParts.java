@@ -316,8 +316,9 @@ public final class HostParts {
     private static final Icon HOST_ICON = Icon.of("server");
 
     /**
-     * The server records of the servers this one manages, as it keeps them: opened on this page for their Speed tab
-     * alone, its measuring run where that machine lives (SpeedOperations); the Servers list stays this server's own.
+     * The server records of the servers this one manages, as it keeps them: opened on this page for their Speed and
+     * System tabs, whose presses run where that machine lives, under the strip that server's page in the Servers list
+     * shows too (SameServerTab); the Hosts list stays this server's own.
      */
     private static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("server"),
             access -> List.copyOf(ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID)),
@@ -374,7 +375,8 @@ public final class HostParts {
                 }).build())
             .list(hostList(tableSpec()))
             .reads(ResourceReads.rows().mapCells((row, column) -> "host_status".equals(column.name())
-                    ? statusCellOf(row) : null)
+                    ? statusCellOf(row) : HostModel.NAME.getName().equals(column.name()) && local(row)
+                    ? SystemTab.nameOf(row) : null)
                 // The server Hohenheim itself runs on is the row "local", a linked one's too: named as that server is.
                 .titles(rows -> {
                     int controllerId = HostModel.localHostId();
@@ -401,7 +403,7 @@ public final class HostParts {
 
     /** @return the server's tabs; its networks of its own are a band on its overview (HostOverviewState) */
     private static @NonNull List<RecordTab<Row>> tabs() {
-        return List.of(RecordOverview.<Row>fields(RecordOverview.SLUG,
+        return List.of(LinkedServerPage.overviewOfHeld(), RecordOverview.<Row>fields(RecordOverview.SLUG,
                 HohenheimMicrocopy.SERVER.of("overview")).withoutFields().widgets(HostOverviewState::widgets),
             new HostMediaTab(), new ServerScreenActions.Tab(), new SpeedTab(), new SystemTab(),
             new ServerPackagesPage(), new MakePoolPage(),

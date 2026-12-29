@@ -598,6 +598,7 @@ public final class SystemUpdates {
         Map<String, Row> stamps = byMachine(Models.get(ServerSystemModel.class).find().noCache().only(
             ServerSystemModel.MACHINE, ServerSystemModel.READ_AT, ServerSystemModel.TRIED_AT,
             ServerSystemModel.FIRST_READ_AT).all());
+        Map<String, Row> newest = newestOf(machines.keySet());
         Instant now = Now.instant();
         Map<String, Instant> nights = new LinkedHashMap<>();
         int acted = 0;
@@ -618,12 +619,20 @@ public final class SystemUpdates {
                 : slot(machine.getValue(), stored, now);
             if (slot != null) {
                 nights.put(key, slot);
-            } else if (stored == null || before(stored.get(ServerSystemModel.READ_AT), now.minus(DAILY))
+            } else if (stored == null || (before(stored.get(ServerSystemModel.READ_AT), now.minus(DAILY))
+                    || endedAfter(newest.get(key), stored.get(ServerSystemModel.READ_AT)))
                     && before(stored.get(ServerSystemModel.TRIED_AT), now.minus(AGAIN))) {
                 acted += asked(key, server, () -> reread(server, true)) ? 1 : 0;
             }
         }
         return nights.isEmpty() ? acted : acted + night(nights, machines, stamps, now);
+    }
+
+    /** @return whether an install ended there that the reading does not know, its follower stopped before that */
+    private static boolean endedAfter(@Nullable Row run, @Nullable Instant read) {
+        Instant ended = run == null || SystemOutcome.SKIPPED.key().equals(run.get(SystemUpdateRunModel.OUTCOME)) ? null
+            : run.get(SystemUpdateRunModel.ENDED_AT);
+        return ended != null && before(read, ended);
     }
 
     /** The minute's work on the machines whose night it is, by when it began. */

@@ -175,8 +175,9 @@ final class AptPackages implements PackageManager {
             String by = entry.get("Requested-By");
             changes.addFirst(new SystemState.Change(logged(entry.get("Start-Date"), zone),
                 by == null ? null : by.replaceFirst(" \\(\\d+\\)$", ""), command.contains("unattended-upgrade"),
-                names(entry.get("Upgrade")), names(entry.get("Install")), names(entry.get("Remove")),
-                entry.get("Error")));
+                names(entry.get("Upgrade"), entry.get("Reinstall")),
+                names(entry.get("Install")), names(entry.get("Remove"), entry.get("Purge")),
+                names(entry.get("Downgrade")), entry.get("Error")));
         }
         return List.copyOf(changes.subList(0, Math.min(CHANGES, changes.size())));
     }
@@ -189,12 +190,14 @@ final class AptPackages implements PackageManager {
         }
     }
 
-    /** @return the packages of one line of the log: "name:amd64 (1, 2), other:all (3, 4)" */
-    private static @NonNull List<String> names(@Nullable String line) {
+    /** @return the packages of these lines of the log, each "name:amd64 (1, 2), other:all (3, 4)" */
+    private static @NonNull List<String> names(@Nullable String @NonNull ... lines) {
         List<String> names = new ArrayList<>();
-        if (line != null) {
-            for (String each : line.split("\\), ")) {
-                names.add(each.split("[: ]", 2)[0]);
+        for (String line : lines) {
+            if (line != null) {
+                for (String each : line.split("\\), ")) {
+                    names.add(each.split("[: ]", 2)[0]);
+                }
             }
         }
         return List.copyOf(names);

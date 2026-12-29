@@ -970,6 +970,14 @@
         }
     }
 
+    a.hh-system-word {
+        text-decoration: none;
+
+        &:hover {
+            text-decoration: underline;
+        }
+    }
+
     .hh-system-name,
     .hh-system-version {
         white-space: nowrap;

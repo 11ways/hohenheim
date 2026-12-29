@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.host.system.SystemStory;
 import be.elevenways.hohenheim.server.host.system.SystemUpdates;
 import be.elevenways.hohenheim.server.host.system.SystemWords;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.Operation;
@@ -88,6 +89,12 @@ public final class SystemOperations {
     public static final StringField PART = StringField.builder("part")
         .label(HohenheimMicrocopy.SYSTEM_UPDATES.of("part")).help(HohenheimMicrocopy.SYSTEM_UPDATES.of("part_help"))
         .build();
+
+    /** What an install can be of; the others are the repairs' own. */
+    private static final Map<String, SystemUpdates.Choice> INSTALLS = Map.of(
+        SystemUpdates.Choice.SECURITY.key(), SystemUpdates.Choice.SECURITY,
+        SystemUpdates.Choice.ALL.key(), SystemUpdates.Choice.ALL,
+        SystemUpdates.Choice.PACKAGE.key(), SystemUpdates.Choice.PACKAGE);
 
     private static final String UPDATES = "updates";
     private static final String INSTALLED = "installed";
@@ -175,13 +182,10 @@ public final class SystemOperations {
             return sentence(state);
         });
         OperationHandlers.attach(INSTALL).availability((server, access) -> free(server))
+            .preflight((server, asked) -> choiceOf(asked))
             .handle(call -> {
                 Install asked = Objects.requireNonNull(call.input());
-                SystemUpdates.Choice choice = SystemUpdates.Choice.ofKey(asked.choice());
-                if (choice == SystemUpdates.Choice.MEND || choice == SystemUpdates.Choice.DATABASE) {
-                    throw Violations.ofField(CHOICE.getInputName(), asked.choice(), words("choice_unknown"));
-                }
-                return run(call, choice, asked.package_name());
+                return run(call, choiceOf(asked), asked.package_name());
             });
         OperationHandlers.attach(REPAIR).availability((server, access) -> free(server))
             .handle(call -> run(call, SystemUpdates.Choice.MEND, null));
@@ -199,6 +203,23 @@ public final class SystemOperations {
     }
 
     private SystemOperations() {
+    }
+
+    /**
+     * @return what an install was asked of
+     * @throws Violations when it names none of the three, one package without its name, or a name beside another choice
+     */
+    private static SystemUpdates.@NonNull Choice choiceOf(@NonNull Install asked) {
+        SystemUpdates.Choice choice = INSTALLS.get(asked.choice() == null ? "" : asked.choice());
+        if (choice == null) {
+            throw Violations.ofField(CHOICE.getInputName(), asked.choice(), words("choice_unknown"));
+        }
+        boolean named = asked.package_name() != null && !asked.package_name().isBlank();
+        if (named != (choice == SystemUpdates.Choice.PACKAGE)) {
+            throw Violations.ofField(PACKAGE.getInputName(), asked.package_name(),
+                words(named ? "package_unasked" : "package_missing"));
+        }
+        return choice;
     }
 
     private static OperationSteps.@NonNull Step step(@NonNull String key) {
@@ -283,11 +304,24 @@ public final class SystemOperations {
                 : words("done_mended").withArg("count", story.mended().size());
             case "fetch" -> story.bytes() == null ? words("done_fetched_unsized").withArg("count", story.total())
                 : words("done_fetched").withArg("count", story.total()).withArg("bytes", story.bytes());
-            case "install" -> words("done_installed").withArg("count", story.total() - story.failed().size())
-                .withArg("failed", story.failed().size());
-            default -> words("done_again").withArg("count", story.again().size())
-                .withArg("waits", story.waits().size());
+            case "install" -> counted("done_installed", story.total() - story.failed().size(), "done_not_in",
+                story.failed().size(), "done_installed");
+            default -> counted("done_again", story.again().size(), "done_again_waits", story.waits().size(),
+                "done_again_none");
         };
+    }
+
+    /** @return both counts in words, one of nothing left unsaid; {@code none} when there is neither */
+    private static @NonNull Microcopy counted(@NonNull String first, int count, @NonNull String second, int others,
+                                              @NonNull String none) {
+        List<Microcopy> said = new ArrayList<>();
+        if (count > 0) {
+            said.add(words(first).withArg("count", count));
+        }
+        if (others > 0) {
+            said.add(words(second).withArg("count", others));
+        }
+        return said.isEmpty() ? words(none).withArg("count", 0) : Microcopy.list(said, ListStyle.UNITS);
     }
 
     /** @return the one sentence of a server's state: what waits, or that nothing does, or that it is not known */
@@ -299,9 +333,11 @@ public final class SystemOperations {
         if (packages == null) {
             return words("no_packages").withArg("system", state.os() == null ? "" : state.os());
         }
-        return words(packages.updates().isEmpty() ? "up_to_date" : "waiting")
-            .withArg("system", state.os() == null ? "" : state.os())
-            .withArg("security", packages.security().size()).withArg("others", packages.others().size());
+        int security = packages.security().size();
+        int others = packages.others().size();
+        return words(security + others == 0 ? "up_to_date" : others == 0 ? "waiting_security"
+            : security == 0 ? "waiting_others" : "waiting").withArg("system", state.os() == null ? "" : state.os())
+            .withArg("count", security + others).withArg("security", security).withArg("others", others);
     }
 
     /** @return per server key, the lines its read says of its updates; nothing for anyone but an operator */

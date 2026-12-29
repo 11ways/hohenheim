@@ -317,7 +317,8 @@ class HostsPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(say(item.action())).as("step 2: offering a fresh check").isEqualTo("Check again");
             assertThat(item.target().toUrl()).as("step 2: on the host's Overview, never its Configuration form")
                 .isEqualTo("/admin/" + HohenheimSlugs.HOSTS + "/" + stale + "/open");
-            String stalePage = adminGet("/admin/" + HohenheimSlugs.HOSTS + "/" + stale + "/page/overview").body();
+            String stalePage = rendered(adminGet("/admin/" + HohenheimSlugs.HOSTS + "/" + stale
+                + "/page/overview").body());
             assertThat(stalePage).as("step 2: the host page wears the same state").contains("Cannot take new apps")
                 .doesNotContain("Takes new apps");
             assertThat(stalePage).as("step 2: its capacity says when memory was last measured")

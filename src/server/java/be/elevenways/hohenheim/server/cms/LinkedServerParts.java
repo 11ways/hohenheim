@@ -24,6 +24,7 @@ import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.common.routing.ReturnPath;
 import be.elevenways.zenit.cms.server.panel.PanelActionOffers;
 import be.elevenways.zenit.cms.server.render.action.RowOffer;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -127,11 +128,12 @@ public final class LinkedServerParts {
      * @param sites      how many sites that server holds, as it last said; null before it said
      * @param link       where its link stands, this server's own row reachable
      * @param system     what its own machine's updates wait for, as it last said; null before it said
+     * @param machine    the key its own machine's page stands under in Hosts, null while its record is not kept here
      */
     public record ServerRow(@NonNull String key, @NonNull String name, @Nullable Microcopy note,
                             @NonNull RecordHealth state, @Nullable String version, @Nullable Instant lastAnswer,
                             @Nullable Integer apps, @Nullable Integer sites, @NonNull LinkState link,
-                            @Nullable SystemSummary system) {
+                            @Nullable SystemSummary system, @Nullable String machine) {
 
         /** @return whether this is this server's own row */
         public boolean own() {
@@ -283,7 +285,11 @@ public final class LinkedServerParts {
                 // and Remove as buttons.
                 .chrome(ListChrome.MINIMAL.withVerbInHeader(true).withVerbInClusterHeading(true)
                     .withRowActionKept(true))
-                .rowLinkToTab(RecordOverview.SLUG)
+                // One place per server: this one has its full page under Hosts; a linked one its page here, whose tabs
+                // lead on to what is known of its machine.
+                .rowLink((row, request) -> row.own() && row.machine() != null
+                    ? CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.HOSTS, row.machine(), RecordOverview.SLUG)
+                    : CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.SERVERS, row.key(), RecordOverview.SLUG))
                 .widgetsBelow(LinkedServerParts::joinCard)
                 .build())
             .reads(ResourceReads.<ServerRow>typed(ServerRow::key)
@@ -293,7 +299,7 @@ public final class LinkedServerParts {
                 .title(row -> Microcopy.literalOrNull(row.name())))
             // One verdict for the list's state and why columns and the pill beside a server's name on its page.
             .health(ResourceHealth.<ServerRow>of((row, access) -> row.state()).besideTitle())
-            .tabs(ResourceTabs.of(List.of(LinkedServerPage.overview(), new LinkedServerPage.Remembered())))
+            .tabs(ResourceTabs.of(LinkedServerPage.tabs()))
             .actions(List.of(offerJoinAction(), addAction(), checkAction(), removeAction()))
             .build();
     }
@@ -403,7 +409,7 @@ public final class LinkedServerParts {
     static @NonNull List<ServerRow> rows() {
         List<ServerRow> rows = new ArrayList<>();
         rows.add(ownRow());
-        Map<String, SystemSummary> told = systemsTold();
+        Map<String, Machine> told = machinesTold();
         for (Row linked : LinkedServers.all()) {
             rows.add(rowOf(linked, told));
         }
@@ -417,30 +423,35 @@ public final class LinkedServerParts {
         return new ServerRow(OWN_KEY, LinkedServers.ownName(),
             HohenheimMicrocopy.LINKED_SERVER.of("linked_server_this_server"), LinkState.ownVerdict(),
             LinkedServers.ownVersion(), null,
-            counts.apps(), counts.sites(), LinkState.REACHABLE, own == null ? null : SystemSummary.of(own));
+            counts.apps(), counts.sites(), LinkState.REACHABLE, own == null ? null : SystemSummary.of(own),
+            own == null ? null : String.valueOf((Object) own.get(HostModel.ID)));
     }
 
-    /** @return what each linked server last told of its own machine's updates, by its key, read at once for all */
-    private static @NonNull Map<String, SystemSummary> systemsTold() {
-        Map<String, SystemSummary> told = new HashMap<>();
+    /** A linked server's own machine: its key under Hosts, and what it last told of its updates. */
+    private record Machine(@NonNull String key, @Nullable SystemSummary system) {
+    }
+
+    /** @return each linked server's own machine as it last told it, by that server's key, read at once for all */
+    private static @NonNull Map<String, Machine> machinesTold() {
+        Map<String, Machine> told = new HashMap<>();
         for (KeptRow kept : ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID)) {
-            SystemSummary system = kept.readable() && ServerMachines.LOCAL.equals(ServerMachines.keyOf(kept))
-                ? SystemSummary.of(kept) : null;
-            if (system != null) {
-                told.put(kept.peer(), system);
+            if (ServerMachines.LOCAL.equals(ServerMachines.keyOf(kept))) {
+                told.put(kept.peer(), new Machine(kept.listKey(), kept.readable() ? SystemSummary.of(kept) : null));
             }
         }
         return told;
     }
 
-    private static @NonNull ServerRow rowOf(@NonNull Row linked, @NonNull Map<String, SystemSummary> told) {
+    private static @NonNull ServerRow rowOf(@NonNull Row linked, @NonNull Map<String, Machine> told) {
+        Machine machine = told.get(ClusterRecords.peerKey(linked));
         return new ServerRow(String.valueOf((Object) linked.get(LinkedServerModel.ID)),
             String.valueOf((Object) linked.get(LinkedServerModel.NAME)),
             LinkedServers.roleOf(linked) == LinkRole.MANAGED_BY
                 ? HohenheimMicrocopy.LINKED_SERVER.of("linked_server_manages_this") : null,
             LinkState.verdict(linked), linked.get(LinkedServerModel.BUILD),
             linked.get(LinkedServerModel.LAST_SEEN_AT), linked.get(LinkedServerModel.APPS),
-            linked.get(LinkedServerModel.SITES), LinkState.of(linked), told.get(ClusterRecords.peerKey(linked)));
+            linked.get(LinkedServerModel.SITES), LinkState.of(linked),
+            machine == null ? null : machine.system(), machine == null ? null : machine.key());
     }
 
     /** @return the row of this key, null for no such server */
@@ -450,7 +461,7 @@ public final class LinkedServerParts {
         }
         UUID id = Uuids.canonical(key);
         Row linked = id == null ? null : LinkedServers.byId(id);
-        return linked == null ? null : rowOf(linked, systemsTold());
+        return linked == null ? null : rowOf(linked, machinesTold());
     }
 
     /** @return the linked server a row names, read again */
@@ -466,7 +477,7 @@ public final class LinkedServerParts {
         Map<String, Object> values = new HashMap<>();
         values.put(LinkedServerModel.NAME.getName(), row.name());
         values.put(NOTE_COLUMN, row.note());
-        values.put(SYSTEM_COLUMN, systemWord(row.system()));
+        values.put(SYSTEM_COLUMN, systemWord(row));
         values.put(LinkedServerModel.BUILD.getName(), row.version());
         values.put(LinkedServerModel.LAST_SEEN_AT.getName(), row.lastAnswer());
         values.put(LinkedServerModel.APPS.getName(), row.apps());
@@ -475,12 +486,15 @@ public final class LinkedServerParts {
     }
 
     /** @return the one word for a server that waits: a restart first, else its security updates; null for no other */
-    private static @Nullable SystemWordCell systemWord(@Nullable SystemSummary system) {
+    private static @Nullable SystemWordCell systemWord(@NonNull ServerRow row) {
+        SystemSummary system = row.system();
+        String url = row.machine() == null ? null : CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS,
+            row.machine(), HohenheimSlugs.Tab.SYSTEM).toUrl();
         if (system != null && system.restart()) {
-            return new SystemWordCell("power-off", SystemTab.words("list_restart"));
+            return new SystemWordCell("power-off", SystemTab.words("list_restart"), url);
         }
         return system == null || system.security() == 0 ? null : new SystemWordCell("shield-halved",
-            SystemTab.words("list_security").withArg("count", system.security()));
+            SystemTab.words("list_security").withArg("count", system.security()), url);
     }
 
     /**

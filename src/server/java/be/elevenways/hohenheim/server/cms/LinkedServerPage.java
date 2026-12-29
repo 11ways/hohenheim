@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.cluster.RememberedNames;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -25,6 +26,7 @@ import be.elevenways.zenit.cms.common.panel.PanelEntry;
 import be.elevenways.zenit.cms.common.panel.PanelNav;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
+import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
@@ -41,6 +43,7 @@ import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.http.ExternalUrls;
+import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.widget.common.WidgetInstance;
 import be.elevenways.zenit.widget.common.WidgetTree;
@@ -103,6 +106,29 @@ final class LinkedServerPage {
                 HohenheimMicrocopy.LINKED_SERVER.of("linked_server_overview"))
             .withoutFields()
             .widgets(LinkedServerPage::widgets);
+    }
+
+    /** @return its own overview, and its machine's Speed and System, which the machine's page under Hosts draws */
+    static @NonNull List<RecordTab<LinkedServerParts.ServerRow>> tabs() {
+        return List.of(overview(),
+            new SameServerTab<>("linked_server_speed", HohenheimMicrocopy.SPEED.of("speed_tab"),
+                HohenheimSlugs.Tab.SPEED, Icon.of("gauge-high"), HohenheimSlugs.HOSTS, HohenheimSlugs.Tab.SPEED,
+                LinkedServerParts.ServerRow::machine),
+            new SameServerTab<>("linked_server_system", SystemTab.words("system_tab"), HohenheimSlugs.Tab.SYSTEM,
+                Icon.of("cubes"), HohenheimSlugs.HOSTS, HohenheimSlugs.Tab.SYSTEM,
+                LinkedServerParts.ServerRow::machine),
+            new Remembered());
+    }
+
+    /** @return the way back to that overview from the page under Hosts of a linked server's own machine */
+    static @NonNull RecordTab<Row> overviewOfHeld() {
+        return new SameServerTab<>("server_linked_overview",
+            HohenheimMicrocopy.LINKED_SERVER.of("linked_server_overview"), "server", Icon.of("eye"),
+            HohenheimSlugs.SERVERS, RecordOverview.SLUG, server -> {
+                HeldRecords.Holder holder = server instanceof KeptRow kept
+                    && ServerMachines.LOCAL.equals(ServerMachines.keyOf(kept)) ? ClusterLists.holderOf(kept) : null;
+                return holder == null ? null : holder.key();
+            });
     }
 
     private static @NonNull WidgetTree widgets(LinkedServerParts.@NonNull ServerRow server,

@@ -229,6 +229,7 @@ public final class HostAttention {
     public static void systemsToUpdate(@NonNull List<AttentionItem> items) {
         Map<String, SystemSummary> machines = new LinkedHashMap<>();
         Map<String, String> names = new HashMap<>();
+        Map<String, String> pages = new HashMap<>();
         List<Row> all = Models.get(HostModel.class).find().all();
         int controllerId = HostModel.localHostId();
         for (Row server : all) {
@@ -236,6 +237,7 @@ public final class HostAttention {
             String machine = ServerMachines.keyOf(server);
             if (summary != null && machines.putIfAbsent(machine, summary) == null) {
                 names.put(machine, ServerMachines.nameOf(ServerMachines.recordsOf(server, all), controllerId));
+                pages.put(machine, SystemTab.keyOf(server));
             }
         }
         for (KeptRow kept : ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID)) {
@@ -247,6 +249,7 @@ public final class HostAttention {
                 if (machines.putIfAbsent(machine, summary) == null) {
                     names.put(machine, ServerMachines.LOCAL.equals(key) ? holder.name()
                         : String.valueOf((Object) kept.get(HostModel.NAME)));
+                    pages.put(machine, kept.listKey());
                 }
             }
         }
@@ -254,11 +257,13 @@ public final class HostAttention {
             List<String> named = new ArrayList<>();
             List<String> said = new ArrayList<>();
             List<SystemSummary> summaries = new ArrayList<>();
+            List<String> opened = new ArrayList<>();
             machines.forEach((machine, summary) -> {
                 if (alert.of(summary)) {
                     String name = names.get(machine);
                     named.add(name);
                     summaries.add(summary);
+                    opened.add(pages.get(machine));
                     said.add(alert == SystemAlerts.OVERDUE ? name + " " + summary.security()
                         : alert == SystemAlerts.RESTART && summary.kernel() != null ? name + " " + SystemWords.kernel(summary.kernel())
                         : name);
@@ -269,8 +274,11 @@ public final class HostAttention {
                     HohenheimMicrocopy.ATTENTION_TITLE.of("system_" + alert.key()).withArg("count", named.size())
                         .withArg("host", named.getFirst()),
                     named.size() == 1 ? askedOf(alert, summaries.getFirst()) : literal(String.join(", ", said)),
-                    CmsRoutes.list(ADMIN, HohenheimSlugs.SERVERS),
-                    HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_linked_servers")));
+                    named.size() == 1 ? CmsRoutes.subpage(ADMIN, HohenheimSlugs.HOSTS, opened.getFirst(),
+                        HohenheimSlugs.Tab.SYSTEM) : CmsRoutes.list(ADMIN, HohenheimSlugs.SERVERS),
+                    named.size() == 1 ? HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host")
+                        .withArg("name", named.getFirst())
+                        : HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_linked_servers")));
             }
         }
     }

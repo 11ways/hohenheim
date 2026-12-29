@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.cluster.LinkRole;
@@ -16,6 +17,7 @@ import be.elevenways.hohenheim.server.host.system.SystemState;
 import be.elevenways.hohenheim.server.host.system.SystemUpdates;
 import be.elevenways.hohenheim.test.FixtureRows;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.StandInShells;
 import be.elevenways.hohenheim.test.host.StandInUpdates;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -34,7 +36,11 @@ import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.CarriedOperations;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.peer.PeerCalls;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.server.peer.PeerWire;
@@ -51,6 +57,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
@@ -64,7 +71,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * A server's System tab and the word beside it in the Servers list, walked through every state a server's updates can
- * be in, wide and on a phone; each state is photographed into build/system-screenshots beside board FO282.
+ * be in, wide and on a phone; with -Dhohenheim.photographs=true each state is photographed into
+ * build/system-screenshots beside board FO282.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -73,12 +81,17 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
 
     private static final Path SHOTS = Path.of("build", "system-screenshots");
 
+    /** Whether each state is photographed: for a look beside the board, never in an ordinary run (it doubles it). */
+    private static final boolean PHOTOGRAPHS = Boolean.getBoolean("hohenheim.photographs");
+
     /** What the server answers with 94 updates waiting, its newest kernel running, and Docker's own among the rest. */
     private static final String WAITING = StandInUpdates.recorded("read-94-waiting")
         .replace("6.12.121+deb13-amd64\n", "6.12.38+deb13-amd64\n")
         .replace("@@ releases\n", "docker-ce/trixie 5:28.5.2-1 amd64 [upgradable from: 5:28.3.3-1]\n@@ releases\n")
         .replace("@@ words\n", "@@ words\ndocker-ce\tDocker: the open-source application container engine\n")
-        .replace("@@ history\n", "@@ zone\nEurope/Brussels\n@@ history\n");
+        .replace("@@ history\n", "@@ zone\nEurope/Brussels\n@@ history\nStart-Date: 2026-12-28  10:00:00\n"
+            + "Commandline: apt-get install curl=8.14.1-1\nDowngrade: curl:amd64 (8.14.1-2, 8.14.1-1),"
+            + " libcurl4t64:amd64 (8.14.1-2, 8.14.1-1)\nEnd-Date: 2026-12-28  10:00:04\n\n");
 
     /** The same with nothing left to install. */
     private static final String FINE = WAITING.replaceAll("(?s)@@ upgradable\n.*?@@ releases",
@@ -118,14 +131,16 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
         return page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName(name).setExact(true));
     }
 
-    /** Photographs the page wide and on a phone, where nothing may stand past its edge. */
+    /** Nothing stands past the page's edge, wide or on a phone; photographed there when asked ({@link #PHOTOGRAPHS}). */
     private void shoot(@NonNull String name) {
         for (int width : new int[] {390, 1280}) {
             page.setViewportSize(width, width == 390 ? 844 : 900);
             assertThat(((Number) page.evaluate("() => document.documentElement.scrollWidth - innerWidth")).intValue())
                 .as("%s at %s px: nothing past the edge", name, width).isLessThanOrEqualTo(0);
-            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + "-" + width + ".png"))
-                .setFullPage(true));
+            if (PHOTOGRAPHS) {
+                page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + "-" + width + ".png"))
+                    .setFullPage(true));
+            }
         }
     }
 
@@ -181,7 +196,8 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
                     : new SharedRow(CarriedOperations.offerKey(HostModel.MODEL_ID, key), null, key,
                         Zenit.DRY.toJson(Map.of(SystemOperations.CHECK.id().toString(), Map.of(),
                             SystemOperations.INSTALL.id().toString(), Map.of(),
-                            SystemOperations.SET_NIGHTLY.id().toString(), Map.of())))), null);
+                            SystemOperations.SET_NIGHTLY.id().toString(), Map.of(),
+                            ServerRestartActions.RESTART.id().toString(), Map.of())))), null);
             }
         });
         return linked;
@@ -229,6 +245,9 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
         @Override
         public PeerCalls.@NonNull Answer carry(@NonNull String install, PeerCalls.@NonNull Call call) {
             boolean press = call.surface().equals(CarriedOperations.SURFACE);
+            if (press && this.answering && CarriedOperations.isValidation(call)) {
+                return new PeerCalls.Answered(CarriedOperations.answering(Map::of));
+            }
             if (press) {
                 this.pressed.add(call.body());
             }
@@ -295,6 +314,9 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("h1").first().textContent().strip()).as("step 2: the page is headed by the name its"
                 + " sentences say").isEqualTo("Merlina");
             assertThat(page.locator("[data-hh-system-update]").count()).as("step 2: five of each").isEqualTo(10);
+            assertThat(page.locator("[data-hh-system-past]").allTextContents()).as("step 2: what went back is counted")
+                .anySatisfy(said -> assertThat(said).contains("2026-12-28 10:00, 2 packages put back to an older"
+                    + " version", "By hand on Merlina"));
             shoot("waiting");
             page.locator("[data-hh-system-more='security']").click();
             BoundedAssertions.assertThat(page.locator("[data-hh-system-update]")).hasCount(security + 5);
@@ -322,6 +344,20 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             button("Save the hour").click();
             page.waitForCondition(() -> "04:30".equals(SystemUpdates.nightlyAt(List.of(server())).toString()));
             assertThat(SystemUpdates.nightly(List.of(server()))).as("step 4: still off").isFalse();
+
+            // 4b. An install asked without saying of what, or naming a package beside the wrong choice, is refused
+            //     before a run exists.
+            long before = Models.get(OperationRunModel.class).find().noCache().count();
+            Map<Map<String, Object>, String> unclear = Map.of(Map.of(), "choice", Map.of("choice", "mend"), "choice",
+                Map.of("choice", "package"), "package_name", Map.of("choice", "security", "package_name", "curl"),
+                "package_name");
+            unclear.forEach((asked, field) -> assertThatThrownBy(() -> OperationPipeline.invoke(OperationRequest.of(
+                    SystemOperations.INSTALL, McpToolSurface.MCP_TOOL).caller(TenantConduits.operator())
+                .subjects(List.of(server())).form(asked))).as("step 4b: %s", asked)
+                .isInstanceOfSatisfying(Violations.class, refused -> assertThat(refused.all().getFirst().path()
+                    .toString()).contains(field)));
+            assertThat(Models.get(OperationRunModel.class).find().noCache().count()).as("step 4b: no run")
+                .isEqualTo(before);
 
             // 5. The press starts the security updates and no other; the tab is the install, which moves by itself.
             this.helper.follow = "said 1 step mend\nsaid 2 step fetch " + security + "\nrunning\n";
@@ -359,6 +395,9 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
                 .isEqualTo(CmsRoutes.operationRun(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS,
                     Objects.requireNonNull(run)).toUrl());
             assertThat(button("Install it").count()).as("step 6: the one that is left").isEqualTo(1);
+            assertThat(rendered(this.adminGet(CmsRoutes.operationRun(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, run)
+                .toUrl()).body())).as("step 6: its steps say what was done, never what was not wrong").contains("checked",
+                    security + " packages", "none needed it").doesNotContain("failed", "did not go in");
             open(HostModel.localHostId());
             shoot("restart");
             button("Restart Merlina").first().click();
@@ -487,16 +526,42 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             assertThat(page.locator(".hh-system-word").allTextContents().stream().map(String::strip).toList())
                 .as("step 11: only the two that wait").containsExactly(security + " security updates",
                     "Restart needed");
+            String key = ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID).stream()
+                .filter(kept -> kept.peer().equals(ClusterRecords.peerKey(kuifje))).findFirst().orElseThrow().listKey();
+            String tab = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, key, HohenheimSlugs.Tab.SYSTEM)
+                .toUrl();
+            assertThat(page.locator("a.hh-system-word").last().getAttribute("href")).as("step 11: the word leads there")
+                .isEqualTo(tab);
+            assertThat(page.locator("a[href='" + CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS,
+                HostModel.localHostId(), "overview").toUrl() + "']").count()).as("step 11: this server has one page")
+                .isPositive();
             shoot("servers");
+            List<AttentionItem> items = new ArrayList<>();
+            HostAttention.systemsToUpdate(items);
+            assertThat(items).as("step 11: the dashboard's line of one server opens that server")
+                .extracting(item -> Objects.requireNonNull(item.target()).toUrl()).containsExactly(tab);
+            navigateToApp("/admin/" + HohenheimSlugs.HOSTS);
+            assertThat(page.locator(".cms-row-link").allTextContents().stream().map(String::strip).toList())
+                .as("step 11: the Hosts list names this server as its page does")
+                .anyMatch(name -> name.startsWith("Merlina")).noneMatch(name -> name.startsWith(ServerMachines.LOCAL));
+            shoot("hosts");
 
-            // 12. A managed server's tab is read there; one that does not answer says since when and what it last said.
+            // 12. A managed server's tab is read there, one strip with its page in the Servers list; a press comes back
+            //     to it, its run's page leads back to it, and its restart is ordered there behind the same question.
             says(RESTART);
             List<Map<String, Object>> pressed = new CopyOnWriteArrayList<>();
             PeerCalls.SEAM.restoreInstalled(new Loopback(true, pressed));
-            String key = ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID).stream()
-                .filter(kept -> kept.peer().equals(ClusterRecords.peerKey(kuifje))).findFirst().orElseThrow().listKey();
-            open(key);
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SERVERS,
+                kuifje.get(LinkedServerModel.ID), "overview").toUrl());
+            waitForHydration();
+            Locator strip = page.locator("pl-nav[variant='tabs'] pl-nav-item");
+            List<String> tabs = strip.allTextContents().stream().map(String::strip).toList();
+            assertThat(tabs).as("step 12: its page leads to both").containsExactly("Overview", "Speed", "System");
+            strip.last().click();
             verdict("restart", "Kuifje needs a restart");
+            assertThat(strip.allTextContents().stream().map(String::strip).toList()).as("step 12: the same strip there")
+                .isEqualTo(tabs);
+            waitForHydration();
             assertThat(page.getByText("Show the run").count()).as("step 12: no run of its own is kept here").isZero();
             shoot("managed");
             assertThat(button("Check again").isEnabled()).as("step 12: it can be asked again").isTrue();
@@ -504,6 +569,19 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             page.waitForCondition(() -> !pressed.isEmpty());
             assertThat(String.valueOf(pressed.getFirst())).as("step 12: the press travels as the button's own choice")
                 .contains(SystemOperations.INSTALL.id().toString()).contains("choice=all");
+            page.waitForURL(Pattern.compile(Pattern.quote(tab) + "\\?run=\\d+$"));
+            waitForHydration();
+            String carried = page.url().replaceFirst(".*run=", "");
+            assertThat(this.adminGet(CmsRoutes.operationRun(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS,
+                Long.parseLong(carried)).toUrl()).body()).as("step 12: its run's page leads back to that server")
+                .contains("href=\"" + tab + "\"").contains("Kuifje");
+            button("Restart Kuifje").first().click();
+            Locator asked = page.locator(".pl-alertdialog-modal[data-open]");
+            BoundedAssertions.assertThat(asked).containsText("Its apps are stopped, the server restarts");
+            asked.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Restart Kuifje")).click();
+            page.waitForCondition(() -> pressed.size() > 1);
+            assertThat(String.valueOf(pressed.getLast())).as("step 12: the restart is ordered there")
+                .contains(ServerRestartActions.RESTART.id().toString());
 
             // 12b. An install going on there moves the tab here by itself, on what that server tells of it.
             open(key);
@@ -527,10 +605,23 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             BoundedAssertions.assertThat(page.locator("[data-hh-system-step='install']")).containsText("docker-ce");
             assertThat(page.locator("cms-operation-run:visible").count()).as("step 12b: said once").isZero();
             shoot("managed-installing");
+            // It ended and that server is not read since: never offered again, neither while it is read nor when that
+            // came to nothing.
             there.set(SystemUpdateRunModel.OUTCOME, "ok");
+            there.set(SystemUpdateRunModel.ENDED_AT, Objects.requireNonNull(SystemHeld.of(server()).readAt())
+                .plusSeconds(1));
             Models.get(SystemUpdateRunModel.class).save(there);
             tells(kuifje);
+            BoundedAssertions.assertThat(page.locator("[data-hh-system-step='read'] pl-state-glyph"))
+                .hasAttribute("progress", "in-progress");
+            assertThat(button("Install it").count()).as("step 12b: not offered while it is read").isZero();
+            this.helper.answers = false;
+            assertThatThrownBy(() -> SystemUpdates.refresh(server(), false)).isInstanceOf(
+                SystemUpdates.NotAnswered.class);
+            this.helper.answers = true;
+            tells(kuifje);
             verdict("restart", "Kuifje needs a restart");
+            assertThat(button("Install it").count()).as("step 12b: what went in is not offered again").isZero();
 
             // 12c. It falls silent: said by the tab itself, with the way to ask again.
             PeerCalls.SEAM.restoreInstalled(new Loopback(false, pressed));

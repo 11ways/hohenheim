@@ -51,6 +51,8 @@ import be.elevenways.zenit.common.ui.BadgeVariant;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.live.LiveReads;
+import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.plumage.component.StateProgress;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -61,6 +63,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -80,6 +83,9 @@ import java.util.stream.Collectors;
  */
 public final class SystemTab implements RecordTab.Rendered<Row> {
 
+    /** The operations an install or a repair is the run of. */
+    private static final Set<Identifier> STARTS = Set.of(SystemOperations.INSTALL.id(), SystemOperations.REPAIR.id(),
+        SystemOperations.RESTORE_DATABASE.id());
     /** How many updates of a kind show before "Show the others". */
     private static final int FIRST = 5;
     /** How many installs and changes the tab lists. */
@@ -141,6 +147,8 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
         .style(ActionStyle.OUTLINE)
         .build();
 
+    private static final PanelAction<Row> RESTART = ServerRestartActions.placed();
+
     /**
      * What the card is drawn from, wherever its server lives.
      *
@@ -178,7 +186,7 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
     @Override public boolean servesHeld() { return true; }
     @Override public boolean servesSilentHeld() { return true; }
     @Override public @NonNull List<PanelAction<Row>> actions() {
-        return List.of(CHECK, INSTALL, REPAIR, RESTORE, NIGHTLY);
+        return List.of(CHECK, INSTALL, REPAIR, RESTORE, NIGHTLY, RESTART);
     }
 
     static @NonNull String tabOf(@NonNull Row server) {
@@ -282,6 +290,13 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
         SystemState.Packages packages = state == null ? null : state.packages();
         SystemHeld.Run going = seen.view().runs().stream().filter(run -> run.outcome() == SystemOutcome.RUNNING)
             .findFirst().orElse(null);
+        SystemHeld.Run ended = going != null ? null : endedSince(seen.view());
+        if (ended != null && !tried(seen.view(), ended)) {
+            // Its server is being read again: what the reading before it says waits may just have gone in.
+            going = ended;
+        } else if (ended != null && packages != null) {
+            packages = packages.without(wentIn(ended));
+        }
         SystemCard.Verdict verdict = going != null ? null : verdict(seen, state, packages);
         return new SystemCard(action(seen, CHECK, null, null), verdict, going == null ? null : running(seen, going),
             going != null ? List.of() : notes(seen, state, packages, Objects.requireNonNull(verdict)), nightly(seen),
@@ -290,6 +305,30 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
                 HohenheimSlugs.HOSTS, keyOf(seen.server()), ServerPackagesPage.SLUG).toUrl(),
             packages == null ? "" : seen.text(words("all_installed").withArg("count", packages.installed())),
             going != null ? List.of() : lately(seen, packages));
+    }
+
+    /** @return the newest install when its server was not read since it ended, null otherwise */
+    private static SystemHeld.@Nullable Run endedSince(SystemHeld.@NonNull View view) {
+        SystemHeld.Run newest = view.runs().stream().filter(run -> run.outcome() != SystemOutcome.SKIPPED)
+            .findFirst().orElse(null);
+        return newest == null || newest.endedAt() == null || newest.outcome() == SystemOutcome.NOT_STARTED
+            || view.readAt() != null && !view.readAt().isBefore(newest.endedAt()) ? null : newest;
+    }
+
+    /** @return whether its server was asked since, which then came to nothing */
+    private static boolean tried(SystemHeld.@NonNull View view, SystemHeld.@NonNull Run ended) {
+        return view.triedAt() != null && !view.triedAt().isBefore(Objects.requireNonNull(ended.endedAt()));
+    }
+
+    /** @return the packages known to have gone in; none of an install whose end leaves that open */
+    private static @NonNull Set<String> wentIn(SystemHeld.@NonNull Run ended) {
+        if (ended.outcome() != SystemOutcome.OK && ended.outcome() != SystemOutcome.PART) {
+            return Set.of();
+        }
+        Set<String> names = new HashSet<>(ended.packages());
+        ended.story().failed().forEach(left -> names.remove(left.name()));
+        ended.story().left().forEach(left -> names.remove(left.name()));
+        return names;
     }
 
     private static SystemCard.@NonNull Verdict verdict(@NonNull Seen seen, @Nullable SystemState state,
@@ -323,8 +362,7 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
             return plain(seen, "restart", "power-off", BadgeVariant.WARNING, seen.named("verdict_restart"),
                 seen.text(restart(state)) + (seen.apps() == null || seen.apps() == 0 ? ""
                     : " " + seen.text(words("restart_apps").withArg("count", seen.apps()))),
-                seen.server() instanceof HeldRow ? null : action(seen.request(), seen.server(),
-                    ServerRestartActions.placed(), null, null, ActionStyle.PRIMARY), null, null);
+                action(seen.request(), seen.server(), RESTART, null, null, ActionStyle.PRIMARY), null, null);
         }
         if (view.trouble() != null || !packages.sources().isEmpty()) {
             return plain(seen, "partly", "circle-question", BadgeVariant.WARNING, seen.named("verdict_partly"), under,
@@ -529,7 +567,8 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
         SystemStory story = run.story();
         boolean mends = run.packages().isEmpty();
         List<String> order = mends ? List.of("mend", "read") : List.of("mend", "fetch", "install", "again", "read");
-        int at = story.step() == null ? 0 : Math.max(0, order.indexOf(story.step()));
+        int at = run.outcome() != SystemOutcome.RUNNING ? order.size() - 1
+            : story.step() == null ? 0 : Math.max(0, order.indexOf(story.step()));
         List<SystemCard.Step> steps = new ArrayList<>();
         for (int i = 0; i < order.size(); i++) {
             String key = order.get(i);
@@ -559,7 +598,21 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
         }
         return new SystemCard.Running(seen.text(seen.named(title).withArg("count", run.packages().size())), lead,
             seen.server() instanceof HeldRow ? seen.text(words("as_it_stood").withArg("at", Now.instant())) : "",
-            runUrl(seen, run), steps);
+            runningUrl(seen, run), steps);
+    }
+
+    /**
+     * @return the page of the run here of an install going on: for a managed server's, whose own number means nothing
+     *         here, the run that carries this reader's press there; null for none
+     */
+    private static @Nullable String runningUrl(@NonNull Seen seen, SystemHeld.@NonNull Run run) {
+        if (!(seen.server() instanceof HeldRow held)) {
+            return runUrl(seen, run);
+        }
+        OperationRun open = OperationRuns.openFor(SystemOperations.INSTALL.subjectType(), held.listKey(),
+            seen.request().access());
+        return open == null || open.operation() == null || !STARTS.contains(open.operation().id()) ? null
+            : CmsRoutes.operationRun(seen.request().panelSlug(), HohenheimSlugs.HOSTS, open.id()).toUrl();
     }
 
     /** @return the page of the press an install came from, null for a night's and one no longer kept here */
@@ -594,11 +647,14 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
             if (change.at() == null) {
                 continue;
             }
-            int count = change.updated().size() + change.added().size() + change.removed().size();
-            String by = seen.text(seen.named(change.itself() ? "past_itself" : "past_hand"));
-            past.add(Map.entry(new SystemCard.Past(seen.text(words("past_title").withArg("at", change.at())
-                .withArg("count", count)), change.error() == null ? "" : seen.text(words("past_wrong")),
-                BadgeVariant.DESTRUCTIVE, change.error() == null ? by : change.error().strip() + ". " + by, null), change.at()));
+            int older = change.older().size();
+            boolean back = older > 0 && older == change.count();
+            String by = seen.text(seen.named(change.itself() ? "past_itself" : "past_hand"))
+                + (older == 0 || back ? "" : ". " + seen.text(words("past_older_some").withArg("count", older)));
+            past.add(Map.entry(new SystemCard.Past(seen.text(words(back ? "past_older" : "past_title")
+                .withArg("at", change.at()).withArg("count", change.count())),
+                change.error() == null ? "" : seen.text(words("past_wrong")), BadgeVariant.DESTRUCTIVE,
+                change.error() == null ? by : change.error().strip() + ". " + by, null), change.at()));
         }
         return past.stream().sorted(Map.Entry.<SystemCard.Past, Instant>comparingByValue(
             Comparator.reverseOrder())).limit(LISTED).map(Map.Entry::getKey).toList();

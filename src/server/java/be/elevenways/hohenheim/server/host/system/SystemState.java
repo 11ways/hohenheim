@@ -4,6 +4,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -57,10 +58,17 @@ public record SystemState(@Nullable String os, @Nullable String version, @Nullab
      * @param updated the packages updated
      * @param added   the packages installed
      * @param removed the packages removed
+     * @param older   the packages put back to an older version
      * @param error   what went wrong, null when nothing
      */
     public record Change(@Nullable Instant at, @Nullable String by, boolean itself, @NonNull List<String> updated,
-                         @NonNull List<String> added, @NonNull List<String> removed, @Nullable String error) {
+                         @NonNull List<String> added, @NonNull List<String> removed, @NonNull List<String> older,
+                         @Nullable String error) {
+
+        /** @return how many packages it changed */
+        public int count() {
+            return this.updated.size() + this.added.size() + this.removed.size() + this.older.size();
+        }
     }
 
     /**
@@ -101,6 +109,13 @@ public record SystemState(@Nullable String os, @Nullable String version, @Nullab
         /** @return the updates that wait and are no security updates */
         public @NonNull List<Update> others() {
             return this.updates.stream().filter(update -> !update.security()).toList();
+        }
+
+        /** @return the same with none of these packages waiting: what went in after this was said */
+        public @NonNull Packages without(@NonNull Collection<String> names) {
+            return new Packages(this.listsAt, this.sources, this.broken,
+                this.updates.stream().filter(update -> !names.contains(update.name())).toList(), this.installed,
+                this.stale, this.restart, this.own, this.taken, this.kept, this.copy, this.holders, this.changes);
         }
     }
 
