@@ -5,14 +5,20 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimWidgets;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.HohenheimTemplateIds;
+import be.elevenways.hohenheim.SystemWordCell;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.cluster.JoinCodeShown;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.LinkedServerCodeModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.ClusterCodes;
+import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.host.system.SystemSummary;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -43,12 +49,14 @@ import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.server.security.SecretDisclosures;
 import be.elevenways.zenit.widget.common.WidgetInstance;
 import be.elevenways.zenit.widget.common.WidgetTree;
@@ -98,6 +106,9 @@ public final class LinkedServerParts {
     /** The hidden column whose words stand as muted text under a row's name: what that server is to this one. */
     private static final String NOTE_COLUMN = "note";
 
+    /** The hidden column whose word stands beside a row's state: what that server's own system waits for. */
+    private static final String SYSTEM_COLUMN = "system";
+
     /**
      * One row of the Servers list.
      *
@@ -110,10 +121,12 @@ public final class LinkedServerParts {
      * @param apps       how many apps that server counts, as it last said; null before it said
      * @param sites      how many sites that server holds, as it last said; null before it said
      * @param link       where its link stands, this server's own row reachable
+     * @param system     what its own machine's updates wait for, as it last said; null before it said
      */
     public record ServerRow(@NonNull String key, @NonNull String name, @Nullable Microcopy note,
                             @NonNull RecordHealth state, @Nullable String version, @Nullable Instant lastAnswer,
-                            @Nullable Integer apps, @Nullable Integer sites, @NonNull LinkState link) {
+                            @Nullable Integer apps, @Nullable Integer sites, @NonNull LinkState link,
+                            @Nullable SystemSummary system) {
 
         /** @return whether this is this server's own row */
         public boolean own() {
@@ -239,7 +252,10 @@ public final class LinkedServerParts {
             .column(ColumnSpec.fromField(LinkedServerModel.NAME).label(SERVER).subtext(NOTE_COLUMN).build())
             .column(ColumnSpec.virtual(NOTE_COLUMN, HohenheimMicrocopy.LINKED_SERVER.of("linked_server_note"))
                 .hidden().build())
-            .column(ResourceHealth.stateColumn(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_state")))
+            .column(ResourceHealth.stateColumn(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_state")).toBuilder()
+                .subtext(SYSTEM_COLUMN).build())
+            .column(ColumnSpec.virtual(SYSTEM_COLUMN, SystemTab.words("system_tab"))
+                .renderer(HohenheimTemplateIds.CELL_SYSTEM_WORD).hidden().build())
             .column(ColumnSpec.fromField(LinkedServerModel.BUILD).build())
             .column(ColumnSpec.fromField(LinkedServerModel.LAST_SEEN_AT).build())
             .column(ColumnSpec.fromField(LinkedServerModel.APPS).build())
@@ -355,8 +371,9 @@ public final class LinkedServerParts {
     static @NonNull List<ServerRow> rows() {
         List<ServerRow> rows = new ArrayList<>();
         rows.add(ownRow());
+        Map<String, SystemSummary> told = systemsTold();
         for (Row linked : LinkedServers.all()) {
-            rows.add(rowOf(linked));
+            rows.add(rowOf(linked, told));
         }
         return rows;
     }
@@ -364,20 +381,34 @@ public final class LinkedServerParts {
     /** @return this server's own row, its counts read as it tells them to the servers it is linked to */
     private static @NonNull ServerRow ownRow() {
         InstallationCounts counts = InstallationCounts.read();
+        Row own = Models.get(HostModel.class).findById(HostModel.localHostId());
         return new ServerRow(OWN_KEY, LinkedServers.ownName(),
             HohenheimMicrocopy.LINKED_SERVER.of("linked_server_this_server"), LinkState.ownVerdict(),
             LinkedServers.ownVersion(), null,
-            counts.apps(), counts.sites(), LinkState.REACHABLE);
+            counts.apps(), counts.sites(), LinkState.REACHABLE, own == null ? null : SystemSummary.of(own));
     }
 
-    private static @NonNull ServerRow rowOf(@NonNull Row linked) {
+    /** @return what each linked server last told of its own machine's updates, by its key, read at once for all */
+    private static @NonNull Map<String, SystemSummary> systemsTold() {
+        Map<String, SystemSummary> told = new HashMap<>();
+        for (KeptRow kept : ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID)) {
+            SystemSummary system = kept.readable() && ServerMachines.LOCAL.equals(ServerMachines.keyOf(kept))
+                ? SystemSummary.of(kept) : null;
+            if (system != null) {
+                told.put(kept.peer(), system);
+            }
+        }
+        return told;
+    }
+
+    private static @NonNull ServerRow rowOf(@NonNull Row linked, @NonNull Map<String, SystemSummary> told) {
         return new ServerRow(String.valueOf((Object) linked.get(LinkedServerModel.ID)),
             String.valueOf((Object) linked.get(LinkedServerModel.NAME)),
             LinkedServers.roleOf(linked) == LinkRole.MANAGED_BY
                 ? HohenheimMicrocopy.LINKED_SERVER.of("linked_server_manages_this") : null,
             LinkState.verdict(linked), linked.get(LinkedServerModel.BUILD),
             linked.get(LinkedServerModel.LAST_SEEN_AT), linked.get(LinkedServerModel.APPS),
-            linked.get(LinkedServerModel.SITES), LinkState.of(linked));
+            linked.get(LinkedServerModel.SITES), LinkState.of(linked), told.get(ClusterRecords.peerKey(linked)));
     }
 
     /** @return the row of this key, null for no such server */
@@ -387,7 +418,7 @@ public final class LinkedServerParts {
         }
         UUID id = Uuids.canonical(key);
         Row linked = id == null ? null : LinkedServers.byId(id);
-        return linked == null ? null : rowOf(linked);
+        return linked == null ? null : rowOf(linked, systemsTold());
     }
 
     /** @return the linked server a row names, read again */
@@ -403,11 +434,21 @@ public final class LinkedServerParts {
         Map<String, Object> values = new HashMap<>();
         values.put(LinkedServerModel.NAME.getName(), row.name());
         values.put(NOTE_COLUMN, row.note());
+        values.put(SYSTEM_COLUMN, systemWord(row.system()));
         values.put(LinkedServerModel.BUILD.getName(), row.version());
         values.put(LinkedServerModel.LAST_SEEN_AT.getName(), row.lastAnswer());
         values.put(LinkedServerModel.APPS.getName(), row.apps());
         values.put(LinkedServerModel.SITES.getName(), row.sites());
         return values;
+    }
+
+    /** @return the one word for a server that waits: a restart first, else its security updates; null for no other */
+    private static @Nullable SystemWordCell systemWord(@Nullable SystemSummary system) {
+        if (system != null && system.restart()) {
+            return new SystemWordCell("power-off", SystemTab.words("list_restart"));
+        }
+        return system == null || system.security() == 0 ? null : new SystemWordCell("shield-halved",
+            SystemTab.words("list_security").withArg("count", system.security()));
     }
 
     /**

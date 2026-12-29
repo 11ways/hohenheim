@@ -51,6 +51,7 @@ public final class M033_SystemUpdates extends HohenheimMigration {
             table.addColumn("choice", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
             table.addColumn("packages", ColumnType.TEXT, column -> column.nullable(true));
             table.addColumn("asked_by", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("operation_run_id", ColumnType.LONG, column -> column.nullable(true));
             table.addColumn("started_at", ColumnType.DATETIME, column -> column.nullable(false));
             table.addColumn("ended_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("outcome", ColumnType.STRING, column -> column.nullable(false).maxLength(16));

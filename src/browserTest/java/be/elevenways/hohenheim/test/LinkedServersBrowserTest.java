@@ -137,7 +137,8 @@ class LinkedServersBrowserTest extends HohenheimTestBase {
         page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions()
             .setName("Let another Hohenheim manage this server")).click();
         Locator shown = page.locator("[data-hh-join-code]");
-        BoundedAssertions.assertThat(shown).isVisible();
+        // The card's words come from the server's copy after the card itself.
+        BoundedAssertions.assertThat(shown).containsText("Shown once, valid until");
         assertThat(shown.textContent()).as("step 4: the code, once, with until when it is valid")
             .containsPattern("[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}").contains("Shown once, valid until");
         assertThat(shown.locator("pl-code").getAttribute("size")).as("step 4: drawn at the read-off size")

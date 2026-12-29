@@ -1,0 +1,15 @@
+{#- A button of a server's System tab (SystemTab). One that asks nothing posts at once: what it does is said beside it,
+    so its form carries the proof a dialog would. One with a question is the panel's own button. -#}
+{% declare action: InvokeActionState %}
+{% declare proofField: String %}
+{% declare proof: String %}
+{% if action.confirmation == null %}
+<form method="post" action={% action.target %} data-hwk-retry-field={% Cms.invocationField() %}>
+    {% csrf() %}
+    <input type="hidden" name={% proofField %} value={% proof %}>
+    <pl-button type="submit" variant={% action.buttonVariant %} data-action-id={% action.id %}
+               attr:disabled={% action.disabled ? true : null %} disabledReason={% action.disabledReason %}>{{ action.label }}</pl-button>
+</form>
+{% else %}
+{% render "zenitcms:action/invoke" var:action %}
+{% /if %}

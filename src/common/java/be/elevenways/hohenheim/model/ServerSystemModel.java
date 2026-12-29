@@ -15,6 +15,7 @@ import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Schema;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -66,6 +67,8 @@ public class ServerSystemModel extends Model {
 
     @Override public @NonNull Noun noun() { return NOUN; }
     @Override public Identifier getModelId() { return MODEL_ID; }
+    /** A page hears its own machine alone (SystemTab). */
+    @Override public @NonNull List<Field<?, ?>> getChangeKeyFields() { return List.of(MACHINE); }
     @Override public Field<?, ?> getPrimaryKeyField() { return ID; }
     @Override public String getModelName() { return "ServerSystem"; }
     @Override public String getTableName() { return "server_systems"; }

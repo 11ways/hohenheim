@@ -41,6 +41,12 @@ public record SystemRehearsal(@NonNull List<Taken> takes, @NonNull List<Left> le
 
     /** @return whether a restart of the machine is needed after it: it brings a new kernel */
     public boolean restartAfter() {
-        return this.takes.stream().anyMatch(taken -> taken.name().matches("linux-image-[0-9].*"));
+        return this.kernel() != null;
+    }
+
+    /** @return the kernel it brings, as its package names it; null when it brings none */
+    public @Nullable String kernel() {
+        return this.takes.stream().map(Taken::name).filter(name -> name.matches("linux-image-[0-9].*"))
+            .map(name -> name.substring("linux-image-".length())).findFirst().orElse(null);
     }
 }

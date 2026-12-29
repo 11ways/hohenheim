@@ -91,6 +91,7 @@ public final class HohenheimHandlers {
         InstanceDeploymentsPage.registerPart();
         HostMediaTab.registerPart();
         SpeedTab.registerPart();
+        SystemTab.registerParts();
         SiteAccessLogPage.registerPart();
         AppsSendingReads.registerPart();
         SiteControlHandlers.initInstanceConsole();

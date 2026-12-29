@@ -9,12 +9,14 @@ import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.field.LongField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Schema;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -53,6 +55,10 @@ public class SystemUpdateRunModel extends Model {
     /** The person who pressed it, as named then. */
     public static final StringField ASKED_BY = SCHEMA.addField(StringField.builder().name("asked_by").nullable(true).build());
 
+    /** The operation run whose press started it, null for a night and for a press that keeps no run here. */
+    public static final LongField OPERATION_RUN = SCHEMA.addField(LongField.builder().name("operation_run_id")
+        .nullable(true).build());
+
     /** When it was asked for. */
     public static final DateTimeField STARTED_AT = SCHEMA.addField(DateTimeField.builder().name("started_at").required().build());
 
@@ -82,6 +88,8 @@ public class SystemUpdateRunModel extends Model {
 
     @Override public @NonNull Noun noun() { return NOUN; }
     @Override public Identifier getModelId() { return MODEL_ID; }
+    /** A page hears its own machine alone (SystemTab). */
+    @Override public @NonNull List<Field<?, ?>> getChangeKeyFields() { return List.of(MACHINE); }
     @Override public Field<?, ?> getPrimaryKeyField() { return ID; }
     @Override public String getModelName() { return "SystemUpdateRun"; }
     @Override public String getTableName() { return "system_update_runs"; }

@@ -1,0 +1,47 @@
+{#- The nightly security updates of a server (SystemTab): the switch, which posts itself, and the hour beside it. A
+    typed hour is saved by a press of its own: the field tells each half of it, and half an hour is no hour. -#}
+{% tag HhSystemNightly {
+    public required nightly: Nightly
+    private typed: String = nightly{:}.time
+
+    style {
+        display: contents;
+    }
+
+    template {
+        <pl-card>
+            {% if nightly{:}.press != "" %}
+            <form id="hh-system-nightly-switch" method="post" action={% nightly{:}.press %} hidden>
+                {% csrf() %}
+                <input type="hidden" name={% nightly{:}.proof.field %} value={% nightly{:}.proof.value %}>
+                <input type="hidden" name="on" value={% nightly{:}.on ? "false" : "true" %}>
+                <input type="hidden" name="at" value={% nightly{:}.time %}>
+            </form>
+            <form id="hh-system-nightly-hour" method="post" action={% nightly{:}.press %} hidden>
+                {% csrf() %}
+                <input type="hidden" name={% nightly{:}.proof.field %} value={% nightly{:}.proof.value %}>
+                <input type="hidden" name="on" value={% nightly{:}.on ? "true" : "false" %}>
+            </form>
+            {% /if %}
+            <pl-settings>
+                <pl-setting>
+                    <pl-setting-label>{{ t("nightly", scope: "system_updates") }}</pl-setting-label>
+                    <pl-setting-value>
+                        <div class="hh-system-nightly" data-hh-system-nightly attr:data-on={% nightly{:}.on ? true : null %}>
+                            {% if nightly{:}.press != "" %}
+                            <pl-switch checked={% nightly{:}.on %} ariaLabel={{ t("nightly", scope: "system_updates") }} event:change={% Browser.submitForm("hh-system-nightly-switch") %}></pl-switch>
+                            <span>{{ t("nightly_at", scope: "system_updates") }}</span>
+                            <pl-date-field class="hh-system-hour" mode="time" name="at" form="hh-system-nightly-hour" bind:value={% typed %} ariaLabel={% t("nightly_at", scope: "system_updates") %}></pl-date-field>
+                            {% if typed{:} != "" and typed{:} != nightly{:}.time %}<pl-button type="submit" size="sm" form="hh-system-nightly-hour">{{ t("nightly_save", scope: "system_updates") }}</pl-button>{% /if %}
+                            {% else %}
+                            <pl-switch checked={% nightly{:}.on %} disabled={% true %} ariaLabel={{ t("nightly", scope: "system_updates") }}></pl-switch>
+                            <span>{{ t("nightly_at", scope: "system_updates") }} {{ nightly{:}.time }}</span>
+                            {% /if %}
+                        </div>
+                        <span class="text-muted">{{ nightly{:}.note }}</span>
+                    </pl-setting-value>
+                </pl-setting>
+            </pl-settings>
+        </pl-card>
+    }
+} %}

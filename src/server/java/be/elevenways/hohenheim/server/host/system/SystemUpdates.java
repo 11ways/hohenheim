@@ -390,11 +390,12 @@ public final class SystemUpdates {
     /**
      * Starts an install on the machine.
      *
+     * @param operationRun the operation run whose press this is, null for a night
      * @return its row; one whose start was not answered stays running until the machine says whether it knows it
      * @throws Violations when one runs or starts there, or there is nothing to install
      */
     public static @NonNull Row start(@NonNull Row server, @NonNull Trigger trigger, @NonNull Choice choice,
-                                     @Nullable String name, @Nullable String askedBy) {
+                                     @Nullable String name, @Nullable String askedBy, @Nullable Long operationRun) {
         String machine = ServerMachines.keyOf(server);
         Lease starting = Leases.of(Models.get(SystemUpdateRunModel.class).getResolvedDatasource())
             .tryAcquire(STARTS.key(machine));
@@ -403,7 +404,7 @@ public final class SystemUpdates {
         }
         Row run;
         try {
-            run = opened(machine, trigger, choice, name, askedBy);
+            run = opened(machine, trigger, choice, name, askedBy, operationRun);
         } finally {
             starting.release();
         }
@@ -427,7 +428,8 @@ public final class SystemUpdates {
 
     /** @return the row of a new install of the choice; the caller holds the machine's start */
     private static @NonNull Row opened(@NonNull String machine, @NonNull Trigger trigger, @NonNull Choice choice,
-                                       @Nullable String name, @Nullable String askedBy) {
+                                       @Nullable String name, @Nullable String askedBy,
+                                       @Nullable Long operationRun) {
         if (running(machine) != null) {
             throw Violations.ofForm(words("already_running"));
         }
@@ -441,12 +443,12 @@ public final class SystemUpdates {
                     : "nothing_waits"));
             }
         }
-        return open(machine, trigger, choice, names, askedBy, SystemOutcome.RUNNING);
+        return open(machine, trigger, choice, names, askedBy, operationRun, SystemOutcome.RUNNING);
     }
 
     private static @NonNull Row open(@NonNull String machine, @NonNull Trigger trigger, @NonNull Choice choice,
                                      @NonNull List<String> names, @Nullable String askedBy,
-                                     @NonNull SystemOutcome outcome) {
+                                     @Nullable Long operationRun, @NonNull SystemOutcome outcome) {
         SystemUpdateRunModel runs = Models.get(SystemUpdateRunModel.class);
         Row run = runs.createEmptyRow();
         run.set(SystemUpdateRunModel.MACHINE, machine);
@@ -455,6 +457,7 @@ public final class SystemUpdates {
         run.set(SystemUpdateRunModel.CHOICE, choice.key());
         run.set(SystemUpdateRunModel.PACKAGES, String.join("\n", names));
         run.set(SystemUpdateRunModel.ASKED_BY, askedBy);
+        run.set(SystemUpdateRunModel.OPERATION_RUN, operationRun);
         run.set(SystemUpdateRunModel.STARTED_AT, Now.instant());
         run.set(SystemUpdateRunModel.OUTCOME, outcome.key());
         runs.save(run);
@@ -660,7 +663,8 @@ public final class SystemUpdates {
         for (String key : read) {
             Row server = machines.get(key).getFirst();
             if (busy == null) {
-                acted += asked(key, server, () -> start(server, Trigger.NIGHTLY, Choice.SECURITY, null, null)) ? 1 : 0;
+                acted += asked(key, server, () -> start(server, Trigger.NIGHTLY, Choice.SECURITY, null, null,
+                    null)) ? 1 : 0;
             } else if (over(nights.get(key), now)) {
                 skipped(key, busy);
                 acted++;
@@ -738,7 +742,8 @@ public final class SystemUpdates {
     }
 
     private static void skipped(@NonNull String machine, @NonNull String why) {
-        Row run = open(machine, Trigger.NIGHTLY, Choice.SECURITY, List.of(), null, SystemOutcome.SKIPPED);
+        Row run = open(machine, Trigger.NIGHTLY, Choice.SECURITY, List.of(), null, null,
+            SystemOutcome.SKIPPED);
         run.set(SystemUpdateRunModel.ENDED_AT, Now.instant());
         run.set(SystemUpdateRunModel.REASON, why);
         Models.get(SystemUpdateRunModel.class).save(run);

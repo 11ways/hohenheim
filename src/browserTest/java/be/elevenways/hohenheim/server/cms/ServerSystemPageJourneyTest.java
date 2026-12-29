@@ -1,0 +1,435 @@
+package be.elevenways.hohenheim.server.cms;
+
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.cluster.LinkRole;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.ServerSystemModel;
+import be.elevenways.hohenheim.model.SystemUpdateRunModel;
+import be.elevenways.hohenheim.server.cluster.ClusterRecords;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.host.system.SystemHeld;
+import be.elevenways.hohenheim.server.host.system.SystemState;
+import be.elevenways.hohenheim.server.host.system.SystemUpdates;
+import be.elevenways.hohenheim.test.FixtureRows;
+import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.host.StandInShells;
+import be.elevenways.hohenheim.test.host.StandInUpdates;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.protoblast.testsupport.browser.BoundedAssertions;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.OperationRunModel;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.history.Change;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.operation.CarriedOperations;
+import be.elevenways.zenit.server.peer.PeerCalls;
+import be.elevenways.zenit.server.peer.PeerRecords;
+import be.elevenways.zenit.server.peer.PeerWire;
+import be.elevenways.zenit.server.peer.SharedRow;
+import be.elevenways.zenit.server.peer.SharedRowsPage;
+import be.elevenways.zenit.server.security.SecureTokens;
+import be.elevenways.zenit.test.support.DatasourceProbe;
+import com.microsoft.playwright.Locator;
+import com.microsoft.playwright.Page;
+import com.microsoft.playwright.options.AriaRole;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * A server's System tab and the word beside it in the Servers list, walked through every state a server's updates can
+ * be in, wide and on a phone; each state is photographed into build/system-screenshots beside board FO282.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+class ServerSystemPageJourneyTest extends HohenheimTestBase {
+
+    private static final Path SHOTS = Path.of("build", "system-screenshots");
+
+    /** What the server answers with 94 updates waiting, its newest kernel running, and Docker's own among the rest. */
+    private static final String WAITING = StandInUpdates.recorded("read-94-waiting")
+        .replace("6.12.121+deb13-amd64\n", "6.12.38+deb13-amd64\n")
+        .replace("@@ releases\n", "docker-ce/trixie 5:28.5.2-1 amd64 [upgradable from: 5:28.3.3-1]\n@@ releases\n")
+        .replace("@@ words\n", "@@ words\ndocker-ce\tDocker: the open-source application container engine\n")
+        .replace("@@ history\n", "@@ zone\nEurope/Brussels\n@@ history\n");
+
+    /** The same with nothing left to install. */
+    private static final String FINE = WAITING.replaceAll("(?s)@@ upgradable\n.*?@@ releases",
+        "@@ upgradable\n@@ releases");
+
+    /** Only the others wait, and a newer kernel for a restart. */
+    private static final String RESTART = WAITING.replaceAll("(?s)@@ upgradable\n.*?@@ releases",
+        "@@ upgradable\ndocker-ce/trixie 5:28.5.2-1 amd64 [upgradable from: 5:28.3.3-1]\n@@ releases")
+        .replace("@@ lists\n", "6.12.122+deb13-amd64\n@@ lists\n");
+
+    private final StandInUpdates helper = new StandInUpdates(WAITING);
+
+    private static @NonNull Row server() {
+        return Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
+    }
+
+    /** The server says this now, and is read. */
+    private void says(@NonNull String state) throws Exception {
+        this.helper.state = state;
+        SystemUpdates.refresh(server(), false);
+    }
+
+    private void open(@NonNull Object key) {
+        navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, key, HohenheimSlugs.Tab.SYSTEM)
+            .toUrl());
+        waitForHydration();
+    }
+
+    /** Waits for the tab to say this of itself, without a press or a reload. */
+    private void verdict(@NonNull String key, @NonNull String title) {
+        // An install is asked for its story every two seconds, in which the page is quiet: a settled page is no answer.
+        Locator said = page.locator("[data-hh-system-verdict='" + key + "'] [data-hh-system-title]");
+        page.waitForCondition(() -> said.allTextContents().equals(List.of(title)));
+    }
+
+    private @NonNull Locator button(@NonNull String name) {
+        return page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName(name).setExact(true));
+    }
+
+    /** Photographs the page wide and on a phone, where nothing may stand past its edge. */
+    private void shoot(@NonNull String name) {
+        for (int width : new int[] {390, 1280}) {
+            page.setViewportSize(width, width == 390 ? 844 : 900);
+            assertThat(((Number) page.evaluate("() => document.documentElement.scrollWidth - innerWidth")).intValue())
+                .as("%s at %s px: nothing past the edge", name, width).isLessThanOrEqualTo(0);
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + "-" + width + ".png"))
+                .setFullPage(true));
+        }
+    }
+
+    /** @return how often one opening of the tab asks for the server's installs and their runs */
+    private int tabReads() throws Exception {
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(HostModel.class)
+            .getResolvedDatasource());
+        String tab = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, HostModel.localHostId(),
+            HohenheimSlugs.Tab.SYSTEM).toUrl();
+        this.adminGet(tab);
+        probe.reset();
+        assertThat(this.adminGet(tab).statusCode()).isEqualTo(200);
+        return probe.queriesAgainst(SystemUpdateRunModel.MODEL_ID) + probe.queriesAgainst(OperationRunModel.MODEL_ID);
+    }
+
+    private static DatasourceProbe.@NonNull Statements cost(@NonNull Runnable work) {
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(HostModel.class)
+            .getResolvedDatasource());
+        work.run();
+        try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+            return probe.statementsOf(work);
+        }
+    }
+
+    /** @return a linked server this one manages, which keeps this server's own record under this key */
+    private static @NonNull Row managed(@NonNull String name) {
+        Row linked = Models.get(LinkedServerModel.class).createEmptyRow();
+        linked.set(LinkedServerModel.ID, Uuids.v7());
+        linked.set(LinkedServerModel.NAME, name);
+        linked.set(LinkedServerModel.ROLE, LinkRole.MANAGES.token());
+        linked.set(LinkedServerModel.BASE_URL, "https://" + name.toLowerCase() + ".example.test");
+        linked.set(LinkedServerModel.LINK_KEY, SecureTokens.randomToken(32));
+        linked.set(LinkedServerModel.REMOTE_TOKEN, name + "-token");
+        linked.set(LinkedServerModel.BUILD, LinkedServers.ownVersion());
+        linked.set(LinkedServerModel.LAST_SEEN_AT, Now.instant());
+        linked.set(LinkedServerModel.CONFIRMED_AT, Now.instant());
+        linked.set(LinkedServerModel.IN_STEP_SINCE, Now.instant());
+        Models.get(LinkedServerModel.class).insert(linked, Change.PLAIN);
+        HostModel hosts = Models.get(HostModel.class);
+        String document = Zenit.DRY.toJson(StoredDocumentValues.portableDocument(hosts, server(),
+            hosts.getResolvedDatasource()));
+        PeerRecords.sync(ClusterRecords.peerKey(linked), new PeerWire() {
+            @Override
+            public Map<Identifier, Long> generations() {
+                return Map.of(HostModel.MODEL_ID, 1L, CarriedOperations.OFFERS, 1L);
+            }
+
+            @Override
+            public SharedRowsPage rows(Identifier model, String after, int limit) {
+                String key = String.valueOf(HostModel.localHostId());
+                return new SharedRowsPage(1L, 1L, List.of(model.equals(HostModel.MODEL_ID)
+                    ? new SharedRow(key, null, name, document)
+                    : new SharedRow(CarriedOperations.offerKey(HostModel.MODEL_ID, key), null, key,
+                        Zenit.DRY.toJson(Map.of(SystemOperations.CHECK.id().toString(), Map.of(),
+                            SystemOperations.INSTALL.id().toString(), Map.of(),
+                            SystemOperations.SET_NIGHTLY.id().toString(), Map.of())))), null);
+            }
+        });
+        return linked;
+    }
+
+    /** The link of the managed servers, which are this one: a read of them is done here, a press is only kept. */
+    private record Loopback(boolean answering, @NonNull List<Map<String, Object>> pressed)
+            implements PeerCalls.Carrier {
+
+        @Override
+        public boolean reachesOthers() {
+            return this.answering;
+        }
+
+        @Override
+        public PeerCalls.@NonNull Answer carry(@NonNull String install, PeerCalls.@NonNull Call call) {
+            boolean press = call.surface().equals(CarriedOperations.SURFACE);
+            if (press) {
+                this.pressed.add(call.body());
+            }
+            Map<String, Object> answer = !this.answering || press ? null
+                : PeerCalls.runHere(call.surface(), call.body(), call.caller());
+            return answer == null ? PeerCalls.Refused.beforeDispatch(SystemTab.words("why_no_answer"))
+                : new PeerCalls.Answered(answer);
+        }
+
+        @Override
+        public boolean relay(@NonNull UUID invocation, @NonNull Map<String, Object> state) {
+            return false;
+        }
+    }
+
+    @Test
+    void aServersSystemTabSaysWhatWaitsWhatAPressDoesAndWhatIsNotKnown() throws Exception {
+        String machine = ServerMachines.keyOf(server());
+        String nameBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Cluster.NAME);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.NAME, "Merlina");
+        Models.get(SystemUpdateRunModel.class).find().delete();
+        Models.get(ServerSystemModel.class).find().delete();
+        StandInShells shells = StandInShells.install(server -> this.helper);
+        PeerCalls.Carrier carrier = PeerCalls.SEAM.installed();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        try {
+            for (String app : List.of("system-blog", "system-shop")) {
+                Row row = Models.get(InstanceModel.class).findById(FixtureRows.application(cleanUp, app));
+                row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+                row.set(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING);
+                Models.get(InstanceModel.class).save(row);
+            }
+
+            // 1. Never read: said as that, never as up to date; an ask that failed is said with why, and nothing of
+            //    a reading that never was.
+            open(HostModel.localHostId());
+            verdict("unread", "Merlina was not read yet");
+            shoot("unread");
+            this.helper.answers = false;
+            assertThatThrownBy(() -> SystemUpdates.refresh(server(), false)).as("step 1: no answer")
+                .isInstanceOf(SystemUpdates.NotAnswered.class);
+            BoundedAssertions.assertThat(page.locator("[data-hh-system-under]")).containsText("No route to host");
+            assertThat(page.locator("[data-hh-system-note]").count()).as("step 1: no note of an earlier reading")
+                .isZero();
+            assertThat(button("Check again").isEnabled()).as("step 1: it can be asked again").isTrue();
+            shoot("unread-silent");
+            this.helper.answers = true;
+
+            // 2. Read: what waits, and what the press does before anybody pressed; the page moved by itself.
+            this.helper.rehearsal = StandInUpdates.recorded("rehearsal") + "again ssh.service\nagain cron.service\n";
+            says(WAITING);
+            SystemState.Packages waiting = Objects.requireNonNull(Objects.requireNonNull(SystemHeld.of(server())
+                .state()).packages());
+            int security = waiting.security().size();
+            verdict("waiting", security + " security updates waiting");
+            BoundedAssertions.assertThat(page.locator("[data-hh-system-verdict] [data-hh-system-effect]")).hasText(
+                new String[] {"Your 2 apps keep running.", "2 programs of Merlina itself start again to use their new"
+                    + " libraries, a few seconds each.", "Afterwards Merlina needs a restart for the new kernel"
+                    + " 6.12.122. You choose when.", "Left out: pr-foo would remove pr-bar."});
+            assertThat(this.helper.count("updates-start")).as("step 2: nothing was started").isZero();
+            assertThat(page.locator("[data-hh-system-group='others'] [data-hh-system-group-lead]").textContent())
+                .as("step 2: what the others take away").isEqualTo("docker-ce is among them: installing these takes all"
+                    + " 2 apps on Merlina away for about a minute.");
+            assertThat(page.locator("[data-hh-system-update]").count()).as("step 2: five of each").isEqualTo(10);
+            shoot("waiting");
+            page.locator("[data-hh-system-more='security']").click();
+            BoundedAssertions.assertThat(page.locator("[data-hh-system-update]")).hasCount(security + 5);
+
+            // 3. Every installed package behind a search.
+            this.helper.installed = "ii \topenssl\tamd64\t3.5.1-1\tSecure Sockets Layer toolkit\n"
+                + "ii \tcurl\tamd64\t8.14.1-2\tcommand line tool for transferring data\n";
+            page.locator("[data-hh-system-all]").click();
+            BoundedAssertions.assertThat(page.locator("[data-hh-package]")).hasCount(2);
+            page.locator("[data-hh-packages] input[type=search]").fill("sockets");
+            button("Search").click();
+            BoundedAssertions.assertThat(page.locator("[data-hh-package]")).hasCount(1);
+            assertThat(page.locator("[data-hh-packages-counted]").textContent()).as("step 3").isEqualTo("1 package");
+            shoot("packages");
+
+            // 4. The switch switches, and its hour is changed beside it.
+            open(HostModel.localHostId());
+            page.locator("[data-hh-system-nightly] pl-switch").click();
+            BoundedAssertions.assertThat(page.locator("[data-hh-system-nightly]:not([data-on])")).hasCount(1);
+            assertThat(SystemUpdates.nightly(List.of(server()))).as("step 4: off").isFalse();
+            assertThat(SystemUpdates.nightlyAt(List.of(server()))).as("step 4: its hour kept").hasToString("06:00");
+            waitForHydration();
+            page.locator("[data-hh-system-nightly] pl-date-field").getByRole(AriaRole.SPINBUTTON).first().click();
+            page.keyboard().type("0430");
+            button("Save the hour").click();
+            page.waitForCondition(() -> "04:30".equals(SystemUpdates.nightlyAt(List.of(server())).toString()));
+            assertThat(SystemUpdates.nightly(List.of(server()))).as("step 4: still off").isFalse();
+
+            // 5. The press starts the security updates and no other; the tab is the install, which moves by itself.
+            this.helper.follow = "said 1 step mend\nsaid 2 step fetch " + security + "\nrunning\n";
+            open(HostModel.localHostId());
+            button("Install the " + security + " security updates").click();
+            BoundedAssertions.assertThat(page.locator("[data-hh-system-step='fetch']"))
+                .containsText(security + " packages, their size is not known");
+            assertThat(this.helper.given.strip().split("\n")).as("step 5: the security updates alone")
+                .containsExactlyElementsOf(waiting.security().stream().map(SystemState.Update::name).toList());
+            assertThat(page.locator("[data-hh-system-running] strong").first().textContent()).as("step 5")
+                .isEqualTo("Installing " + security + " security updates on Merlina");
+            this.helper.follow = "said 1 step mend\nsaid 2 step fetch " + security + "\nsaid 2 step fetch "
+                + security + " 222298112\nsaid 3 step install "
+                + security + "\nsaid 4 at 31 " + security + " ca-certificates\nrunning\n";
+            BoundedAssertions.assertThat(page.locator("[data-hh-system-step='install']"))
+                .containsText("31 of " + security + ": ca-certificates");
+            assertThat(page.locator("cms-operation-run").isVisible()).as("step 5: the install is said once").isFalse();
+            assertThat(page.locator("[data-hh-system-verdict]").count()).as("step 5: no verdict beside it").isZero();
+            assertThat(button("Check again").isDisabled()).as("step 5: it stands, and waits for the install").isTrue();
+            shoot("installing");
+
+            // 6. It ends: only the restart is left of it, with the others; the run is the press's own page.
+            this.helper.state = RESTART;
+            this.helper.follow = this.helper.follow.replace("running\n", "")
+                + "said 5 step again\nsaid 6 end ok\nend ok\n";
+            verdict("restart", "Merlina needs a restart");
+            assertThat(page.locator("[data-hh-system-under]").textContent()).as("step 6: which kernel, and the apps")
+                .isEqualTo("Kernel 6.12.122 is installed, 6.12.38 still runs. Its 2 apps stop and come back in their"
+                    + " start order.");
+            Locator past = page.locator("[data-hh-system-past]");
+            Long run = SystemHeld.of(server()).runs().getFirst().operationRun();
+            assertThat(past.first().locator("a").getAttribute("href")).as("step 6: the press's run")
+                .isEqualTo(CmsRoutes.operationRun(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS,
+                    Objects.requireNonNull(run)).toUrl());
+            assertThat(button("Install it").count()).as("step 6: the one that is left").isEqualTo(1);
+            open(HostModel.localHostId());
+            shoot("restart");
+            button("Restart Merlina").first().click();
+            BoundedAssertions.assertThat(page.locator(".pl-alertdialog-modal[data-open]")).containsText("system-blog");
+            page.locator(".pl-alertdialog-modal[data-open]").getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions()
+                .setName("Cancel")).click();
+
+            // 7. Nothing waits: up to date, quietly; a night that did not go says why, and has no run to show.
+            Row skipped = Models.get(SystemUpdateRunModel.class).createEmptyRow();
+            skipped.set(SystemUpdateRunModel.MACHINE, machine);
+            skipped.set(SystemUpdateRunModel.TOKEN, "0".repeat(32));
+            skipped.set(SystemUpdateRunModel.TRIGGER, "nightly");
+            skipped.set(SystemUpdateRunModel.CHOICE, "security");
+            skipped.set(SystemUpdateRunModel.STARTED_AT, Now.instant().plus(Duration.ofSeconds(1)));
+            skipped.set(SystemUpdateRunModel.OUTCOME, "skipped");
+            skipped.set(SystemUpdateRunModel.REASON, "dump");
+            Models.get(SystemUpdateRunModel.class).save(skipped);
+            says(FINE);
+            verdict("fine", "Merlina is up to date");
+            BoundedAssertions.assertThat(past.first()).containsText(
+                "Automatically. Skipped: a database dump ran for the whole three hours.");
+            assertThat(past.first().locator("a").count()).as("step 7: no run").isZero();
+            assertThat(page.locator("[data-hh-system-note], [data-hh-system-group]").count())
+                .as("step 7: nothing said of what is not wrong").isZero();
+            shoot("fine");
+            int reads = tabReads();
+
+            // 8. A source that did not answer, and a server that did not: neither is up to date.
+            says(FINE.replace("@@ sources\n", "@@ sources\nE: Failed to fetch http://deb.debian.org/debian\n"));
+            verdict("partly", "What waits on Merlina is not fully known");
+            BoundedAssertions.assertThat(page.locator("[data-hh-system-note='source']")).containsText("deb.debian.org");
+            shoot("source");
+
+            // 9. A package database that is not whole: Repair, and the daily copy behind a question that says its age.
+            says(FINE.replace("@@ audit\n", "@@ audit\nThe following packages are only half configured: libc6\n"));
+            verdict("broken", "The packages of Merlina are not whole");
+            shoot("broken");
+            button("Put the daily copy back").click();
+            BoundedAssertions.assertThat(page.locator(".pl-alertdialog-modal[data-open]"))
+                .containsText(Pattern.compile("The copy of \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} is put back"));
+            page.locator(".pl-alertdialog-modal[data-open]").getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions()
+                .setName("Cancel")).click();
+            this.helper.follow = "said 1 step mend\nsaid 2 end ok\nend ok\n";
+            this.helper.state = FINE;
+            button("Repair").click();
+            verdict("fine", "Merlina is up to date");
+            assertThat(SystemHeld.of(server()).runs()).as("step 9: a repair ran").extracting(SystemHeld.Run::choice)
+                .contains("mend");
+
+            // 10. Packages this Hohenheim cannot read: said, and nothing claimed.
+            says("@@ os\nPRETTY_NAME=\"Arch Linux\"\n@@ kernel\n6.18.1-arch1-1\n@@ end\n");
+            verdict("unreadable", "Hohenheim cannot read the updates of Merlina");
+            assertThat(button("Check again").isEnabled()).as("step 10: still asked again").isTrue();
+            shoot("unreadable");
+            assertThat(tabReads()).as("step 10: the tab reads flat, one install more").isEqualTo(reads);
+
+            // 11. The Servers list: a word beside the state of the ones that wait, read once for all of them.
+            says(WAITING);
+            managed("Feeny");
+            says(RESTART);
+            Row kuifje = managed("Kuifje");
+            says(FINE);
+            managed("Lambik");
+            DatasourceProbe.Statements three = cost(LinkedServerParts::rows);
+            says("@@ os\nPRETTY_NAME=\"Arch Linux\"\n@@ kernel\n6.18.1-arch1-1\n@@ end\n");
+            managed("Kumulus");
+            assertThat(cost(LinkedServerParts::rows).executed().size()).as("step 11: flat as servers grow")
+                .isEqualTo(three.executed().size());
+            says(FINE);
+            navigateToApp("/admin/" + HohenheimSlugs.SERVERS);
+            waitForHydration();
+            assertThat(page.locator(".hh-system-word").allTextContents().stream().map(String::strip).toList())
+                .as("step 11: only the two that wait").containsExactly(security + " security updates",
+                    "Restart needed");
+            shoot("servers");
+
+            // 12. A managed server's tab is read there; one that does not answer says since when and what it last said.
+            says(RESTART);
+            List<Map<String, Object>> pressed = new CopyOnWriteArrayList<>();
+            PeerCalls.SEAM.restoreInstalled(new Loopback(true, pressed));
+            String key = ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID).stream()
+                .filter(kept -> kept.peer().equals(ClusterRecords.peerKey(kuifje))).findFirst().orElseThrow().listKey();
+            open(key);
+            verdict("restart", "Kuifje needs a restart");
+            assertThat(page.getByText("Show the run").count()).as("step 12: no run of its own is kept here").isZero();
+            shoot("managed");
+            assertThat(button("Check again").isEnabled()).as("step 12: it can be asked again").isTrue();
+            button("Install it").click();
+            page.waitForCondition(() -> !pressed.isEmpty());
+            assertThat(String.valueOf(pressed.getFirst())).as("step 12: the press travels as the button's own choice")
+                .contains(SystemOperations.INSTALL.id().toString()).contains("choice=all");
+            PeerCalls.SEAM.restoreInstalled(new Loopback(false, pressed));
+            open(key);
+            verdict("silent", "Kuifje cannot be asked now");
+            assertThat(page.locator("[data-hh-system-under]").textContent()).as("step 12")
+                .matches("It last answered \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}\\. What it last said: Restart needed\\.");
+            shoot("managed-silent");
+        } finally {
+            PeerCalls.SEAM.restoreInstalled(carrier);
+            for (Row linked : Models.get(LinkedServerModel.class).find().all()) {
+                PeerRecords.forget(ClusterRecords.peerKey(linked));
+            }
+            Models.get(LinkedServerModel.class).find().delete();
+            Models.get(SystemUpdateRunModel.class).find().delete();
+            Models.get(ServerSystemModel.class).find().delete();
+            SystemUpdates.setNightly(server(), true, SystemUpdates.USUAL);
+            cleanUp.forEach(Runnable::run);
+            shells.restore();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.NAME, nameBefore);
+        }
+    }
+}

@@ -1,0 +1,27 @@
+{#- What an install does to a server, asked of the server itself once the page stands (SystemTab.EFFECTS). -#}
+{% tag HhSystemEffects {
+    public required part: Live<InstallEffects>
+    private computed said: InstallEffects = part{:}.value
+
+    style {
+        display: block;
+    }
+
+    @mount
+    function ask() {
+        Live.reread(Live.follow(this, &part))
+    }
+
+    template {
+        {% if said{:} == null %}
+        <span class="text-muted" data-hh-system-asking>{{ t("effects_asking", scope: "system_updates") }}</span>
+        {% elseif said{:}.trouble != null %}
+        <span class="text-muted" data-hh-system-effects-trouble>{{ said{:}.trouble }}</span>
+        {% else %}
+        <strong class="hh-system-does">{{ t("effects_title", scope: "system_updates") }}</strong>
+        {% each said{:}.lines as line %}
+        <div class="hh-system-effect" data-hh-system-effect><pl-icon name={% line.icon %}></pl-icon><span>{{ line.words }}</span></div>
+        {% /each %}
+        {% /if %}
+    }
+} %}

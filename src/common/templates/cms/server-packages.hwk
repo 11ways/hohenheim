@@ -1,0 +1,39 @@
+{#- Every installed package of a server behind a search (ServerPackagesPage). -#}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare search: String %}
+{% declare trouble: String = null %}
+{% declare counted: String %}
+{% declare packages: List<InstalledPackageLine> %}
+{% extend "zenitcms:shell" var:title %}
+
+{% block "main" %}
+<section class="cms-resource-list-page" data-hh-packages>
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
+    {% if trouble != null %}
+    <pl-alert variant="warning"><pl-alert-title>{{ t("packages_silent", scope: "system_updates") }}</pl-alert-title><pl-alert-description>{{ trouble }}</pl-alert-description></pl-alert>
+    {% else %}
+    <form method="get" class="hh-system-search">
+        <pl-input type="search" name="q" value={% search %} ariaLabel={% t("packages_search", scope: "system_updates") %} placeholder={% t("packages_search", scope: "system_updates") %}></pl-input>
+        <pl-button type="submit" variant="outline">{{ t("packages_look", scope: "system_updates") }}</pl-button>
+    </form>
+    <p class="text-muted" data-hh-packages-counted>{{ counted }}</p>
+    <pl-table variant="card" stack="md" stack-shape="line">
+        <pl-table-header><pl-table-row>
+            <pl-table-head>{{ t("package", scope: "system_updates") }}</pl-table-head>
+            <pl-table-head columnWidth="fill">{{ t("update_what", scope: "system_updates") }}</pl-table-head>
+            <pl-table-head>{{ t("packages_version", scope: "system_updates") }}</pl-table-head>
+        </pl-table-row></pl-table-header>
+        <pl-table-body>
+            {% each packages as line %}
+            <pl-table-row data-hh-package>
+                <pl-table-cell wide><strong class="hh-system-name">{{ line.name }}</strong></pl-table-cell>
+                <pl-table-cell label={% t("update_what", scope: "system_updates") %} stack-as="line">{{ line.what }}</pl-table-cell>
+                <pl-table-cell label={% t("packages_version", scope: "system_updates") %}><span class="hh-system-version">{{ line.version }}</span></pl-table-cell>
+            </pl-table-row>
+            {% /each %}
+        </pl-table-body>
+    </pl-table>
+    {% /if %}
+</section>
+{% /block %}

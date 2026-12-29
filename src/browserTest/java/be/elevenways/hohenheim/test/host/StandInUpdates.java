@@ -1,0 +1,97 @@
+package be.elevenways.hohenheim.test.host;
+
+import be.elevenways.hohenheim.server.host.HostShell;
+import org.checkerframework.checker.nullness.qual.NonNull;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * A server's shell as far as its own updates go: its helper answers what a Debian 13 with 94 updates waiting printed on
+ * 2026-12-28 (resources/system), and keeps every call of it.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class StandInUpdates implements HostShell {
+
+    /** Every call of the helper, in order. */
+    public final List<String> calls = new CopyOnWriteArrayList<>();
+    /** What it says of its state. */
+    public volatile String state;
+    /** What it says of the install that runs or ran. */
+    public volatile String follow = "unknown\n";
+    /** What it says an install would do. */
+    public volatile String rehearsal = recorded("rehearsal");
+    /** Every package it says it has. */
+    public volatile String installed = "";
+    /** The package names the last call gave it. */
+    public volatile String given = "";
+    public volatile boolean answers = true;
+    /** Whether it refuses to start an install. */
+    public volatile boolean refuses;
+
+    public StandInUpdates(@NonNull String state) {
+        this.state = state;
+    }
+
+    /** @return a recording of a real server's answer */
+    public static @NonNull String recorded(@NonNull String name) {
+        try (InputStream in = StandInUpdates.class.getResourceAsStream("/system/" + name + ".txt")) {
+            return new String(Objects.requireNonNull(in).readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException failed) {
+            throw new IllegalStateException(failed);
+        }
+    }
+
+    @Override
+    public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
+        if (!this.answers) {
+            return new Result(255, "ssh: connect to host: No route to host");
+        }
+        for (String verb : List.of("updates-lists", "updates-read", "updates-rehearse", "updates-start",
+                "updates-follow", "updates-own")) {
+            int at = script.lastIndexOf(verb);
+            if (at >= 0) {
+                String call = script.substring(at).split("[;<}]")[0].replace("'", "").strip();
+                this.calls.add(call);
+                return new Result(this.refuses && verb.equals("updates-start") ? 77 : 0, switch (verb) {
+                    case "updates-read" -> call.endsWith("packages") ? this.installed : this.state;
+                    case "updates-follow" -> this.fromLine(call);
+                    case "updates-rehearse" -> this.rehearsal;
+                    case "updates-start" -> this.refuses ? "hohenheim-helper: refused: not now" : "started\n";
+                    default -> "";
+                });
+            }
+        }
+        return new Result(0, "");
+    }
+
+    @Override
+    public @NonNull Result runGiving(@NonNull String script, @NonNull String input, long timeoutSeconds) {
+        this.given = input;
+        return this.run(script, timeoutSeconds);
+    }
+
+    /** @return the story from the line the call asks for on ("updates-follow number line"), and how it stands */
+    private @NonNull String fromLine(@NonNull String call) {
+        String line = call.substring(call.lastIndexOf(' ') + 1);
+        int heard = line.matches("\\d{1,6}") ? Integer.parseInt(line) - 1 : 0;
+        StringBuilder more = new StringBuilder();
+        for (String each : this.follow.split("\n")) {
+            if (!each.startsWith("said ") || heard-- <= 0) {
+                more.append(each).append('\n');
+            }
+        }
+        return more.toString();
+    }
+
+    /** @return how often the helper was asked this */
+    public long count(@NonNull String verb) {
+        return this.calls.stream().filter(call -> call.startsWith(verb)).count();
+    }
+}

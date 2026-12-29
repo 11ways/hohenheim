@@ -117,6 +117,7 @@ public final class HohenheimTemplateIds {
     // List-cell partials; a column names one through its renderer.
     public static final Identifier CELL_STATE_LINE = Identifier.of("hohenheim", "cms/cell/state-line");
     public static final Identifier CELL_HOST_STATUS = Identifier.of("hohenheim", "cms/cell/host-status");
+    public static final Identifier CELL_SYSTEM_WORD = Identifier.of("hohenheim", "cms/cell/system-word");
     public static final Identifier CELL_USAGE = Identifier.of("hohenheim", "cms/cell/usage");
     public static final Identifier CELL_MANAGED_BY = Identifier.of("hohenheim", "cms/cell/managed-by");
     public static final Identifier CELL_INSTALL_STATE = Identifier.of("hohenheim", "cms/cell/install-state");
@@ -146,6 +147,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier LOCAL_NETWORK_PAGE = Identifier.of("hohenheim", "cms/local-network-page");
     public static final Identifier CELL_INSIDE_ANSWER = Identifier.of("hohenheim", "cms/cell/inside-answer");
     public static final Identifier SERVER_SPEED = Identifier.of("hohenheim", "cms/server-speed");
+    public static final Identifier SERVER_SYSTEM = Identifier.of("hohenheim", "cms/server-system");
+    public static final Identifier SERVER_PACKAGES = Identifier.of("hohenheim", "cms/server-packages");
     /** Two machines beside each other under the speed view's list (SpeedParts, board FO178 screen 2). */
     public static final Identifier SPEED_PAIR = Identifier.of("hohenheim", "cms/speed-pair");
     /** A machine of the speed view: its name, its quiet hardware line and its marks as badges. */

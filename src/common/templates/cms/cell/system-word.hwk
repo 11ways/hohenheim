@@ -1,0 +1,5 @@
+{#- What a server's own system waits for, beside its state in the Servers list (LinkedServerParts). -#}
+{% declare value: SystemWordCell %}
+{% if value != null %}
+<pl-badge class="hh-system-word" variant="warning" icon={% value.icon %}>{{ value.label }}</pl-badge>
+{% /if %}

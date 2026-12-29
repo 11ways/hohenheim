@@ -104,9 +104,9 @@ public record SystemState(@Nullable String os, @Nullable String version, @Nullab
         }
     }
 
-    /** @return whether the machine runs an older kernel than the newest installed */
+    /** @return whether the machine runs an older kernel than the newest installed; one not told claims nothing */
     public boolean kernelWaits() {
-        return this.newest != null && !this.newest.equals(this.kernel);
+        return this.newest != null && this.kernel != null && !this.newest.equals(this.kernel);
     }
 
     /** @return whether the machine needs a restart, by its kernel or by a package that asked for one */

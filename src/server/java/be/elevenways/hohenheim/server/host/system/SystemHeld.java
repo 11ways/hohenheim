@@ -21,6 +21,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,10 +58,21 @@ public final class SystemHeld {
     /** The installs one read answers. */
     static final int RUNS = 9;
 
-    /** One install, a repair or a skipped night, as the tab lists it. */
+    /**
+     * One install, a repair or a skipped night, as the tab lists it.
+     *
+     * @param operationRun the operation run whose press started it, known only on the install that keeps it: it never
+     *                     crosses the link, where that number would name another run
+     */
     public record Run(int id, @NonNull String trigger, @NonNull String choice, @NonNull List<String> packages,
                       @Nullable String askedBy, @Nullable Instant startedAt, @Nullable Instant endedAt,
-                      @NonNull SystemOutcome outcome, @Nullable String reason, @NonNull SystemStory story) {
+                      @NonNull SystemOutcome outcome, @Nullable String reason, @NonNull SystemStory story,
+                      @Nullable Long operationRun) {
+
+        private @NonNull Run pressedBy(@Nullable Long run) {
+            return new Run(this.id, this.trigger, this.choice, this.packages, this.askedBy, this.startedAt,
+                this.endedAt, this.outcome, this.reason, this.story, run);
+        }
     }
 
     /**
@@ -95,7 +107,11 @@ public final class SystemHeld {
 
     /** @return the same from what its caller read: every record of the machine, its reading and its installs */
     public static @NonNull View of(@NonNull List<Row> records, @Nullable Row stored, @NonNull List<Row> runs) {
-        return view(rowsOf(records, stored, runs));
+        View view = view(rowsOf(records, stored, runs));
+        Map<Integer, Long> pressed = new HashMap<>();
+        runs.forEach(run -> pressed.put(run.get(SystemUpdateRunModel.ID), run.get(SystemUpdateRunModel.OPERATION_RUN)));
+        return new View(view.nightly(), view.nightlyAt(), view.readAt(), view.triedAt(), view.trouble(), view.state(),
+            view.runs().stream().map(run -> run.pressedBy(pressed.get(run.id()))).toList());
     }
 
     /**
@@ -196,7 +212,7 @@ public final class SystemHeld {
                     packages == null || packages.isEmpty() ? List.of() : List.of(packages.split("\n")),
                     text(row.get("askedBy")), instant(row.get("startedAt")), instant(row.get("endedAt")),
                     SystemOutcome.ofKey(text(row.get("outcome"))), text(row.get("reason")),
-                    SystemStory.of(story == null ? List.of() : List.of(story.split("\n")))));
+                    SystemStory.of(story == null ? List.of() : List.of(story.split("\n"))), null));
             }
         }
         String said = joined(rows);

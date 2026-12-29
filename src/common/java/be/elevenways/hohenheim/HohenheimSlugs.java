@@ -173,6 +173,7 @@ public final class HohenheimSlugs {
         /** A server's own screen: what it shows, chosen (ServerScreenActions). */
         public static final String SCREEN = "screen";
         public static final String SPEED = "speed";
+        public static final String SYSTEM = "system";
         public static final String GAME_PAGE = "game-page";
         public static final String KEYS = "keys";
         public static final String MEMBERS = "members";

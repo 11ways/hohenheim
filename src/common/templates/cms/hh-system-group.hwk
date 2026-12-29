@@ -1,0 +1,46 @@
+{#- The updates of one kind that wait (SystemTab): five, and the others behind one press. -#}
+{% tag HhSystemGroup {
+    public required group: WaitingGroup
+    private opened: Boolean = false
+    private computed shown: List<WaitingUpdate> = opened{:} ? group{:}.every : group{:}.first
+
+    style {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+    }
+
+    function showAll() {
+        opened = true
+    }
+
+    template {
+        <pl-section-header attr:data-hh-system-group={% group{:}.key %}>
+            <h2>{{ group{:}.title }} <pl-section-header-count>{{ group{:}.count }}</pl-section-header-count></h2>
+            {% if group{:}.lead != "" %}<pl-section-header-lead data-hh-system-group-lead>{{ group{:}.lead }}</pl-section-header-lead>{% /if %}
+            {% if group{:}.action != null %}<pl-section-header-actions>{% render "hohenheim:cms/system-press" var:action=group{:}.action var:proofField=group{:}.proof.field var:proof=group{:}.proof.value %}</pl-section-header-actions>{% /if %}
+        </pl-section-header>
+        {% if group{:}.effects != null %}<hh-system-effects part={% group{:}.effects %}></hh-system-effects>{% /if %}
+        <pl-table variant="card" stack="md" stack-shape="line">
+            <pl-table-header><pl-table-row>
+                <pl-table-head>{{ t("package", scope: "system_updates") }}</pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("update_what", scope: "system_updates") }}</pl-table-head>
+                <pl-table-head>{{ t("column_now", scope: "system_updates") }}</pl-table-head>
+                <pl-table-head>{{ t("column_new", scope: "system_updates") }}</pl-table-head>
+            </pl-table-row></pl-table-header>
+            <pl-table-body>
+                {% each shown{:} as update key update.name %}
+                <pl-table-row attr:data-hh-system-update={% update.name %}>
+                    <pl-table-cell wide><strong class="hh-system-name">{{ update.name }}</strong></pl-table-cell>
+                    <pl-table-cell label={% t("update_what", scope: "system_updates") %} stack-as="line">{{ update.what }}{% if update.restart %} <pl-badge variant="outline" icon="power-off">{{ t("needs_restart", scope: "system_updates") }}</pl-badge>{% /if %}{% if update.held %} <pl-badge variant="outline" icon="hand">{{ t("update_held", scope: "system_updates") }}</pl-badge>{% /if %}</pl-table-cell>
+                    <pl-table-cell label={% t("column_now", scope: "system_updates") %}><span class="hh-system-version">{{ update.now }}</span></pl-table-cell>
+                    <pl-table-cell label={% t("column_new", scope: "system_updates") %}><span class="hh-system-version">{{ update.next }}</span></pl-table-cell>
+                </pl-table-row>
+                {% /each %}
+            </pl-table-body>
+        </pl-table>
+        {% if group{:}.more != "" and !opened{:} %}
+        <div><pl-button variant="ghost" size="sm" event:click={% showAll() %} attr:data-hh-system-more={% group{:}.key %}>{{ group{:}.more }}</pl-button></div>
+        {% /if %}
+    }
+} %}

@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.host.StandInShells;
+import be.elevenways.hohenheim.test.host.StandInUpdates;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -26,9 +27,6 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -36,7 +34,6 @@ import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
@@ -57,53 +54,6 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
     /** The database whose dump a night waits for; no record of it, as a dump may outlive its database. */
     private static final int DUMPED = 987_654;
 
-    /** The server's helper: what it says, and every call of it. */
-    private static final class Helper implements HostShell {
-
-        private final List<String> calls = Collections.synchronizedList(new ArrayList<>());
-        private String state;
-        private String follow = "unknown\n";
-        private String given = "";
-        private boolean answers = true;
-        private boolean refuses;
-
-        Helper(@NonNull String state) {
-            this.state = state;
-        }
-
-        @Override
-        public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
-            if (!this.answers) {
-                return new Result(255, "ssh: connect to host: No route to host");
-            }
-            for (String verb : List.of("updates-lists", "updates-read", "updates-rehearse", "updates-start",
-                    "updates-follow", "updates-own")) {
-                int at = script.lastIndexOf(verb);
-                if (at >= 0) {
-                    this.calls.add(script.substring(at).split("[;<}]")[0].replace("'", "").strip());
-                    return new Result(this.refuses && verb.equals("updates-start") ? 77 : 0, switch (verb) {
-                        case "updates-read" -> this.state;
-                        case "updates-follow" -> this.follow;
-                        case "updates-rehearse" -> recorded("rehearsal");
-                        case "updates-start" -> this.refuses ? "hohenheim-helper: refused: not now" : "started\n";
-                        default -> "";
-                    });
-                }
-            }
-            return new Result(0, "");
-        }
-
-        @Override
-        public @NonNull Result runGiving(@NonNull String script, @NonNull String input, long timeoutSeconds) {
-            this.given = input;
-            return this.run(script, timeoutSeconds);
-        }
-
-        private long count(@NonNull String verb) {
-            return List.copyOf(this.calls).stream().filter(call -> call.startsWith(verb)).count();
-        }
-    }
-
     /** A server that hangs: it answers nothing until it is let go. */
     private record Hanging(@NonNull CountDownLatch letGo) implements HostShell {
 
@@ -120,14 +70,6 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
         @Override
         public @NonNull Result runGiving(@NonNull String script, @NonNull String input, long timeoutSeconds) {
             return this.run(script, timeoutSeconds);
-        }
-    }
-
-    private static @NonNull String recorded(@NonNull String name) {
-        try (InputStream in = SystemUpdatesJourneyTest.class.getResourceAsStream("/system/" + name + ".txt")) {
-            return new String(Objects.requireNonNull(in).readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException failed) {
-            throw new IllegalStateException(failed);
         }
     }
 
@@ -189,11 +131,11 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
 
     @Test
     void aServerIsReadItsUpdatesGoInAtNightAndWhatWentWrongIsSaidAndNeverGuessed() throws Exception {
-        String waiting = recorded("read-94-waiting");
+        String waiting = StandInUpdates.recorded("read-94-waiting");
         String fine = waiting.replaceAll("(?s)@@ upgradable\n.*?@@ releases", "@@ upgradable\n@@ releases")
             .replace("6.12.121+deb13-amd64\n", "6.12.38+deb13-amd64\n")
             .replace("installed\n@@ kept", "installed\ntaken\n@@ kept");
-        Helper helper = new Helper(waiting);
+        StandInUpdates helper = new StandInUpdates(waiting);
         Models.get(SystemUpdateRunModel.class).find().delete();
         Models.get(ServerSystemModel.class).find().delete();
         CountDownLatch letGo = new CountDownLatch(1);
@@ -209,7 +151,7 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
             clock(0, "12:00");
             assertThat(SystemHeld.of(server()).state()).as("step 1: not read").isNull();
             assertThatThrownBy(() -> SystemUpdates.start(server(), SystemUpdates.Trigger.PERSON,
-                SystemUpdates.Choice.SECURITY, null, null)).as("step 1: nothing to install from")
+                SystemUpdates.Choice.SECURITY, null, null, null)).as("step 1: nothing to install from")
                 .isInstanceOf(Violations.class);
 
             // 2. The minute reads it: security told apart by the archive, a point release's own copy of it included.
@@ -284,7 +226,7 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
             assertThat(SystemHeld.of(server()).runs().getFirst().outcome())
                 .as("step 6: a silent server changes nothing").isEqualTo(SystemOutcome.RUNNING);
             helper.answers = true;
-            helper.follow = recorded("follow");
+            helper.follow = StandInUpdates.recorded("follow");
             minute();
             SystemHeld.Run night = SystemHeld.of(server()).runs().getFirst();
             assertThat(night.outcome()).as("step 6: its end, read by whoever runs now").isEqualTo(SystemOutcome.OK);
@@ -295,17 +237,18 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
 
             // 7. An install that stopped without its end is neither: said once, and over once one went well.
             helper.follow = "said 1 step mend\nsaid 2 at 1 94 apt\ngone\n";
-            SystemUpdates.start(server(), SystemUpdates.Trigger.PERSON, SystemUpdates.Choice.PACKAGE, "bash", "Ada");
+            SystemUpdates.start(server(), SystemUpdates.Trigger.PERSON, SystemUpdates.Choice.PACKAGE, "bash",
+                "Ada", null);
             assertThat(helper.given).as("step 7: the one package").isEqualTo("bash\n");
             assertThatThrownBy(() -> SystemUpdates.start(server(), SystemUpdates.Trigger.PERSON,
-                SystemUpdates.Choice.ALL, null, null)).as("step 7: one at a time").isInstanceOf(Violations.class);
+                SystemUpdates.Choice.ALL, null, null, null)).as("step 7: one at a time").isInstanceOf(Violations.class);
             minute();
             assertThat(SystemHeld.of(server()).runs().getFirst().outcome()).as("step 7: how far is not known")
                 .isEqualTo(SystemOutcome.INTERRUPTED);
             assertThat(latch("unwell")).as("step 7: somebody is told").isEqualTo("trouble");
             helper.follow = "end ok\n";
             helper.state = fine;
-            SystemUpdates.start(server(), SystemUpdates.Trigger.PERSON, SystemUpdates.Choice.MEND, null, "Ada");
+            SystemUpdates.start(server(), SystemUpdates.Trigger.PERSON, SystemUpdates.Choice.MEND, null, "Ada", null);
             minute();
             assertThat(latch("unwell")).as("step 7: and that it is over").isEqualTo("fine");
 
@@ -313,7 +256,8 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
             helper.state = waiting;
             SystemUpdates.refresh(server(), false);
             helper.follow = "unknown\n";
-            SystemUpdates.start(server(), SystemUpdates.Trigger.PERSON, SystemUpdates.Choice.SECURITY, null, "Ada");
+            SystemUpdates.start(server(), SystemUpdates.Trigger.PERSON, SystemUpdates.Choice.SECURITY, null,
+                "Ada", null);
             minute();
             assertThat(SystemHeld.of(server()).runs().getFirst().outcome()).as("step 8: it may still arrive")
                 .isEqualTo(SystemOutcome.RUNNING);
@@ -325,7 +269,7 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
             //    One its helper refused did nothing, which is known at once.
             helper.refuses = true;
             Row refused = SystemUpdates.start(server(), SystemUpdates.Trigger.PERSON, SystemUpdates.Choice.SECURITY,
-                null, "Ada");
+                null, "Ada", null);
             helper.refuses = false;
             assertThat(refused.get(SystemUpdateRunModel.OUTCOME)).as("step 8: refused").isEqualTo("not-started");
 

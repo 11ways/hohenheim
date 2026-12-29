@@ -6,6 +6,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The words of a server's updates that more than one screen and the assistant say.
@@ -25,6 +27,8 @@ public final class SystemWords {
     /** Why something came to nothing, where the helper or this Hohenheim says it by a word of its own. */
     private static final Set<String> REASONS = Set.of("unreachable", "broke-off", "no-answer", "not-read", "fetch",
         "install", "no-copy", "copy", "whole");
+
+    private static final Pattern KERNEL = Pattern.compile("^\\d+(\\.\\d+)+(-\\d+)?(?![\\w.])");
 
     private SystemWords() {
     }
@@ -49,6 +53,12 @@ public final class SystemWords {
         return reason == null || reason.isBlank() ? outcome.words()
             : SystemUpdates.words("ended_because").withArg("outcome", outcome.words())
                 .withArg("reason", reason(reason));
+    }
+
+    /** @return a kernel by its number alone: "6.12.122" of 6.12.122+deb13-amd64, "6.1.0-28" of 6.1.0-28-amd64 */
+    public static @NonNull String kernel(@NonNull String release) {
+        Matcher number = KERNEL.matcher(release);
+        return number.find() ? number.group() : release;
     }
 
     /** @return a place too full for an install */

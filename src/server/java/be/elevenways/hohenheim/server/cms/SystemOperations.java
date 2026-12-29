@@ -32,6 +32,8 @@ import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -226,8 +228,9 @@ public final class SystemOperations {
     private static @NonNull Microcopy run(@NonNull OperationCall<Row, ?> call, SystemUpdates.@NonNull Choice choice,
                                           @Nullable String name) {
         Row server = call.subject();
+        OperationRun pressed = OperationRuns.ofInvocation(call.invocationId(), call.subjectAccess());
         Row run = SystemUpdates.start(server, SystemUpdates.Trigger.PERSON, choice, name,
-            SpeedOperations.askedBy(call.access()));
+            SpeedOperations.askedBy(call.access()), pressed == null ? null : pressed.id());
         List<String> heard = new ArrayList<>();
         List<String> steps = new ArrayList<>(choice == SystemUpdates.Choice.MEND
             || choice == SystemUpdates.Choice.DATABASE ? List.of("mend")

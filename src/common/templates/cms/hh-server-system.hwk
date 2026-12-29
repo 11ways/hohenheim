@@ -1,0 +1,96 @@
+{#- A server's System tab as its live part (SystemTab.PART, board FO282): the verdict with its one button and what that
+    does, or the install going on; what is wrong beside it; the nightly switch; what waits; what happened lately. -#}
+{% tag HhServerSystem {
+    public required part: Live<SystemCard>
+    public head: RecordHeadState
+    private computed card: SystemCard = part{:}.value
+
+    style {
+        display: contents;
+
+        /* The install going on is the run the heading would name: it is said once, by its own steps. */
+        &:has([data-hh-system-own-run]) cms-operation-run {
+            display: none;
+        }
+    }
+
+    @mount
+    function follow() {
+        Live.follow(this, &part)
+    }
+
+    template {
+        {% snippet check() %}{% if card{:} != null and card{:}.check != null %}{% render "zenitcms:action/invoke" var:action=card{:}.check %}{% /if %}{% /snippet %}
+        {% if head{:} != null %}{% render "zenitcms:record-head" var:head=head{:} var:commands=check %}{% /if %}
+        <div class="hh-system-body">
+        {% each [card{:}] as shown %}
+        {% if shown != null %}
+        {% if shown.verdict != null %}
+        <pl-card attr:data-hh-system-verdict={% shown.verdict.key %}>
+            <pl-card-content>
+                <div class="hh-system-verdict">
+                    <pl-icon-mark icon={% shown.verdict.icon %} variant={% shown.verdict.variant %} size="lg"></pl-icon-mark>
+                    <div class="hh-system-say"><strong data-hh-system-title>{{ shown.verdict.title }}</strong><span class="text-muted" data-hh-system-under>{{ shown.verdict.under }}</span></div>
+                    <div class="hh-system-press">
+                        {% if shown.verdict.second != null %}{% render "zenitcms:action/invoke" var:action=shown.verdict.second %}{% /if %}
+                        {% if shown.verdict.action != null %}{% render "hohenheim:cms/system-press" var:action=shown.verdict.action var:proofField=shown.verdict.proof.field var:proof=shown.verdict.proof.value %}{% /if %}
+                    </div>
+                </div>
+                {% if shown.verdict.effects != null %}<hh-system-effects part={% shown.verdict.effects %}></hh-system-effects>{% /if %}
+            </pl-card-content>
+        </pl-card>
+        {% /if %}
+
+        {% if shown.running != null %}
+        <section class="hh-system-part" data-hh-system-running attr:data-hh-system-own-run={% shown.running.runUrl != null ? true : null %}>
+            <div class="hh-system-run"><strong>{{ shown.running.title }}</strong>{% if shown.running.runUrl != null %}<a href={% shown.running.runUrl %}>{{ t("show_run", scope: "system_updates") }}</a>{% /if %}</div>
+            <p class="text-muted" data-hh-system-lead>{{ shown.running.lead }}{% if shown.running.asOf != "" %} {{ shown.running.asOf }}{% /if %}</p>
+            <pl-list variant="card">
+                {% each shown.running.steps as step key step.key %}
+                <pl-list-item attr:data-hh-system-step={% step.key %}>
+                    <pl-state-glyph slot="leading" icon={% step.icon %} variant={% step.variant %} progress={% step.progress %} label={% step.state %}></pl-state-glyph>
+                    <pl-list-item-title>{{ step.label }}</pl-list-item-title>
+                    {% if step.meta != "" %}<pl-list-item-meta>{{ step.meta }}</pl-list-item-meta>{% /if %}
+                </pl-list-item>
+                {% /each %}
+            </pl-list>
+        </section>
+        {% /if %}
+
+        {% each shown.notes as note key note.key %}
+        <pl-alert variant="warning" attr:data-hh-system-note={% note.key %}>
+            <pl-alert-title>{{ note.title }}</pl-alert-title>
+            <pl-alert-description>{{ note.detail }}</pl-alert-description>
+        </pl-alert>
+        {% /each %}
+
+        {% if shown.nightly != null %}
+        <hh-system-nightly nightly={% shown.nightly %}></hh-system-nightly>
+        {% /if %}
+
+        {% each shown.groups as group key group.key %}
+        <hh-system-group group={% group %}></hh-system-group>
+        {% /each %}
+
+        {% if shown.allUrl != null %}
+        <div><pl-button variant="link" href={% shown.allUrl %} data-hh-system-all>{{ shown.allLabel }} <pl-icon name="arrow-right"></pl-icon></pl-button></div>
+        {% /if %}
+
+        {% if shown.lately %}
+        <section class="hh-system-part">
+        <pl-section-header><h2>{{ t("lately", scope: "system_updates") }}</h2></pl-section-header>
+        <pl-list variant="card" data-hh-system-lately>
+            {% each shown.lately as past %}
+            <pl-list-item leading="none" data-hh-system-past>
+                <pl-list-item-title>{{ past.title }}{% if past.badge != "" %} <pl-badge variant="destructive" icon="triangle-exclamation">{{ past.badge }}</pl-badge>{% /if %}</pl-list-item-title>
+                <pl-list-item-meta>{{ past.meta }}{% if past.runUrl != null %} <a href={% past.runUrl %}>{{ t("show_run", scope: "system_updates") }}</a>{% /if %}</pl-list-item-meta>
+            </pl-list-item>
+            {% /each %}
+        </pl-list>
+        </section>
+        {% /if %}
+        {% /if %}
+        {% /each %}
+        </div>
+    }
+} %}
