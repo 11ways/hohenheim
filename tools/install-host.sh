@@ -2057,7 +2057,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=77
+HELPER_VERSION=78
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3078,6 +3078,487 @@ fan_peak() {
     done
 }
 
+# The operating system's own updates (updates-*, since 78): what waits, what an install would do, and an install that
+# runs in a unit of its own, so neither a restart of Hohenheim nor a lost connection ends it. One folder per install
+# below UPDATES_DIR holds what was asked and what came of it; updates-follow reads it back.
+UPDATES_DIR=/var/lib/hohenheim-updates
+# Whoever changes this machine's packages through this helper holds this lock for as long as it works.
+UPDATES_LOCK=/run/hohenheim-updates.lock
+# apt's own setting that switches off this machine's own nightly updates while Hohenheim does them: a file of the
+# helper's own, never an edit of an administrator's; the last name in the folder wins.
+UPDATES_TAKEN=/etc/apt/apt.conf.d/zz-hohenheim-updates
+# How long one step of apt waits for another apt or dpkg before it says who holds the lock.
+UPDATES_LOCK_WAIT=300
+# How many packages one step of an install takes: what an interruption can leave half done at most.
+UPDATES_STEP=10
+# The packages a nightly install never touches, by name (SystemKept.PACKAGES): each one's update takes apps away.
+UPDATES_KEPT_PACKAGES='^(docker|docker-.*|docker\.io|containerd|containerd\.io|runc|moby-.*|podman|incus|incus-.*|lxc|lxcfs|liblxc.*|netbird|netbird-.*|hohenheim.*)$'
+# The services a library's update never starts again (SystemKept.SERVICES): apps, the network, sign-ins, storage.
+UPDATES_KEPT_SERVICES='^(docker|containerd|podman|incus|incus-.*|lxcfs|lxc-.*|hohenheim.*|netbird|networking|NetworkManager|systemd-.*|wpa_supplicant|dbus|dbus-broker|user@.*|getty@.*|serial-getty@.*|gdm.*|sddm|lightdm|display-manager|multipathd|iscsid|open-iscsi|dm-event|lvm2-.*|mdmonitor|zfs-.*|nfs-.*|rpc-.*|rpcbind|libvirtd|virt.*|cloud-.*|apt-daily.*|unattended-upgrades)\.service$'
+# A package's name as an arm takes it; never one ending in "-", which apt reads as "remove it".
+updates_plain='^[a-z0-9]([a-z0-9+.-]{0,126}[a-z0-9+.])?(:[a-z0-9]{1,16})?$'
+
+# apt as every step here runs it: no question, nothing removed, a changed configuration file kept, a lock waited for,
+# and what it fetches in a folder of the helper's own, which no setting of the machine empties between two steps.
+updates_apt() {
+    LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 UCF_FORCE_CONFFOLD=1 APT_LISTCHANGES_FRONTEND=none \
+        apt-get -q -y -o DPkg::Lock::Timeout="$UPDATES_LOCK_WAIT" -o Dpkg::Options::=--force-confdef \
+        -o Dpkg::Options::=--force-confold -o Dpkg::Use-Pty=0 -o APT::Get::Remove=false \
+        -o Dir::Cache::archives="$UPDATES_DIR/archives/" "$@" </dev/null 2>&1
+}
+
+# apt asked what it would do, which takes no lock and changes nothing.
+updates_try() {
+    LC_ALL=C apt-get -s -q -y -o APT::Get::Remove=false --only-upgrade install "$@" </dev/null 2>&1
+}
+
+# Who holds a lock of the package manager now, one "<pid> <command>" per holder; root's reading of /proc/locks.
+updates_holders() {
+    local file inode pid
+    for file in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock; do
+        inode="$(stat -c %i "$file" 2>/dev/null)" || continue
+        while read -r pid; do
+            [ "$pid" != "$$" ] || continue
+            printf '%s %s\n' "$pid" "$(tr '\0\n' '  ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-120)"
+        done < <(awk -v i="$inode" '$2 != "->" { n = split($6, at, ":"); if (at[n] == i) print $5 }' /proc/locks)
+    done | sort -u
+}
+
+# Whether the package database is whole, by what dpkg and apt say of it, never by an exit status alone.
+updates_healthy() {
+    local audit
+    audit="$(LC_ALL=C dpkg --audit 2>&1)" && [ -z "$audit" ] && LC_ALL=C apt-get check >/dev/null 2>&1
+}
+
+# The running programs that still hold a program file or library an update replaced, or with $1 those that hold one of
+# the files it lists, one "<service or word> <program>" per line: a service of this machine's own, "session" for
+# somebody's sign-in, "system" for the machine's first process. What runs in a container is that app's own and left out.
+# AIDEV-NOTE: whoever runs a program names it and a container names the groups below its own, so neither is taken as it
+# is: a service only straight below this machine's own slices, a program's name without what could end its line.
+updates_stale() {
+    local dir pid cgroup unit how=-qE
+    local what=' /(usr/)?(lib(32|64)?/.*\.so[^ ]*|s?bin/[^ ]+) \(deleted\)$'
+    [ $# -eq 0 ] || { how=-qFf; what="$1"; }
+    for dir in /proc/[0-9]*; do
+        pid="${dir#/proc/}"
+        grep "$how" "$what" "$dir/maps" 2>/dev/null || continue
+        cgroup="$(awk -F: '$1 == 0 { print $3 }' "$dir/cgroup" 2>/dev/null)"
+        case "$cgroup" in
+            /init.scope) [ "$pid" -eq 1 ] || continue; unit=system ;;
+            /system.slice/hohenheim-updates-*) continue ;;
+            /user.slice/*) unit=session ;;
+            *) [[ "$cgroup" =~ ^/system\.slice/([^/]+\.slice/)*([^/]+\.service)$ ]] || continue; unit="${BASH_REMATCH[2]}" ;;
+        esac
+        printf '%s %s\n' "$unit" "$(tr -cd '[:alnum:] ._@:+()/-' < "$dir/comm" 2>/dev/null)"
+    done | sort -u
+}
+
+# What an install of UPDATES_SIM makes start again, from the files of its packages and what runs now: "again <service>",
+# or "waits <service or word> <program>" for what goes on with the old ones until the machine restarts.
+updates_would_start() {
+    local files unit program
+    files="$(mktemp)" || return 0
+    # shellcheck disable=SC2046
+    dpkg-query -L $(printf '%s\n' "$UPDATES_SIM" | awk '$1 == "Inst" { print $2 }') 2>/dev/null \
+        | sed -nE 's#^/(usr/)?(lib(32|64)?/.*\.so(\..*)?|s?bin/.+)$#/\2#p' | sort -u > "$files"
+    [ ! -s "$files" ] || updates_stale "$files" | awk '!seen[$1]++' | while read -r unit program; do
+        if [[ "$unit" == *.service ]] && ! [[ "$unit" =~ $UPDATES_KEPT_SERVICES ]]; then
+            echo "again $unit"
+        else
+            echo "waits $unit $program"
+        fi
+    done
+    rm -f -- "$files"
+}
+
+updates_section() {
+    printf '@@ %s\n' "$1"
+}
+
+# What this machine says of its system, each section as the program prints it; the controller reads it (AptReading).
+updates_read() {
+    updates_section os; cat /etc/os-release
+    updates_section kernel; uname -r
+    find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' 2>/dev/null | sed 's/^vmlinuz-//' | sort -V
+    # The zone of the times in its logs.
+    updates_section zone; readlink -f /etc/localtime | sed 's#.*/zoneinfo/##'
+    updates_section lists
+    stat -c '%Y' "$UPDATES_DIR/lists-read" /var/lib/apt/periodic/update-stamp /var/lib/apt/lists 2>/dev/null \
+        | sort -n | tail -1
+    updates_section sources; cat "$UPDATES_DIR/sources" 2>/dev/null
+    updates_section audit; LC_ALL=C dpkg --audit 2>&1
+    updates_section check; LC_ALL=C apt-get check 2>&1 | grep -E '^( |E:|W:|You )'
+    updates_section holds; apt-mark showhold 2>/dev/null
+    updates_section upgradable; LC_ALL=C apt list --upgradable 2>/dev/null | grep '/'
+    updates_section releases; LC_ALL=C apt-cache policy 2>/dev/null
+    updates_section policy
+    # shellcheck disable=SC2046
+    set -- $(LC_ALL=C apt list --upgradable 2>/dev/null | awk -F/ 'NF > 1 { print $1 }')
+    if [ $# -gt 0 ]; then
+        LC_ALL=C apt-cache policy "$@" 2>/dev/null
+        updates_section words; LC_ALL=C dpkg-query -W -f '${Package}\t${binary:Summary}\n' "$@" 2>/dev/null
+    fi
+    updates_section installed; dpkg-query -W -f '${db:Status-Abbrev}\n' 2>/dev/null | grep -c '^ii'
+    updates_section stale; updates_stale
+    updates_section restart; cat /run/reboot-required.pkgs 2>/dev/null
+    updates_section auto
+    apt-config dump 2>/dev/null | grep -E '^APT::Periodic::(Enable|Unattended-Upgrade|Update-Package-Lists) '
+    [ ! -x /usr/bin/unattended-upgrade ] || echo installed
+    [ ! -e "$UPDATES_TAKEN" ] || echo taken
+    updates_section kept
+    find /etc -xdev \( -name '*.dpkg-dist' -o -name '*.dpkg-new' -o -name '*.ucf-dist' \) -printf '%p\n' 2>/dev/null
+    updates_section copy
+    if [ -s /var/backups/dpkg.status.0 ]; then
+        stat -c '%Y' /var/backups/dpkg.status.0
+        grep -c '^Status: install ok installed' /var/backups/dpkg.status.0
+        awk -v since="$(date -d "@$(stat -c %Y /var/backups/dpkg.status.0)" '+%Y-%m-%d %H:%M:%S')" \
+            '($1 " " $2) > since && ($3 == "install" || $3 == "upgrade" || $3 == "remove") { print $4 }' \
+            /var/log/dpkg.log 2>/dev/null | sort -u
+    fi
+    updates_section holders; updates_holders
+    updates_section history
+    { zcat -f /var/log/apt/history.log.1.gz; cat /var/log/apt/history.log; } 2>/dev/null | tail -c 60000
+    updates_section end
+}
+
+# Reads the package lists anew, one line per source that would not be read; what did read counts, so one broken
+# source never keeps the others' updates out.
+updates_lists() {
+    local said status at
+    mkdir -p -m 0711 -- "$UPDATES_DIR"
+    said="$(LC_ALL=C timeout 600 apt-get -q -o DPkg::Lock::Timeout="$UPDATES_LOCK_WAIT" -o Acquire::Retries=2 \
+        -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update </dev/null 2>&1)"
+    status=$?
+    printf '%s\n' "$said" | grep -E '^(E: |W: (Failed to fetch|An error occurred|GPG error|OpenPGP))' | awk '!seen[$0]++' \
+        > "$UPDATES_DIR/sources.new"
+    if printf '%s\n' "$said" | grep -qE 'Could not get lock|Unable to lock'; then
+        updates_holders | sed 's/^/held /'
+        rm -f "$UPDATES_DIR/sources.new"
+        return 75
+    fi
+    mv "$UPDATES_DIR/sources.new" "$UPDATES_DIR/sources"
+    # Read counts once a source answered: apt says Get or Hit for it, and Err after that when it broke off or its
+    # signature is not good.
+    at="$(printf '%s\n' "$said" | awk '{ split($1, at, ":") } /^(Get|Hit):[0-9]+ .*Release/ { read[at[2]] = 1 }
+        /^(Err|Ign):[0-9]+ / { delete read[at[2]] } END { for (each in read) n++; print n + 0 }')"
+    [ "$at" -eq 0 ] || touch "$UPDATES_DIR/lists-read"
+    printf 'answered %s\n' "$at"
+    sed 's/^/source /' "$UPDATES_DIR/sources"
+    [ "$at" -gt 0 ] || return "$(( status > 0 ? status : 1 ))"
+}
+
+# Chooses from the asked names (stdin of the arm, UPDATES_ASKED) what an install would really take: UPDATES_TAKES, and
+# in UPDATES_SIM what apt says it does then; prints "left <package> <why> <detail>" for each one left out.
+updates_choose() {
+    local mode="$1" name gone why held
+    held="$(apt-mark showhold 2>/dev/null)"
+    local -a names=() good=()
+    for name in "${UPDATES_ASKED[@]}"; do
+        if [ "$mode" = nightly ] && [[ "${name%%:*}" =~ $UPDATES_KEPT_PACKAGES ]]; then
+            echo "left $name kept"
+        elif printf '%s\n' "$held" | grep -qxF -- "$name"; then
+            echo "left $name held"
+        else
+            names+=("$name")
+        fi
+    done
+    UPDATES_TAKES=()
+    UPDATES_SIM=""
+    [ "${#names[@]}" -gt 0 ] || return 0
+    if ! UPDATES_SIM="$(updates_try "${names[@]}")" || updates_touches_kept "$mode"; then
+        # Together it will not go: each one alone, so one bad package is left out and the others go on.
+        for name in "${names[@]}"; do
+            if UPDATES_SIM="$(updates_try "$name")" && ! updates_touches_kept "$mode"; then
+                good+=("$name")
+                continue
+            fi
+            gone="$(LC_ALL=C apt-get -s -q -y --only-upgrade install "$name" </dev/null 2>/dev/null \
+                | awk '$1 == "Remv" { printf "%s ", $2 }')"
+            why=needs
+            if [ -n "$gone" ]; then
+                why=removes
+            elif updates_touches_kept "$mode"; then
+                why=pulls-kept
+            fi
+            echo "left $name $why ${gone:-$(printf '%s\n' "$UPDATES_SIM" | awk '/Depends:|^E:/ { sub(/^ +/, ""); print; exit }')}"
+        done
+        [ "${#good[@]}" -gt 0 ] || { UPDATES_SIM=""; return 0; }
+        names=("${good[@]}")
+        if ! UPDATES_SIM="$(updates_try "${names[@]}")" || updates_touches_kept "$mode"; then
+            for name in "${names[@]}"; do echo "left $name together"; done
+            UPDATES_SIM=""
+            return 0
+        fi
+    fi
+    UPDATES_TAKES=("${names[@]}")
+}
+
+# Whether what apt would do (UPDATES_SIM) touches a package a nightly install keeps its hands off.
+updates_touches_kept() {
+    local name
+    [ "$1" = nightly ] || return 1
+    while read -r name; do
+        [[ "${name%%:*}" =~ $UPDATES_KEPT_PACKAGES ]] && return 0
+    done < <(printf '%s\n' "$UPDATES_SIM" | awk '$1 == "Inst" { print $2 }')
+    return 1
+}
+
+# The bytes an install of UPDATES_TAKES still has to fetch, "unknown" when apt does not say.
+updates_bytes() {
+    local uris
+    uris="$(LC_ALL=C apt-get -q -q -y --print-uris -o Dir::Cache::archives="$UPDATES_DIR/archives/" \
+        -o APT::Get::Remove=false --only-upgrade install "${UPDATES_TAKES[@]}" </dev/null 2>/dev/null)" \
+        || { echo unknown; return 0; }
+    printf '%s\n' "$uris" | awk '$1 ~ /^\x27/ && $3 ~ /^[0-9]+$/ { sum += $3 } END { printf "%d\n", sum }'
+}
+
+# Prints "room <folder> <needed> <free>" for each place too full for an install fetching $1 bytes; nothing when all fit.
+# What is fetched lies in /var until it is in; unpacked it takes about four times that beside what it replaces; a new
+# kernel takes a kernel and a start image of the size of the largest there now.
+updates_room() {
+    local fetch="$1" free kernel
+    # A size apt does not say asks the least room; what then does not fit fails at its fetch, before anything goes in.
+    [ "$fetch" != unknown ] || fetch=0
+    free="$(df -B1 --output=avail /var/lib | tail -1)"
+    [ "$free" -ge "$(( fetch + 104857600 ))" ] || echo "room /var $(( fetch + 104857600 )) $(( free ))"
+    free="$(df -B1 --output=avail /usr | tail -1)"
+    [ "$free" -ge "$(( fetch * 4 + 209715200 ))" ] || echo "room / $(( fetch * 4 + 209715200 )) $(( free ))"
+    if printf '%s\n' "$UPDATES_SIM" | grep -qE '^Inst linux-image-[0-9]'; then
+        kernel="$(find /boot -maxdepth 1 \( -name 'initrd.img-*' -o -name 'vmlinuz-*' \) -printf '%f %s\n' 2>/dev/null \
+            | awk '/^initrd/ && $2 > i { i = $2 } /^vmlinuz/ && $2 > v { v = $2 } END { printf "%d\n", (i ? i : 104857600) + v + 20971520 }')"
+        free="$(df -B1 --output=avail /boot | tail -1)"
+        [ "$free" -ge "$kernel" ] || echo "room /boot $kernel $(( free ))"
+    fi
+}
+
+# Takes away the kernels apt itself calls no longer needed, never the running one nor the newest, whatever apt says.
+updates_old_kernels() {
+    local running newest name said
+    local -a old=()
+    running="$(uname -r)"
+    newest="$(find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' 2>/dev/null | sed 's/^vmlinuz-//' | sort -V | tail -1)"
+    [ -n "$newest" ] || return 0
+    while read -r name; do
+        case "$name" in
+            *"$running"*|*"$newest"*) ;;
+            linux-image-[0-9]*|linux-headers-[0-9]*|linux-modules-[0-9]*|linux-binary-[0-9]*) old+=("$name") ;;
+        esac
+    done < <(LC_ALL=C apt-get -s -q autoremove </dev/null 2>/dev/null | awk '$1 == "Remv" { print $2 }')
+    [ "${#old[@]}" -gt 0 ] || return 0
+    # Only when that removes these and nothing beside them.
+    said="$(LC_ALL=C apt-get -s -q purge "${old[@]}" </dev/null 2>/dev/null | awk '$1 == "Purg" || $1 == "Remv" { print $2 }' | sort -u)"
+    [ "$said" = "$(printf '%s\n' "${old[@]}" | sort -u)" ] || return 0
+    updates_apt -o APT::Get::Remove=true purge "${old[@]}" >/dev/null && echo "cleaned ${old[*]}"
+}
+
+# Mends what an interrupted install or a broken download left, each step judged by updates_healthy after it; prints
+# "mended <what>" per step that helped and "broken <what dpkg or apt says>" when it is still not whole. The package
+# database itself is never put back here: that is a person's own press (updates-start ... database).
+updates_mend() {
+    local said gone lists
+    updates_healthy && return 0
+    if LC_ALL=C dpkg --audit 2>&1 | grep -q "parsing file '/var/lib/dpkg/status'"; then
+        echo "broken database $(LC_ALL=C dpkg --audit 2>&1 | tr '\n' ' ' | cut -c1-300)"
+        return 1
+    fi
+    if LC_ALL=C apt-get check 2>&1 | grep -qE '/var/lib/apt/lists/|package lists or status file could not be'; then
+        lists="$(mktemp -d -p "$UPDATES_DIR" lists.XXXXXX)"
+        find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock -exec mv -t "$lists" {} +
+        if updates_lists >/dev/null; then
+            echo "mended lists"
+        else
+            find "$lists" -type f -exec mv -t /var/lib/apt/lists {} +
+        fi
+        find "$lists" -delete
+        updates_healthy && return 0
+    fi
+    said="$(LC_ALL=C DEBIAN_FRONTEND=noninteractive timeout 1800 dpkg --force-confdef --force-confold --configure -a </dev/null 2>&1 9>&-)"
+    updates_healthy && { echo "mended interrupted"; return 0; }
+    gone="$(LC_ALL=C apt-get -s -q -y -f install </dev/null 2>/dev/null | awk '$1 == "Remv" { printf "%s ", $2 }')"
+    if [ -n "$gone" ]; then
+        echo "broken removes $gone"
+        return 1
+    fi
+    said="$(updates_apt -f install)"
+    updates_healthy && { echo "mended missing"; return 0; }
+    echo "broken said $( { LC_ALL=C dpkg --audit 2>&1 | grep '^ '; printf '%s\n' "$said" | grep -E '^E:'; } | tr -s ' \n' ' ' | cut -c1-500)"
+    return 1
+}
+
+# Says one line of an install's story, kept where updates-follow reads it.
+updates_say() {
+    printf '%s %s\n' "$(date +%s)" "$*" >> "$UPDATES_RUN/said"
+}
+
+# Says each line of what a step printed; nothing when it printed nothing.
+updates_say_all() {
+    local line
+    while IFS= read -r line; do [ -z "$line" ] || updates_say "$line"; done <<<"$1"
+}
+
+updates_end() {
+    updates_say "end $*"
+    printf '%s\n' "$*" > "$UPDATES_RUN/end.new" && mv "$UPDATES_RUN/end.new" "$UPDATES_RUN/end"
+    exit 0
+}
+
+# Starts again the services that hold replaced libraries, each one alone and looked at after; the kept ones, sign-ins
+# and the machine's first process wait for a restart and are named.
+updates_start_again() {
+    local unit program
+    while read -r unit program; do
+        case "$unit" in
+            *.service) [[ "$unit" =~ $UPDATES_KEPT_SERVICES ]] && continue ;;
+            *) continue ;;
+        esac
+        if timeout 120 systemctl try-restart -- "$unit" >/dev/null 2>&1 && ! systemctl is-failed --quiet -- "$unit"; then
+            updates_say "again $unit"
+        else
+            updates_say "again-failed $unit"
+        fi
+    done < <(updates_stale | awk '!seen[$1]++')
+    updates_stale | awk '!seen[$1]++ { print $1, $2 }' | while read -r unit program; do
+        updates_say "waits $unit $program"
+    done
+}
+
+# Puts UPDATES_TAKES in the order apt itself would install them, so packages that belong together share a step.
+updates_in_apts_order() {
+    local name
+    local -A waits=()
+    local -a ordered=()
+    for name in "${UPDATES_TAKES[@]}"; do waits["$name"]=1; done
+    while read -r name; do
+        [ -n "$name" ] && [ -n "${waits[$name]:-}" ] || continue
+        ordered+=("$name")
+        unset "waits[$name]"
+    done < <(printf '%s\n' "$UPDATES_SIM" | awk '$1 == "Inst" { print $2 }')
+    for name in "${UPDATES_TAKES[@]}"; do [ -z "${waits[$name]:-}" ] || ordered+=("$name"); done
+    UPDATES_TAKES=("${ordered[@]}")
+}
+
+# Installs one step's packages; $1 the mode. At night apt is asked first, since it may choose otherwise for a part than
+# it did for the whole.
+updates_step() {
+    local mode="$1"
+    shift
+    if [ "$mode" = nightly ]; then
+        UPDATES_SIM="$(updates_try "$@")"
+        if updates_touches_kept nightly; then
+            echo "E: it takes along a package a night leaves alone"
+            return 1
+        fi
+    fi
+    updates_apt --only-upgrade install "$@"
+}
+
+# The install itself, in its own unit: mend, choose, room, fetch everything, then in small steps, then the programs.
+updates_work() {
+    local mode name fetch said total done_ held
+    local -a group
+    mode="$(cat "$UPDATES_RUN/mode")"
+    mapfile -t UPDATES_ASKED < "$UPDATES_RUN/asked"
+    exec 9>"$UPDATES_LOCK"
+    flock -w "$UPDATES_LOCK_WAIT" 9 || updates_end "busy"
+    mkdir -p -- "$UPDATES_DIR/archives/partial"
+    updates_say "step mend"
+    held="$(updates_holders)"
+    [ -z "$held" ] || updates_say "waiting $(printf '%s' "$held" | head -1)"
+    # The lock is waited for once, by taking and leaving it, so a holder is named instead of a step failing later.
+    if ! said="$(updates_apt --no-download --fix-missing install)" && printf '%s' "$said" | grep -q 'Could not get lock'; then
+        updates_end "locked $(updates_holders | head -1)"
+    fi
+    if [ "$mode" = database ]; then
+        # One that is whole stays: the copy knows nothing of what was installed since.
+        if updates_healthy && grep -q '^Status: install ok installed' /var/lib/dpkg/status; then
+            updates_end "nothing whole"
+        fi
+        [ -s /var/backups/dpkg.status.0 ] || updates_end "failed no-copy"
+        # The old one is replaced only by a copy that is there whole, on the disk.
+        cp -p /var/lib/dpkg/status /var/lib/dpkg/status.hohenheim-damaged \
+            && cp /var/backups/dpkg.status.0 /var/lib/dpkg/status.hohenheim-new \
+            && chmod 0644 /var/lib/dpkg/status.hohenheim-new && sync /var/lib/dpkg/status.hohenheim-new \
+            && cmp -s /var/backups/dpkg.status.0 /var/lib/dpkg/status.hohenheim-new \
+            && mv /var/lib/dpkg/status.hohenheim-new /var/lib/dpkg/status \
+            || { rm -f /var/lib/dpkg/status.hohenheim-new; updates_end "failed copy"; }
+        updates_say "mended database"
+    fi
+    if ! said="$(updates_mend)"; then
+        updates_say_all "$said"
+        updates_end "broken"
+    fi
+    updates_say_all "$said"
+    case "$mode" in mend|database) updates_end "ok" ;; esac
+
+    updates_choose "$mode" > "$UPDATES_RUN/left"
+    updates_say_all "$(cat "$UPDATES_RUN/left")"
+    [ "${#UPDATES_TAKES[@]}" -gt 0 ] || updates_end "nothing"
+    fetch="$(updates_bytes)"
+    said="$(updates_room "$fetch")"
+    if [ -n "$said" ]; then
+        updates_say_all "$(updates_old_kernels)"
+        updates_apt clean >/dev/null
+        fetch="$(updates_bytes)"
+        said="$(updates_room "$fetch")"
+        if [ -n "$said" ]; then
+            updates_say_all "$said"
+            updates_end "full"
+        fi
+    fi
+
+    updates_say "step fetch ${#UPDATES_TAKES[@]} $fetch"
+    if ! updates_apt --download-only --only-upgrade install "${UPDATES_TAKES[@]}" >> "$UPDATES_RUN/log"; then
+        # One that cannot be fetched is left out with its reason; the others go on.
+        local -a fetched=()
+        for name in "${UPDATES_TAKES[@]}"; do
+            if said="$(updates_apt --download-only --only-upgrade install "$name")"; then
+                fetched+=("$name")
+            else
+                updates_say "left $name fetch $(printf '%s\n' "$said" | grep -E '^(E|Err):' | head -1)"
+            fi
+        done
+        [ "${#fetched[@]}" -gt 0 ] || updates_end "failed fetch"
+        UPDATES_TAKES=("${fetched[@]}")
+    fi
+
+    updates_in_apts_order
+    total="${#UPDATES_TAKES[@]}"
+    updates_say "step install $total"
+    for (( done_ = 0; done_ < total; done_ += UPDATES_STEP )); do
+        group=("${UPDATES_TAKES[@]:done_:UPDATES_STEP}")
+        updates_say "at $(( done_ + 1 )) $total ${group[*]}"
+        # One already in as a part of an earlier step: apt says so and does nothing.
+        if said="$(updates_step "$mode" "${group[@]}")"; then
+            printf '%s\n' "$said" >> "$UPDATES_RUN/log"
+            continue
+        fi
+        printf '%s\n' "$said" >> "$UPDATES_RUN/log"
+        if [ "${#group[@]}" -gt 1 ]; then
+            # What a step left is mended first; then each of it alone, so one bad package is named and the others go in.
+            said="$(updates_mend)" || { updates_say_all "$said"; updates_end "failed install"; }
+            updates_say_all "$said"
+        fi
+        for name in "${group[@]}"; do
+            if ! said="$(updates_step "$mode" "$name")"; then
+                printf '%s\n' "$said" >> "$UPDATES_RUN/log"
+                updates_say "failed $name $(printf '%s\n' "$said" | grep -E '^(E:|dpkg: error)' | head -1)"
+                said="$(updates_mend)" || { updates_say_all "$said"; updates_end "failed install"; }
+                updates_say_all "$said"
+            fi
+        done
+    done
+    updates_say_all "$(updates_old_kernels)"
+    updates_apt clean >/dev/null
+
+    updates_say "step again"
+    updates_start_again
+    updates_healthy || updates_end "broken"
+    if grep -qE '^[0-9]+ (failed |again-failed |left [^ ]+ fetch)' "$UPDATES_RUN/said"; then
+        updates_end "part"
+    fi
+    updates_end "ok"
+}
+
 usage() {
     printf 'usage: hohenheim-helper volume-create|volume-usage|volume-destroy|volume-in-place <path>\n' >&2
     printf '       hohenheim-helper volume-prune <instance folder>\n' >&2
@@ -3150,6 +3631,12 @@ usage() {
     printf '       hohenheim-helper guest-swap subvolume|drop <container> <pool>\n' >&2
     printf '       hohenheim-helper guest-swap back <container> <pool> <way back>\n' >&2
     printf '       hohenheim-helper loop-direct\n' >&2
+    printf '       hohenheim-helper updates-read [packages]\n' >&2
+    printf '       hohenheim-helper updates-lists\n' >&2
+    printf '       hohenheim-helper updates-rehearse pressed|nightly\n' >&2
+    printf '       hohenheim-helper updates-start <number> pressed|nightly|mend|database\n' >&2
+    printf '       hohenheim-helper updates-follow <number> <line>\n' >&2
+    printf '       hohenheim-helper updates-own on|off\n' >&2
     exit 64
 }
 
@@ -5912,6 +6399,8 @@ verb="${1:-}"
 shift
 case "$verb" in
     volume-*) [ $# -eq 0 ] || pick_root "$1" ;;
+    # Its functions judge each outcome themselves, and read /proc by a glob.
+    updates-*) set +e +f +o pipefail ;;
 esac
 
 case "$verb" in
@@ -9694,6 +10183,124 @@ case "$verb" in
             swap_done=$((swap_done + 1))
         done
         printf '%sreflinked %s\n' "$SWAP_SAID" "$swap_done"
+        ;;
+    updates-read)
+        # What this machine says of its system and its packages; "packages" lists every installed one instead.
+        [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = packages ]; } || usage
+        if ! command -v apt-get >/dev/null 2>&1; then
+            updates_section os; cat /etc/os-release
+            updates_section kernel; uname -r
+            updates_section end
+        elif [ $# -eq 1 ]; then
+            LC_ALL=C dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Architecture}\t${Version}\t${binary:Summary}\n'
+        else
+            updates_read
+        fi
+        ;;
+    updates-lists)
+        [ $# -eq 0 ] || usage
+        command -v apt-get >/dev/null 2>&1 || refuse "this machine has no apt-get"
+        updates_lists
+        ;;
+    updates-rehearse)
+        # What an install of the names on stdin would do, from apt's own rehearsal: nothing is changed.
+        [ $# -eq 1 ] || usage
+        case "$1" in pressed|nightly) ;; *) usage ;; esac
+        command -v apt-get >/dev/null 2>&1 || refuse "this machine has no apt-get"
+        mapfile -t -n 5001 UPDATES_ASKED
+        [ "${#UPDATES_ASKED[@]}" -le 5000 ] || refuse "more than 5000 packages were named"
+        for name in "${UPDATES_ASKED[@]}"; do [[ "$name" =~ $updates_plain ]] || refuse "'$name' is no package name"; done
+        updates_choose "$1"
+        printf '%s\n' "$UPDATES_SIM" | grep -E '^(Inst|Remv) ' || true
+        if [ "${#UPDATES_TAKES[@]}" -gt 0 ]; then
+            fetch="$(updates_bytes)"
+            echo "fetch $fetch"
+            updates_room "$fetch"
+            updates_would_start
+        fi
+        ;;
+    updates-start)
+        # Starts an install of the names on stdin (mend and database take none) in a unit of its own, and answers at
+        # once; the same number again is the same install, never a second.
+        [ $# -eq 2 ] || usage
+        [[ "$1" =~ ^[0-9a-f]{32}$ ]] || usage
+        case "$2" in pressed|nightly|mend|database) ;; *) usage ;; esac
+        command -v apt-get >/dev/null 2>&1 || refuse "this machine has no apt-get"
+        mapfile -t -n 5001 UPDATES_ASKED
+        [ "${#UPDATES_ASKED[@]}" -le 5000 ] || refuse "more than 5000 packages were named"
+        for name in "${UPDATES_ASKED[@]}"; do [[ "$name" =~ $updates_plain ]] || refuse "'$name' is no package name"; done
+        # Passed through by apt's own account, which fetches without root; each install's folder is root's alone.
+        mkdir -p -m 0711 -- "$UPDATES_DIR"
+        # An install's folder goes a month after it; the lists' own files stay.
+        find "$UPDATES_DIR" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9a-f]{32}' \
+            -mtime +31 -exec rm -rf -- {} +
+        UPDATES_RUN="$UPDATES_DIR/$1"
+        if ! mkdir -m 0700 -- "$UPDATES_RUN" 2>/dev/null; then
+            echo "started before"
+            exit 0
+        fi
+        printf '%s\n' "$2" > "$UPDATES_RUN/mode"
+        [ "${#UPDATES_ASKED[@]}" -eq 0 ] || printf '%s\n' "${UPDATES_ASKED[@]}" > "$UPDATES_RUN/asked"
+        [ -e "$UPDATES_RUN/asked" ] || : > "$UPDATES_RUN/asked"
+        systemd-run --quiet --collect --unit="hohenheim-updates-$1" --description="Hohenheim: this machine's updates" \
+            --property=KillMode=process --property=TimeoutStopSec=600 "$0" updates-work "$1" >/dev/null 2>&1 \
+            || [ -d "$UPDATES_RUN/working" ] || systemctl --quiet is-active "hohenheim-updates-$1.service" \
+            || { rm -rf -- "$UPDATES_RUN"; refuse "systemd could not start the install; nothing was done"; }
+        echo started
+        ;;
+    updates-work)
+        # The install's own unit runs this, nobody else: a folder updates-start made and no install worked on yet.
+        [ $# -eq 1 ] || usage
+        [[ "$1" =~ ^[0-9a-f]{32}$ ]] || usage
+        UPDATES_RUN="$UPDATES_DIR/$1"
+        grep -q "^0::/system\.slice/hohenheim-updates-$1\.service$" /proc/self/cgroup || refuse "only the install's own unit does this"
+        exec 8>"$UPDATES_RUN/alive"
+        # Waited for a moment: updates-follow holds it as long as it looks.
+        flock -w 10 8 || refuse "this install is worked on now"
+        mkdir -- "$UPDATES_RUN/working" 2>/dev/null || refuse "this install was worked on before"
+        updates_work
+        ;;
+    updates-follow)
+        # Where an install stands: its story from line $2 on, then "running", "end <how>", or "gone" for one nobody
+        # works on any more and that never said its end (the machine went down in the middle).
+        [ $# -eq 2 ] || usage
+        [[ "$1" =~ ^[0-9a-f]{32}$ ]] && [[ "$2" =~ ^[1-9][0-9]{0,5}$ ]] || usage
+        UPDATES_RUN="$UPDATES_DIR/$1"
+        [ -d "$UPDATES_RUN" ] || { echo unknown; exit 0; }
+        # AIDEV-NOTE: never asked of systemctl: while systemd's own packages are replaced it fails with "symbol lookup
+        # error" (Debian 13, 2026-12-28), which would call a working install gone. The worker holds the lock of its
+        # folder for its life, and only a lock that was free (exit 0) says it is gone; one not started yet has a minute.
+        flock -n "$UPDATES_RUN/alive" true 2>/dev/null
+        active=$?
+        if [ ! -d "$UPDATES_RUN/working" ] && [ -n "$(find "$UPDATES_RUN/mode" -mmin -1 2>/dev/null)" ]; then
+            active=1
+        fi
+        # Its end is looked for before its story, so a story told with an end is whole.
+        ended="$(cat "$UPDATES_RUN/end" 2>/dev/null)"
+        [ ! -e "$UPDATES_RUN/said" ] || tail -n "+$2" "$UPDATES_RUN/said" | sed 's/^/said /'
+        if [ -n "$ended" ]; then
+            echo "end $ended"
+        elif [ "$active" -ne 0 ]; then
+            echo running
+        else
+            echo gone
+        fi
+        ;;
+    updates-own)
+        # Whether Hohenheim does this machine's nightly updates: on switches the machine's own off by a file of the
+        # helper's own, off takes that file away, so the machine does again what it did before.
+        [ $# -eq 1 ] || usage
+        case "$1" in
+            on)
+                [ -d /etc/apt/apt.conf.d ] || refuse "this machine has no apt settings"
+                printf '// Hohenheim installs the security updates of this machine every night, so the machine itself does not.\nAPT::Periodic::Unattended-Upgrade "0";\n' \
+                    > "$UPDATES_TAKEN.new" && chmod 0644 "$UPDATES_TAKEN.new" && mv "$UPDATES_TAKEN.new" "$UPDATES_TAKEN" \
+                    || refuse "the setting could not be written; nothing was changed"
+                ;;
+            off) rm -f -- "$UPDATES_TAKEN" || refuse "the setting could not be taken away" ;;
+            *) usage ;;
+        esac
+        apt-config dump 2>/dev/null | grep -E '^APT::Periodic::Unattended-Upgrade ' || true
         ;;
     *)
         usage

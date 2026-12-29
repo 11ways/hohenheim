@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 77;
+    public static final int VERSION = 78;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -835,7 +835,32 @@ public final class PrivilegedHelper {
          * only of a server whose minute reading finds such a root cached, so an older helper lacks nothing else and
          * its server's page says it is behind (since 76).
          */
-        LOOP_DIRECT("loop-direct", 76, false, true);
+        LOOP_DIRECT("loop-direct", 76, false, true),
+
+        /**
+         * What the machine says of its operating system and its packages, in the sections the package manager's own
+         * reading takes apart ({@code packages}: every installed one). Asked once a day of a server that has it, so an
+         * older helper leaves its updates not read, never "up to date" (since 78).
+         */
+        UPDATES_READ("updates-read", 78, false, true),
+
+        /** Reads the package lists anew, naming each source that would not be read (since 78). */
+        UPDATES_LISTS("updates-lists", 78, false, true),
+
+        /** What an install of the names on stdin would do, from the package manager's own rehearsal (since 78). */
+        UPDATES_REHEARSE("updates-rehearse", 78, false, true),
+
+        /** Starts an install, a repair or the putting back of the package database in a unit of its own (since 78). */
+        UPDATES_START("updates-start", 78, false, true),
+
+        /** The install itself, run by that unit alone and refused to every other caller (since 78). */
+        UPDATES_WORK("updates-work", 78, false, true),
+
+        /** Where an install stands, read back from what it wrote down (since 78). */
+        UPDATES_FOLLOW("updates-follow", 78, false, true),
+
+        /** Whether Hohenheim does the machine's nightly updates instead of the machine itself (since 78). */
+        UPDATES_OWN("updates-own", 78, false, true);
 
         private final String token;
         private final int since;

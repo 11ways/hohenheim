@@ -282,6 +282,11 @@ public final class ServerPrograms {
             server(command, "util-linux", InstallerStep.DEBIAN);
         }
         server("sh", "dash", InstallerStep.DEBIAN);
+        for (String command : List.of("apt", "apt-cache", "apt-config", "apt-mark")) {
+            server(command, "apt", InstallerStep.DEBIAN);
+        }
+        server("dpkg", "dpkg", InstallerStep.DEBIAN);
+        server("dpkg-query", "dpkg", InstallerStep.DEBIAN);
         server("bash", "bash", InstallerStep.DEBIAN);
         // The account of a server's own screen (the screen-show arm): made, given its groups, read. usermod also gives
         // root a shared folder's group in /etc/subgid (the volume-group arm's map), shadow's lock taken.
@@ -299,6 +304,7 @@ public final class ServerPrograms {
         // The helper's loop-direct arm: a storage root in a loop file, put on direct I/O.
         server("losetup", "mount", InstallerStep.DEBIAN);
         server("gzip", "gzip", InstallerStep.DEBIAN);
+        server("zcat", "gzip", InstallerStep.DEBIAN);
         // The privileged helper's programs-install arm runs the package manager of the one distribution the installer
         // supports.
         server("apt-get", "apt", InstallerStep.DEBIAN);
