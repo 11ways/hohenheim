@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.host.system.SystemOutcome;
 import be.elevenways.hohenheim.server.host.system.SystemRehearsal;
 import be.elevenways.hohenheim.server.host.system.SystemState;
 import be.elevenways.hohenheim.server.host.system.SystemStory;
+import be.elevenways.hohenheim.server.host.system.SystemSummary;
 import be.elevenways.hohenheim.server.host.system.SystemUpdates;
 import be.elevenways.hohenheim.server.host.system.SystemWords;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -223,6 +224,10 @@ public final class SystemOperations {
             Nightly asked = Objects.requireNonNull(call.input());
             Row server = call.subject();
             boolean on = asked.on() != null ? asked.on() : SystemUpdates.nightly(ServerMachines.recordsOf(server));
+            Microcopy unread = on ? unreadable(server) : null;
+            if (unread != null) {
+                throw Violations.ofForm(unread);
+            }
             SystemUpdates.setNightly(server, on, asked.at());
             return words(on ? "nightly_set" : "nightly_cleared").withArg("server", nameOf(server))
                 .withArg("at", SystemUpdates.nightlyAt(ServerMachines.recordsOf(server)));
@@ -311,8 +316,19 @@ public final class SystemOperations {
         return ServerMachines.nameOf(ServerMachines.recordsOf(server));
     }
 
+    /** @return why nothing can be asked of the server's packages now, null when it can */
     private static @Nullable Microcopy free(@NonNull Row server) {
+        Microcopy unread = unreadable(server);
+        if (unread != null) {
+            return unread;
+        }
         return SystemUpdates.running(ServerMachines.keyOf(server)) == null ? null : words("already_running");
+    }
+
+    /** @return that no package manager here speaks for the server's system, as it last said; null when one does */
+    private static @Nullable Microcopy unreadable(@NonNull Row server) {
+        SystemSummary told = SystemSummary.of(server);
+        return told == null || !told.foreign() ? null : words("no_packages").withArg("system", told.system());
     }
 
     private static @NonNull SystemState refreshed(@NonNull OperationCall<Row, ?> call, boolean lists) {
@@ -448,8 +464,11 @@ public final class SystemOperations {
         List<String> lines = new ArrayList<>();
         SystemState state = view.state();
         lines.add("updates: " + access.text(sentence(state)));
-        lines.add("updates nightly: " + (view.nightly() ? access.text(words("read_nightly")
-            .withArg("at", view.nightlyAt())) : access.text(words("read_nightly_off"))));
+        boolean readable = state == null || state.packages() != null;
+        if (readable) {
+            lines.add("updates nightly: " + (view.nightly() ? access.text(words("read_nightly")
+                .withArg("at", view.nightlyAt())) : access.text(words("read_nightly_off"))));
+        }
         if (view.readAt() != null) {
             lines.add("updates read: " + access.text(words("read_at").withArg("at", view.readAt())));
         }

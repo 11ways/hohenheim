@@ -342,7 +342,10 @@ public final class SystemTab implements RecordTab.Rendered<Row> {
             return onlySaying(action(seen, CHECK, null, null), rereading(seen), services(seen));
         }
         SystemCard.Verdict verdict = going != null ? null : verdict(seen, state, packages);
-        return new SystemCard(action(seen, CHECK, null, null), verdict, going == null ? null : running(seen, going),
+        // A system no package manager here speaks for has no updates to look for; the day's own reading goes on.
+        boolean unreadable = state != null && packages == null && state.os() != null;
+        return new SystemCard(unreadable ? null : action(seen, CHECK, null, null), verdict,
+            going == null ? null : running(seen, going),
             going != null ? List.of() : notes(seen, state, packages, Objects.requireNonNull(verdict)),
             // Nothing goes in at night where the packages cannot be read, so no switch claims it.
             (state == null ? SystemWords.notOurs(seen.view().trouble()) : packages == null) ? null : nightly(seen),

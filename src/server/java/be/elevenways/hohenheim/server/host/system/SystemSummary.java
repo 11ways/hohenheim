@@ -60,6 +60,11 @@ public record SystemSummary(@Nullable String system, boolean counted, int securi
             MachineServices.ofWire(text(map.get("stays"))));
     }
 
+    /** @return whether no package manager here speaks for the system it named; one that named none is not known */
+    public boolean foreign() {
+        return !this.counted && this.system != null;
+    }
+
     /** @return the summary of a reading, the wait of its security updates carried on from the one before */
     static @NonNull SystemSummary of(@NonNull SystemState state, @Nullable SystemOutcome outcome,
                                      @Nullable SystemSummary before, boolean rereading, @Nullable Instant restarting,

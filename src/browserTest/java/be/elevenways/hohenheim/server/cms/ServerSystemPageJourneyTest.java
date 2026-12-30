@@ -507,9 +507,13 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             says("@@ os\nPRETTY_NAME=\"Arch Linux\"\n@@ kernel\n6.18.1-arch1-1\n@@ end\n");
             verdict("unreadable", "Hohenheim installs updates on Debian only; Merlina runs Arch Linux");
             assertThat(page.locator("[data-hh-system-nightly]").count()).as("step 10: no night it installs in").isZero();
-            assertThat(button("Look for updates").isEnabled()).as("step 10: still asked again").isTrue();
+            assertThat(button("Look for updates").count()).as("step 10: nor updates to look for").isZero();
+            assertThatThrownBy(() -> OperationPipeline.invoke(OperationRequest.of(SystemOperations.CHECK,
+                    McpToolSurface.MCP_TOOL).caller(TenantConduits.operator()).subjects(List.of(server()))))
+                .as("step 10: nor by a tool").hasMessageContaining("is not available");
             shoot("unreadable");
-            assertThat(tabReads()).as("step 10: the tab reads flat, one install more").isEqualTo(reads);
+            // Its button asked whether an install runs: gone, and so is that read.
+            assertThat(tabReads()).as("step 10: the tab reads flat, one install more").isEqualTo(reads - 1);
 
             // 11. The Servers list: a word beside the state of the ones that wait, read once for all of them.
             says(WAITING);
