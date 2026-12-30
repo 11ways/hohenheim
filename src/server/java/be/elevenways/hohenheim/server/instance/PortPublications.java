@@ -477,9 +477,10 @@ public final class PortPublications {
      * Whether the container a start would run again publishes every claimed publication of {@code spec} on its claimed
      * host port and declared bind, by its own configuration: a start binds that configuration, never a claim made since.
      *
-     * AIDEV-NOTE: an older build created a container with {@code "HostPort":""} and recorded the port the daemon then
-     * picked as its claim (R16 B1). Started again it binds whatever is free, and the verification after start stopped
-     * it at every reboot, crash and restart. Asked before the start, so such a container is made again on its claim
+     * AIDEV-NOTE: a container made with {@code "HostPort":""} (on another machine, or here before 2026-12-30) has the port
+     * the daemon then picked recorded as its claim (R16 B1). Started again it binds whatever is free, and the
+     * verification after start stopped it at every reboot, crash and restart. Asked before the start, so such a
+     * container is made again on its claim
      * instead. A driver that cannot read the configuration is answered true: the verification after start judges it.
      *
      * @throws IOException when the daemon cannot read the container

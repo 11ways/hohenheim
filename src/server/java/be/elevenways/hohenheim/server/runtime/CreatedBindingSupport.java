@@ -9,9 +9,10 @@ import java.util.List;
  * The half of the driver seam that reads what a created workload's own configuration asks the daemon for, which a
  * start of that container keeps whatever was claimed or given since: its host bindings, host folders and groups.
  *
- * AIDEV-NOTE: an older Hohenheim created a container with {@code "HostPort":""} and recorded the port the daemon picked
- * as its claim; started again, such a container binds whatever port is free (R16 B1). Only this configuration tells it
- * apart from a container made on its claim before it runs.
+ * AIDEV-NOTE: a container on another machine, or made here before 2026-12-30, has {@code "HostPort":""} and the port the
+ * daemon picked recorded as its claim (DockerInstanceRuntime.numbered); started again, such a container
+ * binds whatever port is free (R16 B1). Only this configuration tells it apart from a container made on its claim
+ * before it runs.
  *
  * @author Jelle De Loecker
  * @since  0.10.0

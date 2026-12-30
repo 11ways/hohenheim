@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.docker.*;
@@ -16,6 +18,7 @@ import be.elevenways.hohenheim.server.instance.RestoreCapacity;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.WorkloadStop;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
+import be.elevenways.hohenheim.server.util.PortProbe;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
@@ -263,7 +266,7 @@ public final class DockerInstanceRuntime
                 freshVolume = true;
             }
         }
-        this.docker.createContainer(spec.handle(), buildSpec(spec, network, kept), spec.hardening(),
+        this.docker.createContainer(spec.handle(), buildSpec(this.numbered(spec), network, kept), spec.hardening(),
             spec.limits().processCap());
         // An extra card joins after the create and before the first start, never as its default route, under the
         // name a card Hohenheim sets up has inside (NetworkCard.nameInside), so its connection stays eth0.
@@ -3945,6 +3948,42 @@ public final class DockerInstanceRuntime
             "Target", containerPath,
             "VolumeOptions", Map.of("Labels", spec.ownerLabels()))));
         return mounts;
+    }
+
+    /**
+     * The spec with a host port of this machine named for each publication that leaves it to the daemon, so the
+     * container binds the same one at every start; one on another machine, or without a free number, stays left to it.
+     *
+     * AIDEV-NOTE: found 2026-12-30 on Gobelijn: a container made with {@code "HostPort":""} got another port at every
+     * start, so the first start after its making found it made otherwise than its recorded port and made it anew
+     * (InstanceService.startsOtherwise): after a power cut PostgreSQL recovered in a container of four seconds old.
+     * Only the kernel of this machine can be asked for a free one.
+     */
+    private @NonNull InstanceSpec numbered(@NonNull InstanceSpec spec) {
+        Row server = this.serverName == null ? null : Models.get(HostModel.class).findByName(this.serverName);
+        if (server == null || !HostMode.LOCAL.declaredBy(server)) {
+            return spec;
+        }
+        List<PortPublication> publications = new ArrayList<>();
+        for (PortPublication publication : spec.publications()) {
+            publications.add(publication.preallocatedPort() != null || publication.portCount() != 1 ? publication
+                : numbered(publication, server.get(HostModel.ID)));
+        }
+        return spec.withPreallocatedPorts(publications);
+    }
+
+    /** How many free numbers are asked for before one that no stopped app of this server holds is given up on. */
+    private static final int NUMBERS_ASKED = 20;
+
+    private static @NonNull PortPublication numbered(@NonNull PortPublication publication, int serverId) {
+        for (int asked = 0; asked < NUMBERS_ASKED; asked++) {
+            Integer port = PortProbe.free(publication.hostBindAddress(), publication.protocol());
+            if (port != null && PortLedger.conflictingHolder(serverId, publication.ledgerBindAddress(), port,
+                    publication.protocol()) == null) {
+                return publication.withPreallocatedPort(port);
+            }
+        }
+        return publication;
     }
 
     /** @param keptImageVolumes the volumes at the paths the image declares, by name ({@link #imageVolumeMounts}) */

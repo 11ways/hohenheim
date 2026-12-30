@@ -1,5 +1,9 @@
 package be.elevenways.hohenheim.server.util;
 
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -14,6 +18,28 @@ import java.net.ServerSocket;
 public final class PortProbe {
 
     private PortProbe() {
+    }
+
+    /**
+     * @param address the bind address; blank for the whole host
+     * @param protocol {@code tcp} or {@code udp}
+     * @return a port the kernel had free at that instant, null when it gave none
+     */
+    public static @Nullable Integer free(@Nullable String address, @NonNull String protocol) {
+        InetSocketAddress any = new InetSocketAddress(address == null || address.isBlank() ? "0.0.0.0" : address, 0);
+        try {
+            if ("udp".equals(protocol)) {
+                try (DatagramSocket socket = new DatagramSocket(any)) {
+                    return socket.getLocalPort();
+                }
+            }
+            try (ServerSocket socket = new ServerSocket()) {
+                socket.bind(any);
+                return socket.getLocalPort();
+            }
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     /**

@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
-import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.docker.TestImages;
@@ -343,25 +342,19 @@ class PublicPortLiveTest {
     }
 
     /**
-     * (R16 B1) A container whose configuration leaves the host port to the daemon ({@code "HostPort":""}, as an older
-     * build created every record-after workload once) and whose named volumes are not moved: a reboot's reconcile, a
-     * crash's automatic restart and a power restart each make it again on the port it was recorded on, from the image
-     * it ran, and it answers there.
+     * A container is made on a host port it names itself, so a reboot's reconcile and a crash's automatic restart start
+     * that same container on that same port, which a power restart keeps too. Found on Gobelijn 2026-12-30: made with
+     * {@code "HostPort":""}, the first start after its making made it anew.
      */
     @Test
-    void aContainerMadeWithoutAHostPortComesBackOnItsRecordedPort() throws Exception {
+    void aContainerKeepsItselfAndItsHostPortAtEveryStart() throws Exception {
         DockerClient docker = requireDaemon("nginx:alpine");
 
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
             InstanceService service = new InstanceService();
-            Map<String, Object> plain = new LinkedHashMap<>();
-            plain.put("image", "nginx");
-            plain.put("tag", "alpine");
-            plain.put("container_port", 80);
-            Map<String, Object> unmoved = new LinkedHashMap<>(plain);
-            unmoved.put(NamedVolumeSettings.KEY, Map.of("html", "/usr/share/nginx/html"));
-            int appId = instanceRecord("port-left-to-daemon", plain);
+            int appId = instanceRecord("port-named-at-create", Map.of("image", "nginx", "tag", "alpine",
+                "container_port", 80));
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, appId);
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
                 .assign(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART).updateAll();
@@ -379,36 +372,27 @@ class PublicPortLiveTest {
             starts.put("power restart", () -> service.restart(appId, DeployTrigger.MANUAL));
             InstanceConsoles.overrideTimingsForTest(null, 1L);
             try {
+                service.deploy(appId);
+                int recorded = onlyClaimOf(appId).get(PortAllocationModel.PORT);
+                String first = String.valueOf(docker.inspectContainer(handle).get("Id"));
+                assertThat(createdHostPort(docker, handle, "80/tcp")).as("made on the port that is recorded")
+                    .isEqualTo(String.valueOf(recorded));
                 for (Map.Entry<String, IoStep> start : starts.entrySet()) {
-                    String step = "step " + start.getKey();
-                    // 1. Made as the older build made it: its first create asks for no host port, and the port the
-                    //    daemon picked is recorded as its claim. Then its named volume is what the record keeps.
-                    saveSettings(appId, plain);
-                    PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, appId);
-                    service.deploy(appId);
-                    assertThat(createdHostPort(docker, handle, "80/tcp"))
-                        .as(step + ": the container leaves its host port to the daemon").isEmpty();
-                    int recorded = onlyClaimOf(appId).get(PortAllocationModel.PORT);
-                    String image = String.valueOf(docker.inspectContainer(handle).get("Image"));
-                    saveSettings(appId, unmoved);
-
-                    // 2. Started again by each path, it is made again on its recorded port, from that image.
                     start.getValue().run();
-                    BACK.run(() -> {
+                    String bound = BACK.run(() -> {
                         if (!InstanceModel.STATUS_RUNNING.equals(Models.get(InstanceModel.class).findById(appId)
-                                .get(InstanceModel.STATUS))
-                                || !String.valueOf(recorded).equals(createdHostPort(docker, handle, "80/tcp"))) {
-                            throw new IOException("not made again on its port yet");
+                                .get(InstanceModel.STATUS))) {
+                            throw new IOException("not back yet");
                         }
                         return hostBinding(docker, handle, "80/tcp");
                     });
-                    assertThat(List.of(createdHostPort(docker, handle, "80/tcp"),
-                            hostBinding(docker, handle, "80/tcp"),
-                            String.valueOf(docker.inspectContainer(handle).get("Image"))))
-                        .as(step + ": THE ASSERTION, made again on its recorded port from the image it ran")
-                        .containsExactly(String.valueOf(recorded), "127.0.0.1:" + recorded, image);
+                    // A person's restart makes it from its image anew; what comes back by itself is what it was.
+                    boolean same = first.equals(String.valueOf(docker.inspectContainer(handle).get("Id")));
+                    assertThat(List.of(same, bound))
+                        .as("step %s: THE ASSERTION, on its port, by itself in its container", start.getKey())
+                        .containsExactly(!start.getKey().equals("power restart"), "127.0.0.1:" + recorded);
                     assertThat(httpGet(InetAddress.getLoopbackAddress(), recorded))
-                        .as(step + ": it answers on its recorded port").contains("nginx");
+                        .as("step %s: it answers there", start.getKey()).contains("nginx");
                 }
             } catch (Exception e) {
                 throw new RuntimeException(e);
@@ -433,12 +417,6 @@ class PublicPortLiveTest {
     /** Waits for an automatic restart: every 500 ms, 40 at most. */
     private static final Retry BACK = Retry.of(Backoff.fixed(Duration.ofMillis(500)), 40)
         .judgedBy(failure -> failure instanceof IOException ? Retry.Verdict.AGAIN : Retry.Verdict.FINAL);
-
-    private static void saveSettings(int instanceId, Map<String, Object> settings) {
-        Row row = Models.get(InstanceModel.class).findById(instanceId);
-        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(settings));
-        Models.get(InstanceModel.class).save(row);
-    }
 
     /** The host port the container's own configuration asks for ({@code HostConfig.PortBindings}), as written. */
     private static String createdHostPort(DockerClient docker, String handle, String portKey) throws IOException {
