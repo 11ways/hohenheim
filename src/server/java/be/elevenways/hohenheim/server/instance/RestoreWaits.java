@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
@@ -204,6 +205,17 @@ public final class RestoreWaits {
         } catch (RuntimeException unreadable) {
             return false;
         }
+    }
+
+    /** @return the ids of the {@code model} records (a shared database server's) whose engine lost its data so */
+    public static @NonNull Set<Integer> ownersThatLost(@NonNull Identifier model) {
+        Set<Integer> owners = new HashSet<>();
+        for (Row app : waiting()) {
+            if (model.toString().equals(app.get(InstanceModel.GENERATED_FOR_MODEL)) && lost(app)) {
+                owners.add(app.get(InstanceModel.GENERATED_FOR_ID));
+            }
+        }
+        return owners;
     }
 
     /** Lifts the mark: the app has started once. */
@@ -455,7 +467,9 @@ public final class RestoreWaits {
             .orderBy(InstanceModel.ID, SortOrder.ASC).all();
     }
 
-    private static @NonNull String nameOf(@NonNull Row app) {
-        return String.valueOf((Object) app.get(InstanceModel.NAME));
+    /** @return the name its reader knows it by: a database server's own, never its engine's */
+    public static @NonNull String nameOf(@NonNull Row app) {
+        return app.get(InstanceModel.GENERATED_FOR_MODEL) == null ? String.valueOf((Object) app.get(InstanceModel.NAME))
+            : OwnedInstances.knownAs(app).name();
     }
 }

@@ -499,7 +499,7 @@ public final class InstanceAttention {
             items.add(item(lost ? AttentionSeverity.ERROR : AttentionSeverity.WARNING, lost ? "hard-drive" : "database",
                 HohenheimMicrocopy.ATTENTION_TITLE.of(!lost ? "restore_waits_title"
                     : waits.lost() ? "folders_lost_title" : "folders_lost_shared_title")
-                    .withArg("name", app.get(InstanceModel.NAME)),
+                    .withArg("name", RestoreWaits.nameOf(app)),
                 waits == null ? null : RestoreWaits.words(app, waits, newest.get(app.get(InstanceModel.ID))),
                 InstanceParts.recordRoute(ADMIN, app, null),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_app").withArg("name", app.get(InstanceModel.NAME))));

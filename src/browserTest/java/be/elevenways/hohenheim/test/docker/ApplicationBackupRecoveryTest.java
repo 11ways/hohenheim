@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
@@ -43,12 +44,15 @@ import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
+import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.DumpForm;
 import be.elevenways.hohenheim.server.database.DumpSource;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.hohenheim.server.docker.DockerClient;
@@ -57,6 +61,7 @@ import be.elevenways.hohenheim.server.docker.DockerStreamTransport;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -822,12 +827,12 @@ class ApplicationBackupRecoveryTest {
      */
     @Test
     void anAppThatRunsAsItsOwnUserComesBackBothWaysJourney(@TempDir Path tmp) throws Exception {
-        onFakeHost(tmp, ProgramRuntime::new, program -> ownUserJourney(tmp, program));
+        onFakeHost(tmp, ProgramRuntime::new, (program, daemon) -> ownUserJourney(tmp, program));
     }
 
     /** What a journey does on the fake host, whose releases run on {@code runtime}. */
     private interface OnHost<R> {
-        void run(R runtime) throws Exception;
+        void run(R runtime, FakeDockerDaemon daemon) throws Exception;
     }
 
     private static <R extends SnapshotRuntime> void onFakeHost(Path tmp, Function<InstanceRuntime, R> runtimes,
@@ -848,7 +853,7 @@ class ApplicationBackupRecoveryTest {
                 HostFixtures.admitLocal();
                 HostFixtures.giveLocalVolumeQuota();
                 try {
-                    journey.run(runtime);
+                    journey.run(runtime, daemon);
                 } catch (Exception failed) {
                     throw new IllegalStateException(failed);
                 }
@@ -1002,7 +1007,7 @@ class ApplicationBackupRecoveryTest {
     void aBackupWaitsUntilTheVersionBeforeHasStoppedJourney(@TempDir Path tmp) throws Exception {
         Duration offset = Now.offset();
         try {
-            onFakeHost(tmp, SnapshotRuntime::new, ignored -> windDownJourney(tmp, offset));
+            onFakeHost(tmp, SnapshotRuntime::new, (ignored, daemon) -> windDownJourney(tmp, offset));
         } finally {
             Now.setOffset(offset);
         }
@@ -1102,7 +1107,7 @@ class ApplicationBackupRecoveryTest {
      */
     @Test
     void anAppComesBackFromItsBackupOnAServerWithANewDiskJourney(@TempDir Path tmp) throws Exception {
-        onFakeHost(tmp, SnapshotRuntime::new, ignored -> newDiskJourney(tmp));
+        onFakeHost(tmp, SnapshotRuntime::new, (ignored, daemon) -> newDiskJourney(tmp));
     }
 
     private static void newDiskJourney(Path tmp) throws Exception {
@@ -1226,6 +1231,161 @@ class ApplicationBackupRecoveryTest {
         ArtifactDeploys.discard(filmsId);
         ApplicationReleases.destroyFor(appId);
         ArtifactDeploys.discard(appId);
+    }
+
+    /**
+     * The disk of a database server is replaced: the server is held by itself, on an install that knew its data by
+     * nothing as well as after a person said that the disk is new, and an empty one is never made of it. Its databases
+     * come back from their dumps on one new server, and the app that used them starts on what came back.
+     */
+    @Test
+    void aDatabaseServerComesBackFromItsDumpsOnANewDiskJourney(@TempDir Path tmp) throws Exception {
+        NightlyLedger engine = new NightlyLedger();
+        try (DumpTargetFixture dumps = DumpTargetFixture.install("new-disk-dumps")) {
+            onFakeHost(tmp, SnapshotRuntime::new, (ignored, daemon) -> {
+                try {
+                    newDatabaseDiskJourney(tmp, engine, daemon);
+                } catch (Exception | AssertionError failed) {
+                    // The rows it leaves are sealed with this journey's keys, which no other journey reads.
+                    try {
+                        engine.forgetServers();
+                    } catch (Exception kept) {
+                        failed.addSuppressed(kept);
+                    }
+                    throw failed;
+                }
+                engine.forgetServers();
+            });
+        } finally {
+            engine.dropAll();
+        }
+    }
+
+    private static void newDatabaseDiskJourney(Path tmp, NightlyLedger engine, FakeDockerDaemon daemon)
+            throws Exception {
+        daemon.installDatabaseKind();
+        HostFixtures.makeLocalPlaceable(16L * 1024);
+        FakeHostVolumes volumes = FakeHostVolumes.install();
+        Row server = Models.get(HostModel.class).findById(HostModel.localHostId());
+        String here = HostModel.nameOf(HostModel.localHostId());
+        String root = StorageAreas.first(server).root();
+        Row image = Models.get(RuntimeImageModel.class).createEmptyRow();
+        image.set(RuntimeImageModel.NAME, "new-disk-database-runtime");
+        image.set(RuntimeImageModel.DOCKER_IMAGE, "fake/new-disk:1");
+        image.set(RuntimeImageModel.BUILD_CONTEXT, "images/java-25");
+        image.set(RuntimeImageModel.DEFAULT_COMMAND, "java -jar app.jar");
+        image.set(RuntimeImageModel.DEFAULT_PORT, 8080);
+        Models.get(RuntimeImageModel.class).save(image);
+
+        // 1. Two databases on the server's PostgreSQL, an app without a folder of its own on the first, and that
+        //    night's dumps. The versions before recorded nothing of a disk that held database servers alone, which is
+        //    what this one is put back to.
+        int salesId = engine.madeOnServer("disk-sales");
+        int stockId = engine.madeOnServer("disk-stock");
+        Integer oldServer = Models.get(DatabaseModel.class).findById(salesId).get(DatabaseModel.ENGINE_ID);
+        assertThat((Integer) Models.get(DatabaseModel.class).findById(stockId).get(DatabaseModel.ENGINE_ID))
+            .as("step 1 anchor: one server holds both").isEqualTo(oldServer);
+        int oldEngine = DatabaseInstances.owned(salesId).get(InstanceModel.ID);
+        String oldHandle = FakeDockerDaemon.handleOf(oldEngine);
+        Path data = folderOf(volumes, here, oldEngine, DatabaseContainerKind.DATA_FOLDER);
+        Files.writeString(data.resolve("PG_VERSION"), "17");
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        app.set(InstanceModel.NAME, "new-disk-shop");
+        app.set(InstanceModel.KIND, ApplicationKind.ID.toString());
+        app.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        app.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
+        Models.get(InstanceModel.class).save(app);
+        int appId = app.get(InstanceModel.ID);
+        Row link = Models.get(InstanceDatabaseModel.class).createEmptyRow();
+        link.set(InstanceDatabaseModel.INSTANCE_ID, appId);
+        link.set(InstanceDatabaseModel.DATABASE_ID, salesId);
+        link.set(InstanceDatabaseModel.ENV_PREFIX, "DB");
+        Models.get(InstanceDatabaseModel.class).save(link);
+        int release = started(appId, image, tmp);
+        new HostService().clientFor(HostModel.localHostId()).ensureImage(RuntimeImageBuilds.reference(image), null);
+        engine.note(salesId, "sold that night");
+        engine.note(stockId, "counted that night");
+        List<Integer> dumps = new ArrayList<>();
+        for (int id : List.of(salesId, stockId)) {
+            dumps.add(DatabaseBackups.backUp(engine, Models.get(DatabaseModel.class).findById(id)
+                .get(DatabaseModel.NAME)).get(DatabaseDumpModel.ID));
+        }
+        assertThat(identityOf(server)).as("step 1: THE ASSERTION, this version knows the disk since the server's start")
+            .contains("volumes-of-" + here);
+        HostFixtures.newStorage(HostModel.localHostId());
+
+        // 2. The machine comes back with a new, empty disk and no container: the server is not started on it, by
+        //    itself, by a database that needs it, or by a person, and no folder is made for it.
+        new InstanceService().stop(release);
+        Path aside = tmp.resolve("the-old-database-disk");
+        Files.move(data, aside);
+        FakeHostVolumes.FILE_SYSTEMS.put(root, "new-disk");
+        daemon.removeOutside(oldHandle);
+        daemon.removeOutside(FakeDockerDaemon.handleOf(release));
+        assertThat(startsOf(oldEngine, oldServer)).as("step 2: THE ASSERTION, every way to start it is refused")
+            .hasSize(4).allMatch(said -> said.contains("its data at " + root + " is not there yet"));
+        assertThat(List.of(Files.exists(data), daemon.exists(oldHandle), running(appId)))
+            .as("step 2: THE ASSERTION, no empty server, and no app without its database")
+            .containsExactly(false, false, false);
+        assertThat(attention()).as("step 2: on the attention list")
+            .anyMatch(line -> line.contains("The data of the apps on " + here + " is not there"));
+
+        // 3. A person says that the disk is new: the server stays held all the same, and says to restore its dumps.
+        AreaData.accept(server, root, true);
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 3: settled").isTrue();
+        assertThat(startsOf(oldEngine, oldServer)).as("step 3: THE ASSERTION, still refused, naming its folder")
+            .hasSize(4).allMatch(said -> said.contains("postgres-local was not started or copied")
+                && said.contains("Restore the newest dump of each of its databases"));
+        assertThat(List.of(Files.exists(data), daemon.exists(oldHandle), running(appId)))
+            .as("step 3: THE ASSERTION, still no empty server").containsExactly(false, false, false);
+        assertThat(attention()).as("step 3: the server is on the attention list, with what brings its data back")
+            .anyMatch(line -> line.startsWith("postgres-local waits for its data")
+                && line.contains("restored as a new database"));
+
+        // 4. Each dump restored as a new database, nothing chosen: the first on a new server, the second beside it.
+        assertThat(MicrocopyText.say(DatabaseRestores.landingOf(Models.get(DatabaseDumpModel.class)
+            .findById(dumps.getFirst()), null).words())).as("step 4: said before anything is made")
+            .contains("on a new database server of its kind and version").contains("its data went with the disk");
+        List<Integer> back = new ArrayList<>();
+        for (int dumpId : dumps) {
+            Row restored = DatabaseRestores.restoreToNew(engine, dumpId, "disk-back-" + dumpId).record();
+            back.add(restored.get(DatabaseModel.ID));
+        }
+        List<Integer> servers = back.stream().map(id -> (Integer) Models.get(DatabaseModel.class).findById(id)
+            .get(DatabaseModel.ENGINE_ID)).distinct().toList();
+        assertThat(servers).as("step 4: THE ASSERTION, one server for both, not the one that lost its data")
+            .hasSize(1).doesNotContain(oldServer);
+        assertThat(List.of(engine.notes(back.getFirst()), engine.notes(back.getLast())))
+            .as("step 4: THE ASSERTION, that night's data")
+            .isEqualTo(List.of(List.of("sold that night"), List.of("counted that night")));
+
+        // 5. The app is given the database that came back, and starts on it.
+        link.set(InstanceDatabaseModel.DATABASE_ID, back.getFirst());
+        Models.get(InstanceDatabaseModel.class).save(link);
+        ApplicationReleases.converge(appId, Map.of());
+        int serving = ApplicationReleases.ownedServing(appId).get(InstanceModel.ID);
+        Map<String, String> env = daemon.envOf(FakeDockerDaemon.handleOf(serving));
+        assertThat(List.of(running(appId), env.get("DB_HOST"), engine.notes(env.get("DB_NAME"))))
+            .as("step 5: THE ASSERTION, it runs on that night's data")
+            .containsExactly(true, DatabaseInstances.handleOf(back.getFirst()), List.of("sold that night"));
+
+        // 6. The old disk turns up after all: said once, the first server starts on its own data.
+        Files.move(aside, data);
+        AreaData.accept(server, root, false);
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 6: settled").isTrue();
+        DatabaseEngines.redeploy(oldServer);
+        assertThat(List.of(daemon.isRunning(oldHandle), Files.readString(data.resolve("PG_VERSION")), waits(oldEngine)))
+            .as("step 6: THE ASSERTION, nothing lost").containsExactly(true, "17", false);
+        ApplicationReleases.destroyFor(appId);
+        ArtifactDeploys.discard(appId);
+    }
+
+    /** @return what each way to start a database server answers: its boot, a person, a deploy, a database on it */
+    private static List<String> startsOf(int engineId, int databaseServer) {
+        return List.of(said(catchThrowable(() -> new InstanceService().bringUp(engineId))),
+            said(catchThrowable(() -> new InstanceService().start(engineId, DeployTrigger.MANUAL))),
+            said(catchThrowable(() -> new InstanceService().deploy(engineId))),
+            said(catchThrowable(() -> DatabaseEngines.redeploy(databaseServer)).getCause()));
     }
 
     private static int appOf(String name, Row image, Row storage) {
@@ -1683,6 +1843,9 @@ class ApplicationBackupRecoveryTest {
 
         private final List<String> made = new CopyOnWriteArrayList<>();
 
+        /** The test database that stands for each database made on a shared server, by the name it has there. */
+        private final Map<String, String> stands = new ConcurrentHashMap<>();
+
         /** @return a running database of that name, its table made, as a provision makes it */
         int made(String name) throws IOException {
             Row row = Models.get(DatabaseModel.class).createEmptyRow();
@@ -1700,6 +1863,36 @@ class ApplicationBackupRecoveryTest {
             return row.get(DatabaseModel.ID);
         }
 
+        /** @return a running database on its host's shared PostgreSQL server, its table made */
+        int madeOnServer(String name) throws IOException {
+            Row row = insertRecord(name, ManagedDatabase.Engine.POSTGRES, null, TenantDatabases.userNameFor(name),
+                PASSWORD, TenantDatabases.logicalNameFor(name), false, HostService.LOCAL_HOST_NAME,
+                ResourceLimits.none(), DatabaseModel.STATUS_PROVISIONING);
+            provisionInserted(row);
+            run(nameOf(row.get(DatabaseModel.ID)), "CREATE TABLE ledger (id serial PRIMARY KEY, note text)");
+            return row.get(DatabaseModel.ID);
+        }
+
+        /** Removes the database servers of this host with their databases: their passwords are sealed with its keys. */
+        void forgetServers() throws IOException {
+            for (Row server : Models.get(DatabaseEngineModel.class).find()
+                    .where(DatabaseEngineModel.HOST_ID.eq(HostModel.localHostId())).all()) {
+                int serverId = server.get(DatabaseEngineModel.ID);
+                for (Row database : DatabaseEngines.databasesOn(serverId)) {
+                    int id = database.get(DatabaseModel.ID);
+                    Models.get(InstanceDatabaseModel.class).find().where(InstanceDatabaseModel.DATABASE_ID.eq(id))
+                        .delete();
+                    HardDeletes.byId(Models.get(DatabaseModel.class), id);
+                }
+                DatabaseEngines.destroy(serverId, true);
+            }
+        }
+
+        /** @return the test database that stands for one of that name: a server's own names are no test database's */
+        private String at(String database) {
+            return this.stands.getOrDefault(database, database);
+        }
+
         /** @return the name of the database a record keeps its data in */
         String nameOf(int databaseId) {
             return Models.get(DatabaseModel.class).findById(databaseId).get(DatabaseModel.DB_NAME);
@@ -1715,7 +1908,7 @@ class ApplicationBackupRecoveryTest {
 
         /** @return the ledger's notes in the database of that name, in the order they were booked */
         List<String> notes(String database) throws IOException {
-            try (Connection connection = SharedPostgres.address(database).connect(new Properties());
+            try (Connection connection = SharedPostgres.address(at(database)).connect(new Properties());
                  Statement statement = connection.createStatement();
                  ResultSet rows = statement.executeQuery("SELECT note FROM ledger ORDER BY id")) {
                 List<String> notes = new ArrayList<>();
@@ -1732,8 +1925,17 @@ class ApplicationBackupRecoveryTest {
         public ManagedDatabase.Connection provisionInserted(@NonNull Row created) throws IOException {
             int id = created.get(DatabaseModel.ID);
             String database = created.get(DatabaseModel.DB_NAME);
-            SharedPostgres.createDatabase(database, null);
-            this.made.add(database);
+            if (DatabaseModel.isShared(created)) {
+                this.stands.put(database, SharedPostgres.newDatabaseName("rbserver"));
+            }
+            SharedPostgres.createDatabase(at(database), null);
+            this.made.add(at(database));
+            if (DatabaseModel.isShared(created)) {
+                DatabaseEngines.ensureRunning(created.get(DatabaseModel.ENGINE_ID));
+                Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(id))
+                    .assign(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE).updateAll();
+                return null;
+            }
             EngineHandles.plant(id, String.valueOf((Object) created.get(DatabaseModel.NAME)),
                 DatabaseModel.ENGINE_POSTGRES, InstanceModel.STATUS_STOPPED);
             new InstanceService().deploy(DatabaseInstances.owned(id).get(InstanceModel.ID));
@@ -1799,8 +2001,8 @@ class ApplicationBackupRecoveryTest {
             this.made.clear();
         }
 
-        private static void run(String database, String statement) throws IOException {
-            try (Connection connection = SharedPostgres.address(database).connect(new Properties());
+        private void run(String database, String statement) throws IOException {
+            try (Connection connection = SharedPostgres.address(at(database)).connect(new Properties());
                  Statement sql = connection.createStatement()) {
                 sql.execute(statement);
             } catch (SQLException failed) {

@@ -39,7 +39,7 @@ It worked when the panel shows your apps. They are stopped; that is right.
 
 1. Open the server from the attention list. If nothing is listed yet, press **Start** on one app that kept data there:
    it is refused, and the server is listed.
-2. In the server's menu, press **This disk is new and empty** and confirm. An assistant does the same with
+2. On the server's page, press **This disk is new and empty** and confirm. An assistant does the same with
    `server_area_set` and `new_storage=true`. Do this for each storage area that was on the old disk.
 
 It worked when the answer says how many apps had data on the old disk. Each of them is on the attention list now, with
@@ -49,14 +49,15 @@ If the place belonged to a pool of disks, make or open the pool first; until the
 
 ## 3. Databases first
 
-For each database on the server, open its backups and choose **Restore to a new database** on the newest one. The old
-database stays stopped; leave it until everything works again.
+For each database on the server, open its backups and choose **Restore to a new database** on the newest one. The first
+one makes a new database server of the same kind and version, and the others go on it too. The old database server and
+its databases stay stopped; leave them until everything works again.
 
 ## 4. Then the apps
 
 For each app on the attention list:
 
-1. Open the backup it names and restore it as a new app.
+1. Open the app, then **Backups**, and choose **Restore into a new app** on the backup it names.
 2. If the app used a database, the new app waits, and its page names that database. Attach the one you restored in
    step 3.
 3. Deploy the new app, look at it, then give it the address of the old one.

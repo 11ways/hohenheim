@@ -136,7 +136,8 @@ public final class AreaData {
      * the mark goes.
      *
      * @param reading whether only its own folders are asked for: a copy of them needs no shared one
-     * @throws Violations {@code instance_folders_lost} naming the app and the folders that are not there, or
+     * @throws Violations {@code instance_folders_lost} naming the app and the folders that are not there, {@code
+     *                    database_data_lost} naming the database server or database whose engine it is, or
      *                    {@code instance_place_away} where that could not be read
      */
     private static void requireNotLost(@NonNull Row instance, @NonNull Row host, boolean reading) {
@@ -163,8 +164,10 @@ public final class AreaData {
             }
         }
         if (!missing.isEmpty()) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_folders_lost")
-                .withArg("app", InstanceModel.nameOf(app)).withArg("folders", String.join(", ", missing)));
+            OwnedInstances.Known known = OwnedInstances.knownAs(app);
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(InstanceModel.MODEL_ID.equals(known.model())
+                    ? "instance_folders_lost" : "database_data_lost")
+                .withArg("app", known.name()).withArg("folders", String.join(", ", missing)));
         }
         if (all) {
             RestoreWaits.found(owner);
@@ -182,6 +185,9 @@ public final class AreaData {
     }
 
     /**
+     * AIDEV-NOTE: an application's releases stay on the server they ran on when the app goes to another one, and its
+     * folders do not: only an app that lives on the server has data there, whatever is left of it.
+     *
      * @param apps apps of the server, an application's releases beside it
      * @return every folder that holds data of one of them
      */
@@ -190,6 +196,7 @@ public final class AreaData {
         for (Row app : apps) {
             workloads.computeIfAbsent(ApplicationReleases.linkOwnerOf(app), each -> new ArrayList<>()).add(app);
         }
+        workloads.keySet().retainAll(livingOn(server, apps, workloads.keySet()));
         if (workloads.isEmpty()) {
             return List.of();
         }
@@ -228,6 +235,25 @@ public final class AreaData {
             }
         }
         return kept;
+    }
+
+    /** @return the owners among {@code owners} whose own record is on the server; one naming none is on the local one */
+    private static @NonNull Set<Integer> livingOn(@NonNull Row server, @NonNull List<Row> apps,
+                                                  @NonNull Set<Integer> owners) {
+        Set<Integer> living = new HashSet<>();
+        apps.forEach(app -> living.add(app.get(InstanceModel.ID)));
+        Set<Integer> unread = new HashSet<>(owners);
+        unread.removeAll(living);
+        if (!unread.isEmpty()) {
+            int serverId = server.get(HostModel.ID);
+            for (Row owner : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(List.copyOf(unread)))
+                    .all()) {
+                if (owner.get(InstanceModel.HOST_ID) == null && serverId == HostModel.localHostId()) {
+                    living.add(owner.get(InstanceModel.ID));
+                }
+            }
+        }
+        return living;
     }
 
     private static boolean runs(@NonNull List<Row> workloads) {

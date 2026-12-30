@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.instance.InstanceQuota;
+import be.elevenways.hohenheim.server.instance.RestoreWaits;
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
@@ -250,7 +251,8 @@ public final class DatabaseRestores {
         Microcopy refusal = server != null && !engine.token().equals(server.get(DatabaseEngineModel.ENGINE))
             ? lands("dump_holds_other_engine").withArg("engine", String.valueOf((Object) server.get(
                 DatabaseEngineModel.ENGINE)))
-            : holdRefusal(server, engine, engine.imageOf(dump.get(DatabaseDumpModel.IMAGE)));
+            : holdRefusal(server, server != null && DatabaseEngines.keepingTheirData(List.of(server)).isEmpty(), engine,
+                engine.imageOf(dump.get(DatabaseDumpModel.IMAGE)));
         if (refusal != null) {
             throw Violations.ofField(argument, databaseServer, HohenheimMicrocopy.VIOLATIONS.of(
                 "dump_server_cannot_hold").withArg("engine", name).withArg("why", refusal));
@@ -316,6 +318,7 @@ public final class DatabaseRestores {
         }
         Map<@Nullable Integer, Integer> hosts = HostModel.canonicalHostIds(storedHosts);
         Map<Integer, String> hostNames = new HashMap<>();
+        Set<Integer> lost = servers.isEmpty() ? Set.of() : RestoreWaits.ownersThatLost(DatabaseEngineModel.MODEL_ID);
         Function<Row, String> names = TenantDatabases.shownNamesOf(List.copyOf(sources.values()));
         List<@Nullable Landing> landings = new ArrayList<>();
         for (int at = 0; at < dumps.size(); at++) {
@@ -330,7 +333,8 @@ public final class DatabaseRestores {
             String host = hostNames.computeIfAbsent(serverId, HostModel::nameOf);
             Integer engineId = livedOn.get(at);
             landings.add(landing(dump, engine, source, source == null ? null : names.apply(source), engineId,
-                engineId == null ? null : servers.get(engineId), serverId, host, chosen));
+                engineId == null ? null : servers.get(engineId), engineId != null && lost.contains(engineId), serverId,
+                host, chosen));
         }
         return landings;
     }
@@ -350,10 +354,11 @@ public final class DatabaseRestores {
     /**
      * @return one dump's landing ({@link #landingsOf}), its source, that one's name and server read by the caller
      * @param livedOn the database server its database lived on, null for a container of its own or unknown
+     * @param lost    whether that server's data went with its disk
      */
     private static @NonNull Landing landing(@NonNull Row dump, ManagedDatabase.@NonNull Engine engine,
                                             @Nullable Row source, @Nullable String sourceName,
-                                            @Nullable Integer livedOn, @Nullable Row server, int serverId,
+                                            @Nullable Integer livedOn, @Nullable Row server, boolean lost, int serverId,
                                             @NonNull String host, @Nullable String chosen) {
         String image = engine.imageOf(dump.get(DatabaseDumpModel.IMAGE));
         boolean fromShared = livedOn != null;
@@ -367,7 +372,7 @@ public final class DatabaseRestores {
             throw Violations.ofField(DatabaseModel.PLACEMENT.getName(), chosen,
                 HohenheimMicrocopy.VIOLATIONS.of("database_placement_unsupported").withArg("engine", engine.token()));
         }
-        Microcopy refusal = fromShared ? holdRefusal(server, engine, image) : null;
+        Microcopy refusal = fromShared ? holdRefusal(server, lost, engine, image) : null;
         String serverName = !fromShared ? "" : server == null ? "#" + livedOn
             : String.valueOf((Object) server.get(DatabaseEngineModel.NAME));
         if (fromShared && refusal == null) {
@@ -375,27 +380,35 @@ public final class DatabaseRestores {
                 ? lands("dump_lands_beside_gone").withArg("engine", serverName)
                 : lands("dump_lands_beside").withArg("engine", serverName).withArg("source", sourceName));
         }
-        if (chosen == null) {
+        // A server that lost its data with its disk is replaced as it was, one server for its databases: a container of
+        // its own for each would ask the memory of as many servers.
+        boolean replaced = chosen == null && server != null && lost;
+        if (chosen == null && !replaced) {
             return new Landing(DatabaseModel.PLACEMENT_DEDICATED, null, serverId, lands("dump_lands_own_because")
                 .withArg("server", host).withArg("engine", serverName).withArg("why", Objects.requireNonNull(refusal)));
         }
         Row general = DatabaseEngines.sharedFor(serverId, engine, image);
-        Microcopy words = general != null ? lands("dump_lands_server_chosen")
+        Microcopy words = general != null ? lands(replaced ? "dump_lands_server_other" : "dump_lands_server_chosen")
             .withArg("engine", String.valueOf((Object) general.get(DatabaseEngineModel.NAME)))
-            : lands("dump_lands_server_new").withArg("server", host);
+            : lands(replaced ? "dump_lands_server_made" : "dump_lands_server_new").withArg("server", host);
         return new Landing(DatabaseModel.PLACEMENT_SHARED, general, serverId, refusal == null ? words
             : lands("dump_lands_instead").withArg("lands", words).withArg("engine", serverName)
                 .withArg("why", refusal));
     }
 
     /**
-     * @return why the database server a dump's source lives on cannot hold its restore into a new database: gone, not
-     *         serving, or running another line than the dump's; null when it can
+     * @param lost whether the server's data went with its disk
+     * @return why the database server a dump's source lives on cannot hold its restore into a new database: gone, its
+     *         data gone with its disk, not serving, or running another line than the dump's; null when it can
      */
-    private static @Nullable Microcopy holdRefusal(@Nullable Row server, ManagedDatabase.@NonNull Engine engine,
+    private static @Nullable Microcopy holdRefusal(@Nullable Row server, boolean lost,
+                                                   ManagedDatabase.@NonNull Engine engine,
                                                    @NonNull String image) {
         if (server == null) {
             return lands("dump_holds_gone");
+        }
+        if (lost) {
+            return lands("dump_holds_lost");
         }
         if (!DatabaseModel.STATUS_ACTIVE.equals(server.get(DatabaseEngineModel.STATUS))) {
             return lands("dump_holds_not_serving");

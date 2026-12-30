@@ -2363,10 +2363,10 @@ public class DatabaseService extends DatasourceScoped {
         }
         Map<Integer, Integer> hosts = HostModel.canonicalHostIds(stored);
         Map<Integer, List<Row>> onHost = new HashMap<>();
-        for (Row engine : Models.get(DatabaseEngineModel.class).find()
+        for (Row engine : DatabaseEngines.keepingTheirData(Models.get(DatabaseEngineModel.class).find()
                 .where(DatabaseEngineModel.HOST_ID.in(new LinkedHashSet<>(hosts.values())))
                 .where(DatabaseEngineModel.ENGINE.in(tokens))
-                .orderBy(DatabaseEngineModel.ID, SortOrder.ASC).all()) {
+                .orderBy(DatabaseEngineModel.ID, SortOrder.ASC).all())) {
             onHost.computeIfAbsent(engine.get(DatabaseEngineModel.HOST_ID), ignored -> new ArrayList<>()).add(engine);
         }
         Map<Row, Row> engines = new IdentityHashMap<>();

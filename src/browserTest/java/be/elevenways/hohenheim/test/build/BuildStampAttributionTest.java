@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.common.orm.datasource.Db;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
@@ -50,15 +51,26 @@ class BuildStampAttributionTest {
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
 
-    /** The instance the builds run for; no row is needed, the claim and the history key on the id. */
-    private static final int OWNER_ID = 977_301;
+    /** The app the builds are for: one that is there, so its output is not masked whole. */
+    private static int owner;
 
     private static SqlDatasource datasource;
 
     @BeforeAll
     static void setUp() throws Exception {
         datasource = APP.database();
+        Db.run(datasource, () -> {
+            Row app = Models.get(InstanceModel.class).createEmptyRow();
+            app.set(InstanceModel.NAME, "build-stamp-app");
+            app.set(InstanceModel.KIND, "hohenheim:docker_container");
+            app.set(InstanceModel.SETTINGS, Map.of("image", "alpine", "tag", "latest"));
+            Models.get(InstanceModel.class).save(app);
+            owner = app.get(InstanceModel.ID);
+        });
     }
+
+    /** Longer than the column of a build's reason holds, as a daemon's refusal can be. */
+    private static final String REFUSED = "sandbox refused by the test" + ", which goes on about it".repeat(20);
 
     @Test
     void aBuildsEndingStampNamesWhoRanTheBuildJourney() {
@@ -89,7 +101,7 @@ class BuildStampAttributionTest {
                 throw new AssertionError("nft must never run for a build that ends before its sandbox");
             }, () -> true),
             () -> {
-                throw new IllegalStateException("sandbox refused by the test");
+                throw new IllegalStateException(REFUSED);
             });
         Path context;
         try {
@@ -97,21 +109,24 @@ class BuildStampAttributionTest {
         } catch (IOException impossible) {
             throw new IllegalStateException(impossible);
         }
-        Throwable thrown = catchThrowable(() -> builds.run(new BuildRequest(InstanceModel.MODEL_ID, OWNER_ID,
+        Throwable thrown = catchThrowable(() -> builds.run(new BuildRequest(InstanceModel.MODEL_ID, owner,
             BuildOperationModel.KIND_DOCKERFILE, context, "Dockerfile", "hohenheim-attribution:latest", Map.of(),
             "test-ref", null, new BuildQuota(1.0, 512, 1024L * 1024 * 1024, 60_000, 64, 64 * 1024,
                 256L * 1024 * 1024))));
-        assertThat(thrown).as("the seam's failure reaches the caller").hasMessage("sandbox refused by the test");
+        assertThat(thrown).as("the seam's failure reaches the caller").hasMessage(REFUSED);
     }
 
     /** The newest build of the owner, which must have settled as FAILED, and its recorded ending. */
     private static RecordedChanges.Recorded endingOfLatestBuild() {
         BuildOperationModel model = Models.get(BuildOperationModel.class);
-        var build = model.find().where(BuildOperationModel.FOR_ID.eq(OWNER_ID))
+        var build = model.find().where(BuildOperationModel.FOR_ID.eq(owner))
             .orderBy(BuildOperationModel.ID, SortOrder.DESC).first();
         assertThat((String) build.get(BuildOperationModel.STATUS))
             .as("the build settled as failed")
             .isEqualTo(BuildOperationModel.LIFECYCLE.stored(OperationStatus.FAILED));
+        assertThat(REFUSED).as("the build keeps how a long reason begins, its log the whole of it")
+            .startsWith(build.get(BuildOperationModel.FAILURE_REASON));
+        assertThat((String) build.get(BuildOperationModel.LOG)).as("the build's log").contains(REFUSED);
         return RecordedChanges.lastUpdateOf(model, build.get(BuildOperationModel.ID),
             BuildOperationModel.STATUS.getName());
     }

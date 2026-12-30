@@ -88,16 +88,21 @@ final class StorageAreaActions {
             values -> new GivenArea(values.get(VolumeOperations.AREA))))
         .result(Microcopy.class).register();
 
+    /** The place of the disk the two presses are about, filled in for whoever presses one (HELP says what it is). */
+    private static final StringField DISK_AREA = StringField.builder(VolumeOperations.AREA.getName())
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area"))
+        .help(HohenheimMicrocopy.HELP.of("disk_area")).required().build();
+
     /** Takes what is at an area's root now as its data, after a person put it on another disk. */
     static final Operation<Row, GivenArea, Microcopy> ACCEPT = declared("accept_storage_area_data")
-        .input(OperationInput.of(FormSpec.builder().add(VolumeOperations.AREA).build(), GivenArea.class,
-            values -> new GivenArea(values.get(VolumeOperations.AREA))))
+        .input(OperationInput.of(FormSpec.builder().add(DISK_AREA).build(), GivenArea.class,
+            values -> new GivenArea(values.get(DISK_AREA))))
         .result(Microcopy.class).register();
 
     /** Says that the disk at an area is new and empty: its apps wait for their backups. */
     static final Operation<Row, GivenArea, Microcopy> ACCEPT_NEW = declared("accept_new_storage")
-        .input(OperationInput.of(FormSpec.builder().add(VolumeOperations.AREA).build(), GivenArea.class,
-            values -> new GivenArea(values.get(VolumeOperations.AREA))))
+        .input(OperationInput.of(FormSpec.builder().add(DISK_AREA).build(), GivenArea.class,
+            values -> new GivenArea(values.get(DISK_AREA))))
         .result(Microcopy.class).register();
 
     static {
@@ -147,7 +152,7 @@ final class StorageAreaActions {
                 .body(HohenheimMicrocopy.STORAGE_AREA.of(id + "_confirm")).build())
             .inputValues((server, request) -> {
                 StorageAreas.Area away = AreaData.refusedAreas().get((Integer) server.get(HostModel.ID));
-                return away == null ? Map.of() : Map.of(VolumeOperations.AREA.getName(), away.root());
+                return away == null ? Map.of() : Map.of(DISK_AREA.getName(), away.root());
             })
             .hiddenWhenAmong((servers, access) -> {
                 Set<Integer> away = AreaData.refusedAreas().keySet();

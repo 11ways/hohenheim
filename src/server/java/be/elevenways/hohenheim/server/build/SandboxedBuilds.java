@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.build;
 
+import be.elevenways.zenit.common.orm.migration.ColumnDefinition;
+import be.elevenways.protoblast.common.text.Elision;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.model.StoredRows;
@@ -256,6 +258,12 @@ public final class SandboxedBuilds {
         // The reason quotes daemon or builder text, which can echo a secret: redacted through the same secrets as the
         // log, ONCE, here; the row, the server log and the caller's Result all carry this text.
         String safeReason = log.redactedWhole(reason);
+        // AIDEV-NOTE: 2026-12-30: a daemon's refusal of 405 characters was refused by the column (its default length), so
+        // the build kept reading as running and its deploy failed on that; its log holds the whole of a longer one.
+        String reasonLine = Elision.clipped(safeReason, ColumnDefinition.DEFAULT_STRING_LENGTH);
+        if (reasonLine != null && !reasonLine.equals(safeReason)) {
+            log.line("[hohenheim] " + safeReason);
+        }
         BuildOperationModel model = Models.get(BuildOperationModel.class);
         Row row = model.findById(buildId);
         if (row != null) {
@@ -266,7 +274,7 @@ public final class SandboxedBuilds {
             row.set(BuildOperationModel.STATUS, status);
             row.set(BuildOperationModel.IMAGE_ID, imageId);
             row.set(BuildOperationModel.EXIT_CODE, exitCode);
-            row.set(BuildOperationModel.FAILURE_REASON, safeReason);
+            row.set(BuildOperationModel.FAILURE_REASON, reasonLine);
             row.set(BuildOperationModel.LOG, log.text());
             row.set(BuildOperationModel.PEAK_DISK_BYTES, peakDisk);
             row.set(BuildOperationModel.PEAK_MEMORY_BYTES, peakMemory);

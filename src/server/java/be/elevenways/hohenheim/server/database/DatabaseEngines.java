@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
+import be.elevenways.hohenheim.server.instance.RestoreWaits;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -131,14 +132,31 @@ public final class DatabaseEngines {
 
     /**
      * @param image the image whose line the engine must run (an existing database's own, or a new one's created one)
-     * @return the oldest general shared engine of the kind on the host running that line, null when none does
+     * @return the oldest general shared engine of the kind on the host running that line, null when none does; one
+     *         whose data went with its disk is passed over ({@link #keepingTheirData})
      */
     public static @Nullable Row sharedFor(int serverId, ManagedDatabase.@NonNull Engine engine,
                                           @NonNull String image) {
-        return ofLine(model().find().where(DatabaseEngineModel.HOST_ID.eq(serverId))
+        return ofLine(keepingTheirData(model().find().where(DatabaseEngineModel.HOST_ID.eq(serverId))
             .where(DatabaseEngineModel.ENGINE.eq(engine.token()))
             .where(DatabaseEngineModel.FOR_EVERYONE.eq(true))
-            .orderBy(DatabaseEngineModel.ID, SortOrder.ASC).all(), engine, image);
+            .orderBy(DatabaseEngineModel.ID, SortOrder.ASC).all()), engine, image);
+    }
+
+    /**
+     * AIDEV-NOTE: 2026-12-30: a server whose data went with a replaced disk is never started again until that is back
+     * (RestoreWaits.lose), yet its record still reads as serving: a dump restored after the disk was replaced landed on
+     * it and failed. A database goes on another server, made when there is none.
+     *
+     * @return the engines among these a database may be put on, in their order
+     */
+    static @NonNull List<Row> keepingTheirData(@NonNull List<Row> engines) {
+        if (engines.isEmpty()) {
+            return engines;
+        }
+        Set<Integer> lost = RestoreWaits.ownersThatLost(DatabaseEngineModel.MODEL_ID);
+        return lost.isEmpty() ? engines : engines.stream()
+            .filter(engine -> !lost.contains(engine.get(DatabaseEngineModel.ID))).toList();
     }
 
     /**

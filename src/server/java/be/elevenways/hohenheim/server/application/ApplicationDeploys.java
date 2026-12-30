@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.application;
 
+import be.elevenways.zenit.common.orm.migration.ColumnDefinition;
+import be.elevenways.protoblast.common.text.Elision;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.HohenheimActivityAction;
@@ -269,7 +271,7 @@ public final class ApplicationDeploys {
         row.set(BuildOperationModel.FOR_ID, applicationId);
         row.set(BuildOperationModel.STATUS, BuildOperationModel.LIFECYCLE.stored(OperationStatus.REFUSED));
         row.set(BuildOperationModel.SOURCE_REF, branch);
-        row.set(BuildOperationModel.FAILURE_REASON, message);
+        row.set(BuildOperationModel.FAILURE_REASON, Elision.clipped(message, ColumnDefinition.DEFAULT_STRING_LENGTH));
         row.set(BuildOperationModel.LOG, "[hohenheim] deploying "
             + (branch != null ? branch : "the repository's default branch")
             + "\n[hohenheim] not deployed: " + message + "\n");
