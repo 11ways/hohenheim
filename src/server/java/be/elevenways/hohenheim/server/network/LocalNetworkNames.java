@@ -15,7 +15,7 @@ import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
 import be.elevenways.hohenheim.server.runtime.GuestAddressSupport;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.http.HostPattern;

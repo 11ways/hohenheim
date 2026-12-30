@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.proxy;
 
 import be.elevenways.hohenheim.server.sitetype.TlsPassthroughTarget;
+import be.elevenways.protoblast.server.net.TlsClientHelloReader;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.BufferedInputStream;

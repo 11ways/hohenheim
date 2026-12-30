@@ -34,7 +34,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.server.http.HostPattern;
 import be.elevenways.zenit.server.security.SecureTokens;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;

@@ -1,7 +1,7 @@
 package be.elevenways.hohenheim.server.trap;
 
-import be.elevenways.zenit.common.net.IpRangeSet;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRangeSet;
+import be.elevenways.protoblast.common.net.IpRanges;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;

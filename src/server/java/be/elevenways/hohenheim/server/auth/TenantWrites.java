@@ -45,7 +45,7 @@ import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
-import be.elevenways.zenit.common.net.AddressScope;
+import be.elevenways.protoblast.common.net.AddressScope;
 import be.elevenways.zenit.common.validation.UrlPolicy;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;

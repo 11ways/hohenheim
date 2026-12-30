@@ -4,7 +4,7 @@ import java.util.Map;
 import java.time.temporal.ChronoUnit;
 import java.nio.file.Path;
 import java.nio.file.Files;
-import be.elevenways.zenit.common.net.IpRangeSet;
+import be.elevenways.protoblast.common.net.IpRangeSet;
 import be.elevenways.spamservice.client.CountryNetworks;
 import be.elevenways.hohenheim.security.CountryRules;
 import be.elevenways.hohenheim.HohenheimSettings;

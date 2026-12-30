@@ -13,7 +13,7 @@ import be.elevenways.hohenheim.server.sitetype.StreamTarget;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.registry.Identifier;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.field.StorageKeyed;
 import be.elevenways.zenit.traffic.common.TrafficFlow;
 import be.elevenways.zenit.traffic.common.TrafficTable;

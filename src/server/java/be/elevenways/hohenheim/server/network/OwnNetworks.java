@@ -53,7 +53,7 @@ import be.elevenways.protoblast.common.text.SlugText;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.Zenit;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;

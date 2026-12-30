@@ -1,7 +1,7 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import org.junit.jupiter.api.Test;
 
@@ -13,7 +13,7 @@ import static be.elevenways.hohenheim.net.IpLiterals.isNetwork;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Hohenheim's three IP helpers now ride zenit's IpRanges / AddressScope: the tenant deny
+ * Hohenheim's three IP helpers now ride protoblast's IpRanges / AddressScope: the tenant deny
  * vocabulary keeps exactly the ranges production kernels and Incus ACLs already carry, the
  * host-input list gains its members from AddressScope instead of a hand-typed list, and the
  * literal checks keep their strictness.
@@ -71,7 +71,7 @@ class IpVocabularyTest {
         assertThat(IpLiterals.parse("1.2.3")).as("step 1: no shorthand").isNull();
         assertThat(IpLiterals.parse("010.0.0.1")).as("step 1: no leading-zero octet").isNull();
 
-        // 2. Allowlist matching over zenit's CIDR math.
+        // 2. Allowlist matching over protoblast's CIDR math.
         List<String> allow = List.of("198.51.100.192/26", "2001:db8::/32", "home.example");
         assertThat(IpLiterals.matchesList(IpLiterals.parse("198.51.100.200"), allow))
             .as("step 2: inside the v4 CIDR").isTrue();
@@ -113,7 +113,7 @@ class IpVocabularyTest {
             assertThat(trusted.coerce(List.of(accepted)).accepted())
                 .as("step 1: '" + accepted + "' is accepted").isTrue();
         }
-        // A spelling zenit's parser now refuses coerces to the address it always meant.
+        // A spelling protoblast's parser now refuses coerces to the address it always meant.
         assertThat(isNetwork("010.0.0.1")).as("step 1: the strict syntax refuses a leading zero").isFalse();
         assertThat(trusted.coerce(List.of("010.0.0.1", "010.0.0.0/8")).value())
             .as("step 1: the stored spelling becomes the decimal address it was read as")

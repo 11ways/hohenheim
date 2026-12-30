@@ -3,7 +3,7 @@ package be.elevenways.hohenheim.server.security;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.cluster.SiblingServers;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.net.URI;

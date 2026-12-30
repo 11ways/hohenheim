@@ -22,7 +22,7 @@ import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.edit.FieldOption;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StoredEnum;
 import be.elevenways.zenit.common.orm.field.StringField;

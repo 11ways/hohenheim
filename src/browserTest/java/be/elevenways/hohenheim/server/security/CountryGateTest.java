@@ -9,7 +9,7 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.spamservice.client.CountryNetworks;
 import be.elevenways.zenit.common.Zenit;
-import be.elevenways.zenit.common.net.IpRangeSet;
+import be.elevenways.protoblast.common.net.IpRangeSet;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.test.support.ServedApp;

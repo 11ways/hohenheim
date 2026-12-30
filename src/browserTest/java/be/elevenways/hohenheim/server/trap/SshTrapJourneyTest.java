@@ -3,8 +3,8 @@ package be.elevenways.hohenheim.server.trap;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
-import be.elevenways.zenit.common.net.IpRangeSet;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRangeSet;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.sftp.server.SshHostKey;
 import org.apache.sshd.client.SshClient;
 import org.apache.sshd.client.channel.AbstractClientChannel;
@@ -499,8 +499,8 @@ class SshTrapJourneyTest {
             "be/elevenways/protoblast/common/time/Pace", "be/elevenways/protoblast/common/util/BlastString",
             "be/elevenways/protoblast/common/cache/Cache", "be/elevenways/protoblast/common/cache/Cache$ValueTest",
             "be/elevenways/protoblast/diagnostic/AtomicFiles", "be/elevenways/protoblast/diagnostic/DigestAlgorithm",
-            "be/elevenways/zenit/common/net/IpRangeSet", "be/elevenways/zenit/common/net/IpRanges",
-            "be/elevenways/zenit/common/net/IpRanges$Range");
+            "be/elevenways/protoblast/common/net/IpRangeSet", "be/elevenways/protoblast/common/net/IpRanges",
+            "be/elevenways/protoblast/common/net/IpRanges$Range");
         Deque<String> unread = new ArrayDeque<>();
         Path own = Path.of(TrapMain.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         try (Stream<Path> files = Files.list(own.resolve(TrapMain.class.getPackageName().replace('.', '/')))) {

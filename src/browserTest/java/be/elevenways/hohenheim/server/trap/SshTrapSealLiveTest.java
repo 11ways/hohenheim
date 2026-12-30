@@ -10,7 +10,7 @@ import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.sftp.server.SshHost;
 import org.apache.sshd.client.SshClient;
 import org.apache.sshd.client.channel.ChannelExec;

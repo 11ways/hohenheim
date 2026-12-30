@@ -521,7 +521,7 @@ class AccessRuleTreeTest {
     private static boolean matchesLiteral(String client, String rule) {
         var range = AccessRuleModel.parseNetwork(rule);
         return range != null && range.matches(
-            be.elevenways.zenit.common.net.IpRanges.parseLiteral(client));
+            be.elevenways.protoblast.common.net.IpRanges.parseLiteral(client));
     }
 
     // --- fixtures -------------------------------------------------------------------

@@ -9,10 +9,9 @@ import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.hohenheim.HohenheimIds;
-import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.EditView;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.behaviour.TreeBehaviour;
 import be.elevenways.zenit.common.orm.behaviour.TreeDeletePolicy;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -437,7 +436,7 @@ public class AccessRuleModel extends Model {
     }
 
     /**
-     * Parse an address rule into the range it names, reusing zenit's CIDR home
+     * Parse an address rule into the range it names, reusing protoblast's CIDR home
      * ({@link IpRanges}) rather than a second copy of the mask arithmetic.
      *
      * AIDEV-NOTE: literal addresses ONLY (IpRanges is DNS-free and stricter than

@@ -6,7 +6,7 @@ import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.http.HttpMethod;
 import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.server.net.FetchOutcome;
 import be.elevenways.zenit.server.net.FetchRequest;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;

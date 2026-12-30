@@ -1,7 +1,7 @@
 package be.elevenways.hohenheim.server.security;
 
-import be.elevenways.zenit.common.net.AddressScope;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.AddressScope;
+import be.elevenways.protoblast.common.net.IpRanges;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -16,7 +16,7 @@ import java.util.function.Predicate;
  * enforcement backend (the nftables applier for Docker networks, the Incus network ACL
  * for system containers) so the two can never drift apart.
  *
- * AIDEV-NOTE: the ranges are DERIVED from zenit's {@link AddressScope} members named in
+ * AIDEV-NOTE: the ranges are DERIVED from protoblast's {@link AddressScope} members named in
  * {@link #TENANT_SCOPES}, never spelled here. The metadata range stays FIRST and
  * separately named because it is the classic escape: 169.254.169.254 hands out credentials for
  * the whole host on clouds, and its IPv6 twin (fd00:ec2::254) sits inside the ULA range

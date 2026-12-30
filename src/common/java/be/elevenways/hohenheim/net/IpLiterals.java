@@ -1,11 +1,11 @@
 package be.elevenways.hohenheim.net;
 
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * Textual IP-literal checks for the declared server-address columns, which must hold a literal
- * DNS can serve verbatim, never a hostname; TeaVM-safe because the parsing is zenit's common
+ * DNS can serve verbatim, never a hostname; TeaVM-safe because the parsing is protoblast's common
  * {@link IpRanges}.
  *
  * AIDEV-NOTE: stricter than {@link IpRanges#parseLiteral} in one SPELLING only: a zone file
@@ -68,7 +68,7 @@ public final class IpLiterals {
      * Whether a configured value is one literal address or one CIDR range (trimmed, no DNS,
      * no zone index), the shape the PROXY-protocol trusted-source list stores.
      *
-     * AIDEV-NOTE: the parsing is zenit's {@link IpRanges#parseLiteral}; the prefix bound is
+     * AIDEV-NOTE: the parsing is protoblast's {@link IpRanges#parseLiteral}; the prefix bound is
      * read off the SPELLING's family (128 for anything with a colon), exactly as the parser
      * this replaced did, because a stored value it accepted must keep coercing after an
      * upgrade (a leading-zero spelling the strict parser refuses is rewritten first, by

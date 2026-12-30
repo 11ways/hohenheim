@@ -14,7 +14,7 @@ import be.elevenways.hohenheim.server.proxy.auth.SessionAuthority;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.cache.Cache;
 import be.elevenways.protoblast.common.time.Now;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.session.SessionStore;
 import be.elevenways.zenit.server.http.TrustedProxies;

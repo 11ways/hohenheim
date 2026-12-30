@@ -9,7 +9,7 @@ import be.elevenways.protoblast.common.cache.Cache;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.net.AddressScope;
+import be.elevenways.protoblast.common.net.AddressScope;
 import be.elevenways.zenit.server.net.OutboundNetwork;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;

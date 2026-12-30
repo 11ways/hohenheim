@@ -1,7 +1,7 @@
 package be.elevenways.hohenheim.server.trap;
 
 import be.elevenways.protoblast.common.thread.JobRunner;
-import be.elevenways.zenit.common.net.IpRangeSet;
+import be.elevenways.protoblast.common.net.IpRangeSet;
 import be.elevenways.zenit.sftp.server.SshHost;
 import be.elevenways.zenit.sftp.server.SshHostConfig;
 import be.elevenways.zenit.sftp.server.SshHostKey;

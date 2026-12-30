@@ -18,7 +18,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.task.TaskBatch;
 import be.elevenways.zenit.common.validation.Violations;

@@ -1241,7 +1241,7 @@ class BanServiceTest {
     }
 
     /**
-     * The protected-address classification is zenit's AddressScope: the shared 100.64/10
+     * The protected-address classification is protoblast's AddressScope: the shared 100.64/10
      * space (tailnets, carrier NAT) is protected like RFC 1918, documentation space stays
      * bannable, and an IPv4-mapped client is keyed as the IPv4 actor it is.
      */

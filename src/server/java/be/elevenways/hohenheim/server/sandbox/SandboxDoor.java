@@ -17,7 +17,7 @@ import be.elevenways.protoblast.common.i18n.MicrocopyKey;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.auth.model.KeyedPrincipal;
 import be.elevenways.zenit.common.Zenit;
-import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.Principal;

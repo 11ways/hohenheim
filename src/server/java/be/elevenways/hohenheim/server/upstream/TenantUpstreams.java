@@ -2,7 +2,7 @@ package be.elevenways.hohenheim.server.upstream;
 
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
-import be.elevenways.zenit.common.net.AddressScope;
+import be.elevenways.protoblast.common.net.AddressScope;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -23,7 +23,7 @@ import java.util.Set;
  * identity; unreadable grants FAIL CLOSED to tenant-owned. Operator-owned sites (no manage
  * grants) keep reaching the LAN and loopback, the reverse-proxy use case the product ships, and
  * so does a tenant-owned site whose operator marked its upstream trusted ({@link #publicOnly}).
- * Address classification is zenit's {@link AddressScope} through {@link OutboundUrlGuard},
+ * Address classification is protoblast's {@link AddressScope} through {@link OutboundUrlGuard},
  * never a private range table.
  *
  * @author Jelle De Loecker <jelle@elevenways.be>
