@@ -442,8 +442,8 @@ class DatabaseServerMovesTest {
             daemon.answerCommand(srcHandle, MYSQL.sizeCommand("root", "shopdb"), 0, "4096\n", "");
             daemon.answerCommand(null, fingerprint, 0, "hohenheim-fingerprint\nshopdb.orders 3 9f2c", "");
             for (String handle : List.of(srcHandle, dstHandle)) {
-                daemon.answerCommand(handle, List.of("mysqldump", "--no-tablespaces", "--single-transaction", "-u",
-                    "root", "shopdb"), 0, "CREATE TABLE orders (id int);\n", "");
+                daemon.answerCommand(handle, MYSQL.dumpCommand("root", "shopdb"), 0,
+                    "CREATE TABLE orders (id int);\n", "");
             }
             daemon.answerCommand(dstHandle, MYSQL.foreignOwnershipCommand("root", "shopdb", "shopuser"), 0, "0", "");
 
@@ -565,7 +565,7 @@ class DatabaseServerMovesTest {
                     true, code);
             assertThat(daemon.execsOn(dstHandle)).extracting(FakeDockerDaemon.Exec::command)
                 .as("step 4: the leftover's copy was dumped, then dropped with its data")
-                .contains(List.of("mysqldump", "--no-tablespaces", "--single-transaction", "-u", "root", "shopdb"),
+                .contains(MYSQL.dumpCommand("root", "shopdb"),
                     MYSQL.dropLogicalCommand("root", "shopdb", "shopuser", true));
 
             // 5. A landing taken back removes what it made; one whose load does not compare takes itself back.

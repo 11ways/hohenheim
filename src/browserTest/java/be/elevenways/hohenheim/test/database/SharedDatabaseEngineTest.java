@@ -653,13 +653,13 @@ class SharedDatabaseEngineTest {
             + "printf '%s\\n' \"$input\" >> \"$HH_STUB_LOG/stdin\"\n"
             + "case \"$*\" in *'SELECT COUNT'*) echo 0 ;; esac\n"
             + "case \"$input\" in *'CONFIG SET'*) echo OK ;; *hohenheim*) echo hohenheim-ok ;; esac\n";
-        for (String client : List.of("psql", "mysql", "mongosh", "redis-cli")) {
+        for (String client : List.of("psql", "mariadb", "mongosh", "redis-cli")) {
             Path file = bin.resolve(client);
             Files.writeString(file, stub);
             assertThat(file.toFile().setExecutable(true)).as("anchor: the %s stub is executable", client).isTrue();
         }
         Map<ManagedDatabase.Engine, String> clients = Map.of(ManagedDatabase.Engine.POSTGRES, "psql",
-            ManagedDatabase.Engine.MYSQL, "mysql", ManagedDatabase.Engine.MONGO, "mongosh",
+            ManagedDatabase.Engine.MYSQL, "mariadb", ManagedDatabase.Engine.MONGO, "mongosh",
             ManagedDatabase.Engine.REDIS, "redis-cli");
 
         // 1. A shared engine's create script: the new user's password on stdin, the root's in the environment.
@@ -747,7 +747,7 @@ class SharedDatabaseEngineTest {
             + "  redis-cli*) printf '# Keyspace\\r\\n' ;;\n"
             + "  mongosh*) echo 'hohenheim-answer collections=0  md5=d41d'; echo hohenheim-ok ;;\n"
             + "esac\n";
-        for (String client : List.of("psql", "mysql", "mysqldump", "mongosh", "redis-cli")) {
+        for (String client : List.of("psql", "mariadb", "mariadb-dump", "mongosh", "redis-cli")) {
             Path file = bin.resolve(client);
             Files.writeString(file, stub);
             assertThat(file.toFile().setExecutable(true)).as("anchor: the %s stub is executable", client).isTrue();
@@ -772,7 +772,7 @@ class SharedDatabaseEngineTest {
                 //     it feeds ends well.
                 Path dumpFailed = Files.createDirectories(dir.resolve("fail-dump-" + engine.token()));
                 ProcessOutcome dumpRefused = runShell(path, dumpFailed, null, command, env,
-                    Map.of("HH_STUB_MODE", "fail-mysqldump"));
+                    Map.of("HH_STUB_MODE", "fail-mariadb-dump"));
                 assertThat(dumpRefused.exitCode()).as("step 1b: a failing dump fails the fingerprint: %s",
                     dumpRefused.describe()).isNotZero();
             }

@@ -30,6 +30,8 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -406,45 +408,83 @@ class ManagedDatabaseTest {
         assertThat(result.exitCode()).withFailMessage("psql failed: %s", result.stderr()).isZero();
     }
 
-    @Test
-    void backupRestoreRoundTripsMysql() throws IOException {
+    /**
+     * Every script of the MySQL engine on an image with only MySQL's program names, one with both and one with only
+     * MariaDB's: made and ready, its logical databases, its figures, a dump and its restore, a new password.
+     */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {MYSQL_IMAGE, "mariadb:10.11", "mariadb:11"})
+    void everyMysqlAndMariaDbImageServesDumpsAndRestores(String image) throws IOException {
         DockerClient docker = new DockerClient();
-        requireFixture(docker, MYSQL_IMAGE);
-
+        requireFixture(docker, image);
+        ManagedDatabase.Engine mysql = ManagedDatabase.Engine.MYSQL;
         DatabaseService service = new DatabaseService(datasource);
         String name = "mytest" + System.nanoTime();
-        List<String> env = List.of("MYSQL_PWD=secret123");
+        String root = "secret123-root";
+        String tenant = "secret123-tenant";
         try {
-            service.create(name, ManagedDatabase.Engine.MYSQL, MYSQL_IMAGE,
-                "appuser", "secret123", "appdb", true);   // ephemeral: tmpfs, no btrfs I/O
+            // 1. Made, and answering its readiness probe: create returns only then.
+            service.create(name, mysql, image, "appuser", root, "appdb", true);   // ephemeral: tmpfs, no btrfs I/O
             String container = Db.supply(datasource, () -> EngineHandles.of(name));
-            ManagedDatabase engine =
-                new ManagedDatabase(new HostService().clientFor(HostService.LOCAL_HOST_NAME));
+            ManagedDatabase engine = new ManagedDatabase(new HostService().clientFor(HostService.LOCAL_HOST_NAME));
 
-            mysql(docker, container, env, "CREATE TABLE notes (id int); INSERT INTO notes VALUES (7);");
-            String dump = engine.backup(container, ManagedDatabase.Engine.MYSQL,
-                "appuser", "secret123", "appdb");
+            // 2. A logical database with a user of its own, isolated, which the engine then counts.
+            List<String> asRoot = mysql.logicalEnv(root, tenant);
+            answer(docker, container, mysql.createLogicalCommand("root", "shop_db", "shop", List.of()), asRoot);
+            answer(docker, container, mysql.isolationCommand("root", "shop_db", "shop"), asRoot);
+            assertThat(answer(docker, container, mysql.logicalPresenceCommand("root", "shop_db", "shop"), asRoot))
+                .as("step 2: one database, one user").isEqualTo("1 1");
+            answer(docker, container, mysql.credentialCheckCommand("shop", "shop_db", true),
+                mysql.credentialCheckEnv(tenant));
 
-            mysql(docker, container, env, "DROP TABLE notes;");
+            // 3. Its user's rows, and what the engine says of them and of its connections.
+            query(docker, container, tenant, "CREATE TABLE notes (id INT PRIMARY KEY, said VARCHAR(20));"
+                + " INSERT INTO notes VALUES (7, 'caf\u00e9'), (8, NULL)");
+            assertThat(answer(docker, container, mysql.logicalObjectsCommand("root", "shop_db"), asRoot))
+                .as("step 3: one table").isEqualTo("1");
+            assertThat(answer(docker, container, mysql.foreignOwnershipCommand("root", "shop_db", "shop"), asRoot))
+                .as("step 3: nothing of another user").isEqualTo("0");
+            assertThat(Long.parseLong(answer(docker, container, mysql.sizeCommand("root", "shop_db"), asRoot)))
+                .as("step 3: its size").isPositive();
+            assertThat(answer(docker, container, mysql.connectionsCommand("root"), asRoot))
+                .as("step 3: the connections it takes").startsWith("151 0");
 
-            engine.restore(container, ManagedDatabase.Engine.MYSQL,
-                "appuser", "secret123", "appdb", dump);
+            // 4. Dumped, dropped and restored: the same rows by the engine's own fingerprint.
+            String before = answer(docker, container, mysql.fingerprintCommand("root", "shop_db"), asRoot);
+            String dump = engine.backup(container, mysql, "shop", tenant, "shop_db");
+            query(docker, container, tenant, "DROP TABLE notes");
+            assertThat(answer(docker, container, mysql.fingerprintCommand("root", "shop_db"), asRoot))
+                .as("step 4 anchor: gone").isNotEqualTo(before);
+            engine.restore(container, mysql, "shop", tenant, "shop_db", dump);
+            assertThat(answer(docker, container, mysql.fingerprintCommand("root", "shop_db"), asRoot))
+                .as("step 4: back as it was").isEqualTo(before);
+            assertThat(query(docker, container, tenant, "SELECT COUNT(*) FROM notes WHERE id = 7"))
+                .as("step 4: its row").isEqualTo("1");
 
-            DockerClient.ExecResult check = docker.exec(container,
-                List.of("mysql", "-u", "appuser", "appdb", "-N", "-B", "-e", "SELECT count(*) FROM notes WHERE id=7"),
-                env);
-            assertThat(check.exitCode()).withFailMessage("query failed: %s", check.stderr()).isZero();
-            assertThat(check.stdout().trim()).isEqualTo("1");   // row survived the round-trip
+            // 5. The server's own password changed, then the logical database dropped with the new one.
+            answer(docker, container, mysql.rotateOwnCommand("appuser"), mysql.rotateEnv(root, "secret123-new"));
+            List<String> renewed = mysql.logicalEnv("secret123-new", null);
+            answer(docker, container, mysql.dropLogicalCommand("root", "shop_db", "shop", true), renewed);
+            assertThat(answer(docker, container, mysql.logicalPresenceCommand("root", "shop_db", "shop"), renewed))
+                .as("step 5: neither is left").isEqualTo("0 0");
         } finally {
             destroyQuietly(service, name);
         }
     }
 
-    private static void mysql(DockerClient docker, String containerName, List<String> env, String sql)
+    /** @return what the command printed, which must have succeeded */
+    private static String answer(DockerClient docker, String container, List<String> command, List<String> env)
             throws IOException {
-        DockerClient.ExecResult result = docker.exec(containerName,
-            List.of("mysql", "-u", "appuser", "appdb", "-e", sql), env);
-        assertThat(result.exitCode()).withFailMessage("mysql failed: %s", result.stderr()).isZero();
+        DockerClient.ExecResult result = docker.exec(container, command, env);
+        assertThat(result.exitCode()).as("%s: %s %s", command.get(3), result.stdout(), result.stderr()).isZero();
+        return result.stdout().strip();
+    }
+
+    /** @return what the image's own client printed for the statements, logged in as the logical database's user */
+    private static String query(DockerClient docker, String container, String password, String sql)
+            throws IOException {
+        return answer(docker, container, List.of("sh", "-c", "c=$(command -v mariadb || command -v mysql);"
+            + " exec \"$c\" -u shop shop_db -N -B -e \"$1\"", "query", sql), List.of("MYSQL_PWD=" + password));
     }
 
     private static void destroyQuietly(DatabaseService service, String name) {

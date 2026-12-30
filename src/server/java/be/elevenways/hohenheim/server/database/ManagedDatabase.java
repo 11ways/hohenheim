@@ -68,7 +68,7 @@ public class ManagedDatabase {
     /** What {@link Engine#headerVerdict} answers for a line that ends the header; no stripped statement equals it. */
     private static final String HEADER_ENDED = "\n";
 
-    /** A mysqldump {@code USE `name`;} statement on a line of its own, from its first column. */
+    /** A MySQL or MariaDB dump's {@code USE `name`;} statement on a line of its own, from its first column. */
     private static final Pattern MYSQL_USE = Pattern.compile("USE\\s+`(?:[^`]|``)+`\\s*;\\s*",
         Pattern.CASE_INSENSITIVE);
 
@@ -803,7 +803,7 @@ public class ManagedDatabase {
          * those statements ({@link #loadInput}), so either dump loads into a database that has the extension already.
          * A trusted one stays in the dump: its CREATE EXTENSION IF NOT EXISTS makes it in a database made without it.
          */
-        List<String> dumpCommand(String user, String database) {
+        public List<String> dumpCommand(String user, String database) {
             return switch (this) {
                 case POSTGRES -> {
                     List<String> command = new ArrayList<>(List.of("sh", "-c", POSTGRES_DUMP_SCRIPT, "hohenheim-dump",
@@ -816,7 +816,7 @@ public class ManagedDatabase {
                     yield List.copyOf(command);
                 }
                 case MYSQL -> {
-                    List<String> command = new ArrayList<>(List.of("mysqldump"));
+                    List<String> command = new ArrayList<>(List.of("sh", "-c", MYSQL_DUMP_SCRIPT, "hohenheim-dump"));
                     command.addAll(MYSQL_DUMP_OPTIONS);
                     command.addAll(List.of("-u", user, database));
                     yield List.copyOf(command);
@@ -970,7 +970,7 @@ public class ManagedDatabase {
                 // cut-short load was committed (measured on daystrom 2026-12-06). SET ROLE goes on the same session.
                 case POSTGRES -> "{ printf 'BEGIN;\\n'; if [ -n \"$4\" ]; then printf 'SET ROLE \"%s\";\\n' \"$4\"; fi;"
                     + " head -c \"$1\"; } | psql -v ON_ERROR_STOP=1 -U \"$2\" -d \"$3\"";
-                case MYSQL -> "head -c \"$1\" | mysql -u \"$2\" \"$3\"";
+                case MYSQL -> MYSQL_PROGRAMS + "head -c \"$1\" | \"$client\" -u \"$2\" \"$3\"";
                 // --drop replaces existing collections. The archive carries its own db name ($5, this database's
                 // when the archive names none): --nsInclude keeps the load to that one database whatever else an
                 // uploaded archive may carry, and --nsFrom/--nsTo land it in THIS database, so a restore on a SHARED
@@ -1160,8 +1160,7 @@ public class ManagedDatabase {
             return switch (this) {
                 case POSTGRES -> List.of("pg_isready", "-h", "127.0.0.1", "-p", String.valueOf(port),
                     "-U", user, "-d", database);
-                case MYSQL -> List.of("mysqladmin", "ping", "-h", "127.0.0.1", "-P", String.valueOf(port),
-                    "-u", user);
+                case MYSQL -> List.of("sh", "-c", MYSQL_READY_SCRIPT, "hohenheim-ready", String.valueOf(port), user);
                 case REDIS -> List.of("redis-cli", "-p", String.valueOf(port), "ping");
                 // AIDEV-NOTE: mongosh where the image ships it (5.0+), the legacy `mongo`
                 // shell where it does not -- mongo:4.4 is the LAST engine that runs without
@@ -1256,9 +1255,25 @@ public class ManagedDatabase {
         /** The prefix of each line a mongo root script answers with; the script prints only those lines on success. */
         static final String MONGO_ANSWER = "hohenheim-answer";
 
-        /** The client-picking prefix of the mysql scripts that must also run on a mariadb image (no mysql binary). */
-        static final String MYSQL_CLIENT_PICK =
-            "if command -v mysql >/dev/null 2>&1; then client=mysql; else client=mariadb; fi\n";
+        /**
+         * THE names of the programs a MySQL or MariaDB image has, the first line of every script that runs one:
+         * {@code $client}, {@code $dump} and {@code $admin}.
+         *
+         * AIDEV-NOTE: measured 2026-12-30: mariadb:11 has only mariadb, mariadb-dump and mariadb-admin, mysql:8.0 and
+         * 8.4 only mysql, mysqldump and mysqladmin, mariadb:10.11 both. No script may name one of them itself: a
+         * MariaDB 11 server never became ready while the probe called mysqladmin. MariaDB's own names come first, as
+         * its old ones are deprecated where an image still has them.
+         */
+        static final String MYSQL_PROGRAMS =
+            "if command -v mariadb >/dev/null 2>&1; then client=mariadb; dump=mariadb-dump; admin=mariadb-admin;"
+                + " else client=mysql; dump=mysqldump; admin=mysqladmin; fi\n";
+
+        /** sh -c body; $1 port, $2 user; MYSQL_PWD via env. */
+        static final String MYSQL_READY_SCRIPT = MYSQL_PROGRAMS
+            + "exec \"$admin\" ping -h 127.0.0.1 -P \"$1\" -u \"$2\"";
+
+        /** sh -c body; the dump program's own arguments; MYSQL_PWD via env. */
+        static final String MYSQL_DUMP_SCRIPT = MYSQL_PROGRAMS + "exec \"$dump\" \"$@\"";
 
         /** sh -c body; $1 port, $2 user, $3 database; PGPASSWORD via env. */
         static final String POSTGRES_CHECK_SCRIPT = "a=$(hostname -i 2>/dev/null | cut -d ' ' -f 1)\n"
@@ -1267,7 +1282,7 @@ public class ManagedDatabase {
             + "exec psql -w -h \"$a\" -p \"$1\" -U \"$2\" -d \"$3\" -tA -c 'SELECT 1'";
 
         /** sh -c body; $1 port, $2 user; MYSQL_PWD via env. */
-        static final String MYSQL_CHECK_SCRIPT = MYSQL_CLIENT_PICK
+        static final String MYSQL_CHECK_SCRIPT = MYSQL_PROGRAMS
             + "exec \"$client\" -h 127.0.0.1 -P \"$1\" -u \"$2\" -N -e 'SELECT 1'";
 
         /** sh -c body; $1 port, $2 user, $3 the database it authenticates in; the password in MONGO_PROBE_PASSWORD. */
@@ -1765,7 +1780,7 @@ public class ManagedDatabase {
          * MYSQL_ROOT_HOST says otherwise, at %; IF EXISTS leaves out the one it did not create.
          */
         static final String MYSQL_ROTATE_SCRIPT = "set -e\n"
-            + MYSQL_CLIENT_PICK
+            + MYSQL_PROGRAMS
             + "if [ \"$1\" = " + MYSQL_ROOT + " ]; then own=; else own=\"ALTER USER '$1'@'%' IDENTIFIED BY '$"
             + LOGICAL_PASSWORD + "';\"; fi\n"
             + "\"$client\" -u " + MYSQL_ROOT + " <<HOHENHEIM_SQL\n"
@@ -1797,20 +1812,21 @@ public class ManagedDatabase {
          * between: this script IS the repair {@code DatabaseEngines.reconcileIsolation}
          * runs against existing grants.
          */
-        static final String MYSQL_GRANT_SCRIPT = "if [ \"$(mysql -u \"$1\" -N -B -e \"SELECT COUNT(*) FROM"
+        static final String MYSQL_GRANT_SCRIPT = MYSQL_PROGRAMS
+            + "if [ \"$(\"$client\" -u \"$1\" -N -B -e \"SELECT COUNT(*) FROM"
             + " mysql.user WHERE User = '$3'"
-            + " AND Host = '%'\")\" = 0 ]; then exit 0; fi; mysql -u \"$1\" -e \"GRANT ALL PRIVILEGES"
-            + " ON \\`$4\\`.* TO '$3'@'%'\" || exit 1; if [ \"$2\" != \"$4\" ] && [ \"$(mysql -u \"$1\""
+            + " AND Host = '%'\")\" = 0 ]; then exit 0; fi; \"$client\" -u \"$1\" -e \"GRANT ALL PRIVILEGES"
+            + " ON \\`$4\\`.* TO '$3'@'%'\" || exit 1; if [ \"$2\" != \"$4\" ] && [ \"$(\"$client\" -u \"$1\""
             + " -N -B -e \"SELECT COUNT(*) FROM mysql.db WHERE User = '$3' AND Host = '%' AND Db ="
-            + " '$2'\")\" != 0 ]; then exec mysql -u \"$1\" -e \"REVOKE ALL PRIVILEGES ON \\`$2\\`.*"
+            + " '$2'\")\" != 0 ]; then exec \"$client\" -u \"$1\" -e \"REVOKE ALL PRIVILEGES ON \\`$2\\`.*"
             + " FROM '$3'@'%'\"; fi";
 
         /**
          * sh -c body; $1 root user, $2 database, $3 user, $4 grant pattern; MYSQL_PWD + LOGICAL_PASSWORD via env. The
-         * password statements reach mysql on stdin, never through {@code -e} (see {@link #MONGO_CREATE_SCRIPT}).
+         * password statements reach the client on stdin, never through {@code -e} (see {@link #MONGO_CREATE_SCRIPT}).
          */
-        static final String MYSQL_CREATE_SCRIPT = "set -e\n"
-            + "mysql -u \"$1\" <<HOHENHEIM_SQL\n"
+        static final String MYSQL_CREATE_SCRIPT = "set -e\n" + MYSQL_PROGRAMS
+            + "\"$client\" -u \"$1\" <<HOHENHEIM_SQL\n"
             + "CREATE DATABASE IF NOT EXISTS \\`$2\\`;"
             + " CREATE USER IF NOT EXISTS '$3'@'%' IDENTIFIED BY '$" + LOGICAL_PASSWORD + "';"
             + " ALTER USER '$3'@'%' IDENTIFIED BY '$" + LOGICAL_PASSWORD + "';\n"
@@ -1818,9 +1834,9 @@ public class ManagedDatabase {
             + MYSQL_GRANT_SCRIPT;
 
         /** sh -c body; $1 root user, $2 database, $3 user, $4 drop data (1/0). */
-        static final String MYSQL_DROP_SCRIPT = "mysql -u \"$1\" -e"
+        static final String MYSQL_DROP_SCRIPT = MYSQL_PROGRAMS + "\"$client\" -u \"$1\" -e"
             + " \"DROP USER IF EXISTS '$3'@'%'; FLUSH PRIVILEGES;\" &&"
-            + " if [ \"$4\" = 1 ]; then exec mysql -u \"$1\" -e"
+            + " if [ \"$4\" = 1 ]; then exec \"$client\" -u \"$1\" -e"
             + " \"DROP DATABASE IF EXISTS \\`$2\\`;\"; fi";
 
         /**
@@ -1832,11 +1848,12 @@ public class ManagedDatabase {
          * or into SQL text, mysqldump reads them itself. The dump's failure is told through a file in the private
          * directory, because a pipe's exit status is its last stage's and sh has no pipefail everywhere.
          */
-        static final String MYSQL_FINGERPRINT_SCRIPT = "set -e; u=\"$1\"; db=\"$2\"; shift 2; " + PRIVATE_DIRECTORY
-            + " [ \"$(mysql -u \"$u\" -N -B -e \"SELECT COUNT(*) FROM"
+        static final String MYSQL_FINGERPRINT_SCRIPT = MYSQL_PROGRAMS
+            + "set -e; u=\"$1\"; db=\"$2\"; shift 2; " + PRIVATE_DIRECTORY
+            + " [ \"$(\"$client\" -u \"$u\" -N -B -e \"SELECT COUNT(*) FROM"
             + " information_schema.schemata WHERE schema_name = '$db'\")\" = 1 ] || { echo \"hohenheim: no database"
             + " $db\" >&2; exit 1; };"
-            + " sum=$( { mysqldump \"$@\" -u \"$u\" \"$db\" || echo failed > \"$d/dump\"; } | sha256sum );"
+            + " sum=$( { \"$dump\" \"$@\" -u \"$u\" \"$db\" || echo failed > \"$d/dump\"; } | sha256sum );"
             + " [ ! -e \"$d/dump\" ] || { echo \"hohenheim: the dump of $db failed\" >&2; exit 1; };"
             + " sum=${sum%% *}; case \"$sum\" in ''|*[!0-9a-f]*) echo \"hohenheim: no digest of $db\" >&2; exit 1 ;;"
             + " esac; echo hohenheim-fingerprint; echo \"rows sha256=$sum\"";
@@ -1845,7 +1862,8 @@ public class ManagedDatabase {
          * sh -c body; $1 root user, $2 database. Prints how many tables and views, routines, events and triggers it
          * holds, or {@code absent}.
          */
-        static final String MYSQL_OBJECTS_SCRIPT = "exec mysql -u \"$1\" -N -B -e \"SELECT IF((SELECT COUNT(*) FROM"
+        static final String MYSQL_OBJECTS_SCRIPT = MYSQL_PROGRAMS
+            + "exec \"$client\" -u \"$1\" -N -B -e \"SELECT IF((SELECT COUNT(*) FROM"
             + " information_schema.schemata WHERE schema_name = '$2') = 0, 'absent', (SELECT COUNT(*)"
             + " FROM information_schema.tables WHERE table_schema = '$2') + (SELECT COUNT(*) FROM"
             + " information_schema.routines WHERE routine_schema = '$2') + (SELECT COUNT(*) FROM"
@@ -1853,7 +1871,8 @@ public class ManagedDatabase {
             + " information_schema.triggers WHERE trigger_schema = '$2'))\"";
 
         /** sh -c body; $1 root user, $2 database, $3 user. Prints how many databases and users carry the names. */
-        static final String MYSQL_PRESENCE_SCRIPT = "exec mysql -u \"$1\" -N -B -e \"SELECT CONCAT((SELECT COUNT(*)"
+        static final String MYSQL_PRESENCE_SCRIPT = MYSQL_PROGRAMS
+            + "exec \"$client\" -u \"$1\" -N -B -e \"SELECT CONCAT((SELECT COUNT(*)"
             + " FROM information_schema.schemata WHERE schema_name = '$2'), ' ', (SELECT COUNT(*) FROM mysql.user"
             + " WHERE User = '$3'))\"";
 
@@ -1861,7 +1880,8 @@ public class ManagedDatabase {
          * sh -c body; $1 root user, $2 database, $3 user. Prints how many views, routines,
          * triggers and events of the database carry a DEFINER other than the user.
          */
-        static final String MYSQL_FOREIGN_DEFINER_SCRIPT = "exec mysql -u \"$1\" -N -B -e \"SELECT (SELECT COUNT(*)"
+        static final String MYSQL_FOREIGN_DEFINER_SCRIPT = MYSQL_PROGRAMS
+            + "exec \"$client\" -u \"$1\" -N -B -e \"SELECT (SELECT COUNT(*)"
             + " FROM information_schema.views"
             + " WHERE table_schema = '$2' AND definer <> '$3@%') + (SELECT COUNT(*) FROM"
             + " information_schema.routines WHERE routine_schema = '$2' AND definer <> '$3@%') +"
@@ -2154,11 +2174,13 @@ public class ManagedDatabase {
          * TABLE refreshes both and reads no row. The table names are built and quoted in SQL and reach the second
          * client as data on stdin, as in the fingerprint script.
          */
-        static final String MYSQL_SIZE_SCRIPT = "set -e; stmts=$(mysql -u \"$1\" -N -B -r -e \"SELECT"
+        static final String MYSQL_SIZE_SCRIPT = MYSQL_PROGRAMS
+            + "set -e; stmts=$(\"$client\" -u \"$1\" -N -B -r -e \"SELECT"
             + " CONCAT('ANALYZE TABLE \\`', REPLACE(table_schema, '\\`', '\\`\\`'), '\\`.\\`', REPLACE(table_name,"
             + " '\\`', '\\`\\`'), '\\`;') FROM information_schema.tables WHERE table_schema = '$2' AND"
-            + " table_type = 'BASE TABLE'\"); if [ -n \"$stmts\" ]; then printf '%s\\n' \"$stmts\" | mysql -u \"$1\""
-            + " -N -B >/dev/null; fi; exec mysql -u \"$1\" -N -B -e \"SELECT COALESCE(SUM(data_length"
+            + " table_type = 'BASE TABLE'\"); if [ -n \"$stmts\" ]; then printf '%s\\n' \"$stmts\""
+            + " | \"$client\" -u \"$1\" -N -B >/dev/null; fi; exec \"$client\" -u \"$1\" -N -B"
+            + " -e \"SELECT COALESCE(SUM(data_length"
             + " + index_length), 0) FROM information_schema.tables WHERE table_schema = '$2'\"";
 
         /** sh -c body; $1 root user, $2 database. Prints the database's size in bytes. */
@@ -2180,8 +2202,8 @@ public class ManagedDatabase {
          * sh -c body; $1 root user, MYSQL_PWD via env. As {@link #POSTGRES_CONNECTIONS_SCRIPT}: the one connection
          * kept for an administrator comes on top of the limit, so none is taken from it.
          */
-        static final String MYSQL_CONNECTIONS_SCRIPT = "cli=$(command -v mysql || command -v mariadb) || exit 127;"
-            + " exec \"$cli\" -u \"$1\" -N -B -e \"SELECT CONCAT(@@global.max_connections, ' 0');"
+        static final String MYSQL_CONNECTIONS_SCRIPT = MYSQL_PROGRAMS
+            + "exec \"$client\" -u \"$1\" -N -B -e \"SELECT CONCAT(@@global.max_connections, ' 0');"
             + " SELECT CONCAT(USER, ' ', COUNT(*)) FROM information_schema.PROCESSLIST"
             + " WHERE ID <> CONNECTION_ID() AND COMMAND <> 'Daemon' AND USER NOT IN ('event_scheduler', 'system user')"
             + " GROUP BY USER ORDER BY COUNT(*) DESC, USER\"";
