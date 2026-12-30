@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.server.instance.BackupRoom;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.AttentionItem;
@@ -363,6 +364,8 @@ public final class InstanceAttention {
         List<Row> covered = instances.stream()
             .filter(instance -> expected.contains((Integer) instance.get(InstanceModel.ID))).toList();
         Map<Integer, Row> newest = Models.get(InstanceBackupModel.class).newestCompleteOfEach(idsOf(covered));
+        Map<Integer, List<Row>> recent = Models.get(InstanceBackupModel.class).completeSince(idsOf(covered),
+            Now.instant().minus(BackupRoom.SPAN));
         for (Row instance : covered) {
             Row newestComplete = newest.get(instance.get(InstanceModel.ID));
             if (newestComplete == null) {
@@ -378,6 +381,20 @@ public final class InstanceAttention {
                 continue;
             }
             Instant completedAt = newestComplete.get(InstanceBackupModel.CREATED_AT);
+            BackupRoom.Outgrowing outgrowing = BackupRoom.outgrowing(recent.getOrDefault(
+                (Integer) instance.get(InstanceModel.ID), List.of()));
+            if (outgrowing != null) {
+                items.add(item(AttentionSeverity.WARNING, "box-archive",
+                    HohenheimMicrocopy.ATTENTION_TITLE.of("instance_backup_outgrowing")
+                        .withArg("name", instance.get(InstanceModel.NAME)),
+                    (BackupRoom.STORAGE.equals(outgrowing.where())
+                            ? HohenheimMicrocopy.ATTENTION_DETAIL.of("instance_backup_outgrowing_storage")
+                            : HohenheimMicrocopy.ATTENTION_DETAIL.of("instance_backup_outgrowing_work"))
+                        .withArg("days", Math.max(1, outgrowing.days())).withArg("needed", outgrowing.needed())
+                        .withArg("free", outgrowing.free()),
+                    InstanceParts.recordRoute(ADMIN, instance, HohenheimSlugs.Tab.BACKUPS),
+                    HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_backups")));
+            }
             if (completedAt == null || completedAt.isBefore(threshold)) {
                 long age = completedAt == null
                     ? -1 : Duration.between(completedAt, Now.instant()).toDays();

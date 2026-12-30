@@ -405,6 +405,8 @@ class InstanceBackupsTest {
                 {"volumes staged, archive beside them", new InstanceBackups.Counted(10 * GIB, 0), true, 22 * GIB},
                 {"folders streamed, archive staged once", new InstanceBackups.Counted(0, 10 * GIB), true, 12 * GIB},
                 {"both, archive staged", new InstanceBackups.Counted(3 * GIB, 10 * GIB), true, 18 * GIB},
+                {"47.7 GB of folders streamed elsewhere: the reserve", new InstanceBackups.Counted(0, 48 * GIB), false,
+                    2 * GIB},
                 {"folders streamed in place: the reserve", new InstanceBackups.Counted(0, 85 * GIB), false, 2 * GIB},
                 {"volumes staged, archive in place", new InstanceBackups.Counted(3 * GIB, 85 * GIB), false,
                     5 * GIB}}) {
@@ -423,13 +425,20 @@ class InstanceBackupsTest {
             long archive = 2_806_694_254L;
             long world = 4_630_000_000L;
             for (Object[] row : new Object[][] {
-                {"app folders, copied", archive, 0L, world, archive + 2 * world + 2 * GIB},
-                {"app folders, read where it lies", 0L, 0L, world, 2 * world + 2 * GIB},
-                {"a machine's 30 GB of files, read where it lies", 0L, 30 * GIB, world, 32 * GIB},
-                {"a machine's 30 GB of files, copied", archive, 30 * GIB, world, archive + 32 * GIB},
-                {"a new app's kept files, copied", archive, world, 0L, archive + world + 2 * GIB}}) {
-                assertThat(InstanceBackups.pinnedRestoreRoom((Long) row[1], (Long) row[2], (Long) row[3]))
-                    .as("step 4c: THE ASSERTION, %s", row[0]).isEqualTo((long) row[4]);
+                {"app folders sent elsewhere, copied", archive, 0L, new InstanceBackups.Counted(0, world), false,
+                    archive + 2 * GIB},
+                {"app folders kept on that disk, copied", archive, 0L, new InstanceBackups.Counted(0, world), true,
+                    archive + world + 2 * GIB},
+                {"volumes sent elsewhere", 0L, 0L, new InstanceBackups.Counted(world, 0), false, world + 2 * GIB},
+                {"volumes kept on that disk", 0L, 0L, new InstanceBackups.Counted(world, 0), true,
+                    2 * world + 2 * GIB},
+                {"a machine's 30 GB of files, copied", archive, 30 * GIB, new InstanceBackups.Counted(world, 0), true,
+                    archive + 32 * GIB},
+                {"a new app's kept files, copied", archive, world, new InstanceBackups.Counted(0, 0), false,
+                    archive + world + 2 * GIB}}) {
+                assertThat(InstanceBackups.pinnedRestoreRoom((Long) row[1], (Long) row[2],
+                        (InstanceBackups.Counted) row[3], (Boolean) row[4]))
+                    .as("step 4c: THE ASSERTION, %s", row[0]).isEqualTo((long) row[5]);
             }
 
             // 4d. The refusal names what this server keeps on that staging disk (the backups and dumps its records
@@ -1619,8 +1628,9 @@ class InstanceBackupsTest {
                     // 4c. (RA1) A backup of folders reads them straight into its archive. To its folder storage the
                     //     archive is written where it stays, under its key's partial name: while the folder is read the
                     //     staging disk holds nothing of it and the storage one partial file; read back whole, its key
-                    //     alone. To a storage that takes only a finished file (the same folder, named by no record)
-                    //     the staging folder holds ONE file, the archive, never a tar beside it, and nothing after.
+                    //     alone. To a storage elsewhere (the same folder, named by no record) it is sent as it is
+                    //     written: nothing of it lies here, no tar and no archive (2026-12-30: 47.7 GB needed as much
+                    //     again on the server's own disk).
                     Path stagingRoot = InstanceBackups.stagingRoot();
                     List<List<String>> whileRead = new CopyOnWriteArrayList<>();
                     FakeHostVolumes.whileArchiving = () -> whileRead.add(List.of(
@@ -1640,9 +1650,8 @@ class InstanceBackupsTest {
                         whileRead.clear();
                         Row sent = Models.get(InstanceBackupModel.class).findById(
                             backups.backupNow(liveId, null, target));
-                        assertThat(whileRead).as("step 4c: THE ASSERTION, elsewhere: ONE staged file, the archive")
-                            .singleElement().satisfies(seen -> assertThat(seen.get(0) + "|" + seen.get(1))
-                                .matches("backup-" + liveId + "-[^/,]+/archive\\.hib\\|"));
+                        assertThat(whileRead).as("step 4c: THE ASSERTION, elsewhere: nothing staged at all")
+                            .containsExactly(List.of("", ""));
                         assertThat(filesUnder(stagingRoot)).as("step 4c: and nothing after").isEmpty();
                         assertThat(readBack(targetRoot.resolve((String) sent.get(InstanceBackupModel.REMOTE_KEY))))
                             .as("step 4c: it reads back whole as the hash its row keeps")
@@ -3047,6 +3056,8 @@ class InstanceBackupsTest {
                 assertThat((String) waited.get(InstanceBackupModel.STATUS)).as("step 1: complete")
                     .isEqualTo(InstanceBackupModel.STATUS_COMPLETE);
                 assertThat(kind.puts).as("step 1: sent once").isEqualTo(1);
+                assertThat(kind.archivesStaged).as("step 1: THE ASSERTION, no archive lay here while it was sent")
+                    .isZero();
 
                 // 2. Gone past the wait once the archive landed: neither made nor failed, and nothing is removed.
                 kind.leavesAfterPut = true;

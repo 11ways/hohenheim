@@ -52,6 +52,15 @@ class BackupArchiveTest {
     @TempDir
     Path tmp;
 
+    /** @return a manifest naming no payload of its own, for an archive whose payloads its test adds */
+    static BackupManifest withoutVolumes() {
+        BackupManifest base = new BackupArchiveTest().manifest("0".repeat(64), 0);
+        return new BackupManifest(base.version(), base.created(), base.controllerVersion(), "sent", base.kind(),
+            base.payload(), Map.of(), base.imageReference(), base.imageId(), base.installMedia(), base.extraNics(),
+            base.ownership(), base.containerPort(), base.portProtocol(), List.of(), List.of(), List.of(),
+            base.profile(), null);
+    }
+
     private BackupManifest manifest(String sha, long size) {
         return new BackupManifest(BackupManifest.FORMAT_VERSION, "2026-08-03T00:00:00Z",
             "test", "fixture", "hohenheim:docker_container",

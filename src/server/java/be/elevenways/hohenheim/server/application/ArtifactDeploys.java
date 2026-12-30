@@ -50,8 +50,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -430,6 +433,88 @@ public final class ArtifactDeploys {
                 catch (IOException ignored) { return false; }
             }).forEach(ArtifactDeploys::deleteUpload);
         } catch (IOException ignored) { /* Next boot can reclaim scratch. */ }
+    }
+
+    /**
+     * The programs of an application that nothing can run any more, by the one rule of which releases are kept: those
+     * that still have their row ({@link ApplicationReleases#ownedInstances}: the serving one, the one a roll back
+     * returns to, a candidate). Beside theirs stay the accepted program ({@link ArtifactSourceModel}: what a deploy, a
+     * restart of a deleted application or a move builds from) and that of an upload still being deployed. A backup
+     * carries a program of its own, so none of these waits for a restore.
+     *
+     * AIDEV-NOTE: until 2026-12-30 nothing followed that rule: a superseded release lost its container, its image and
+     * its row while its program stayed, 270 files of 49 GB on Merlina after 25 days.
+     *
+     * @return the folder of each such program, in name order; nothing where a release's own program is not known
+     */
+    public static List<Path> superseded(int applicationId) throws IOException {
+        Path programs = directoryFor(applicationId).toPath().resolve("sha256");
+        if (!Files.isDirectory(programs)) return List.of();
+        Set<String> kept = new HashSet<>();
+        for (Row release : ApplicationReleases.ownedInstances(applicationId)) {
+            Map<String, Object> settings = ApplicationReleases.storedSettings(release);
+            if (settings.get(ApplicationReleases.ARTIFACT_PATH) == null) continue;
+            if (!(settings.get("commit_sha") instanceof String digest) || !DigestAlgorithm.SHA_256.isHex(digest)) {
+                Blast.log("ARTIFACT: release", release.get(InstanceModel.ID), "of application", applicationId,
+                    "names no program: none is removed");
+                return List.of();
+            }
+            kept.add(digest);
+        }
+        Row source = Models.get(ArtifactSourceModel.class).findById(applicationId);
+        if (source != null) kept.add(source.get(ArtifactSourceModel.ARTIFACT_SHA256));
+        for (Row operation : Models.get(ArtifactOperationModel.class).find()
+                .where(ArtifactOperationModel.APPLICATION_ID.eq(applicationId))
+                .where(ArtifactOperationModel.STATUS.in(
+                    ArtifactOperationModel.LIFECYCLE.stored(OperationStatus::inFlight))).all()) {
+            kept.add(operation.get(ArtifactOperationModel.ARTIFACT_SHA256));
+        }
+        try (var held = Files.list(programs)) {
+            // Only what this class made there: a folder named by a program's checksum.
+            return held.filter(folder -> DigestAlgorithm.SHA_256.isHex(folder.getFileName().toString())
+                && !kept.contains(folder.getFileName().toString())).sorted().toList();
+        }
+    }
+
+    /**
+     * Removes the {@link #superseded} programs of an application, its claim held so no deploy, roll back or backup
+     * reads one meanwhile; one the disk keeps is logged, and is removed with the next.
+     *
+     * @return how many were removed
+     */
+    static int removeSuperseded(int applicationId) {
+        return InstanceOperationLock.production().exclusive(applicationId,
+                InstanceOperationLock.Contention.QUEUE, () -> {
+            int removed = 0;
+            try {
+                for (Path program : superseded(applicationId)) {
+                    FileTrees.delete(program);
+                    removed++;
+                }
+            } catch (IOException kept) {
+                Blast.log("ARTIFACT: superseded programs of application", applicationId, "stay -", kept.getMessage());
+            }
+            if (removed > 0) {
+                Blast.log("ARTIFACT: removed", removed, "programs of application", applicationId,
+                    "that no kept release runs");
+            }
+            return removed;
+        });
+    }
+
+    /**
+     * {@link #removeSuperseded} for every application of this server, deleted ones too: what an earlier version left.
+     * Runs once the interrupted releases are settled, so what serves is known.
+     */
+    public static void removeSupersededOfAll() {
+        for (Row application : Models.get(InstanceModel.class).find().withTrashed()
+                .where(InstanceModel.KIND.eq("hohenheim:application")).all()) {
+            int applicationId = application.get(InstanceModel.ID);
+            if (!Files.isDirectory(directoryFor(applicationId).toPath().resolve("sha256"))) continue;
+            BootSettle.underBorrowedHostLease(HostLeases.production(),
+                HostModel.canonicalHostId(application.get(InstanceModel.HOST_ID)), () ->
+                    removeSuperseded(applicationId));
+        }
     }
 
     static String digestOf(Path artifact) {

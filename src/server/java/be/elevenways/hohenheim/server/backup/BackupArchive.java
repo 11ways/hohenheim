@@ -162,7 +162,28 @@ public final class BackupArchive {
     public static long create(@NonNull Map<String, Path> volumeFiles, @NonNull List<Streamed> streamed,
                               @NonNull ManifestOf manifestOf, @NonNull Path outFile,
                               @NonNull BackupKeys keys, @NonNull BooleanSupplier stop) throws IOException {
-        BackupCipher.encryptWriting(MAGIC, outFile, keys, plain -> {
+        BackupCipher.encryptWriting(MAGIC, outFile, keys, contents(volumeFiles, streamed, manifestOf, stop));
+        return Files.size(outFile);
+    }
+
+    /**
+     * {@link #create(Map, List, ManifestOf, Path, BackupKeys, BooleanSupplier)} onto an open stream instead of a file,
+     * for a storage that takes the archive as it is written: no copy of it lies on this server. {@code out} stays open.
+     *
+     * @throws IOException as that create; what reached {@code out} is then no archive, and the caller discards it
+     */
+    public static void write(@NonNull Map<String, Path> volumeFiles, @NonNull List<Streamed> streamed,
+                             @NonNull ManifestOf manifestOf, @NonNull OutputStream out,
+                             @NonNull BackupKeys keys, @NonNull BooleanSupplier stop) throws IOException {
+        BackupCipher.encryptTo(MAGIC, out, keys, contents(volumeFiles, streamed, manifestOf, stop));
+    }
+
+    /** @return what writes an archive's zip: the streamed payloads, the staged ones, then the manifest */
+    private static BackupCipher.@NonNull Plaintext contents(@NonNull Map<String, Path> volumeFiles,
+                                                            @NonNull List<Streamed> streamed,
+                                                            @NonNull ManifestOf manifestOf,
+                                                            @NonNull BooleanSupplier stop) {
+        return plain -> {
             try (ZipOutputStream zip = new ZipOutputStream(stopping(plain, stop))) {
                 Map<String, Written> made = new LinkedHashMap<>();
                 for (Streamed payload : streamed) {
@@ -190,8 +211,7 @@ public final class BackupArchive {
                 zip.write(Zenit.DRY.stringify(manifest.toMap()).getBytes(StandardCharsets.UTF_8));
                 zip.closeEntry();
             }
-        });
-        return Files.size(outFile);
+        };
     }
 
     /** A restore's own copy or kept file could not be written on this server: no word about the backup itself. */

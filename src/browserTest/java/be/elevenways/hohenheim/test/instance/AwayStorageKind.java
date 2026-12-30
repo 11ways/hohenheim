@@ -1,5 +1,10 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import java.util.stream.Stream;
+import java.nio.file.Files;
+import java.io.UncheckedIOException;
+import java.io.IOException;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.MicrocopyScope;
@@ -46,6 +51,9 @@ final class AwayStorageKind implements StorageKind<StorageAdapter> {
 
     /** How often it was sent an object. */
     int puts;
+
+    /** How many finished archives lay in the work folder when a sending ended. */
+    long archivesStaged;
 
     /** How many reads go unanswered before it answers again. */
     int unansweredReads;
@@ -130,6 +138,11 @@ final class AwayStorageKind implements StorageKind<StorageAdapter> {
             LocalDiskStorageAdapter there = this.there(key);
             puts++;
             StoredObject stored = there.put(key, data, options);
+            try (Stream<Path> staged = Files.walk(InstanceBackups.stagingRoot())) {
+                archivesStaged += staged.filter(file -> file.toString().endsWith(".hib")).count();
+            } catch (IOException unread) {
+                throw new UncheckedIOException(unread);
+            }
             away = leavesAfterPut || refusesPut;
             leavesAfterPut = false;
             if (refusesPut) {

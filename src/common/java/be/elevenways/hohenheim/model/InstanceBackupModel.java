@@ -224,6 +224,9 @@ public class InstanceBackupModel extends Model {
      */
     public static final String SUMMARY_DATABASES = "databases";
 
+    /** The summary key holding what a backup needed beside what was free, by place (the server's BackupRoom). */
+    public static final String SUMMARY_ROOM = "room";
+
     /** The summary key holding the id Borg gave a backup's archive, which its repository's list must name again. */
     public static final String SUMMARY_ARCHIVE_ID = "archive_id";
 
@@ -353,6 +356,20 @@ public class InstanceBackupModel extends Model {
     public @NonNull Map<Integer, Row> newestCompleteOfEach(@NonNull Collection<Integer> instanceIds) {
         return this.find().where(STATUS.eq(STATUS_COMPLETE)).orderBy(ID, SortOrder.DESC)
             .firstOfEach(INSTANCE_ID, instanceIds);
+    }
+
+    /** @return each listed instance's completed backups made since, newest first, in one read */
+    public @NonNull Map<Integer, List<Row>> completeSince(@NonNull Collection<Integer> instanceIds,
+                                                          @NonNull Instant since) {
+        Map<Integer, List<Row>> made = new LinkedHashMap<>();
+        if (instanceIds.isEmpty()) {
+            return made;
+        }
+        for (Row backup : this.find().where(INSTANCE_ID.in(List.copyOf(instanceIds))).where(STATUS.eq(STATUS_COMPLETE))
+                .where(STARTED_AT.gte(since)).orderBy(ID, SortOrder.DESC).all()) {
+            made.computeIfAbsent(backup.get(INSTANCE_ID), ignored -> new ArrayList<>()).add(backup);
+        }
+        return made;
     }
 
     /** A backup's change is filed on its instance. */

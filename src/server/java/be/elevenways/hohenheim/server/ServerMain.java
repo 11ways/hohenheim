@@ -358,6 +358,8 @@ public class ServerMain {
         recover(() -> {
             ArtifactDeploys.recoverInterrupted();
             ReleaseEngine.recoverInterrupted();
+            // Its programs follow the releases kept, which the recovery above settled.
+            ArtifactDeploys.removeSupersededOfAll();
             // After the recovery it depends on: what serves is settled, so the containers taking their image from an
             // app that a stop left behind a switch are restarted on it now.
             AppImageFollowers.convergeAll();

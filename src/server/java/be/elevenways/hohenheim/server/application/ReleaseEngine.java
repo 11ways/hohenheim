@@ -1422,6 +1422,11 @@ public final class ReleaseEngine {
         releaseSettledPorts(retiredId);
         reclaimOlderRetired(applicationId, retiredId, op);
         pruneArtifactsQuietly(applicationId, servingImage, op);
+        // The uploaded programs follow the releases just reclaimed.
+        int programs = ArtifactDeploys.removeSuperseded(applicationId);
+        if (programs > 0) {
+            step(op, "removed " + programs + " uploaded programs no kept release runs");
+        }
         keepNewestCopies(applicationId, op);
         // Detached databases lose their link network HERE, after the switch and once the
         // superseded release stopped: disconnecting a still-serving container would

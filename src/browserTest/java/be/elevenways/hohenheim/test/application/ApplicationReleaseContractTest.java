@@ -68,6 +68,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Stream;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
@@ -1515,6 +1517,35 @@ class ApplicationReleaseContractTest {
                 assertThat(List.of(ApplicationReleases.storedCommit(servingOf(applicationId)), notLive(applicationId)))
                     .as("step 9: the one before it serves, and its page reads that the newer one waits")
                     .isEqualTo(List.of(two, ApplicationReleases.NotLive.CHANGES));
+
+                // 10. (2026-12-30: 270 programs of 49 GB on one server) The refused program and those an earlier
+                //     version left are what the clean-up of a start names and removes; the serving release's and the
+                //     one a roll back returns to stay, and that roll back still works.
+                Path programs = ArtifactDeploys.directoryFor(applicationId).toPath().resolve("sha256");
+                try {
+                    Path left = Files.createDirectories(programs.resolve("0".repeat(64)));
+                    Files.writeString(left.resolve("app.jar"), "a release of before");
+                    Path notAProgram = Files.createDirectories(programs.resolve("kept-by-hand"));
+                    Set<Path> kept = Set.of(programs.resolve(two), programs.resolve(ApplicationReleases.storedCommit(
+                        Objects.requireNonNull(ApplicationReleases.ownedInstances(applicationId).stream()
+                            .filter(row -> InstanceModel.ROLE_RETIRED.equals(row.get(InstanceModel.RUNTIME_ROLE)))
+                            .findFirst().orElse(null), "step 10: a release to roll back to"))), notAProgram);
+                    List<Path> goes = ArtifactDeploys.superseded(applicationId);
+                    System.out.println("Superseded programs, named and not yet removed: " + goes);
+                    assertThat(goes).as("step 10: the dry list: the old one and the refused one").hasSize(2)
+                        .contains(left).doesNotContainAnyElementsOf(kept).allMatch(Files::exists);
+                    ArtifactDeploys.removeSupersededOfAll();
+                    try (Stream<Path> stays = Files.list(programs)) {
+                        assertThat(stays).as("step 10: THE ASSERTION, exactly the kept releases' programs stay")
+                            .containsExactlyInAnyOrderElementsOf(kept);
+                    }
+                    ReleaseEngine.rollback(applicationId, DeployTrigger.MANUAL);
+                    await("step 10: rolled back", () -> ReleaseSettling.settled(applicationId));
+                    assertThat(programs.resolve(ApplicationReleases.storedCommit(servingOf(applicationId)))
+                        .resolve("app.jar")).as("step 10: to a release whose program is there").exists();
+                } catch (IOException unread) {
+                    throw new UncheckedIOException(unread);
+                }
             } finally {
                 Models.get(SiteModel.class).delete(siteId);
                 ApplicationReleases.destroyFor(applicationId);

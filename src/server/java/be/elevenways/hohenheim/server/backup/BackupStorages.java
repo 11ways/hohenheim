@@ -4,11 +4,14 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageProblem;
+import be.elevenways.hohenheim.server.util.CountingOutputStream;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Retry;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.diagnostic.AtomicFiles;
+import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.protoblast.server.io.ContainedPaths;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -32,16 +35,22 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 /**
  * How a backup reaches the storage its record names, and what a backup asks of any storage beyond the adapter's own
@@ -73,6 +82,18 @@ public final class BackupStorages {
      * one that met a restart is.
      */
     private static final Retry SEND_ANEW = StoragePatience.RETRY.within(Duration.ofMinutes(2));
+
+    /** The threads a storage reads an archive on while it is still being written. */
+    private static final JobRunner SENDS = JobRunner.createProcessGlobal("backup-send");
+
+    /** What is written of an archive before its storage took it: enough that neither waits for the other's every step. */
+    private static final int SEND_BUFFER_BYTES = 1 << 20;
+
+    /**
+     * The length told of an archive whose data nobody could count. A storage sizes its parts by it (S3), so it is what
+     * keeps a large one within the most parts an upload may have, never a bound.
+     */
+    public static final long UNCOUNTED_LENGTH = 64L << 30;
 
     private BackupStorages() {}
 
@@ -247,6 +268,103 @@ public final class BackupStorages {
             SEND_ANEW.run(() -> storage.put(key, file, options));
         } catch (RuntimeException failed) {
             throw storageFailed("store " + key, failed);
+        }
+    }
+
+    /** Writes one whole object; called again from its first byte when it is sent anew. */
+    @FunctionalInterface
+    public interface Writing {
+
+        void writeTo(@NonNull OutputStream out) throws IOException;
+    }
+
+    /** What an object was once all of it was written. */
+    public record Sent(@NonNull String sha256, long size) {}
+
+    /** What is done with an object written whole, before anything of it is under its key. */
+    @FunctionalInterface
+    public interface BeforeCommit {
+
+        void written(@NonNull Sent sent) throws IOException;
+    }
+
+    /**
+     * {@link #store} of an object made while it is sent, no copy of it on this server: nothing is under the key until
+     * every byte landed, a storage that does not answer is asked again as there, and one sent anew is made anew.
+     *
+     * AIDEV-NOTE: the storage reads on a thread of its own and the writing stays on the caller's, which holds the
+     * app's claim and its identity. The storage finds the object's end only after {@code beforeCommit} returned, and
+     * every adapter commits only past that end, so what a caller records there (the checksum) is on its row before
+     * the key can name anything.
+     *
+     * @param expectedBytes about how long the object will be: what a storage sizes its parts by, never checked
+     * @param beforeCommit  may refuse the object still, by throwing
+     * @throws IOException what the writing or {@code beforeCommit} threw, as it is; or a {@link Failure} as
+     *                     {@link #store} throws it
+     */
+    public static @NonNull Sent storeWriting(@NonNull StorageAdapter storage, @NonNull String key, long expectedBytes,
+                                             @NonNull Writing writing, @NonNull BeforeCommit beforeCommit)
+            throws IOException {
+        PutOptions options = PutOptions.builder().contentLength(expectedBytes).durable().build();
+        try {
+            return SEND_ANEW.run(() -> sendOnce(storage, key, options, writing, beforeCommit));
+        } catch (StorageException failed) {
+            throw storageFailed("store " + key, failed);
+        }
+    }
+
+    /** One sending of {@link #storeWriting}; whichever of the two sides failed first is the failure thrown. */
+    private static @NonNull Sent sendOnce(@NonNull StorageAdapter storage, @NonNull String key,
+                                          @NonNull PutOptions options, @NonNull Writing writing,
+                                          @NonNull BeforeCommit beforeCommit) throws IOException {
+        SendingPipe pipe = new SendingPipe(SEND_BUFFER_BYTES);
+        CompletableFuture<Void> put = new CompletableFuture<>();
+        SENDS.startBlockingThread(() -> {
+            try {
+                storage.put(key, pipe.source(), options);
+                put.complete(null);
+            } catch (Throwable failed) {
+                put.completeExceptionally(failed);
+            } finally {
+                pipe.readerEnded();
+            }
+        });
+        Sent sent;
+        try {
+            MessageDigest sha = DigestAlgorithm.SHA_256.digest();
+            CountingOutputStream counted = new CountingOutputStream(new DigestOutputStream(pipe.sink(), sha));
+            writing.writeTo(counted);
+            counted.flush();
+            sent = new Sent(HexFormat.of().formatHex(sha.digest()), counted.count());
+            beforeCommit.written(sent);
+        } catch (IOException | RuntimeException | Error unwritten) {
+            // Only a storage that ended by itself ends before the writing does: its own failure is the reason then.
+            boolean storageEnded = put.isDone();
+            pipe.fail(unwritten);
+            StorageException refused = ended(put, key);
+            if (storageEnded && refused != null) {
+                refused.addSuppressed(unwritten);
+                throw refused;
+            }
+            throw unwritten;
+        }
+        pipe.finish();
+        StorageException refused = ended(put, key);
+        if (refused != null) {
+            throw refused;
+        }
+        return sent;
+    }
+
+    /** Waits until the storage ended with an object, stored or given up; @return why it did not store it, or null */
+    private static @Nullable StorageException ended(@NonNull CompletableFuture<Void> put, @NonNull String key) {
+        try {
+            put.join();
+            return null;
+        } catch (CompletionException failed) {
+            return failed.getCause() instanceof StorageException told ? told
+                : new StorageException(StorageException.Kind.IO, key, "Failed to store '" + key + "': "
+                    + failed.getCause(), failed.getCause());
         }
     }
 

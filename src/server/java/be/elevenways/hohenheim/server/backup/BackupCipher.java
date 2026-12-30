@@ -209,6 +209,18 @@ public final class BackupCipher {
         }
     }
 
+    /**
+     * {@link #encryptWriting(byte[], Path, BackupKeys, Plaintext)} onto an open stream instead of a file: {@code out}
+     * stays open.
+     *
+     * @throws IOException what the writing threw; what reached {@code out} is then no artifact, and the caller
+     *                     discards it
+     */
+    public static void encryptTo(byte @NonNull [] magic, @NonNull OutputStream out, @NonNull BackupKeys keys,
+                                 @NonNull Plaintext plaintext) throws IOException {
+        writeEncrypted(magic, out, keys, freshIv(), Segments.STANDARD, plaintext);
+    }
+
     /** The one encryption of every form: the header, then everything the plaintext writes through the cipher. */
     private static void encryptStream(byte @NonNull [] magic, @NonNull Path outFile,
                                       @NonNull BackupKeys keyring, @NonNull Segments segments,

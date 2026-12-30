@@ -95,7 +95,11 @@ public interface HostShell {
      * AIDEV-NOTE: the sink is the caller's and is flushed, never closed: a payload streams into one entry of an
      * archive being written (a backup's folders, InstanceBackups) as well as into a file its caller opened.
      *
-     * @param maxBytes cap on the payload, enforced while it arrives
+     * AIDEV-NOTE: bounded by how long no byte moves, never by how long the whole takes: a backup's folder is read as
+     * fast as its storage takes it, and 48 GB over a slow way takes longer than any fixed time guessed here.
+     *
+     * @param maxBytes       cap on the payload, enforced while it arrives
+     * @param timeoutSeconds how long it may move nothing, the sink's own taking of a byte included
      */
     default @NonNull Result runReading(@NonNull String script, @NonNull OutputStream sink, long maxBytes,
                                        long timeoutSeconds) {
@@ -372,13 +376,14 @@ public interface HostShell {
 
         /**
          * @param argv       what ran: a shared call that ran out of its time has its master judged (SshMasters.timedOut)
-         * @param stderrText whether the result's text is stderr (stdout carried a payload)
+         * @param stderrText whether the result's text is stderr (stdout carried a payload, whose time is judged by its
+     *                   progress)
          */
         private static @NonNull Result outcomeOf(@NonNull List<String> argv, @NonNull Subprocess process,
                                                  long timeoutSeconds, boolean stderrText) {
             try {
-                ProcessOutcome result = process
-                    .timeout(Duration.ofSeconds(timeoutSeconds))
+                Duration bound = Duration.ofSeconds(timeoutSeconds);
+                ProcessOutcome result = (stderrText ? process.idleTimeout(bound) : process.timeout(bound))
                     .stopGrace(Duration.ZERO)
                     .runChecked();
                 if (result.termination() == Termination.TIMED_OUT) {

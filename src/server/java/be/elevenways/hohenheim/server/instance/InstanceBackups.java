@@ -140,6 +140,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 
 /**
@@ -888,30 +889,39 @@ public final class InstanceBackups {
         List<Row> ownedFolders = Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId));
         String stamp = UtcStamp.now();
         Path staging = work.resolve(BACKUP_STAGING_PREFIX + instanceId + "-" + stamp);
-        // Where the archive is written: in place on a folder storage of this machine, where it stays, else as the one
-        // file staged for its send (an S3 or SFTP storage takes a finished file). A move and a Borg repository write
-        // none.
+        // Where the archive is written: in place on a folder storage of this machine, where it stays, else nowhere
+        // here: every other storage takes it as it is written (BackupStorages.storeWriting). A move and a Borg
+        // repository write none.
         Path inPlace = attempt.move == null && attempt.repository == null ? inPlaceFolder(targetId) : null;
-        boolean archiveStaged = inPlace == null;
+        boolean moves = attempt.move != null;
         // Judged BEFORE anything stops: a staging disk without room for what lands on it (its data counted while the
         // workload still runs) must not cost the workload downtime, nor leave a row for a backup that wrote nothing.
         // A Borg repository reads the held copies where they lie: nothing is staged but the manifest and the program
         // file, so neither the staging disk's room nor a cap is asked (design BG0 2c); nor is it for a backup of
-        // folders alone written in place, which stages nothing.
+        // folders alone, which stages nothing whether it is written in place or sent as it is written.
         Counted counted = attempt.repository != null ? null
             : measuredData(instanceId, resolved, support, nativeSupport, volumes, ownedFolders);
-        boolean stages = archiveStaged || nativeSupport != null || !volumes.isEmpty() || application;
+        boolean stages = moves || nativeSupport != null || !volumes.isEmpty() || application;
         long cap = attempt.repository != null || !stages ? Long.MAX_VALUE
-            : captureCap(owner, work, inPlace, counted, archiveStaged);
+            : captureCap(owner, work, inPlace, counted, moves);
+        // What this backup needs beside what is free, kept on its row: how an app outgrowing a disk is seen coming.
+        Map<String, Object> room = new LinkedHashMap<>();
+        if (stages && counted != null && attempt.move == null && attempt.repository == null) {
+            BackupRoom.note(room, BackupRoom.WORK, stagingRoom(counted, liesBeside(work, inPlace)),
+                freeOrNull(work));
+        }
         // The storage's own room, judged as well before anything stops: a storage on a drive too small for the backup
         // (a storage area's, say) costs the workload no downtime and leaves no row. A move stores nothing there. What
-        // it has past its reserve bounds each folder read into an archive written in place.
+        // it has past its reserve bounds each folder read into the archive: never the work folder's room, which no
+        // folder passes through (2026-12-30: 47.7 GB refused at half of what a disk it never touched had free).
         long streamCap = cap;
         if (attempt.move == null && attempt.repository == null) {
-            long room = requireTargetRoom(owner, targetId, Objects.requireNonNull(target, "a backup's target"),
+            streamCap = requireTargetRoom(owner, targetId, Objects.requireNonNull(target, "a backup's target"),
                 counted == null ? null : counted.total());
-            if (inPlace != null) {
-                streamCap = room;
+            if (counted != null && streamCap != Long.MAX_VALUE) {
+                long reserve = DatabaseBackups.DUMP_FREE_RESERVE_BYTES;
+                BackupRoom.note(room, BackupRoom.STORAGE, Math.addExact(counted.total(), reserve),
+                    Math.addExact(streamCap, reserve));
             }
         }
         if (nativeSupport != null && attempt.repository == null) {
@@ -1315,9 +1325,12 @@ public final class InstanceBackups {
         // AIDEV-NOTE: in place the archive is written on the storage under its key's partial name, which no list
         // counts (BackupStorages.list) and every removal of the key removes with it (BackupStorages.delete, so the
         // boot settle of an interrupted row too), and is renamed to its key only once it was read back whole.
-        // Elsewhere it is the ONE file staged for the send: no tar of a folder lies beside it.
-        boolean sending = false;
-        Path archive = inPlace != null ? BackupStorages.partialFile(inPlace, key) : staging.resolve("archive.hib");
+        // Elsewhere it lies nowhere here: the storage takes it as it is written, and has nothing under the key before
+        // its last byte.
+        // Whether every byte was handed to the storage and the checksum is on the row: only then may the key name it.
+        boolean[] sending = new boolean[1];
+        AtomicBoolean stopAsked = new AtomicBoolean();
+        Path archive = inPlace != null ? BackupStorages.partialFile(inPlace, key) : null;
         try {
             Map<String, Path> files = payloadFiles(applicationFiles, captured, disks, hostVolumes, List.of());
             List<BackupArchive.Streamed> streamed = new ArrayList<>();
@@ -1328,65 +1341,84 @@ public final class InstanceBackups {
             SharedFolders.HeldFolders folderHolds = heldFolders;
             BackupManifest.ApplicationEntry carriedApplication = applicationEntry;
             BackupManifest[] made = new BackupManifest[1];
-            Files.createDirectories(archive.getParent());
-            // A Stop is offered while the archive is written, which a stop ends cleanly at its next write; never
-            // while it is read back or sent, which a storage cannot end part way (an S3 or SFTP send).
-            AtomicBoolean stopAsked = new AtomicBoolean();
-            OperationCall.StopListening listening = attempt.run.onStop(() -> stopAsked.set(true));
+            BackupArchive.ManifestOf manifestOf = written -> {
+                List<InstanceVolumes.Archived> allVolumes = new ArrayList<>(hostVolumes);
+                for (InstanceVolumes.Held.Stream stream : volumeStreams) {
+                    allVolumes.add(InstanceVolumes.Archived.of(stream.row(), Path.of(stream.file()), Objects
+                        .requireNonNull(written.get(BackupArchive.HOST_VOLUME_PREFIX + stream.file())).size()));
+                }
+                List<SharedFolders.ArchivedFolder> allFolders = new ArrayList<>();
+                for (InstanceVolumes.Held.Stream stream : folderStreams) {
+                    allFolders.add(Objects.requireNonNull(folderHolds).archived(stream.row(),
+                        Path.of(stream.file()), Objects.requireNonNull(written.get(BackupArchive.FOLDER_PREFIX
+                            + stream.file())).size()));
+                }
+                made[0] = buildManifest(owner, image, payload, captured, disks, allVolumes, carriedApplication,
+                    allFolders, written);
+                return made[0];
+            };
+            SnapshotInstant.Taken heldStill = taken;
+            LongConsumer summarise = size -> {
+                Map<String, Object> summary = new LinkedHashMap<>(made[0].toSummary());
+                if (heldStill != null) {
+                    heldStill.into(summary);
+                }
+                // The databases it uses now, by the facts that name them: what an app restored from it waits for, also
+                // once the app and its databases are gone (RestoreWaits).
+                summary.put(InstanceBackupModel.SUMMARY_DATABASES, RestoreWaits.summaryOf(instanceId));
+                if (!room.isEmpty()) {
+                    summary.put(InstanceBackupModel.SUMMARY_ROOM, room);
+                }
+                backup.set(InstanceBackupModel.SUMMARY, summary);
+                backup.set(InstanceBackupModel.SIZE_BYTES, size);
+            };
             long size;
-            try {
-                size = BackupArchive.create(files, streamed, written -> {
-                    List<InstanceVolumes.Archived> allVolumes = new ArrayList<>(hostVolumes);
-                    for (InstanceVolumes.Held.Stream stream : volumeStreams) {
-                        allVolumes.add(InstanceVolumes.Archived.of(stream.row(), Path.of(stream.file()), Objects
-                            .requireNonNull(written.get(BackupArchive.HOST_VOLUME_PREFIX + stream.file())).size()));
-                    }
-                    List<SharedFolders.ArchivedFolder> allFolders = new ArrayList<>();
-                    for (InstanceVolumes.Held.Stream stream : folderStreams) {
-                        allFolders.add(Objects.requireNonNull(folderHolds).archived(stream.row(),
-                            Path.of(stream.file()), Objects.requireNonNull(written.get(BackupArchive.FOLDER_PREFIX
-                                + stream.file())).size()));
-                    }
-                    made[0] = buildManifest(owner, image, payload, captured, disks, allVolumes, carriedApplication,
-                        allFolders, written);
-                    return made[0];
-                }, archive, BackupKeys.of(keyring()), stopAsked::get);
-            } finally {
-                listening.close();
+            String localSha = null;
+            // A Stop is offered while the archive is written, which a stop ends cleanly at its next write, also where
+            // its storage takes it meanwhile: a storage told no end keeps nothing. Never while it is read back.
+            try (OperationCall.StopListening listening = attempt.run.onStop(() -> stopAsked.set(true))) {
+                if (archive != null) {
+                    Files.createDirectories(archive.getParent());
+                    size = BackupArchive.create(files, streamed, manifestOf, archive, BackupKeys.of(keyring()),
+                        stopAsked::get);
+                } else {
+                    BackupStorages.Sent sent = BackupStorages.storeWriting(storage, key, counted == null
+                            ? BackupStorages.UNCOUNTED_LENGTH : counted.total(),
+                        out -> BackupArchive.write(files, streamed, manifestOf, out, BackupKeys.of(keyring()),
+                            stopAsked::get),
+                        whole -> {
+                            if (stopAsked.get()) {
+                                throw new BackupArchive.Stopped();
+                            }
+                            // Before its storage is told the end: whatever ends this process or the storage from here
+                            // on, what lies there can be judged.
+                            summarise.accept(whole.size());
+                            backup.set(InstanceBackupModel.SHA256, whole.sha256());
+                            Models.get(InstanceBackupModel.class).saveWritten(backup);
+                            sending[0] = true;
+                        });
+                    size = sent.size();
+                    localSha = sent.sha256();
+                }
             }
             if (stopAsked.get()) {
                 // Asked while the archive was closed, after its last write: still stopped, as offered.
                 throw new BackupArchive.Stopped();
             }
-            BackupManifest manifest = made[0];
-            Map<String, Object> summary = new LinkedHashMap<>(manifest.toSummary());
-            if (taken != null) {
-                taken.into(summary);
-            }
-            // The databases it uses now, by the facts that name them: what an app restored from it waits for, also once
-            // the app and its databases are gone (RestoreWaits).
-            summary.put(InstanceBackupModel.SUMMARY_DATABASES, RestoreWaits.summaryOf(instanceId));
-            backup.set(InstanceBackupModel.SUMMARY, summary);
-            backup.set(InstanceBackupModel.SIZE_BYTES, size);
-            // Read whole: the snapshots are let go before the archive is sent or read back.
+            // Read whole: the snapshots are let go before the archive is read back.
             release(streamedVolumes);
             release(heldFolders);
             String storedSha;
-            if (inPlace != null) {
+            if (archive != null) {
+                summarise.accept(size);
                 // Read back where it lies, as a restore reads it, before its key names it.
                 storedSha = BackupArchive.readBack(archive, BackupKeys.of(keyring()));
                 BackupStorages.commitPartial(storage, archive, key);
                 attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_sent").withArg("size", size));
             } else {
-                String localSha = BackupArchive.sha256Of(archive);
-                // Before it is sent: whatever ends this process or the storage meanwhile, what lies there can be judged.
-                backup.set(InstanceBackupModel.SHA256, localSha);
-                Models.get(InstanceBackupModel.class).saveWritten(backup);
-                sending = true;
-                BackupStorages.store(storage, key, archive);
                 attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_sent").withArg("size", size));
                 // Verification observes TARGET state: the committed artifact, re-hashed
-                // by/at the target -- never the bytes still in local staging.
+                // by/at the target -- never what the writing counted.
                 storedSha = BackupStorages.storedSha256(storage, key);
                 if (!storedSha.equals(localSha)) {
                     throw new IOException("Stored artifact does not match what was uploaded");
@@ -1411,7 +1443,7 @@ public final class InstanceBackups {
                 pruneForRetention(instanceId, targetId, target);
             });
         } catch (IOException | RuntimeException error) {
-            if (sending && BackupStorages.Failure.unanswered(error)) {
+            if (sending[0] && !stopAsked.get() && BackupStorages.Failure.unanswered(error)) {
                 // Nobody could look: the archive stays where it may lie, and is judged once its storage answers.
                 Microcopy waits = UploadLedger.uncheckedWords(targetId);
                 backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_UNCHECKED);
@@ -1432,7 +1464,7 @@ public final class InstanceBackups {
             boolean left = false;
             try {
                 BackupStorages.delete(storage, key);
-                if (inPlace != null) {
+                if (archive != null) {
                     Files.deleteIfExists(archive);
                 }
                 backup.set(InstanceBackupModel.REMOTE_KEY, null);
@@ -1441,7 +1473,9 @@ public final class InstanceBackups {
                 left = true;
                 Blast.log("BACKUP: could not remove partial artifact", key);
             }
-            if (BackupArchive.Stopped.in(error) && !left) {
+            // Asked, or thrown: a tar whose archive stopped taking it ends as a failure of its own.
+            boolean stopped = stopAsked.get() || BackupArchive.Stopped.in(error);
+            if (stopped && !left) {
                 // A person's stop ended it while its archive was written: its partial file is gone above, and so
                 // is its row, so nothing of it is kept and nothing reads as a failed backup.
                 Models.get(InstanceBackupModel.class).find()
@@ -1459,7 +1493,7 @@ public final class InstanceBackups {
                 Models.get(InstanceBackupModel.class).find()
                     .where(InstanceBackupModel.ID.eq(backup.get(InstanceBackupModel.ID))).delete();
             }
-            if (BackupArchive.Stopped.in(error)) {
+            if (stopped) {
                 throw OperationRuns.stopped(HohenheimMicrocopy.INSTANCE.of("back_up_stopped_file"));
             }
             if (error instanceof Violations refused) {
@@ -1834,7 +1868,7 @@ public final class InstanceBackups {
                 if (target == null) {
                     payload = new RepositoryPayload(openRepository(backup));
                 } else {
-                    requirePinnedRoom(null, backup, target, staging.getParent(), 0L, 0L, false);
+                    requirePinnedRoom(null, backup, target, staging.getParent(), 0L, new Counted(0, 0), false);
                     payload = new StreamedArchivePayload(pinVerified(backup, target, staging,
                         staging.resolve("kept")));
                 }
@@ -2926,7 +2960,7 @@ public final class InstanceBackups {
             Map<String, String> volumes = machine == null ? InstanceSnapshots.logicalVolumes(resolved) : Map.of();
             BorgRestores.Opened repository = null;
             BackupManifest manifest;
-            Long dataBytes = null;
+            Counted data = null;
             if (target == null) {
                 // -- read where it lies: its manifest and Borg's own sizes, nothing fetched yet --------------------
                 repository = openRepository(backup);
@@ -2940,12 +2974,12 @@ public final class InstanceBackups {
                 // -- ONE judgement of staging's room, then ONE read of the whole archive, checked as it streams and
                 //    pinned for the second read (pinVerified says why), before anything stops; nothing of it is
                 //    unpacked or kept as a file yet --
-                dataBytes = totalOf(measuredData(instanceId, resolved, support, machine, volumes, List.of()));
+                data = measuredData(instanceId, resolved, support, machine, volumes, List.of());
                 Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
                 // Its data disks' sizes are not on its row: judged once the read named them, below.
                 Long knownFiles = summary.isEmpty() ? null : folder != null && machine == null ? 0L
                     : summary.get("volume_bytes") instanceof Number volumeBytes ? volumeBytes.longValue() : 0L;
-                requirePinnedRoom(resolved.row(), backup, target, staging.getParent(), knownFiles, dataBytes, false);
+                requirePinnedRoom(resolved.row(), backup, target, staging.getParent(), knownFiles, data, false);
                 try {
                     pinned = pinVerified(backup, target, staging, null);
                 } catch (IOException corrupt) {
@@ -3013,7 +3047,7 @@ public final class InstanceBackups {
                 // each: judged on staging beside the copy it holds, before the fresh backup stops anything.
                 long files = Math.addExact(folder != null ? 0 : manifest.totalVolumeBytes(),
                     machine != null ? manifest.totalDiskBytes() : 0);
-                requirePinnedRoom(resolved.row(), backup, target, staging.getParent(), files, dataBytes, true);
+                requirePinnedRoom(resolved.row(), backup, target, staging.getParent(), files, data, true);
             }
             GuestSwap.Way swapWay = GuestSwap.Way.REFRESH;
             if (guest) {
@@ -3630,11 +3664,11 @@ public final class InstanceBackups {
             } else {
                 // -- ONE judgement of staging's room, then ONE read of the whole archive into an encrypted copy,
                 //    checked as it arrives, before anything stops (pinVerified says why a copy); Borg stages nothing --
-                Long[] measured = new Long[1];
+                Counted[] measured = new Counted[1];
                 ApplicationReleases.inScopeUnchecked(instanceId, () -> {
                     Resolved resolved = this.instances.resolve(serving.get(InstanceModel.ID));
-                    measured[0] = totalOf(measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved),
-                        null, Map.of(), ownedRows));
+                    measured[0] = measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved),
+                        null, Map.of(), ownedRows);
                 });
                 requirePinnedRoom(app, backup, target, staging.getParent(), 0L, measured[0], false);
                 try {
@@ -5613,10 +5647,10 @@ public final class InstanceBackups {
     }
 
     /**
-     * How many copies of a captured volume its backup's staging folder holds at once when its archive is built there:
-     * the volume's tar, and the archive it is written into encrypted as it goes (BackupArchive.create keeps no plain
-     * zip). A folder read straight into its archive is one copy there; an archive written in place on its storage
-     * leaves only the tars on the staging disk.
+     * How many copies of a captured volume the drive of a work folder holds at once when the archive is built on that
+     * drive too (a storage in a folder on it): the volume's tar, and the archive it is written into encrypted as it
+     * goes (BackupArchive.create keeps no plain zip). A folder read straight into its archive is one copy there. An
+     * archive a storage elsewhere takes as it is written, or one in place on another drive, leaves only the tars.
      */
     private static final int STAGED_COPIES = 2;
 
@@ -5648,7 +5682,7 @@ public final class InstanceBackups {
      * @param work          the work folder ({@link #workRoot})
      * @param inPlace       the folder the archive is written in place in, null when it is staged or sent elsewhere
      * @param counted       what the capture will write, counted before it ({@link #measuredData}); null when uncounted
-     * @param archiveStaged whether the archive is built in the work folder (a storage elsewhere) rather than in place
+     * @param archiveStaged whether the archive counts on the work folder's drive wherever it is written (a move)
      * @throws Violations {@code instance_backup_no_room} or {@code instance_backup_no_room_for_data} before anything
      *                    stops
      */
@@ -5656,17 +5690,35 @@ public final class InstanceBackups {
                                    @Nullable Counted counted, boolean archiveStaged) {
         try {
             Files.createDirectories(work);
-            boolean beside = archiveStaged || inPlace != null && Files.isDirectory(inPlace)
-                && Files.getFileStore(work).equals(Files.getFileStore(inPlace));
-            return captureCap(owner, work, freeOn(work), counted, beside);
+            return captureCap(owner, work, freeOn(work), counted, archiveStaged || liesBeside(work, inPlace));
         } catch (IOException unreadable) {
             throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, unreadable);
+        }
+    }
+
+    /** @return whether an archive written in place in {@code inPlace} fills the drive the work folder is on */
+    private static boolean liesBeside(@NonNull Path work, @Nullable Path inPlace) {
+        try {
+            return inPlace != null && Files.isDirectory(inPlace)
+                && Files.getFileStore(work).equals(Files.getFileStore(inPlace));
+        } catch (IOException unreadable) {
+            // Not known to be another drive: the larger room is asked.
+            return true;
         }
     }
 
     /** @return what the disk holding {@code folder} has free for this process */
     private static long freeOn(@NonNull Path folder) throws IOException {
         return Files.getFileStore(folder).getUsableSpace();
+    }
+
+    /** @return what the disk holding {@code folder} has free, null when it could not be read */
+    private static @Nullable Long freeOrNull(@NonNull Path folder) {
+        try {
+            return freeOn(folder);
+        } catch (IOException unread) {
+            return null;
+        }
     }
 
     /** @return the work folder of a backup to, or a restore from, a storage by id (AreaStorages.workRootOf) */
@@ -5713,19 +5765,14 @@ public final class InstanceBackups {
 
     /**
      * @return the staging room a backup needs at its fullest: what it captures into files there, the archive built
-     *         there beside them when its storage is elsewhere (the files and the folders it reads straight in), and
-     *         the reserve
+     *         there beside them when {@code archiveStaged} (the files and the folders it reads straight in), and the
+     *         reserve
      */
     public static long stagingRoom(@NonNull Counted counted, boolean archiveStaged) {
         long held = archiveStaged
             ? Math.addExact(Math.multiplyExact(STAGED_COPIES, counted.staged()), counted.streamed())
             : counted.staged();
         return Math.addExact(held, DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
-    }
-
-    /** @return the staging room a backup of {@code dataBytes} needs at its fullest when all of it is staged */
-    public static long backupRoom(long dataBytes) {
-        return stagingRoom(new Counted(dataBytes, 0), true);
     }
 
     /**
@@ -5874,12 +5921,14 @@ public final class InstanceBackups {
      * The staging room a restore reading a pinned archive needs at its fullest (pinVerified): the encrypted copy for
      * its whole span (none for a stored file of this server, read where it lies), beside the larger of the files it
      * takes whole (daemon volumes' tars, a machine's export and disks) and the fresh backup an in-place restore takes
-     * of the data first ({@link #backupRoom}), which empties staging before those files are written; the reserve
-     * beside them. A restore to a new app takes no fresh backup: its data is zero.
+     * of the data first ({@link #stagingRoom}), which empties staging before those files are written; the reserve
+     * beside them. A restore to a new app takes no fresh backup: its data is nothing.
+     *
+     * @param beside whether the fresh backup's archive is written on that drive too
      */
-    public static long pinnedRestoreRoom(long copyBytes, long fileBytes, long dataBytes) {
+    public static long pinnedRestoreRoom(long copyBytes, long fileBytes, @NonNull Counted fresh, boolean beside) {
         return Math.addExact(copyBytes, Math.max(Math.addExact(fileBytes, DatabaseBackups.DUMP_FREE_RESERVE_BYTES),
-            backupRoom(dataBytes)));
+            stagingRoom(fresh, beside)));
     }
 
     /**
@@ -5890,14 +5939,15 @@ public final class InstanceBackups {
      * @param instance the app restored in place, null for a restore to a new app
      * @param work     the restore's work folder ({@link #restoreWork}), the drive whose room is judged
      * @param files    the bytes it takes whole as files, null when not known
+     * @param data     what the app holds now, as its fresh backup writes it; null when not known
      * @param read     whether the archive was read already: its copy then lies in staging, counted as free before it
      * @throws Violations {@code backup_restore_pinned_no_room} naming the folder, the sizes and what is free
      */
     private void requirePinnedRoom(@Nullable Row instance, @NonNull Row backup, @NonNull StorageAdapter target,
                                    @NonNull Path work,
-                                   @Nullable Long files, @Nullable Long dataBytes, boolean read) {
+                                   @Nullable Long files, @Nullable Counted data, boolean read) {
         Long archive = backup.get(InstanceBackupModel.SIZE_BYTES);
-        if (archive == null || files == null || dataBytes == null) {
+        if (archive == null || files == null || data == null) {
             return;
         }
         long copy;
@@ -5917,14 +5967,16 @@ public final class InstanceBackups {
             // Its room unknown: the read's own failure says so, before anything changed (BackupArchive.NotWritten).
             return;
         }
-        long needed = pinnedRestoreRoom(copy, files, dataBytes);
+        // The fresh backup goes where the app's backups go now, which may be another storage than this one's.
+        Target now = instance == null ? null : targetOf(instance);
+        long needed = pinnedRestoreRoom(copy, files, data, now != null && liesBeside(root, inPlaceFolder(now.id())));
         if (needed > free) {
             throw this.prerequisite.apply(noRoom(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_no_room")
                 .withArg("subject", instance == null ? HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_new")
                     .withArg("backup", InstanceBackupModel.title(backup))
                     : HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_in_place")
                     .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME)))
-                    .withArg("backup", InstanceBackupModel.title(backup)).withArg("data", dataBytes))
+                    .withArg("backup", InstanceBackupModel.title(backup)).withArg("data", data.total()))
                 .withArg("copy", copy == 0 ? Microcopy.literal("")
                     : HohenheimMicrocopy.VIOLATIONS.of("backup_restore_pinned_copy").withArg("archive", copy))
                 .withArg("files", files == 0 ? Microcopy.literal("")
@@ -6018,11 +6070,6 @@ public final class InstanceBackups {
         return HohenheimMicrocopy.VIOLATIONS.of("instance_backup_past_room")
             .withArg("name", String.valueOf((Object) owner.get(InstanceModel.NAME)))
             .withArg("free", free).withArg("folder", root.toString());
-    }
-
-    /** @return all a capture writes, null when it was not counted */
-    private static @Nullable Long totalOf(@Nullable Counted counted) {
-        return counted == null ? null : counted.total();
     }
 
     /**

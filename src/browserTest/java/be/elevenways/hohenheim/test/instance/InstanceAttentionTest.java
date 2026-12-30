@@ -254,6 +254,43 @@ class InstanceAttentionTest {
             assertThat(raisedKeys(InstanceAttention::staleInstanceBackups))
                 .as("step 3: a fresh completed backup silences the projection").isEmpty();
 
+            // 3b. (2026-12-30: a backup outgrew its room and said so by failing twice) Three nights' backups to one
+            //     storage, each kept what it needed and what was free there. 20 GB left and 1 GB less a night is no
+            //     news; 12 GB left and 4 GB less a night is said now, with both figures; the disk that shrinks for
+            //     another reason counts the same; room that grows says nothing.
+            long gib = 1L << 30;
+            for (Object[] row : new Object[][] {
+                {"slow", List.of(48L, 49L, 50L), List.of(70L, 70L, 70L), null},
+                {"growing", List.of(42L, 46L, 50L), List.of(62L, 62L, 62L), 3L},
+                {"the disk fills", List.of(50L, 50L, 50L), List.of(70L, 66L, 62L), 3L},
+                {"past it", List.of(42L, 46L, 50L), List.of(50L, 50L, 50L), 1L},
+                {"freed", List.of(50L, 50L, 50L), List.of(52L, 54L, 56L), null}}) {
+                List<Object> made = new ArrayList<>();
+                for (int night = 0; night < 3; night++) {
+                    Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
+                    backup.set(InstanceBackupModel.INSTANCE_ID, covered);
+                    backup.set(InstanceBackupModel.TARGET_ID, target.get(BackupTargetModel.ID));
+                    backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+                    backup.set(InstanceBackupModel.STARTED_AT, Now.instant().minus(Duration.ofDays(2 - night)));
+                    backup.set(InstanceBackupModel.SUMMARY, Map.of(InstanceBackupModel.SUMMARY_ROOM, Map.of("storage",
+                        Map.of("needed", (Long) ((List<?>) row[1]).get(night) * gib,
+                            "free", (Long) ((List<?>) row[2]).get(night) * gib))));
+                    Models.get(InstanceBackupModel.class).save(backup);
+                    made.add(backup.get(InstanceBackupModel.ID));
+                }
+                List<AttentionItem> said = new ArrayList<>();
+                InstanceAttention.staleInstanceBackups(said);
+                assertThat(said).as("step 3b: THE ASSERTION, " + row[0]).hasSize(row[3] == null ? 0 : 1);
+                if (row[3] != null) {
+                    assertThat(said.getFirst().title().key()).isEqualTo("instance_backup_outgrowing");
+                    assertThat(said.getFirst().detail().key()).isEqualTo("instance_backup_outgrowing_storage");
+                    assertThat(said.getFirst().detail().args().asMap()).as("step 3b: " + row[0])
+                        .containsEntry("days", row[3]).containsEntry("needed", 50 * gib)
+                        .containsEntry("free", (Long) ((List<?>) row[2]).get(2) * gib);
+                }
+                made.forEach(id -> Models.get(InstanceBackupModel.class).delete(id));
+            }
+
             // 4. Age that success beyond the window: the STALE item fires -- last
             //    success six months ago must not look like last night.
             Models.get(InstanceBackupModel.class).find()
