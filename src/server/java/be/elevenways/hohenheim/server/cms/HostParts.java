@@ -349,6 +349,7 @@ public final class HostParts {
     public static @NonNull PanelResource<Row> admin() {
         List<PanelAction<Row>> actions = new ArrayList<>(HostTrustActions.placed());
         actions.addAll(HostLifecycleActions.placed());
+        actions.add(StorageAreaActions.acceptPlaced());
         actions.add(ServerProgramActions.placed());
         actions.add(ServerRestartActions.placed());
         actions.add(SystemOperations.memoryGuardPlaced());

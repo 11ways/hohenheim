@@ -18,6 +18,11 @@ import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.cms.InstanceAttention;
+import be.elevenways.hohenheim.server.cms.HostAttention;
+import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -54,9 +59,11 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.AreaData;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -119,6 +126,7 @@ import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.orm.seed.Seeds;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -168,6 +176,12 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 class ApplicationBackupRecoveryTest {
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
+
+    /** Every journey keeps its folders in a directory of its own, as a server of its own does on its own disk. */
+    @BeforeEach
+    void aStorageOfItsOwn() {
+        Db.run(APP.database(), () -> HostFixtures.newStorage(HostModel.localHostId()));
+    }
 
     private static final String IMAGE = "sha256:" + "a".repeat(64);
     private static final byte[] IMAGE_BYTES = "immutable exported image fixture".getBytes(StandardCharsets.UTF_8);
@@ -1073,6 +1087,133 @@ class ApplicationBackupRecoveryTest {
         new InstanceService().stop(appId);
         ApplicationReleases.destroyFor(appId);
         ArtifactDeploys.discard(appId);
+    }
+
+    /**
+     * A server is recovered: its Hohenheim's own database is put back on a machine with a new, empty disk, so it knows
+     * apps whose folders and containers are nowhere. Nothing starts on empty folders, a person says once that the disk
+     * is new, and the backup brings the app back; a disk that was only away is taken back with everything on it.
+     */
+    @Test
+    void anAppComesBackFromItsBackupOnAServerWithANewDiskJourney(@TempDir Path tmp) throws Exception {
+        onFakeHost(tmp, SnapshotRuntime::new, ignored -> newDiskJourney(tmp));
+    }
+
+    private static void newDiskJourney(Path tmp) throws Exception {
+        FakeHostVolumes volumes = FakeHostVolumes.install();
+        Row server = Models.get(HostModel.class).findById(HostModel.localHostId());
+        String here = HostModel.nameOf(HostModel.localHostId());
+        String root = StorageAreas.first(server).root();
+        Row image = Models.get(RuntimeImageModel.class).createEmptyRow();
+        image.set(RuntimeImageModel.NAME, "new-disk-runtime");
+        image.set(RuntimeImageModel.DOCKER_IMAGE, "fake/new-disk:1");
+        image.set(RuntimeImageModel.BUILD_CONTEXT, "images/java-25");
+        image.set(RuntimeImageModel.DEFAULT_COMMAND, "java -jar app.jar");
+        image.set(RuntimeImageModel.DEFAULT_PORT, 8080);
+        Models.get(RuntimeImageModel.class).save(image);
+        Row storage = Models.get(BackupTargetModel.class).createEmptyRow();
+        storage.set(BackupTargetModel.NAME, "new-disk-target");
+        storage.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
+        storage.set(BackupTargetModel.SETTINGS, Map.of(LocalFolderStorageKind.FOLDER.getName(),
+            Files.createDirectories(tmp.resolve("new-disk-target")).toString()));
+        Models.get(BackupTargetModel.class).save(storage);
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        app.set(InstanceModel.NAME, "new-disk-app");
+        app.set(InstanceModel.KIND, ApplicationKind.ID.toString());
+        app.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        app.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
+        app.set(InstanceModel.BACKUP_TARGET_ID, storage.get(BackupTargetModel.ID));
+        Models.get(InstanceModel.class).save(app);
+        int appId = app.get(InstanceModel.ID);
+        InstanceVolumes.declare(appId, "settings", "/data/settings", 8L << 20, false, false, null);
+        Path jar = tmp.resolve("new-disk.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("app.txt"));
+            zip.closeEntry();
+        }
+        ArtifactDeploys.restoreSource(appId, jar);
+        ApplicationReleases.restore(appId, onImage(image), ignored -> { });
+        int release = ApplicationReleases.ownedServing(appId).get(InstanceModel.ID);
+        Path settings = folderOf(volumes, here, appId, "settings");
+        Files.writeString(Files.createDirectories(settings).resolve("conf.txt"), "as backed up");
+
+        // 1. The server knows its data by its disk, and the app is backed up.
+        AreaData.watch();
+        assertThat(identityOf(server)).as("step 1: known by its disk").contains("volumes-of-" + here);
+        InstanceBackups backups = new InstanceBackups();
+        int backupId = backups.backupNow(appId);
+        Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
+
+        // 2. Another machine, a new disk at the same place: neither the app nor its backup lands there unasked, and
+        //    the attention list leads to the server with what to press.
+        Path aside = tmp.resolve("the-old-disk");
+        Files.move(settings, aside);
+        FakeHostVolumes.FILE_SYSTEMS.put(root, "new-disk");
+        new InstanceService().stop(release);
+        assertThat(List.of(said(catchThrowable(() -> new InstanceService().deploy(release)))
+                .contains("another file system is there"), said(catchThrowable(() -> restoredAs(backups, backup,
+                "new-disk-refused"))).contains("Take what is there as its data")))
+            .as("step 2: both refused, the restore saying how to go on").containsExactly(true, true);
+        assertThat(attention()).as("step 2: THE ASSERTION, on the attention list")
+            .anyMatch(line -> line.contains("The data of the apps on " + here + " is not there")
+                && line.contains("This storage is new"));
+
+        // 3. An empty disk is not taken by accident: only with the word that it is new. The app is not started on it.
+        assertThat(said(catchThrowable(() -> AreaData.accept(server, root, false))))
+            .as("step 3: THE ASSERTION, refused without that word").contains("none of its app folders is there");
+        assertThat(identityOf(server)).as("step 3: nothing changed").contains("volumes-of-" + here);
+        assertThat(MicrocopyText.say(AreaData.accept(server, root, true)))
+            .as("step 3: taken").contains("One app waits for its folders");
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 3: settled").isTrue();
+        String code = RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf(backupId));
+        assertThat(attention()).as("step 3: the server is settled, the app names its backup")
+            .noneMatch(line -> line.contains("The data of the apps on"))
+            .anyMatch(line -> line.contains("new-disk-app waits for its data") && line.contains(code));
+        assertThat(List.of(said(catchThrowable(() -> new InstanceService().deployTelling(release, DeployTrigger.API)))
+                .contains("so it would run on empty ones"), said(catchThrowable(() -> backups.backupNow(appId)))
+                .contains("its folders settings are not on the storage"), backupCount(appId), running(appId),
+                Files.exists(settings)))
+            .as("step 3: THE ASSERTION, not started by a person either, no empty copy made, no empty folder")
+            .containsExactly(true, true, 1L, false, false);
+
+        // 4. THE ASSERTION: the archive in, the app and its data back, started.
+        int newId = restoredAs(backups, backup, "new-disk-back");
+        assertThat(List.of(running(newId), Files.readString(folderOf(volumes, here, newId, "settings")
+                .resolve("conf.txt")))).as("step 4: back on the new disk").containsExactly(true, "as backed up");
+        ApplicationReleases.destroyFor(newId);
+        ArtifactDeploys.discard(newId);
+
+        // 5. The disk was only away after all, and comes back: said once, the first app runs on its own folder again.
+        Files.move(aside, settings);
+        FakeHostVolumes.FILE_SYSTEMS.remove(root);
+        assertThat(catchThrowable(() -> new InstanceService().deploy(release))).as("step 5: refused until said")
+            .isInstanceOf(Violations.class);
+        AreaData.accept(server, root, false);
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 5: settled").isTrue();
+        new InstanceService().deployTelling(release, DeployTrigger.API);
+        assertThat(List.of(running(appId), Files.readString(settings.resolve("conf.txt")),
+                RestoreWaits.waiting().stream().noneMatch(row -> row.get(InstanceModel.ID).equals(appId))))
+            .as("step 5: THE ASSERTION, nothing lost, nothing waits").containsExactly(true, "as backed up", true);
+        ApplicationReleases.destroyFor(appId);
+        ArtifactDeploys.discard(appId);
+    }
+
+    private static int restoredAs(InstanceBackups backups, Row backup, String name) {
+        return backups.restoreToNew(backup, BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID)), name,
+            HostModel.localHostId()).instanceId();
+    }
+
+    private static String identityOf(Row server) {
+        return Models.get(StorageAreaModel.class).firstOf(server.get(HostModel.ID)).get(StorageAreaModel.DATA_IDENTITY);
+    }
+
+    /** @return what the attention list says of storage and of apps that wait, a line per item */
+    private static List<String> attention() {
+        List<AttentionItem> items = new ArrayList<>();
+        HostAttention.storageInTrouble(items);
+        InstanceAttention.restoredAppsWaiting(items);
+        return items.stream().map(item -> MicrocopyText.say(item.title()) + ": "
+            + (item.detail() == null ? "" : MicrocopyText.say(item.detail()))).toList();
     }
 
     /** @return the release that served, replaced by one of the same program with another variable */

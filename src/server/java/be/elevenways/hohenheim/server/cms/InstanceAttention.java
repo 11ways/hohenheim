@@ -481,20 +481,25 @@ public final class InstanceAttention {
 
     /**
      * Apps restored from a backup that wait for their database before a person deploys them (RestoreWaits): each
-     * says what for, and opens the app, read off the stored mark in one query.
+     * says what for, and opens the app, read off the stored mark in one query. So do those whose folders were on
+     * storage that was replaced.
      */
     public static void restoredAppsWaiting(List<AttentionItem> items) {
-        for (Row app : RestoreWaits.waiting()) {
+        List<Row> waiting = RestoreWaits.waiting();
+        Map<Integer, Row> newest = waiting.isEmpty() ? Map.of() : Models.get(InstanceBackupModel.class)
+            .newestCompleteOfEach(waiting.stream().map(app -> app.get(InstanceModel.ID)).toList());
+        for (Row app : waiting) {
             RestoreWaits.Waits waits;
             try {
                 waits = RestoreWaits.of(app);
             } catch (RuntimeException unreadable) {
                 waits = null;
             }
-            items.add(item(AttentionSeverity.WARNING, "database",
-                HohenheimMicrocopy.ATTENTION_TITLE.of("restore_waits_title")
+            boolean lost = waits != null && waits.lost();
+            items.add(item(lost ? AttentionSeverity.ERROR : AttentionSeverity.WARNING, lost ? "hard-drive" : "database",
+                HohenheimMicrocopy.ATTENTION_TITLE.of(lost ? "folders_lost_title" : "restore_waits_title")
                     .withArg("name", app.get(InstanceModel.NAME)),
-                waits == null ? null : RestoreWaits.words(app, waits),
+                waits == null ? null : RestoreWaits.words(app, waits, newest.get(app.get(InstanceModel.ID))),
                 InstanceParts.recordRoute(ADMIN, app, null),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_app").withArg("name", app.get(InstanceModel.NAME))));
         }

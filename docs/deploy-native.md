@@ -242,7 +242,13 @@ What each step does, in order:
    root. It is an order (`After=`), never a requirement: with a mount that fails
    the panel still comes up. An app whose folders lie there waits until the file
    system they were made on is back; after moving the data to another disk, say so
-   with `server_area_set accept_data=true`.
+   on the server's page (**Take what is there as its data**) or with
+   `server_area_set accept_data=true`.
+   After a recovery (`--restore-control-plane` on a new or reinstalled server, or a
+   new disk) the storage holds none of it: tick **This storage is new** there too
+   (`fresh=true`). Nothing starts on empty folders: each app whose kept folders are
+   not there is named on the attention list and waits, and its newest backup is
+   restored as a new app. A disk that was only away is taken back the same way.
 8b. **btrfs compression** -- with `--btrfs-compress <algo[:level]>` (`zstd:1` to `zstd:15`, `lzo`, `zlib:1` to
    `zlib:9`; `zstd` and `zlib` alone are level 3; anything else is refused before anything changes): every btrfs
    filesystem holding the volume root, a btrfs `--area` or an `--incus-pool` place gets `compress=<algo[:level]>` on

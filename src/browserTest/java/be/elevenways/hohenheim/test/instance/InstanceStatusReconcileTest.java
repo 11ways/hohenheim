@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.AreaData;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.hohenheim.instance.ReadinessKind;
@@ -1183,7 +1184,7 @@ class InstanceStatusReconcileTest {
             FakeHostVolumes.CLOSED.clear();
             FakeHostVolumes.AWAY.clear();
             FakeHostVolumes.uninstall();
-            Db.run(datasource, () -> forgetIdentity(null));
+            Db.run(datasource, () -> HostFixtures.newStorage(hostId));
         }
     }
 
@@ -1221,7 +1222,7 @@ class InstanceStatusReconcileTest {
         assertThatThrownBy(() -> service.start(id, DeployTrigger.SYSTEM)).as("step 2: in words")
             .isInstanceOf(Violations.class).hasMessageContaining("its data at " + root + " is not there yet");
 
-        assertThatThrownBy(() -> AreaData.accept(server, root)).as("step 2: an empty mount point is never taken")
+        assertThatThrownBy(() -> AreaData.accept(server, root, false)).as("step 2: an empty mount point is never taken")
             .isInstanceOf(Violations.class);
         assertThat(identity(area)).as("step 2: what it is known by stays").isEqualTo(known);
 
@@ -1243,7 +1244,7 @@ class InstanceStatusReconcileTest {
         // 5. A person put the data on another disk: refused until they say so, then what is there is its data.
         FakeHostVolumes.FILE_SYSTEMS.put(root, "new-disk");
         assertThatThrownBy(() -> service.deploy(id)).as("step 5: refused").isInstanceOf(Violations.class);
-        AreaData.accept(server, root);
+        AreaData.accept(server, root, false);
         assertThat(identity(area)).as("step 5: taken").isEqualTo("btrfs new-disk " + root);
         assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 5: settled").isTrue();
         service.deploy(id);
@@ -1270,7 +1271,7 @@ class InstanceStatusReconcileTest {
         awaitRedeployed(id, "step 6: THE ASSERTION, the press is kept");
 
         // 7. No identity yet and none of the area's folders there: held, and nothing is guessed.
-        forgetIdentity(area);
+        HostFixtures.newStorage(hostId);
         FakeHostVolumes.UNMOUNTED.add(root);
         assertThatThrownBy(() -> service.deploy(id)).as("step 7: refused").isInstanceOf(Violations.class);
         assertThat(identity(area)).as("step 7: THE ASSERTION, not recorded").isNull();
@@ -1309,13 +1310,6 @@ class InstanceStatusReconcileTest {
 
     private static @Nullable String identity(StorageAreas.Area area) {
         return Models.get(StorageAreaModel.class).findById(area.id()).get(StorageAreaModel.DATA_IDENTITY);
-    }
-
-    private static void forgetIdentity(StorageAreas.@Nullable Area area) {
-        int areaId = area != null ? area.id()
-            : Models.get(StorageAreaModel.class).firstOf(hostId).get(StorageAreaModel.ID);
-        Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(areaId))
-            .assign(StorageAreaModel.DATA_IDENTITY, null).assign(StorageAreaModel.AWAY_SINCE, null).updateAll();
     }
 
     /** The workload is down and its next start fails: a sweep's bring-back of it, refused. */

@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.host.LoopDirectIo;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
+import be.elevenways.hohenheim.server.instance.AreaData;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUse;
 import be.elevenways.hohenheim.server.host.ServerProgram;
@@ -504,6 +505,15 @@ public final class HostAttention {
                     device.words(), server));
             }
         }
+        // An app or a restore was refused for it: its disk is away, or the server was recovered on a new one.
+        AreaData.refusedAreas().forEach((serverId, area) -> {
+            Row server = servers.get(serverId);
+            if (server != null) {
+                items.add(serverItem(AttentionSeverity.ERROR, "hard-drive", HohenheimMicrocopy.ATTENTION_TITLE
+                    .of("area_data_away").withArg("name", server.get(HostModel.NAME)),
+                    HohenheimMicrocopy.STORAGE_AREA.of("data_away_way").withArg("area", area.words()), server));
+            }
+        });
         for (DiskPools.Trouble trouble : DiskPools.troubled(servers)) {
             items.add(serverItem(trouble.severity(), "hard-drive",
                 HohenheimMicrocopy.ATTENTION_TITLE.of("storage_trouble")

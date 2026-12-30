@@ -16,12 +16,19 @@ import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
+import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * A server's storage areas as operations: registering an existing mount point as an area under a name, renaming an
@@ -29,7 +36,8 @@ import java.util.Objects;
  * list them).
  *
  * AIDEV-NOTE: no screen of their own yet (FO142 draws them): the server's read lists the areas, the server_area_set
- * tool registers, renames and gives them up, volume_move moves a folder between them.
+ * tool registers, renames and gives them up, volume_move moves a folder between them. Only {@link #ACCEPT} has a press,
+ * on the page of a server whose storage does not hold its data.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -46,8 +54,19 @@ final class StorageAreaActions {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area_name"))
         .help(HohenheimMicrocopy.HELP.of("storage_area_name")).required().build();
 
+    /** Whether the storage is new, so its apps' data comes back from their backups. */
+    static final BooleanField FRESH = BooleanField.builder("fresh")
+        .label(HohenheimMicrocopy.STORAGE_AREA.of("fresh"))
+        .help(HohenheimMicrocopy.STORAGE_AREA.of("fresh_help")).nullable(true).build();
+
     /** @param area the area, by its name or mount point */
     record GivenArea(@Nullable String area) {}
+
+    /**
+     * @param area  the area, by its name or mount point
+     * @param fresh whether the storage is new and the data comes back from backups
+     */
+    record Accepted(@Nullable String area, @Nullable Boolean fresh) {}
 
     /**
      * @param root the mount point
@@ -80,14 +99,17 @@ final class StorageAreaActions {
         .result(Microcopy.class).register();
 
     /** Takes what is at an area's root now as its data, after a person put it on another disk. */
-    static final Operation<Row, GivenArea, Microcopy> ACCEPT = declared("accept_storage_area_data")
-        .input(OperationInput.of(FormSpec.builder().add(VolumeOperations.AREA).build(), GivenArea.class,
-            values -> new GivenArea(values.get(VolumeOperations.AREA))))
+    static final Operation<Row, Accepted, Microcopy> ACCEPT = declared("accept_storage_area_data")
+        .input(OperationInput.of(FormSpec.builder().add(VolumeOperations.AREA).add(FRESH).build(), Accepted.class,
+            values -> new Accepted(values.get(VolumeOperations.AREA), values.get(FRESH))))
         .result(Microcopy.class).register();
 
     static {
-        OperationHandlers.attach(ACCEPT).handle(call -> AreaData.accept(call.subject(),
-            Objects.requireNonNull(Objects.requireNonNull(call.input()).area())));
+        OperationHandlers.attach(ACCEPT).handle(call -> {
+            Accepted input = Objects.requireNonNull(call.input());
+            return AreaData.accept(call.subject(), Objects.requireNonNull(input.area()),
+                Boolean.TRUE.equals(input.fresh()));
+        });
         OperationHandlers.attach(REGISTER).handle(call -> {
             Row server = call.subject();
             Named input = Objects.requireNonNull(call.input());
@@ -115,6 +137,24 @@ final class StorageAreaActions {
     }
 
     private StorageAreaActions() {
+    }
+
+    /** @return the press on a server's page, there while an app or a restore is refused for one of its areas */
+    static @NonNull PanelAction<Row> acceptPlaced() {
+        Microcopy press = HohenheimMicrocopy.HOHENHEIM.of("accept_storage_area_data");
+        return PanelAction.<Row, Microcopy>placesToasting(ACCEPT, ActionPlacement.ROW, said -> said)
+            .confirmation(ConfirmationSpec.builder().title(press).confirmLabel(press)
+                .body(HohenheimMicrocopy.HOHENHEIM.of("accept_storage_area_data_description")).build())
+            .inputValues((server, request) -> {
+                StorageAreas.Area away = AreaData.refusedAreas().get((Integer) server.get(HostModel.ID));
+                return away == null ? Map.of() : Map.of(VolumeOperations.AREA.getName(), away.root());
+            })
+            .hiddenWhenAmong((servers, access) -> {
+                Set<Integer> away = AreaData.refusedAreas().keySet();
+                return server -> server instanceof HeldRow || !away.contains((Integer) server.get(HostModel.ID));
+            })
+            .inlineInRow(false)
+            .build();
     }
 
     private static Operation.@NonNull Builder<Row, Void, Void> declared(@NonNull String id) {

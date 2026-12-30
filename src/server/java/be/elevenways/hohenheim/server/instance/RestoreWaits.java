@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -45,6 +46,9 @@ import java.util.Set;
  * names a database that is not attached to it ({@link #declineToStart}, asked by DeployStartPolicy); the first start
  * lifts the mark ({@link #end}). A variable is named by its key, never its value. Unknown databases (a backup of an
  * older build whose app is gone) hold the app as known ones do: not knowing is no evidence of none.
+ *
+ * The same mark holds an app whose kept folders were on storage that was replaced ({@link #lose}): it is started by
+ * nobody until they are there again, which AreaData looks at on each start and backup ({@link #found}).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -70,11 +74,20 @@ public final class RestoreWaits {
      * @param image     the program it ran then, as its imported image and what that was built over (an application's),
      *                  which its first deploy runs;
      *                  null for every other kind
+     * @param lost      whether its kept folders were not on the storage that took the place of theirs; an app that is
+     *                  only that was restored from nothing, its {@code backupId} 0
      */
     public record Waits(int backupId, @Nullable Instant taken, @Nullable List<UsedDatabase> databases,
-                        @NonNull List<String> variables, ApplicationReleases.@Nullable CarriedImage image) {
+                        @NonNull List<String> variables, ApplicationReleases.@Nullable CarriedImage image,
+                        boolean lost) {
 
-        /** @return whether the app waits at all: it used a database, may have, or a variable of its own names one */
+        private static final Waits FOLDERS_LOST = new Waits(0, null, List.of(), List.of(), null, true);
+
+        private @NonNull Waits withLost(boolean nowLost) {
+            return new Waits(this.backupId, this.taken, this.databases, this.variables, this.image, nowLost);
+        }
+
+        /** @return whether a database holds the app: it used one, may have, or a variable of its own names one */
         public boolean holds() {
             return this.databases == null || !this.databases.isEmpty() || !this.variables.isEmpty();
         }
@@ -117,7 +130,7 @@ public final class RestoreWaits {
         }
         Instant taken = backup.get(InstanceBackupModel.STARTED_AT);
         return new Waits(backup.get(InstanceBackupModel.ID), taken, databases,
-            namingVariables(newId, databases == null ? List.of() : databases, Set.of()), image);
+            namingVariables(newId, databases == null ? List.of() : databases, Set.of()), image, false);
     }
 
     /** Marks the app as waiting for {@code waits}; it never starts by itself from here on. */
@@ -128,11 +141,40 @@ public final class RestoreWaits {
         mark.put("databases", waits.databases() == null ? null
             : waits.databases().stream().map(UsedDatabase::toSummary).toList());
         mark.put("variables", waits.variables());
+        mark.put("lost", waits.lost());
         mark.put("image", waits.image() == null ? null : waits.image().id());
         mark.put("image_reference", waits.image() == null ? null : waits.image().reference());
         mark.put("image_recipe", waits.image() == null ? null : waits.image().recipe());
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
             .assign(InstanceModel.RESTORE_WAITS, Json.line(mark)).updateAll();
+    }
+
+    /** Marks the app as having lost its folders with the storage they were on, beside what it waits for already. */
+    static void lose(int appId) {
+        Row app = Models.get(InstanceModel.class).findById(appId);
+        Waits waits = app == null ? null : stored(app);
+        begin(appId, waits == null ? Waits.FOLDERS_LOST : waits.withLost(true));
+    }
+
+    /** Lifts {@link #lose}: its folders are there; what else it waits for stays. */
+    static void found(int appId) {
+        Row app = Models.get(InstanceModel.class).findById(appId);
+        Waits waits = app == null ? null : stored(app);
+        if (waits != null && waits.backupId() != 0) {
+            begin(appId, waits.withLost(false));
+        } else if (waits != null) {
+            end(appId);
+        }
+    }
+
+    /** @return whether the app's folders were lost with their storage; an unreadable mark holds it by itself */
+    static boolean lost(@NonNull Row app) {
+        try {
+            Waits waits = stored(app);
+            return waits != null && waits.lost();
+        } catch (RuntimeException unreadable) {
+            return false;
+        }
     }
 
     /** Lifts the mark: the app has started once. */
@@ -173,7 +215,8 @@ public final class RestoreWaits {
         String image = Texts.stringOrNull(mark.get("image"));
         return new Waits(backup.intValue(), taken == null ? null : Instant.parse(taken), databases, variables,
             image == null ? null : new ApplicationReleases.CarriedImage(image,
-                Texts.stringOrNull(mark.get("image_reference")), Texts.stringOrNull(mark.get("image_recipe"))));
+                Texts.stringOrNull(mark.get("image_reference")), Texts.stringOrNull(mark.get("image_recipe"))),
+            Boolean.TRUE.equals(mark.get("lost")));
     }
 
     /**
@@ -205,7 +248,8 @@ public final class RestoreWaits {
                 unreadable.getMessage());
             return HohenheimMicrocopy.VIOLATIONS.of("restore_waits_start").withArg("name", nameOf(app));
         }
-        if (waits == null) {
+        // One that only lost its folders is refused by the look for them, which names them (AreaData).
+        if (waits == null || waits.backupId() == 0) {
             return null;
         }
         if (!trigger.pressedByPerson()) {
@@ -277,7 +321,17 @@ public final class RestoreWaits {
 
     /** @return what the app waits for in words, its databases with each one's nearest dump */
     public static @NonNull Microcopy words(@NonNull Row app, @NonNull Waits waits) {
+        return words(app, waits, waits.lost() ? newestBackup(app) : null);
+    }
+
+    /** {@link #words(Row, Waits)} for a list, which read the newest backups of its apps at once. */
+    public static @NonNull Microcopy words(@NonNull Row app, @NonNull Waits waits, @Nullable Row backup) {
         String name = nameOf(app);
+        if (waits.lost()) {
+            return backup == null ? HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_waits_lost").withArg("name", name)
+                : HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_waits_lost_backup").withArg("name", name)
+                    .withArg("backup", codeOf(backup));
+        }
         Microcopy databases;
         if (waits.databases() == null) {
             databases = HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_waits_unknown").withArg("name", name);
@@ -302,6 +356,11 @@ public final class RestoreWaits {
      *         new database, that database attached, the app deployed
      */
     public static @NonNull String next(@NonNull Row app, @NonNull Waits waits) {
+        if (waits.lost()) {
+            Row backup = newestBackup(app);
+            return backup == null ? "database_dump_restore of its newest dump, for a database"
+                : "backup_restore code=" + codeOf(backup);
+        }
         String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf((Object) app.get(
             InstanceModel.ID)));
         String appCode = code == null ? "#" + app.get(InstanceModel.ID) : code;
@@ -339,6 +398,17 @@ public final class RestoreWaits {
             }
         }
         return lines;
+    }
+
+    private static @Nullable Row newestBackup(@NonNull Row app) {
+        int id = app.get(InstanceModel.ID);
+        return Models.get(InstanceBackupModel.class).newestCompleteOfEach(List.of(id)).get(id);
+    }
+
+    private static @NonNull String codeOf(@NonNull Row backup) {
+        int id = backup.get(InstanceBackupModel.ID);
+        return Objects.requireNonNullElse(RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf(id)),
+            "#" + id);
     }
 
     /** @return the apps that wait, oldest first */

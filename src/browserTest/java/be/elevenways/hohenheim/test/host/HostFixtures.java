@@ -179,6 +179,13 @@ public final class HostFixtures {
             new VolumeBackends.Detection(btrfs(), "/fixture/volumes", "fixture: btrfs"));
     }
 
+    /** A server's first storage area as a new server has it: what its data is known by not known yet, nothing away. */
+    public static void newStorage(int serverId) {
+        Models.get(StorageAreaModel.class).find()
+            .where(StorageAreaModel.ID.eq(Models.get(StorageAreaModel.class).firstOf(serverId).get(StorageAreaModel.ID)))
+            .assign(StorageAreaModel.DATA_IDENTITY, null).assign(StorageAreaModel.AWAY_SINCE, null).updateAll();
+    }
+
     /** Withdraw the implicit local host's admission, the state a fresh installation is in. */
     public static void blockLocal() {
         Row row = Models.get(HostModel.class).findById(HostModel.localHostId());

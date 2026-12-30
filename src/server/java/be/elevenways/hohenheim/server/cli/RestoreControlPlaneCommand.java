@@ -152,5 +152,8 @@ public final class RestoreControlPlaneCommand implements OfflineCommand {
             context.warn(warning);
         }
         context.print("Start the server to boot on the restored database.");
+        context.print("On a new or reinstalled server, or a new disk, its apps stay stopped until you say so once: open"
+            + " the server in the panel, press \"Take what is there as its data\" and tick \"This storage is new\"."
+            + " Then restore each app's newest backup as a new app; the attention list names them.");
     }
 }
