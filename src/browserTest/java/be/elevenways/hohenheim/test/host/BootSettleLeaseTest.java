@@ -10,12 +10,22 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.test.support.LeaseObservations;
+import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -43,6 +53,9 @@ class BootSettleLeaseTest {
     private static SqlDatasource datasource;
 
     private static final int HOST = 4242;
+
+    /** A host nobody in this class took before. */
+    private static final int BUSY_HOST = 4243;
 
     @BeforeAll
     static void setUp() throws Exception {
@@ -122,6 +135,74 @@ class BootSettleLeaseTest {
             assertThat(mine.isHeld(HOST))
                 .as("step 5: still borrowed, still returned").isFalse();
         });
+    }
+
+    /**
+     * The starts of one server's apps run beside each other after a boot, each under the server's lease: they share it.
+     * Until 2026-12-30 those that did not take it first waited five seconds and were refused, as if another
+     * controller held the host (daystrom's database server read down, with an alert).
+     */
+    @Test
+    void threadsOfOneControllerShareTheLeaseOfAHost() throws Exception {
+        HostLeases mine = new HostLeases(Leases::of, Leases.DEFAULT_TTL);
+        try {
+            // 1. Eight at once on a host nobody holds: one takes the lease, every one goes on under it.
+            CyclicBarrier together = new CyclicBarrier(8);
+            List<CompletableFuture<Long>> asked = new ArrayList<>();
+            for (int thread = 1; thread <= 8; thread++) {
+                asked.add(started("lease-" + thread, () -> {
+                    together.await(10, TimeUnit.SECONDS);
+                    return mine.requireFence(BUSY_HOST);
+                }));
+            }
+            Set<Long> fences = new HashSet<>();
+            for (CompletableFuture<Long> one : asked) {
+                fences.add(one.get(20, TimeUnit.SECONDS));
+            }
+            assertThat(fences).as("step 1: THE ASSERTION, one lease for all").hasSize(1);
+            mine.release(BUSY_HOST);
+
+            // 2. Two borrow it beside each other and the first one ends: the other keeps it to its own end.
+            CountDownLatch inside = new CountDownLatch(1);
+            CountDownLatch end = new CountDownLatch(1);
+            CompletableFuture<Boolean> second = new CompletableFuture<>();
+            boolean ran = Db.supply(datasource, () -> BootSettle.underBorrowedHostLease(mine, BUSY_HOST, () -> {
+                started("second-borrower", () -> BootSettle.underBorrowedHostLease(mine, BUSY_HOST, () -> {
+                    inside.countDown();
+                    awaited(end);
+                })).whenComplete((settled, failed) -> second.complete(settled));
+                awaited(inside);
+            }));
+            assertThat(ran).as("step 2: the first ran").isTrue();
+            assertThat(Db.supply(datasource, () -> mine.isHeld(BUSY_HOST)))
+                .as("step 2: THE ASSERTION, still held for the second").isTrue();
+            end.countDown();
+            assertThat(second.get(10, TimeUnit.SECONDS)).as("step 2: the second ran").isTrue();
+            assertThat(Db.supply(datasource, () -> mine.isHeld(BUSY_HOST))).as("step 2: and gave it back").isFalse();
+        } finally {
+            Db.run(datasource, mine::releaseAll);
+        }
+    }
+
+    /** Runs the work on a thread of its own, on the class's database. */
+    private static <T> CompletableFuture<T> started(String name, Callable<T> work) {
+        return ThreadWaits.started(name, new AtomicReference<>(), () -> Db.supply(datasource, () -> {
+            try {
+                return work.call();
+            } catch (RuntimeException failed) {
+                throw failed;
+            } catch (Exception failed) {
+                throw new IllegalStateException(failed);
+            }
+        }));
+    }
+
+    private static void awaited(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(10, TimeUnit.SECONDS)).as("the other thread came").isTrue();
+        } catch (InterruptedException interrupted) {
+            throw new IllegalStateException(interrupted);
+        }
     }
 
     /** Runs the call past this controller's wait for the host's lease, which a rival holds. */

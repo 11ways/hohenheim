@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.task;
 
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.task.TaskStart;
 import be.elevenways.zenit.server.task.TaskRuntime;
@@ -17,6 +18,10 @@ import java.util.function.Function;
  * stays true: a run under way is answered RUNNING and joined (TaskService.startOrJoin), or followed by one more run
  * once it ended (TaskService.startOrQueue), never doubled.
  *
+ * AIDEV-NOTE: a start refused for a passing reason is owed until it ran (TaskService.startOrOwe, which logs each
+ * refusal's innermost reason): daystrom 2026-12-30, the first judgement after a reboot was refused once and every app
+ * stayed down 1m40s longer, until the task's own tick.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -26,12 +31,15 @@ public final class OffScheduleRuns {
     }
 
     /**
-     * @param why what asked for the run, for the log line of a refused start
-     * @return STARTED or RUNNING when a run of the task is under way now; UNAVAILABLE when none started, a refused start
-     *         (a client install keeps the task at home) included, which is logged
+     * Has the task run now: a run under way in this process is joined, and one that cannot start for now is asked for
+     * again within seconds until it did.
+     *
+     * @param why what asked for the run, for the log line of a start refused for good
+     * @return STARTED or RUNNING when a run of the task is under way now; UNAVAILABLE when none is: it is owed, or it
+     *         was refused for good (a paused type, a client install keeps the task at home), which is logged
      */
     public static @NonNull TaskStart start(@NonNull Identifier task, @NonNull String why) {
-        return ask(task, why, tasks -> tasks.startOrJoin(task.toString(), null));
+        return ask(task, why, tasks -> tasks.startOrOwe(task.toString()));
     }
 
     /**
@@ -55,7 +63,7 @@ public final class OffScheduleRuns {
         try {
             return start.apply(tasks);
         } catch (RuntimeException refused) {
-            Blast.log("TASKS:", task, "did not start", why, "-", refused.getMessage());
+            Blast.log("TASKS:", task, "did not start", why, "-", AsyncFailures.deepest(refused));
             return TaskStart.UNAVAILABLE;
         }
     }

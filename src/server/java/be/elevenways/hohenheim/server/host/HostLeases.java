@@ -46,7 +46,23 @@ public final class HostLeases {
     private final Duration ttl;
     private final Map<Integer, Hold> held = new ConcurrentHashMap<>();
 
+    /**
+     * Per host what its lease is taken and given back under, so threads of this controller never take it beside each
+     * other.
+     *
+     * AIDEV-NOTE: a lease excludes the threads of its own process too. Two starts of one server that asked at once both
+     * found none held; one took it and kept it, the other waited out {@link #ACQUIRE_WAIT_SECONDS} on it and was refused
+     * as if another controller held the host (daystrom 2026-12-30: a database server read "down and was not started
+     * again", alert included, seconds after its machine came back).
+     */
+    private final Map<Integer, Turn> turns = new ConcurrentHashMap<>();
+
     private record Hold(@NonNull Leases coordinator, @NonNull Lease lease) {}
+
+    /** One host's monitor, and how many borrowers ({@link #borrow}) the lease it holds was taken for; 0 for its own. */
+    private static final class Turn {
+        private int borrowers;
+    }
 
     /** The production identity: one per JVM, over the datasource the models resolve. */
     public static @NonNull HostLeases production() {
@@ -129,16 +145,54 @@ public final class HostLeases {
      * @return true when a hold was released here
      */
     public boolean release(int serverId) {
-        Hold hold = this.held.remove(serverId);
-        if (hold == null) {
-            return false;
+        Turn turn = this.turnOf(serverId);
+        synchronized (turn) {
+            turn.borrowers = 0;
+            Hold hold = this.held.remove(serverId);
+            if (hold == null) {
+                return false;
+            }
+            try {
+                hold.lease().release();
+            } catch (RuntimeException ignored) {
+                // The row (or its whole database) may already be gone; the lease expires anyway.
+            }
+            return true;
         }
-        try {
-            hold.lease().release();
-        } catch (RuntimeException ignored) {
-            // The row (or its whole database) may already be gone; the lease expires anyway.
+    }
+
+    /**
+     * Takes the host's lease for a look, unless this controller holds it for its own work already; borrowers beside
+     * each other share one, given back by the last ({@link #giveBack}).
+     *
+     * @return whether it was borrowed, so the caller owes a {@link #giveBack}
+     * @throws Violations {@code host_lease_unavailable} when a rival controller holds it
+     */
+    public boolean borrow(int serverId) {
+        Turn turn = this.turnOf(serverId);
+        synchronized (turn) {
+            if (!this.isHeld(serverId)) {
+                this.requireFence(serverId);
+            } else if (turn.borrowers == 0) {
+                return false;
+            }
+            turn.borrowers++;
+            return true;
         }
-        return true;
+    }
+
+    /** Ends one {@link #borrow}; the last one releases the lease. */
+    public void giveBack(int serverId) {
+        Turn turn = this.turnOf(serverId);
+        synchronized (turn) {
+            if (turn.borrowers > 0 && --turn.borrowers == 0) {
+                this.release(serverId);
+            }
+        }
+    }
+
+    private @NonNull Turn turnOf(int serverId) {
+        return this.turns.computeIfAbsent(serverId, id -> new Turn());
     }
 
     /**
@@ -170,8 +224,27 @@ public final class HostLeases {
     }
 
     private @Nullable Lease currentLease(int serverId, boolean acquire) {
-        Datasource datasource = currentDatasource();
-        Leases coordinator = this.coordinators.apply(datasource);
+        Leases coordinator = this.coordinators.apply(currentDatasource());
+        Lease live = this.liveLease(serverId, coordinator);
+        if (live != null || !acquire) {
+            return live;
+        }
+        synchronized (this.turnOf(serverId)) {
+            // Another thread may have taken it while this one waited for its turn.
+            live = this.liveLease(serverId, coordinator);
+            if (live != null) {
+                return live;
+            }
+            Lease lease = coordinator.acquire(keyFor(serverId), ACQUIRE_WAIT_SECONDS, this.ttl);
+            if (lease != null) {
+                this.held.put(serverId, new Hold(coordinator, lease));
+            }
+            return lease;
+        }
+    }
+
+    /** @return the lease held over {@code coordinator}, null for none; a dead hold is dropped */
+    private @Nullable Lease liveLease(int serverId, @NonNull Leases coordinator) {
         Hold hold = this.held.get(serverId);
         if (hold != null && hold.coordinator() == coordinator && hold.lease().isHeld()) {
             return hold.lease();
@@ -186,15 +259,7 @@ public final class HostLeases {
                 // the row (or its whole database) no longer exists
             }
         }
-        if (!acquire) {
-            return null;
-        }
-        Lease lease = coordinator.acquire(keyFor(serverId), ACQUIRE_WAIT_SECONDS, this.ttl);
-        if (lease == null) {
-            return null;
-        }
-        this.held.put(serverId, new Hold(coordinator, lease));
-        return lease;
+        return null;
     }
 
     /** The datasource the models resolve right now: the Db scope when one is active. */

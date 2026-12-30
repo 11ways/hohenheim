@@ -26,11 +26,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * The apps that come back by themselves and wait for the database server they are given: each is refused its start, in
@@ -41,9 +40,12 @@ import java.util.Set;
  * automatic bring-back (InstanceService.bringUp) asks the server itself first, and a crash while it does not answer
  * is no crash of the app ({@link #holds}, asked before the crash is counted).
  *
- * AIDEV-NOTE: the waiting state is the one of an app whose folder is away (AreaData): a refused restart with its words.
- * Who waits is kept in memory: a Hohenheim that starts tries every refused restart at its first sweep
- * (RefusedRestarts), which waits here again. A server that could not be asked holds nobody: that is no answer.
+ * AIDEV-NOTE: an app that waits is not in error while the wait is young ({@link Alerts#DOWN_AFTER}): its record goes on
+ * claiming its workload, every read says it waits ({@link #doubtOf}), and its turn is taken again once the server
+ * answers. It read "error" for the seconds a reboot takes before (daystrom 2026-12-30). A wait that lasts becomes the
+ * one of an app whose folder is away (AreaData): a refused restart with its words, told.
+ * Who waits is kept in memory: a Hohenheim that starts tries every claimed workload and every refused restart at its
+ * first sweep, which waits here again. A server that could not be asked holds nobody: that is no answer.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -71,16 +73,25 @@ final class DatabaseWaits {
     private static final class Wait {
 
         private final int engineId;
+
+        /** The database server as a reader knows it. */
+        private final @NonNull String database;
         private final @NonNull Datasource datasource = Db.currentOrDefault();
         private final @NonNull Instant since = Now.instant();
         private final Backoff.@NonNull Attempts attempts = ASKED.attempts();
 
-        /** The apps, each by its link owner: a release's is its application. */
-        private final Set<Integer> apps = new LinkedHashSet<>();
+        /** The apps, each by its link owner (a release's is its application), and when each was last refused. */
+        private final Map<Integer, Instant> apps = new LinkedHashMap<>();
+
+        /** Whether it lasted: its apps are in error from then on, and told. */
         private volatile boolean told;
 
-        private Wait(int engineId) {
+        /** Whether its apps' turns are being taken. */
+        private volatile boolean turning;
+
+        private Wait(int engineId, @NonNull String database) {
             this.engineId = engineId;
+            this.database = database;
         }
     }
 
@@ -94,9 +105,59 @@ final class DatabaseWaits {
         return pool;
     }
 
-    /** @return whether a database server given to the app does not accept connections now, by its own answer */
+    /**
+     * @return whether an app found down is no crash: a database server given to it does not accept connections now, by
+     *         its own answer, or it was held for one and nothing was seen of it since
+     */
     static boolean holds(@NonNull Row app) {
-        return awayOf(app) != null;
+        return standingOf(app) != null || awayOf(app) != null;
+    }
+
+    /** @return whether the app waits here and its wait is too young to be an error */
+    static boolean holdsBriefly(@NonNull Row app) {
+        Wait wait = standingOf(app);
+        return wait != null && !wait.told;
+    }
+
+    /** @return what every read says of an app that waits here instead of what its record claims; null for any other */
+    static @Nullable StatusDoubt doubtOf(@NonNull Row runtime, boolean delegated) {
+        Wait wait = standingOf(runtime);
+        if (wait == null) {
+            return null;
+        }
+        String reader = delegated ? "tenant" : "operator";
+        String database = delegated ? "" : wait.database;
+        return new StatusDoubt(HohenheimMicrocopy.APP_HEALTH.of("waits_for_database"),
+            HohenheimMicrocopy.APP_HEALTH.of("read_waits_for_database").withArg("reader", reader)
+                .withArg("database", database),
+            HohenheimMicrocopy.APP_HEALTH.of("waits_for_database_detail").withArg("reader", reader)
+                .withArg("database", database));
+    }
+
+    /** @return the wait of an app whose record claims a workload it was refused, null when none holds it */
+    private static @Nullable Wait standingOf(@NonNull Row app) {
+        synchronized (WAITS) {
+            for (Map.Entry<String, Wait> one : WAITS.entrySet()) {
+                Instant refused = one.getValue().apps.get(ApplicationReleases.linkOwnerOf(app));
+                if (refused != null && inScope(one) && claimsSince(app, refused)) {
+                    return one.getValue();
+                }
+            }
+        }
+        return null;
+    }
+
+    /** @return whether the wait is one of the database this thread reads, whose records its ids name */
+    private static boolean inScope(Map.@NonNull Entry<String, Wait> wait) {
+        return wait.getKey().equals(ControllerScope.handle(ControllerScope.KIND_INSTANCE, wait.getValue().engineId));
+    }
+
+    /** @return whether the record claims a workload, and nothing started or saw one since the moment */
+    private static boolean claimsSince(@NonNull Row app, @NonNull Instant refused) {
+        Object status = app.get(InstanceModel.STATUS);
+        return (InstanceModel.STATUS_RUNNING.equals(status) || InstanceModel.STATUS_STARTING.equals(status))
+            && !StatusDoubt.answeredAfter(app, InstanceModel.STARTED_AT, refused)
+            && !StatusDoubt.answeredAfter(app, InstanceModel.STATUS_OBSERVED_AT, refused);
     }
 
     /**
@@ -132,23 +193,30 @@ final class DatabaseWaits {
     static @NonNull Violations waiting(@NonNull Row app, @NonNull Row engine) {
         int owner = ApplicationReleases.linkOwnerOf(app);
         int engineId = engine.get(InstanceModel.ID);
+        String database = OwnedInstances.knownAs(engine).said();
         String key = ControllerScope.handle(ControllerScope.KIND_INSTANCE, engineId);
         synchronized (WAITS) {
             Wait wait = WAITS.get(key);
             if (wait == null) {
-                wait = new Wait(engineId);
+                wait = new Wait(engineId, database);
                 WAITS.put(key, wait);
                 askAgain(key, wait);
             }
-            wait.apps.add(owner);
+            // One wait at a time holds an app: the first of its servers that is away.
+            for (Map.Entry<String, Wait> other : WAITS.entrySet()) {
+                if (other.getValue() != wait && inScope(other)) {
+                    other.getValue().apps.remove(owner);
+                }
+            }
+            wait.apps.put(owner, Now.instant());
         }
         Row named = Objects.requireNonNullElse(Models.get(InstanceModel.class).findById(owner), app);
         return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(REFUSAL)
-            .withArg("app", InstanceModel.nameOf(named)).withArg("database", OwnedInstances.knownAs(engine).said()));
+            .withArg("app", InstanceModel.nameOf(named)).withArg("database", database));
     }
 
-    /** @return whether a start was refused for a wait here, which tells the administrators itself once it lasts */
-    static boolean tells(@NonNull RuntimeException refused) {
+    /** @return whether a start was refused for a wait here */
+    static boolean refusedFor(@NonNull RuntimeException refused) {
         return refused instanceof Violations words && words.all().stream()
             .anyMatch(violation -> REFUSAL.equals(violation.message().key()));
     }
@@ -184,15 +252,15 @@ final class DatabaseWaits {
     }
 
     private static void settle(@NonNull Wait wait) {
-        List<Integer> apps;
+        Map<Integer, Instant> apps;
         synchronized (WAITS) {
-            apps = List.copyOf(wait.apps);
+            apps = new LinkedHashMap<>(wait.apps);
         }
         InstanceOperationLock operations = new InstanceService().operations();
         List<Integer> refused = new ArrayList<>();
         List<Integer> over = new ArrayList<>();
-        List<Row> waiting = new ArrayList<>();
-        for (int owner : apps) {
+        List<Row> claiming = new ArrayList<>();
+        for (int owner : apps.keySet()) {
             Row row = InstanceService.poweredRow(owner);
             if (row == null) {
                 over.add(owner);
@@ -203,7 +271,8 @@ final class DatabaseWaits {
                 Row now = InstanceService.poweredRow(owner);
                 if (now != null && InstanceOperationGuard.restartRefused(now)) {
                     refused.add(owner);
-                    waiting.add(now);
+                } else if (now != null && claimsSince(now, apps.get(owner))) {
+                    claiming.add(now);
                 } else {
                     over.add(owner);
                 }
@@ -212,28 +281,55 @@ final class DatabaseWaits {
         Row engine = Models.get(InstanceModel.class).findById(wait.engineId);
         boolean serves = engine == null || servingOf(engine) == InstanceKindHandler.Serving.SERVES;
         synchronized (WAITS) {
-            over.forEach(wait.apps::remove);
+            // One refused again meanwhile goes on waiting, and so does one claiming its workload until it was seen.
+            over.forEach(owner -> wait.apps.remove(owner, apps.get(owner)));
             if (serves) {
-                refused.forEach(wait.apps::remove);
+                refused.forEach(owner -> wait.apps.remove(owner, apps.get(owner)));
             }
         }
-        if (refused.isEmpty()) {
-            return;
-        }
-        if (serves) {
-            Row server = Models.get(HostModel.class).findById(
-                HostModel.canonicalHostId(waiting.getFirst().get(InstanceModel.HOST_ID)));
-            if (server != null) {
-                RemoteFolders.startWaiting(refused, engine == null ? "its database server"
-                    : OwnedInstances.knownAs(engine).said(), server, Instant.EPOCH);
-            }
-            return;
-        }
-        if (!wait.told && Now.instant().isAfter(wait.since.plus(Alerts.DOWN_AFTER))) {
+        if (!serves && Now.instant().isAfter(wait.since.plus(Alerts.DOWN_AFTER))) {
             wait.told = true;
-            waiting.forEach(app -> InstanceOperationGuard.tellRestartRefused(app,
-                HohenheimMicrocopy.VIOLATIONS.of(REFUSAL).withArg("app", InstanceModel.nameOf(app))
-                    .withArg("database", OwnedInstances.knownAs(engine).said())));
+        }
+        if (serves || wait.told) {
+            // Up, or refused once more: a wait that lasted is an error from now on, which its refusal stamps and tells.
+            takeTurns(wait, claiming);
+        }
+        if (serves && !refused.isEmpty()) {
+            Row first = InstanceService.poweredRow(refused.getFirst());
+            Row server = first == null ? null : Models.get(HostModel.class).findById(
+                HostModel.canonicalHostId(first.get(InstanceModel.HOST_ID)));
+            if (server != null) {
+                RemoteFolders.startWaiting(refused, wait.database, server, Instant.EPOCH);
+            }
+        }
+    }
+
+    /** Takes the apps' turns one after another in their start order, unless those of an earlier look are under way. */
+    private static void takeTurns(@NonNull Wait wait, @NonNull List<Row> apps) {
+        if (apps.isEmpty() || wait.turning) {
+            return;
+        }
+        List<Row> ordered = ServerStarts.inStartOrder(apps);
+        wait.turning = true;
+        try {
+            HandlerSupport.inBackground(() -> {
+                try {
+                    InstanceStatusReconciler reconciler = new InstanceStatusReconciler();
+                    for (Row app : ordered) {
+                        try {
+                            reconciler.takeTurn(app.get(InstanceModel.ID), null);
+                        } catch (RuntimeException failed) {
+                            Blast.log("DATABASE WAIT: the turn of", InstanceModel.nameOf(app), "failed -",
+                                failed.getMessage());
+                        }
+                    }
+                } finally {
+                    wait.turning = false;
+                }
+            });
+        } catch (RuntimeException unqueued) {
+            wait.turning = false;
+            throw unqueued;
         }
     }
 }

@@ -235,7 +235,8 @@ final class InstanceOperationGuard {
      * that ran for weeks and crashed.
      *
      * AIDEV-NOTE: a restart cut off because this process stops was not refused: nothing is stamped or sent, the record
-     * goes on claiming its workload, and the next start's sweep brings it back.
+     * goes on claiming its workload, and the next start's sweep brings it back. Nor is one that waits for its database
+     * server an error while that wait is young: {@link DatabaseWaits} starts it, or has it refused here once it lasted.
      *
      * @param from the statuses the restart was attempted from
      * @return whether the refusal was recorded as the record's cause
@@ -255,6 +256,11 @@ final class InstanceOperationGuard {
         if (row == null) {
             return false;
         }
+        if (DatabaseWaits.refusedFor(refused) && DatabaseWaits.holdsBriefly(row)) {
+            return false;
+        }
+        // One that waited long enough to be told and is held once more says nothing new.
+        boolean told = DatabaseWaits.refusedFor(refused) && restartRefused(row);
         boolean recorded = from.contains(row.get(InstanceModel.STATUS));
         if (!recorded && !InstanceModel.STATUS_ERROR.equals(row.get(InstanceModel.STATUS))) {
             return false;
@@ -274,8 +280,7 @@ final class InstanceOperationGuard {
         // Nobody watched this restart: what keeps the workload down must find an operator (R14 U2: it reached none).
         // Sent once the claim is given back, so an operator who reads it and starts the workload is never refused by
         // the restart it is about.
-        // One that waits for its database server is told by that wait, once it lasts: most are over in seconds.
-        if (!DatabaseWaits.tells(refused)) {
+        if (!told) {
             InstanceOperationLock.of(leases).afterRelease(instanceId, () -> tellRestartRefused(row,
                 refused instanceof Violations words && !words.all().isEmpty()
                     ? words.all().getFirst().message() : Microcopy.literal(HohenheimViolations.reasonOf(refused))));
@@ -284,7 +289,7 @@ final class InstanceOperationGuard {
     }
 
     /** Tells the administrators that an app is down and its automatic restart was refused. */
-    static void tellRestartRefused(@NonNull Row app, @NonNull Microcopy reason) {
+    private static void tellRestartRefused(@NonNull Row app, @NonNull Microcopy reason) {
         String said = OwnedInstances.knownAs(app).said();
         Alerts.trySend(NotificationEvents.DEPLOY_FAILED,
             Alerts.about(InstanceModel.MODEL_ID, app.get(InstanceModel.ID)),

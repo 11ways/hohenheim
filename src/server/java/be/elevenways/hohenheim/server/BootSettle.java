@@ -75,22 +75,20 @@ public final class BootSettle {
      */
     public static boolean underBorrowedHostLease(@NonNull HostLeases leases, int serverId,
                                                  @NonNull Runnable body) {
-        boolean alreadyHeld = leases.isHeld(serverId);
-        if (!alreadyHeld) {
-            try {
-                leases.requireFence(serverId);
-            } catch (Violations rivalHolds) {
-                Blast.log("BOOT SETTLE: host", serverId, "is held by another controller;"
-                    + " leaving its interrupted work to the controller that owns it");
-                return false;
-            }
+        boolean borrowed;
+        try {
+            borrowed = leases.borrow(serverId);
+        } catch (Violations rivalHolds) {
+            Blast.log("BOOT SETTLE: host", serverId, "is held by another controller;"
+                + " leaving its interrupted work to the controller that owns it");
+            return false;
         }
         try {
             body.run();
             return true;
         } finally {
-            if (!alreadyHeld) {
-                leases.release(serverId);
+            if (borrowed) {
+                leases.giveBack(serverId);
             }
         }
     }

@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Pace;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.IntStream;
 
 /**
  * THE order in which the apps of one server come back after it started: those with a start order one after another,
@@ -180,7 +182,7 @@ public final class ServerStarts {
         private final Set<Integer> needed = new LinkedHashSet<>();
 
         /** A need that does not serve: its name and why, in its own words. */
-        private record Down(@NonNull String need, @NonNull String reason) {
+        private record Down(@NonNull String need, @NonNull Microcopy reason) {
         }
 
         private Lane(@NonNull InstanceStatusReconciler reconciler, @NonNull List<Placed> ordered,
@@ -347,7 +349,11 @@ public final class ServerStarts {
             Row row = Models.get(InstanceModel.class).findById(id);
             String status = row == null ? "" : String.valueOf((Object) row.get(InstanceModel.STATUS));
             if (!InstanceModel.STATUS_RUNNING.equals(status) && !InstanceModel.STATUS_STARTING.equals(status)) {
-                return new Down(name, status);
+                return new Down(name, Microcopy.literal(status));
+            }
+            if (DatabaseWaits.holdsBriefly(row)) {
+                // It claims to run and waits itself.
+                return new Down(name, HohenheimMicrocopy.APP_HEALTH.of("waits_for_database"));
             }
             InstanceKindHandler kind = InstanceKinds.handlerOf(row);
             if (kind == null) {
@@ -358,7 +364,7 @@ public final class ServerStarts {
                 return null;
             } catch (IOException | RuntimeException failed) {
                 Blast.log("SERVER START:", name, "runs but does not serve -", failed.getMessage());
-                return new Down(name, HohenheimViolations.reasonOf(failed));
+                return new Down(name, Microcopy.literal(HohenheimViolations.reasonOf(failed)));
             }
         }
 
@@ -433,6 +439,13 @@ public final class ServerStarts {
         List<StartOrder.Place> places = new ArrayList<>();
         wheresOf(instances).forEach(where -> places.add(where.place()));
         return places;
+    }
+
+    /** @return the records in the order their server starts them, those without an order as they were given */
+    static @NonNull List<Row> inStartOrder(@NonNull List<Row> instances) {
+        List<StartOrder.Place> places = placesOf(instances);
+        return IntStream.range(0, instances.size()).boxed()
+            .sorted(Comparator.comparing(places::get, StartOrder.STARTS_FIRST)).map(instances::get).toList();
     }
 
     /**

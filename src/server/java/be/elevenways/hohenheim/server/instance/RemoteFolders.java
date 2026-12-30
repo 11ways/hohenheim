@@ -3,7 +3,6 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
-import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
@@ -42,7 +41,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -941,18 +939,12 @@ public final class RemoteFolders {
             }
             return;
         }
-        List<StartOrder.Place> places = ServerStarts.placesOf(waiting);
-        List<Integer> turns = new ArrayList<>();
-        for (int turn = 0; turn < waiting.size(); turn++) {
-            turns.add(turn);
-        }
-        turns.sort(Comparator.comparing(places::get, StartOrder.STARTS_FIRST));
+        List<Row> ordered = ServerStarts.inStartOrder(waiting);
         int serverId = server.get(HostModel.ID);
         String serverName = server.get(HostModel.NAME);
         HandlerSupport.inBackground(() -> {
             InstanceService instances = new InstanceService();
-            for (int turn : turns) {
-                Row app = waiting.get(turn);
+            for (Row app : ordered) {
                 Blast.log("SHARED FOLDER:", what, "is back on", serverName, "- starting", InstanceModel.nameOf(app),
                     "again");
                 InstanceStatusReconciler.redeployHere(instances, app.get(InstanceModel.ID), serverId,

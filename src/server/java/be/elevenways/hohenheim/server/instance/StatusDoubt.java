@@ -44,6 +44,10 @@ public record StatusDoubt(@NonNull Microcopy headline, @NonNull Microcopy read, 
         if (host != null && serverUnread(runtime, host)) {
             return ofServer(host, delegated);
         }
+        StatusDoubt waiting = DatabaseWaits.doubtOf(runtime, delegated);
+        if (waiting != null) {
+            return waiting;
+        }
         if (InstanceStatusReconciler.comingBack(runtime)) {
             return new StatusDoubt(HohenheimMicrocopy.APP_HEALTH.of("coming_back"),
                 HohenheimMicrocopy.APP_HEALTH.of("read_coming_back"),
@@ -88,7 +92,8 @@ public record StatusDoubt(@NonNull Microcopy headline, @NonNull Microcopy read, 
             && !answeredAfter(runtime, InstanceModel.STARTED_AT, since);
     }
 
-    private static boolean answeredAfter(@NonNull Row runtime, @NonNull DateTimeField field, @NonNull Instant since) {
+    /** @return whether the moment stored in the field is after {@code since}; false for a row read without it */
+    static boolean answeredAfter(@NonNull Row runtime, @NonNull DateTimeField field, @NonNull Instant since) {
         Instant at = runtime.has(field.getName()) ? runtime.get(field) : null;
         return at != null && at.isAfter(since);
     }
