@@ -584,12 +584,12 @@ class ProteusAuthGateTest {
             return null;
         }
 
-        /** Whether this response expires the named cookie. */
+        /** Whether this response expires the named cookie: by its age, or by a date long gone, as Undertow writes it. */
         boolean clears(String name) {
             for (String line : this.headers) {
                 if (line.regionMatches(true, 0, "Set-Cookie:", 0, 11)
                         && line.substring(11).trim().startsWith(name + "=")
-                        && line.toLowerCase().contains("max-age=0")) {
+                        && (line.toLowerCase().contains("max-age=0") || line.contains("01-Jan-1970"))) {
                     return true;
                 }
             }

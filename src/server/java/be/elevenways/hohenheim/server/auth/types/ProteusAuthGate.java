@@ -359,7 +359,10 @@ public class ProteusAuthGate implements SiteAuthGate, CredentialOwner, SessionAu
     }
 
     private static @Nullable String[] decodeAcpl(String value) {
-        String[] parts = value.split(":", 3);
+        // A cookie value holding a colon is written between quotes, which the browser sends back and Undertow leaves on.
+        String bare = value.length() > 1 && value.startsWith("\"") && value.endsWith("\"")
+            ? value.substring(1, value.length() - 1) : value;
+        String[] parts = bare.split(":", 3);
         if (parts.length != 3) {
             return null;
         }
