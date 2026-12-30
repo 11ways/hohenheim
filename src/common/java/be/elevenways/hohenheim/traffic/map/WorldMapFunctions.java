@@ -78,10 +78,12 @@ public final class WorldMapFunctions {
             return;
         }
         WorldMapModel model = new WorldMapModel(view.servers(), view.before());
+        model.tellBefore(view.told());
         Watch watch = new Watch(context, model, view, surface, onSummary, onFigures);
         WorldMapDriver driver = new WorldMapDriver(model, view, copy -> copy.resolve(context), colours(surface),
             TextStyle.of(owner), TextStyle.of(surface), Boolean.TRUE.equals(wall), watch);
         owner.setAttachment(DRIVER, driver);
+        watch.driver = driver;
         Surfaces.mount(surface, driver, SurfaceOptions.TRANSPARENT);
         // The link carries this installation's own traffic: the first plate's.
         String server = view.servers().getFirst().key();
@@ -107,6 +109,8 @@ public final class WorldMapFunctions {
 
         private final @NonNull RenderContext context;
         private final @NonNull WorldMapModel model;
+        private final @NonNull WorldMapView view;
+        private @Nullable WorldMapDriver driver;
         private final Map<String, String> names = new HashMap<>();
         private final @NonNull DominoElement surface;
         private final @NonNull LambdaReference1<Object, ?> onSummary;
@@ -119,6 +123,7 @@ public final class WorldMapFunctions {
               @NonNull LambdaReference1<Object, ?> onFigures) {
             this.context = context;
             this.model = model;
+            this.view = view;
             this.surface = surface;
             this.onSummary = onSummary;
             this.onFigures = onFigures;
@@ -130,13 +135,12 @@ public final class WorldMapFunctions {
         @Override
         public void minute(@NonNull String picture) {
             this.picture = picture.isEmpty() ? this.picture : picture;
-            if (!this.ended) {
-                this.tell();
-            }
+            this.tell();
         }
 
         private void tell() {
-            this.onSummary.invoke(this.context, WorldMapSummary.of(this.model, this.names, this.picture, this.ended));
+            this.onSummary.invoke(this.context, WorldMapSummary.of(this.model, this.view, this.names, this.picture,
+                this.ended, this.driver == null ? WorldMapPick.NONE : this.driver.picked()));
         }
 
         @Override
@@ -152,6 +156,15 @@ public final class WorldMapFunctions {
         @Override
         public void fits(float heightPx) {
             this.surface.getStyle().setProperty(FIT_PROPERTY, Math.round(heightPx) + "px");
+        }
+
+        @Override
+        public void pointing(boolean pressable) {
+            if (pressable) {
+                this.surface.setAttribute("data-pressable", "");
+            } else {
+                this.surface.removeAttribute("data-pressable");
+            }
         }
 
         void end() {
@@ -180,6 +193,62 @@ public final class WorldMapFunctions {
         WorldMapDriver driver = owner == null ? null : owner.getAttachment(DRIVER);
         if (driver != null) {
             driver.pause(Boolean.TRUE.equals(paused));
+        }
+    }
+
+    /** Presses a country or a server from outside the picture, or lets go of what is pressed. */
+    @HawkeyeFunction(
+        name = "pick",
+        namespace = "WorldMap",
+        description = "Press a country or a server of the world map, or, with neither, let go of what is pressed",
+        returnType = Void.class,
+        returnsReference = false,
+        arguments = {
+            @Arg(name = "owner", required = true, type = CustomElement.class, expectsReference = false,
+                 description = "The element that watches"),
+            @Arg(name = "surface", required = true, type = DominoElement.class, expectsReference = false,
+                 description = "The surface the picture draws on"),
+            @Arg(name = "country", required = false, type = String.class, expectsReference = false,
+                 description = "The country's code"),
+            @Arg(name = "server", required = false, type = String.class, expectsReference = false,
+                 description = "The server's key")
+        }
+    )
+    public static void pick(@Nullable CustomElement owner, @Nullable DominoElement surface, @Nullable String country,
+                            @Nullable String server) {
+        pick(owner, surface, country != null ? WorldMapPick.country(country)
+            : server != null ? WorldMapPick.server(server) : WorldMapPick.NONE);
+    }
+
+    /** Has the sheet that is open list everything that was stopped, or the latest few again. */
+    @HawkeyeFunction(
+        name = "listEvery",
+        namespace = "WorldMap",
+        description = "Have the open sheet list everything that was stopped, or the latest few again",
+        returnType = Void.class,
+        returnsReference = false,
+        arguments = {
+            @Arg(name = "owner", required = true, type = CustomElement.class, expectsReference = false,
+                 description = "The element that watches"),
+            @Arg(name = "surface", required = true, type = DominoElement.class, expectsReference = false,
+                 description = "The surface the picture draws on"),
+            @Arg(name = "every", required = true, type = Boolean.class, expectsReference = false,
+                 description = "True to list everything")
+        }
+    )
+    public static void listEvery(@Nullable CustomElement owner, @Nullable DominoElement surface,
+                                 @Nullable Boolean every) {
+        WorldMapDriver driver = owner == null ? null : owner.getAttachment(DRIVER);
+        if (driver != null) {
+            pick(owner, surface, driver.picked().listing(Boolean.TRUE.equals(every)));
+        }
+    }
+
+    private static void pick(@Nullable CustomElement owner, @Nullable DominoElement surface, @NonNull WorldMapPick pick) {
+        WorldMapDriver driver = owner == null ? null : owner.getAttachment(DRIVER);
+        if (driver != null && surface != null) {
+            driver.pick(pick);
+            Surfaces.wake(surface);
         }
     }
 
@@ -215,6 +284,7 @@ public final class WorldMapFunctions {
             ThemeColors.resolve(surface, "var(--pl-night-own)"),
             attack, attackText,
             ThemeColors.resolve(surface, "var(--pl-night-ground)"),
-            ThemeColors.resolve(surface, "var(--pl-night-plate)"));
+            ThemeColors.resolve(surface, "var(--pl-night-plate)"),
+            ThemeColors.resolve(surface, "var(--pl-color-primary)"));
     }
 }

@@ -29,6 +29,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -339,6 +340,36 @@ public final class KnownPeople {
     /** @return those of {@link #addresses} where it was somebody the house gave an account, so never a site's alone */
     @NonNull Set<String> houseAddresses() {
         return this.addressesWhere(days -> days.house() != null);
+    }
+
+    /**
+     * How many addresses somebody signed in from within {@link #REMEMBERED_DAYS} days, by country: the ones a refused
+     * country still lets in.
+     *
+     * AIDEV-NOTE: an address the never-ban list spares is never noted here, so of its country "nobody" is not known: it
+     * stands there with null unless another address of it was noted.
+     *
+     * @return null when nobody's sign-in is noted here or the countries' networks are not known
+     */
+    public @Nullable Map<String, @Nullable Long> addressesByCountry() {
+        if (!HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL) || !isStored()
+                || !VisitorCountries.INSTANCE.isKnown()) {
+            return null;
+        }
+        Map<String, @Nullable Long> counted = new HashMap<>();
+        for (String spared : ProtectedVisitors.sparedByHand(NeverBanHostnames.INSTANCE.resolved())) {
+            String country = VisitorCountries.INSTANCE.of(spared.split("/")[0]);
+            if (country != null) {
+                counted.put(country, null);
+            }
+        }
+        for (String address : this.addresses()) {
+            String country = VisitorCountries.INSTANCE.of(address.split("/")[0]);
+            if (country != null) {
+                counted.merge(country, 1L, Long::sum);
+            }
+        }
+        return counted;
     }
 
     private @NonNull Set<String> addressesWhere(@NonNull Predicate<Days> wanted) {

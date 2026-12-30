@@ -9,11 +9,15 @@ import be.elevenways.hohenheim.traffic.ActivityModel.SiteRow;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.math.Easing;
+import be.elevenways.zenit.common.ui.Regions;
 import be.elevenways.zenit.traffic.common.LiveHits;
 import be.elevenways.zenit.traffic.common.StatusClass;
+import be.elevenways.zenit3d.common.backend.Pass;
 import be.elevenways.zenit3d.common.input.InputEvent;
 import be.elevenways.zenit3d.common.motion.Tween;
 import be.elevenways.zenit3d.common.shape.DotBatch;
+import be.elevenways.zenit3d.common.shape.MarkBatch;
+import be.elevenways.zenit3d.common.shape.MarkShape;
 import be.elevenways.zenit3d.common.shape.Picture;
 import be.elevenways.zenit3d.common.shape.RectBatch;
 import be.elevenways.zenit3d.common.shape.Rgba;
@@ -61,7 +65,12 @@ public final class ActivityDriver implements SurfaceDriver {
     static final float BEND = 0.5f;
 
     /** The share of its travel a dot's tail reaches back over. */
-    static final float TRAIL = 0.05f;
+    static final float TRAIL = 0.06f;
+
+    /** The steps of an attack's tail, and how far its mark and the skull where it lands reach. */
+    private static final int TAIL_STEPS = 5;
+    private static final float DIAMOND = 6f;
+    private static final float SKULL = 11f;
 
     /** The straight pieces a guide's curve is drawn in. */
     static final int GUIDE_STEPS = 24;
@@ -103,6 +112,9 @@ public final class ActivityDriver implements SurfaceDriver {
     private static final Microcopy ORIGIN_BOTS = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_bots");
     private static final Microcopy ORIGIN_MORE = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_more");
     private static final Microcopy ORIGIN_OURS = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_ours");
+    private static final Microcopy ORIGIN_COUNTRY = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_country");
+    private static final Microcopy ATTACK_PATH = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_attack_path");
+    private static final Microcopy PICTURE_ATTACKS = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_picture_site_attacks");
     private static final Microcopy ORIGIN_REQUESTS = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_requests");
     private static final Microcopy ORIGIN_TOOLS = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_tools");
     private static final Microcopy ORIGIN_VISITOR = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_visitor");
@@ -139,9 +151,12 @@ public final class ActivityDriver implements SurfaceDriver {
     /**
      * The theme's colours, packed Rgba, resolved once at mount.
      *
-     * @param classes each status class's colour, in its declaration order
+     * @param attack     what an attack is drawn in
+     * @param attackText the same for words, which need more contrast than a shape
+     * @param classes    each status class's colour, in its declaration order
      */
-    public record Colours(int box, int edge, int guide, int text, int muted, @NonNull List<Integer> classes) {
+    public record Colours(int box, int edge, int guide, int text, int muted, int attack, int attackText,
+                          @NonNull List<Integer> classes) {
 
         public Colours {
             classes = List.copyOf(classes);
@@ -168,6 +183,10 @@ public final class ActivityDriver implements SurfaceDriver {
     private final StrokeBatch guides = new StrokeBatch();
     private final RectBatch bars = new RectBatch();
     private final DotBatch dots = new DotBatch(DOTS);
+    /** The attacks on their way, and the skulls where they landed. */
+    private final MarkBatch marks = new MarkBatch(Pass.BLENDED);
+    private final MarkBatch glows = new MarkBatch(Pass.ADDED);
+    private final List<Attack> attacks = new ArrayList<>();
     private final @NonNull TrafficLabels labels;
     private final @NonNull Picture picture;
     private final FrameRest rest = new FrameRest();
@@ -184,6 +203,12 @@ public final class ActivityDriver implements SurfaceDriver {
     private final int[] arriveRow = new int[DOTS];
     private final int[] arriveColour = new int[DOTS];
     private final @Nullable String[] arrivePath = new String[DOTS];
+    /** The attacks waiting to land, and the path of the latest that did at each site row. */
+    private record Attack(int site, float fromX, float fromY, float toX, float toY, double bornMs,
+                          @NonNull String path) {
+    }
+
+    private final @Nullable String[] attackPaths = new String[SITE_ROWS];
     private int arriving;
     /** The rows' height and gap at this frame, and where the site rows stand. */
     private float rowPx = ROW;
@@ -213,7 +238,8 @@ public final class ActivityDriver implements SurfaceDriver {
         this.colours = Objects.requireNonNull(colours, "colours cannot be null");
         this.style = Objects.requireNonNull(style, "style cannot be null");
         this.labels = new TrafficLabels(words, style);
-        this.picture = new Picture(this.boxes, this.guides, this.bars, this.dots, this.labels.batch());
+        this.picture = new Picture(this.boxes, this.guides, this.bars, this.dots, this.glows, this.marks,
+            this.labels.batch());
         this.names = Map.copyOf(names);
         this.strip = strip;
         this.unit = Math.max(1f, style.sizePx() / TYPE_PX);
@@ -271,7 +297,7 @@ public final class ActivityDriver implements SurfaceDriver {
             changed = false;
         }
         // A glow drawn last frame is drawn once more, so its fade ends on its zero, never resting faintly lit.
-        boolean moving = !this.paused && !still && (this.dots.moving() || this.arriving > 0
+        boolean moving = !this.paused && !still && (this.dots.moving() || !this.attacks.isEmpty() || this.arriving > 0
             || this.glowing(surface) || this.lit);
         if (!this.rest.drawOrRest(surface, moving, changed)) {
             return;
@@ -301,6 +327,7 @@ public final class ActivityDriver implements SurfaceDriver {
             this.arrive(surface);
         }
         this.flows(surface, width, rows, still);
+        this.attacks(surface);
         if (withBars) {
             this.bars(0, rows + this.gapPx, width, height - rows - this.gapPx);
         }
@@ -321,7 +348,7 @@ public final class ActivityDriver implements SurfaceDriver {
                 this.shown.minute(described);
             }
         }
-        this.shown.flying(this.dots.flying());
+        this.shown.flying(this.dots.flying() + this.attacks.size());
     }
 
     @Override
@@ -368,8 +395,13 @@ public final class ActivityDriver implements SurfaceDriver {
                 // A dot of a crowded moment flies off the middle of its rows by its lane, on both ends.
                 float lane = flight.lane() * this.rowPx;
                 double born = surface.frameMs() + flight.offsetMs();
+                if (flight.attack()) {
+                    this.attacks.add(new Attack(flight.site(), fromX, this.rowMiddle(flight.origin()) + lane, toX,
+                        this.rowMiddle(flight.site()) + lane, born, flight.path()));
+                    continue;
+                }
                 int colour = this.colours.of(flight.statusClass());
-                this.dots.style(4.5f * u, colour).fade(0.08f, 0.15f).easing(Easing.IN_OUT).bend(BEND).trail(TRAIL)
+                this.dots.style(4.5f * u, colour).fade(0.08f, 0.15f).easing(Easing.IN_OUT).bend(BEND).trail(TRAIL).glow(2.2f)
                     .add(fromX, this.rowMiddle(flight.origin()) + lane, toX, this.rowMiddle(flight.site()) + lane,
                         born, TRAVEL_MS);
                 this.awaitArrival(born + TRAVEL_MS, flight.site(), colour, flight.path());
@@ -410,6 +442,42 @@ public final class ActivityDriver implements SurfaceDriver {
                 this.colours.text, this.colours.muted);
             this.labels.label(this.rate(row), width - 10 * u, y + this.rowPx / 2 + this.style.sizePx() * 0.35f,
                 TextAnchor.RIGHT, this.colours.muted, small);
+        }
+    }
+
+    /** The attacks flying as diamonds with their tails, and landing: the row glows red and a skull stands beside it. */
+    private void attacks(@NonNull Surface surface) {
+        double now = surface.frameMs();
+        float u = this.unit;
+        if (this.paused) {
+            return;
+        }
+        for (int i = this.attacks.size() - 1; i >= 0; i--) {
+            Attack attack = this.attacks.get(i);
+            float share = (float) ((now - attack.bornMs()) / TRAVEL_MS);
+            if (share < 0f) {
+                continue;
+            }
+            if (share >= 1f) {
+                this.attacks.remove(i);
+                if (attack.site() < SITE_ROWS) {
+                    this.attackPaths[attack.site()] = attack.path();
+                    this.pulseColours[attack.site()] = this.colours.attack;
+                    this.pulses[attack.site()].set(1f).to(surface, 0f, PULSE_MS, Easing.OUT);
+                    this.pathFades[attack.site()].set(1f).to(surface, 0f, PATH_MS, Easing.IN);
+                }
+                continue;
+            }
+            for (int step = TAIL_STEPS; step >= 0; step--) {
+                float behind = Math.max(0f, share - step * TRAIL / TAIL_STEPS);
+                DotBatch.along(attack.fromX(), attack.fromY(), attack.toX(), attack.toY(), BEND,
+                    (float) Easing.IN_OUT.at(behind), this.point);
+                float strength = step == 0 ? 1f : 0.35f * (1f - (float) step / (TAIL_STEPS + 1));
+                this.marks.mark(MarkShape.DIAMOND, this.point[0], this.point[1], DIAMOND * u,
+                    Rgba.withAlpha(this.colours.attack, strength));
+            }
+            this.glows.mark(MarkShape.GLOW, this.point[0], this.point[1], DIAMOND * 2.6f * u,
+                Rgba.withAlpha(this.colours.attack, 0.7f));
         }
     }
 
@@ -457,6 +525,7 @@ public final class ActivityDriver implements SurfaceDriver {
             if (!this.pathFades[site].moving(surface)) {
                 asked.clear();
             }
+            this.attackPaths[site] = null;
             asked.merge(Objects.requireNonNull(this.arrivePath[i]), 1, Integer::sum);
             this.shownPaths[site] = ActivityModel.busiestFirst(asked).get(0);
             this.pulseColours[site] = this.arriveColour[i];
@@ -483,10 +552,12 @@ public final class ActivityDriver implements SurfaceDriver {
             this.arrivePath[i] = null;
         }
         this.arriving = 0;
+        this.attacks.clear();
         for (int i = 0; i < SITE_ROWS; i++) {
             this.pulses[i].set(0f);
             this.pathFades[i].set(0f);
             this.shownPaths[i] = null;
+            this.attackPaths[i] = null;
             this.arrivedPaths.get(i).clear();
         }
     }
@@ -503,19 +574,38 @@ public final class ActivityDriver implements SurfaceDriver {
         for (int i = 0; i < sites.size() && i < SITE_ROWS && room > 0; i++) {
             String path;
             int tint;
+            float middle = this.rowTop(i) + SKULL * u;
+            float beside = this.toX - 10 * u;
+            float fading = still ? 0f : this.pathFades[i].at(surface);
+            String attacked = this.attackPaths[i];
+            if (fading > 0f && attacked != null) {
+                this.lit = true;
+                this.marks.mark(MarkShape.SKULL, beside - SKULL * u * 0.8f, middle, SKULL * u,
+                    Rgba.withAlpha(this.colours.attack, Math.min(1f, fading * 1.6f)));
+                beside -= SKULL * 2f * u;
+                this.labels.clip(this.fromX + 10 * u, this.rowTop(i), beside - this.fromX - 10 * u, this.rowPx);
+                this.labels.label(ATTACK_PATH.withArg("path", attacked), beside, this.rowTop(i) + small + 2 * u,
+                    TextAnchor.RIGHT, Rgba.withAlpha(this.colours.attackText, fading), small);
+                this.labels.unclipped();
+                continue;
+            }
+            if (still && this.model.attacks(sites.get(i)) > 0) {
+                // Nothing lands: the skull stands while the minute holds an attack.
+                this.marks.mark(MarkShape.SKULL, beside - SKULL * u * 0.8f, middle, SKULL * u, this.colours.attack);
+                beside -= SKULL * 2f * u;
+            }
             if (still) {
                 path = this.model.busiestPath(sites.get(i));
                 tint = this.colours.muted;
             } else {
-                float shown = this.pathFades[i].at(surface);
-                path = shown > 0f ? this.shownPaths[i] : null;
+                path = fading > 0f ? this.shownPaths[i] : null;
                 this.lit |= path != null;
-                tint = Rgba.withAlpha(this.colours.muted, shown);
+                tint = Rgba.withAlpha(this.colours.muted, fading);
             }
             if (path == null || path.isEmpty()) continue;
             float y = this.rowTop(i);
-            this.labels.clip(this.toX - 10 * u - room, y, room, this.rowPx);
-            this.labels.label(Microcopy.literal(path), this.toX - 10 * u, y + small + 2 * u, TextAnchor.RIGHT, tint,
+            this.labels.clip(this.fromX + 10 * u, y, beside - this.fromX - 10 * u, this.rowPx);
+            this.labels.label(Microcopy.literal(path), beside, y + small + 2 * u, TextAnchor.RIGHT, tint,
                 small);
             this.labels.unclipped();
         }
@@ -570,7 +660,9 @@ public final class ActivityDriver implements SurfaceDriver {
         }
         List<Microcopy> sites = new ArrayList<>();
         for (SiteRow row : this.model.sites()) {
-            sites.add(PICTURE_SITE.withArg("name", this.siteName(row)).withArg("count", this.model.requests(row)));
+            long attacks = this.model.attacks(row);
+            sites.add((attacks > 0 ? PICTURE_ATTACKS.withArg("attacks", attacks) : PICTURE_SITE)
+                .withArg("name", this.siteName(row)).withArg("count", this.model.requests(row)));
         }
         return PICTURE.withArg("visitors", Microcopy.list(origins, ListStyle.UNITS))
             .withArg("sites", Microcopy.list(sites, ListStyle.UNITS));
@@ -603,7 +695,13 @@ public final class ActivityDriver implements SurfaceDriver {
                 yield families.size() <= FAMILIES_NAMED ? list
                     : FAMILIES_MORE.withArg("names", list).withArg("count", families.size() - FAMILIES_NAMED);
             }
-            case ADDRESS, OURS -> ORIGIN_REQUESTS.withArg("count", this.model.hits(origin));
+            case ADDRESS -> {
+                String country = this.model.countryOf(origin);
+                Microcopy requests = ORIGIN_REQUESTS.withArg("count", this.model.hits(origin));
+                yield country == null ? requests
+                    : ORIGIN_COUNTRY.withArg("country", Regions.name(country)).withArg("requests", requests);
+            }
+            case OURS -> ORIGIN_REQUESTS.withArg("count", this.model.hits(origin));
             // Beside rows of their own, the others are counted in their name; alone, the row says their requests.
             case OTHERS -> this.model.origins().stream().anyMatch(each -> each.kind() == OriginKind.ADDRESS) ? null
                 : ORIGIN_REQUESTS.withArg("count", this.model.hits(origin));

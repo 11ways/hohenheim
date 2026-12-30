@@ -80,6 +80,11 @@ public final class VisitorCountries {
         return known == null ? null : known.country();
     }
 
+    /** @return whether every country's networks are here, so an address without a country is in none of them */
+    public boolean isKnown() {
+        return this.table != null;
+    }
+
     /** Reads the countries in the background when they are a day old or not here; one reading at a time. */
     public void refresh() {
         if (!this.isDue() || !this.reading.compareAndSet(false, true)) {

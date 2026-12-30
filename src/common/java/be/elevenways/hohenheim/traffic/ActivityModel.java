@@ -4,9 +4,11 @@ import be.elevenways.hohenheim.traffic.map.StoppedAt;
 import be.elevenways.protoblast.common.http.UserAgentFamily;
 import be.elevenways.protoblast.common.math.Scatter;
 import be.elevenways.hohenheim.traffic.map.HitVerdict;
+import be.elevenways.zenit.traffic.common.HitFacts;
 import be.elevenways.zenit.traffic.common.LiveHit;
 import be.elevenways.zenit.traffic.common.LiveHits;
 import be.elevenways.zenit.traffic.common.LiveSource;
+import be.elevenways.zenit.traffic.common.LiveTally;
 import be.elevenways.zenit.traffic.common.StatusClass;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -111,10 +113,11 @@ public final class ActivityModel {
      * One dot to give birth to: from which row to which row, its answer's class, how long after its frame is drawn it
      * leaves (where in its second the hit was recorded), where across the rows it flies, and the path it asked.
      *
-     * @param lane the share of a row's height the dot leaves and arrives off the rows' middle, 0 on the guide
+     * @param lane   the share of a row's height the dot leaves and arrives off the rows' middle, 0 on the guide
+     * @param attack whether the server judged it an attack and refused it
      */
     public record Flight(int origin, int site, @NonNull StatusClass statusClass, double offsetMs, float lane,
-                         @NonNull String path) {
+                         @NonNull String path, boolean attack) {
     }
 
     /** One second of the window. */
@@ -129,6 +132,10 @@ public final class ActivityModel {
         boolean marksCut;
         final Map<String, Long> sourceRequests = new HashMap<>();
         final Map<String, Integer> addresses = new HashMap<>();
+        /** The country of each visitor among them that has one. */
+        final Map<String, String> countries = new HashMap<>();
+        /** Each source's requests judged an attack. */
+        final Map<String, Long> attacks = new HashMap<>();
         /** The hits of our own servers. */
         int ours;
         final Map<String, Integer> bots = new HashMap<>();
@@ -149,6 +156,8 @@ public final class ActivityModel {
             this.marksCut = false;
             this.sourceRequests.clear();
             this.addresses.clear();
+            this.countries.clear();
+            this.attacks.clear();
             this.ours = 0;
             this.bots.clear();
             this.tools.clear();
@@ -247,7 +256,7 @@ public final class ActivityModel {
                     lane = (Scatter.unit(this.spread++) * 2f - 1f) * LANE_SPREAD;
                     leaves += Scatter.unit(this.spread++) * SPREAD_MS;
                 }
-                this.births.add(new Flight(origin, site, hit.statusClass(), leaves, lane, hit.path()));
+                this.births.add(new Flight(origin, site, hit.statusClass(), leaves, lane, hit.path(), isAttack(hit.facts())));
             }
         }
     }
@@ -426,6 +435,31 @@ public final class ActivityModel {
         return sum;
     }
 
+    /** @return the code of the country a visitor of its own row asks from, null for a group and while not known */
+    public @Nullable String countryOf(@NonNull Origin origin) {
+        String country = null;
+        for (Second second : this.window()) {
+            country = second.countries.getOrDefault(origin.address(), country);
+        }
+        return country;
+    }
+
+    /** @return the window's requests of a site row the server judged an attack and refused */
+    public long attacks(@NonNull SiteRow row) {
+        int index = this.sites.indexOf(row);
+        long sum = 0;
+        for (Second second : this.window()) {
+            for (Map.Entry<String, Long> each : second.attacks.entrySet()) {
+                if (this.siteRowOf(each.getKey()) == index) sum += each.getValue();
+            }
+        }
+        return sum;
+    }
+
+    private static boolean isAttack(@NonNull HitFacts facts) {
+        return HitVerdict.ATTACK.storageKey().equals(facts.verdict());
+    }
+
     /** @return how many distinct visitors without a row of their own the window's drawn hits name */
     public int othersCount() {
         Set<String> others = new HashSet<>();
@@ -472,6 +506,11 @@ public final class ActivityModel {
         second.marks.addAll(source.visitorMarks());
         second.marksCut |= source.marksLeftOut() > 0;
         second.sourceRequests.merge(source.source(), source.requests(), Long::sum);
+        for (LiveTally tally : source.tallies()) {
+            if (isAttack(tally.facts())) {
+                second.attacks.merge(source.source(), tally.count(), Long::sum);
+            }
+        }
         for (LiveHit hit : source.hits()) {
             second.paths.computeIfAbsent(source.source(), any -> new HashMap<>()).merge(hit.path(), 1, Integer::sum);
             OriginKind group = groupOf(hit);
@@ -479,6 +518,9 @@ public final class ActivityModel {
                 second.ours++;
             } else if (group == null) {
                 second.addresses.merge(this.keyOf(hit), 1, Integer::sum);
+                if (hit.facts().origin() != null) {
+                    second.countries.put(this.keyOf(hit), hit.facts().origin());
+                }
             } else {
                 String name = nameOf(Objects.requireNonNull(familyOf(hit.agent())), hit.agent());
                 (group == OriginKind.BOTS ? second.bots : second.tools).merge(name, 1, Integer::sum);

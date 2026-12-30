@@ -17,11 +17,14 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.TreeMap;
 
 /**
  * THE account of whom and what this server stopped: attacks at its sites, failed logins, addresses it banned, what the
@@ -40,12 +43,19 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class StoppedVisitors {
 
     /** The kernel's rules, as the sources name them. */
-    public static final String LISTED = "listed";
-    public static final String COUNTRIES = "countries";
-    public static final String BANNED = "banned";
+    public static final String LISTED = WorldMapView.RULES.get(0);
+    public static final String COUNTRIES = WorldMapView.RULES.get(1);
+    public static final String BANNED = WorldMapView.RULES.get(2);
 
-    /** Packets read since the live pictures were last told, null while no rule was read since. */
-    private static final AtomicReference<@Nullable Long> UNTOLD_PACKETS = new AtomicReference<>();
+    /** Packets read since the live pictures were last told, by rule; a rule not read since is not there. */
+    private static final Map<String, Long> UNTOLD_PACKETS = new TreeMap<>();
+
+    /** How long what was stopped is remembered one by one, and how much of it at most. */
+    private static final Duration REMEMBERED = Duration.ofMinutes(10);
+    private static final int MOST_REMEMBERED = 2_000;
+
+    /** What was stopped lately, oldest first: in memory alone, for a map opened in the middle of an attack. */
+    private static final Deque<WorldMapView.Told> LATELY = new ArrayDeque<>();
 
     private StoppedVisitors() {
     }
@@ -72,15 +82,35 @@ public final class StoppedVisitors {
 
     /** Packets a rule of the kernel dropped since it was last read, none included. */
     public static void inKernel(@NonNull String rule, long packets) {
-        UNTOLD_PACKETS.accumulateAndGet(packets, (before, more) -> before == null ? more : Long.valueOf(before + more));
+        synchronized (UNTOLD_PACKETS) {
+            UNTOLD_PACKETS.merge(rule, packets, Long::sum);
+        }
         count(hit(StoppedAt.KERNEL.storageKey() + '/' + rule, "", "", rule, packets, HitFacts.NONE));
     }
 
-    /** Tells the live pictures what the kernel dropped since they were last told, once a minute; nothing unread. */
+    /** Tells the live pictures what each rule dropped since they were last told, once a minute; nothing unread. */
     public static void tellKernel() {
-        Long packets = UNTOLD_PACKETS.getAndSet(null);
-        if (packets != null) {
-            HohenheimTraffic.live().offer(hit(StoppedAt.KERNEL.storageKey(), "", "", "", packets, HitFacts.NONE));
+        Map<String, Long> read;
+        synchronized (UNTOLD_PACKETS) {
+            read = Map.copyOf(UNTOLD_PACKETS);
+            UNTOLD_PACKETS.clear();
+        }
+        read.forEach((rule, packets) -> HohenheimTraffic.live()
+            .offer(hit(StoppedAt.KERNEL.storageKey() + '/' + rule, "", "", "", packets, HitFacts.NONE)));
+    }
+
+    /** @return what was stopped in the last ten minutes, one by one, oldest first; none of before the last start */
+    public static @NonNull List<WorldMapView.Told> lately() {
+        synchronized (LATELY) {
+            forgetOld();
+            return List.copyOf(LATELY);
+        }
+    }
+
+    private static void forgetOld() {
+        Instant oldest = Now.instant().minus(REMEMBERED);
+        while (!LATELY.isEmpty() && (LATELY.size() > MOST_REMEMBERED || LATELY.getFirst().at().isBefore(oldest))) {
+            LATELY.removeFirst();
         }
     }
 
@@ -91,8 +121,15 @@ public final class StoppedVisitors {
             HitFacts facts = new HitFacts(country, Objects.requireNonNull(place.verdict()).storageKey());
             count(hit(place.storageKey() + '/' + (country == null ? WorldMapView.Place.UNKNOWN : country), ip, method,
                 path, 0, facts));
+            synchronized (LATELY) {
+                LATELY.addLast(new WorldMapView.Told(Now.instant(), place.storageKey(),
+                    country == null ? WorldMapView.Place.UNKNOWN : country, ip, method, path));
+                forgetOld();
+            }
             if (place.live()) {
-                HohenheimTraffic.live().offer(hit(place.storageKey(), ip, method, path, 0, facts));
+                boolean ban = place == StoppedAt.BAN;
+                HohenheimTraffic.live().offer(hit(place.storageKey(),
+                    ban ? new StoppedAt.Banned(ip, path).spelled() : ip, method, ban ? "" : path, 0, facts));
             }
         } catch (RuntimeException untold) {
             Blast.log("STOPPED: what was stopped at", place.storageKey(), "was not counted -", untold.getMessage());

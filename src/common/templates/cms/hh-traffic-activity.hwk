@@ -1,7 +1,8 @@
 {% default t(scope: "traffic_screen") %}
 {% tag HhTrafficActivity {
     /* The live Activity picture (TrafficActivity.watch over ActivityDriver): requests flying as dots from their
-       visitors to their sites, coloured by status class, a site row glowing as one arrives with its path beside it,
+       visitors to their sites, coloured by status class, on a dark card in every theme (an attack a red diamond with a
+       skull where it lands, each visitor's country under its address), a site row glowing as one arrives with its path beside it,
        the legend naming the classes in words, a line saying when the picture last heard and what it left undrawn,
        Pause, and a screen reader told the last minute every ActivitySummary.SPEAK_EVERY seconds (politely, never per
        request). The line, the figures and the picture's own words (its accessible name, every row with its figure)
@@ -215,6 +216,7 @@
                     {% each legend{:} as entry %}
                     <pl-legend-item><span slot="key" class="hh-activity-swatch" style={% "--hh-swatch:" + entry.colour %}></span>{{ entry.label }}</pl-legend-item>
                     {% /each %}
+                    <pl-legend-item data-hh-activity-attack><span slot="key"><hh-map-mark mark="skull"></hh-map-mark></span>{{ t("activity_attack") }}</pl-legend-item>
                 </pl-legend>
                 <span class="hh-activity-line" data-hh-activity-line>{{ summary{:} == null ? t("activity_waiting")
                     : (summary{:}.ended ? (tv ? t("activity_tv_ended") : t("activity_ended"))
@@ -232,7 +234,7 @@
                 {% /if %}
             </div>
             <div class="hh-activity-pictures">
-            <pl-card data-hh-activity-picture>
+            <pl-card tone="dark" data-hh-activity-picture>
                 {% if !tv %}
                 <pl-card-header>
                     <pl-card-title>{{ t("activity_requests") }}</pl-card-title>

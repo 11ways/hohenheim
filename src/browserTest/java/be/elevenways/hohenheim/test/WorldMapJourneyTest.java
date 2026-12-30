@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hawkeye.common.form.FormChanges;
 import be.elevenways.hawkeye.testSupport.PristineBrowserContext;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -116,20 +117,68 @@ class WorldMapJourneyTest extends HohenheimTestBase {
                 null, new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));
             assertThat(page.locator("[data-hh-map-attacks] [data-country=PK]").textContent())
                 .as("step 2b: the ban under its country").contains("1 banned");
+
+            // 2c. Its row opens the sheet of the country, the keyboard on Close: what it did there and whether anybody
+            //     signed in from it, with a way to refuse it that changes nothing by itself.
             page.setViewportSize(1440, 1105);
-            page.waitForTimeout(700);
-            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/world-map-1440.png")));
+            page.locator("[data-hh-map-attacks] [data-country=PK] button").first().press("Enter");
+            page.waitForSelector("[data-hh-map-sheet=country]");
+            page.waitForCondition(() -> Boolean.TRUE.equals(page.evaluate(
+                "() => document.activeElement?.closest('[data-hh-sheet-close]') != null")));
+            page.waitForTimeout(1_500);
+            assertThat(page.evaluate("() => document.activeElement?.closest('[data-hh-sheet-close]') != null"))
+                .as("step 2c: the keyboard stays there while the sheet counts on").isEqualTo(true);
+            String sheet = page.locator("[data-hh-map-sheet]").textContent();
+            assertThat(sheet).as("step 2c: what was stopped of it").contains("Pakistan").contains("1 address banned")
+                .contains("1 stopped at the door").contains(SCANNER).contains("SSH sign-in, unknown name");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/world-map-country.png")));
+            page.locator("[data-hh-sheet-every]").click();
+            page.waitForCondition(() -> page.locator(".hh-map-told-line").count() > 4);
+            String refuse = page.locator("[data-hh-sheet-refuse-everywhere]").getAttribute("href");
+            List<String> refusedBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.REFUSED_COUNTRIES);
+
+            // 2d. Close gives the keyboard back to the row; the server's own button opens its sheet.
+            click("[data-hh-sheet-close]");
+            page.waitForCondition(() -> Boolean.TRUE.equals(page.evaluate(
+                "() => document.activeElement?.closest('[data-country=PK]') != null")));
+            page.locator("[data-hh-map-plate] button").first().press("Enter");
+            page.waitForSelector("[data-hh-map-sheet=server]");
+            assertThat(page.locator("[data-hh-sheet-kernel]").textContent()).as("step 2d: each rule by itself")
+                .contains("1,234 packets a minute").contains("listed networks 1,234");
+            assertThat(page.locator("[data-hh-sheet-from]").textContent()).as("step 2d: who asks it")
+                .contains("United States");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/world-map-server.png")));
+            click("[data-hh-sheet-close]");
+            page.waitForSelector("[data-hh-map-attacks]");
+            String map = page.url();
+
+            // 2e. The way to refuse it opens the setting with the country added, unsaved.
+            navigateToApp(refuse);
+            waitForHydration();
+            page.waitForSelector("form.cms-settings-main[" + FormChanges.UNSAVED_ATTRIBUTE + "]");
+            assertThat(page.locator("[data-cms-setting]",
+                new Page.LocatorOptions().setHasText("Countries refused entirely")).textContent())
+                .as("step 2e: filled in").contains("Pakistan");
+            assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.REFUSED_COUNTRIES))
+                .as("step 2e: nothing written").isEqualTo(refusedBefore);
+            page.locator("[data-cms-setting]", new Page.LocatorOptions().setHasText("Countries refused entirely"))
+                .scrollIntoViewIfNeeded();
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/world-map-refuse.png")));
+            page.onceDialog(com.microsoft.playwright.Dialog::accept);
+            page.navigate(map);
+            waitForHydration();
+            page.waitForSelector("[data-hh-map-rate]", new Page.WaitForSelectorOptions().setTimeout(WAIT.toMillis()));
 
             // The visitor of the next steps asks for secret files too, and is to stay.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.BANS_ENABLED, false);
 
-            // 3. Pause holds the picture; the request sent meanwhile is counted once it moves again.
+            // 3. On the page opened anew, Pause holds the picture; the request sent meanwhile is counted once it moves again.
             click("[data-hh-map-pause]");
             assertText("[data-hh-map-pause]", "Resume", "step 3: paused");
             fixture.request(fixture.siteA, "/ok", known);
             click("[data-hh-map-pause]");
             page.waitForFunction("() => document.querySelector('" + SURFACE + "').getAttribute('aria-label')"
-                + ".includes('United States: 2, attacks: 1.')", null, new Page.WaitForFunctionOptions()
+                + ".includes('United States: 1.')", null, new Page.WaitForFunctionOptions()
                 .setTimeout(WAIT.toMillis()));
 
             // 4. Less motion: the surface follows the preference, and an attack lands with nothing flying.
@@ -137,7 +186,7 @@ class WorldMapJourneyTest extends HohenheimTestBase {
             page.waitForFunction("() => document.querySelector('" + SURFACE + "').hasAttribute("
                 + "'data-3d-reduced-motion')");
             fixture.requestUnserved("nobody.map.test", "/.git/config", known);
-            page.waitForFunction("() => document.querySelector('[data-hh-map-latest] .hh-map-line').textContent.includes('/.git/config')",
+            page.waitForFunction("() => document.querySelector('[data-hh-map-latest] .hh-map-line')?.textContent.includes('/.git/config')",
                 null, new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));
             assertThat(((Number) page.evaluate("() => document.querySelector('" + SURFACE + "').flyingMarks3d"))
                 .intValue()).as("step 4: nothing flies").isZero();

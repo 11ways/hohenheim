@@ -96,12 +96,14 @@
 # their own: a page loads less, all files together are 2 to 3% bigger. The compile has also become denser since.
 # 2026-12-30 raised: the world map (its driver, view and figures, cms.hohenheim.js +36 KB raw) and the card of who sees a
 # linked server: cms.hohenheim.js raw 1117149 -> 1126502, gzip 224838 -> 236305. The other files are measured anew.
+# 2026-12-31 raised: the sheets of the world map, a press on it and the attacks in Activity: cms.hohenheim.js raw
+# 1126502 -> 1180736, gzip 236305 -> 249326.
 cms.js.raw=2639220 measured=2513542
 cms.js.gzip=781659 measured=744437
 cms.app.js.raw=1804603 measured=1718669
 cms.app.js.gzip=491215 measured=467823
-cms.hohenheim.js.raw=1182828 measured=1126502
-cms.hohenheim.js.gzip=248121 measured=236305
+cms.hohenheim.js.raw=1239773 measured=1180736
+cms.hohenheim.js.gzip=261793 measured=249326
 cms.plumage.js.raw=1598951 measured=1522810
 cms.plumage.js.gzip=368128 measured=350598
 cms.plumage-calendar.js.raw=148853 measured=141764

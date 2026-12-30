@@ -21,9 +21,9 @@ public enum StoppedAt implements StorageKeyed {
     SSH("ssh", HitVerdict.ATTACK, true),
     /** A request or a connection of an address banned before, refused by the proxy. */
     DOOR("door", HitVerdict.DOOR, true),
-    /** An address banned over what it did here; its hit has the ban's hours in the method's place. */
+    /** An address banned over what it did here; its hit has the ban's hours in the method's place ({@link Banned}). */
     BAN("ban", HitVerdict.BANNED, true),
-    /** What the kernel dropped: packets, in the place of the bytes, one hit for each reading. */
+    /** What the kernel dropped: packets, in the place of the bytes, one hit for each reading of a rule. */
     KERNEL("kernel", null, true);
 
     /** The path an SSH login under a name this server does not have is told with, and any other. */
@@ -45,6 +45,21 @@ public enum StoppedAt implements StorageKeyed {
         return this.key;
     }
 
+    /**
+     * Who was banned and why, told in the visitor's place of a live hit: whoever is shown no visitors is told neither.
+     */
+    public record Banned(@NonNull String visitor, @NonNull String reason) {
+
+        public @NonNull String spelled() {
+            return this.visitor + ' ' + this.reason;
+        }
+
+        static @NonNull Banned parse(@NonNull String spelled) {
+            int space = spelled.indexOf(' ');
+            return space < 0 ? new Banned(spelled, "") : new Banned(spelled.substring(0, space), spelled.substring(space + 1));
+        }
+    }
+
     /** @return what a hit of it is judged, null for one that is nobody's request */
     public @Nullable HitVerdict verdict() {
         return this.verdict;
@@ -57,6 +72,18 @@ public enum StoppedAt implements StorageKeyed {
 
     /** @return the place a live frame's source names, null for a site's own source */
     public static @Nullable StoppedAt ofSource(@NonNull String source) {
-        return BlastCollection.first(values(), place -> place.live && place.key.equals(source));
+        int slash = source.indexOf('/');
+        String named = slash < 0 ? source : source.substring(0, slash);
+        return BlastCollection.first(values(), place -> place.live && place.key.equals(named));
+    }
+
+    /** @return the kernel's rule a source names after its place, empty when it names none */
+    static @NonNull String ruleOf(@NonNull String source) {
+        return source.substring(source.indexOf('/') + 1);
+    }
+
+    /** @return the place of this storage key */
+    static @Nullable StoppedAt ofKey(@NonNull String key) {
+        return BlastCollection.first(values(), place -> place.key.equals(key));
     }
 }

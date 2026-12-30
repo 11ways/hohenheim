@@ -10,6 +10,7 @@ import be.elevenways.zenit.traffic.common.HitFacts;
 import be.elevenways.zenit.traffic.common.LiveHit;
 import be.elevenways.zenit.traffic.common.LiveHits;
 import be.elevenways.zenit.traffic.common.LiveSource;
+import be.elevenways.zenit.traffic.common.LiveTally;
 import be.elevenways.zenit.traffic.common.StatusClass;
 import be.elevenways.zenit3d.common.surface.SurfaceOptions;
 import be.elevenways.zenit3d.common.text.TextStyle;
@@ -17,6 +18,7 @@ import be.elevenways.zenit3d.server.OffscreenSurface;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -70,16 +72,16 @@ class ActivityModelTest {
 
         List<Flight> flights = model.takeBirths();
         assertEquals(7, flights.size(), "step 2: a dot for every hit the frame carries");
-        assertEquals(new Flight(0, 0, StatusClass.SUCCESS, 0, 0f, "/a"), flights.get(0), "step 2: the person to site 2");
-        assertEquals(new Flight(0, 0, StatusClass.SUCCESS, 200, 0f, "/a"), flights.get(2),
+        assertEquals(new Flight(0, 0, StatusClass.SUCCESS, 0, 0f, "/a", false), flights.get(0), "step 2: the person to site 2");
+        assertEquals(new Flight(0, 0, StatusClass.SUCCESS, 200, 0f, "/a", false), flights.get(2),
             "step 2: born where in its second the hit was recorded, a tenth of a second apart: on the guide");
-        assertEquals(new Flight(2, 0, StatusClass.SUCCESS, 400, 0f, "/robots.txt"), flights.get(3),
+        assertEquals(new Flight(2, 0, StatusClass.SUCCESS, 400, 0f, "/robots.txt", false), flights.get(3),
             "step 2: the bot from its row");
-        assertEquals(new Flight(3, 0, StatusClass.SUCCESS, 500, 0f, "/health"), flights.get(4),
+        assertEquals(new Flight(3, 0, StatusClass.SUCCESS, 500, 0f, "/health", false), flights.get(4),
             "step 2: the script from its row");
-        assertEquals(new Flight(1, 1, StatusClass.CLIENT_ERROR, 900, 0f, "/x"), flights.get(5),
+        assertEquals(new Flight(1, 1, StatusClass.CLIENT_ERROR, 900, 0f, "/x", false), flights.get(5),
             "step 2: the refused person to site 1, in the refused class");
-        assertEquals(new Flight(3, 2, StatusClass.CLIENT_ERROR, 0, 0f, "/"), flights.get(6),
+        assertEquals(new Flight(3, 2, StatusClass.CLIENT_ERROR, 0, 0f, "/", false), flights.get(6),
             "step 2: a name nobody serves to its own row");
         assertTrue(model.takeBirths().isEmpty(), "step 2: a dot is handed over once");
 
@@ -360,7 +362,8 @@ class ActivityModelTest {
         ActivityModel model = new ActivityModel(true, UNSERVED, List.of("1", "2"));
         float[] fit = {-1f};
         ActivityDriver driver = new ActivityDriver(model, copy -> "w" + copy.key(), new ActivityDriver.Colours(
-            0x202020FF, 0x404040FF, 0x303030FF, 0xFFFFFFFF, 0xAAAAAAFF, List.of(1, 2, 3, 4, 5, 6)), TextStyle.DEFAULT,
+            0x202020FF, 0x404040FF, 0x303030FF, 0xFFFFFFFF, 0xAAAAAAFF, 0xFF0000FF, 0xFF8080FF,
+            List.of(1, 2, 3, 4, 5, 6)), TextStyle.DEFAULT,
             Map.of("1", "site.test", "2", "two.test"), false, new ActivityDriver.Shown() {
                 @Override
                 public void minute(String picture) {
@@ -468,10 +471,44 @@ class ActivityModelTest {
         return named;
     }
 
+    @Test
+    void anAttackFliesAsAMarkOfItsOwnAndAVisitorHasItsCountry() {
+        ActivityModel model = new ActivityModel(true, UNSERVED, List.of("1", "2"));
+        List<String> minutes = new ArrayList<>();
+        int[] flying = {-1};
+        ActivityDriver driver = driver(model, minutes, flying);
+        OffscreenSurface surface = new OffscreenSurface(320, 200, SurfaceOptions.TRANSPARENT);
+        driver.attach(surface);
+        try {
+            // 1. An attack from Pakistan: its flight is one, its site's row counts it, its visitor's row names the country.
+            HitFacts attack = new HitFacts("PK", HitVerdict.ATTACK.storageKey());
+            LiveHit hit = new LiveHit(SECOND * 1_000, "GET", "/.env", 404, 10, "", 7, "203.0.113.7", attack);
+            List<Long> classes = new ArrayList<>(Collections.nCopies(StatusClass.values().length, 0L));
+            classes.set(StatusClass.CLIENT_ERROR.ordinal(), 1L);
+            driver.offer(new LiveHits(SECOND, List.of(new LiveSource("2", 1, 10, classes, List.of(hit), List.of(7), 0,
+                List.of(new LiveTally(attack, 1))))));
+            surface.setFrameMs(1_000);
+            driver.frame(surface);
+            assertEquals("PK", model.countryOf(model.origins().getFirst()), "step 1: where it asks from");
+            assertEquals(1L, model.attacks(model.sites().getFirst()), "step 1: counted at its site");
+            assertEquals(1, flying[0], "step 1: on its way");
+
+            // 2. It lands: the row glows and nothing is left on its way.
+            surface.setFrameMs(1_000 + ActivityDriver.TRAVEL_MS + 50);
+            driver.frame(surface);
+            assertEquals(0, flying[0], "step 2: landed");
+            assertTrue(driver.glow(0, surface) > 0.9f, "step 2: its row glows");
+        } finally {
+            driver.detach();
+            surface.dispose();
+        }
+    }
+
     /** @return a driver of the model wording each copy by its key, telling the minutes and dots it shows */
     private static ActivityDriver driver(ActivityModel model, List<String> minutes, int[] flying) {
         return new ActivityDriver(model, copy -> "w" + copy.key(), new ActivityDriver.Colours(0x202020FF, 0x404040FF,
-            0x303030FF, 0xFFFFFFFF, 0xAAAAAAFF, List.of(1, 2, 3, 4, 5, 6)), TextStyle.DEFAULT,
+            0x303030FF, 0xFFFFFFFF, 0xAAAAAAFF, 0xFF0000FF, 0xFF8080FF,
+            List.of(1, 2, 3, 4, 5, 6)), TextStyle.DEFAULT,
             Map.of("1", "site.test", "2", "two.test"), false, new ActivityDriver.Shown() {
                 @Override
                 public void minute(String picture) {

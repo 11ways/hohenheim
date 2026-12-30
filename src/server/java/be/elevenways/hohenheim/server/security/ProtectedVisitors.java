@@ -206,9 +206,7 @@ public final class ProtectedVisitors {
         }
         UpdateSystemIpAddresses.ensureDiscovered();
         ranges.addAll(serversIn(UpdateSystemIpAddresses.held()));
-        List<String> known = new ArrayList<>(neverBan());
-        known.addAll(NeverBanHostnames.INSTANCE.keys().stream().sorted().toList());
-        for (String entry : known) {
+        for (String entry : sparedByHand(NeverBanHostnames.INSTANCE.keys())) {
             IpRanges.Range range = IpLiterals.entryRange(entry.trim());
             if (range != null) {
                 ranges.add(IpLiterals.cidr(vetoed(range)));
@@ -217,6 +215,13 @@ public final class ProtectedVisitors {
         ranges.addAll(serversIn(LinkedServerHostnames.INSTANCE.keys()));
         ranges.addAll(serversIn(NeededServers.INSTANCE.keys()));
         return List.copyOf(ranges);
+    }
+
+    /** @return the never-ban list as addresses and networks, its names by {@code named}, the addresses they stand at */
+    static @NonNull List<String> sparedByHand(@NonNull Set<String> named) {
+        List<String> known = new ArrayList<>(neverBan());
+        known.addAll(named.stream().sorted().toList());
+        return known;
     }
 
     /** @return what these entries of servers spare outside the local networks, in a stable order */

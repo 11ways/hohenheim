@@ -43,6 +43,9 @@ public final class WorldMapModel {
     static final double SINGLES = 1.5;
     static final double TENS = 15;
 
+    /** How much of what was stopped in the ten minutes is kept one by one, for the sheets. */
+    static final int TOLD = 1_000;
+
     /** How many flights may wait to be drawn; past it a hidden page's oldest are landed unseen. */
     static final int WAITING = 400;
 
@@ -52,13 +55,46 @@ public final class WorldMapModel {
         final SecondCounts requests = new SecondCounts(MINUTE);
         final SecondCounts attacks = new SecondCounts(MINUTE);
         final SecondCounts door = new SecondCounts(MINUTE);
-        /** Packets the kernel dropped in the last minute read; null while nothing read them. */
-        @Nullable Long kernel;
+        /** What was stopped there in the last ten minutes. */
+        final Stopped lately = new Stopped();
+        /** Packets the kernel dropped by rule in the last minute read; empty while nothing read them. */
+        final Map<String, Long> kernel = new HashMap<>();
+        long kernelSecond = Long.MIN_VALUE;
         long kernelSince;
 
         Plate(WorldMapView.@NonNull Server server) {
             this.server = server;
-            this.kernel = server.kernelMinute();
+            if (server.kernelMinute() != null) {
+                server.kernelMinute().forEach(read -> this.kernel.put(read.rule(), read.count()));
+            }
+        }
+
+        /** @return the packets of every rule in the last minute read; null while nothing read them */
+        @Nullable Long packets() {
+            return this.kernel.isEmpty() ? null
+                : Long.valueOf(this.kernel.values().stream().mapToLong(Long::longValue).sum());
+        }
+    }
+
+    /** What was stopped in the last ten minutes: attacks refused, banned addresses at the door, addresses banned. */
+    static final class Stopped {
+        final SecondCounts refused = new SecondCounts(ATTACKS_SECONDS);
+        final SecondCounts door = new SecondCounts(ATTACKS_SECONDS);
+        final SecondCounts banned = new SecondCounts(ATTACKS_SECONDS);
+
+        void add(WorldMapView.@NonNull Before minute) {
+            this.refused.add(minute.second(), minute.attacks());
+            this.door.add(minute.second(), minute.door());
+            this.banned.add(minute.second(), minute.banned());
+        }
+
+        void add(long second, @NonNull HitVerdict verdict) {
+            switch (verdict) {
+                case ATTACK -> this.refused.add(second, 1);
+                case DOOR -> this.door.add(second, 1);
+                case BANNED -> this.banned.add(second, 1);
+                case OWN -> { }
+            }
         }
     }
 
@@ -67,8 +103,7 @@ public final class WorldMapModel {
         final @NonNull String code;
         final SecondCounts ordinary = new SecondCounts(MINUTE);
         final SecondCounts judged = new SecondCounts(MINUTE);
-        final SecondCounts attacks = new SecondCounts(ATTACKS_SECONDS);
-        final SecondCounts banned = new SecondCounts(ATTACKS_SECONDS);
+        final Stopped lately = new Stopped();
         /** Per server, the ordinary requests its next dot still waits to be filled with. */
         final Map<String, Owed> owed = new HashMap<>();
         long lastSecond = Long.MIN_VALUE;
@@ -82,6 +117,8 @@ public final class WorldMapModel {
     /** What one country sends one server. */
     static final class Owed {
         final SecondCounts sent = new SecondCounts(MINUTE);
+        /** Every request a site of it answered, the attacks among them. */
+        final SecondCounts asked = new SecondCounts(MINUTE);
         long waiting;
     }
 
@@ -100,8 +137,14 @@ public final class WorldMapModel {
                  int weight, double offsetMs, @Nullable LiveHit hit, @Nullable StoppedAt place) {
     }
 
-    /** What landed judged, as the page's ticker tells it; {@code place} is null for a request a site answered. */
-    record Event(@NonNull Instant at, @NonNull String country, @NonNull HitVerdict verdict, @NonNull String server,
+    /**
+     * What landed judged, as the page tells it; {@code place} is null for a request a site answered.
+     *
+     * @param key    its own, among all this model tells
+     * @param server the key of the server it reached
+     */
+    record Event(long key, @NonNull Instant at, @NonNull String country, @NonNull HitVerdict verdict,
+                 WorldMapView.@NonNull Server server,
                  @Nullable StoppedAt place, @NonNull String method, @NonNull String asked, @Nullable String visitor) {
     }
 
@@ -111,6 +154,9 @@ public final class WorldMapModel {
     private final Map<List<String>, SecondCounts> own = new LinkedHashMap<>();
     /** The newest first, by when each happened: one second's land together, in no order of their own. */
     private final List<Event> events = new ArrayList<>();
+    /** Everything judged of the last ten minutes that was told one by one, before the page opened too; newest first. */
+    private final List<Event> told = new ArrayList<>();
+    private long tellings;
     private List<Birth> births = new ArrayList<>();
     private long first = Long.MIN_VALUE;
     private long latest = Long.MIN_VALUE;
@@ -126,9 +172,35 @@ public final class WorldMapModel {
         this(servers);
         this.knowsBefore = before != null;
         for (WorldMapView.Before minute : before == null ? List.<WorldMapView.Before>of() : before) {
-            Lane lane = this.lane(minute.country());
-            lane.attacks.add(minute.second(), minute.attacks());
-            lane.banned.add(minute.second(), minute.banned());
+            this.lane(minute.country()).lately.add(minute);
+            Plate plate = this.plates.get(minute.server());
+            if (plate != null) {
+                plate.lately.add(minute);
+            }
+        }
+    }
+
+    /** Takes what was stopped one by one before the page opened, oldest first, at the first plate's server. */
+    void tellBefore(@NonNull List<WorldMapView.Told> before) {
+        WorldMapView.Server server = this.plates.values().iterator().next().server;
+        for (WorldMapView.Told each : before) {
+            StoppedAt place = StoppedAt.ofKey(each.place());
+            if (place != null && place.verdict() != null) {
+                this.tell(this.told, TOLD, new Event(this.tellings++, each.at(), each.country(), place.verdict(),
+                    server, place == StoppedAt.SITE ? null : place, each.method(), each.asked(), each.visitor()));
+            }
+        }
+    }
+
+    /** Keeps an event in a list of the newest first, by when each happened. */
+    private void tell(@NonNull List<Event> events, int most, @NonNull Event event) {
+        int newer = 0;
+        while (newer < events.size() && events.get(newer).at().isAfter(event.at())) {
+            newer++;
+        }
+        events.add(newer, event);
+        if (events.size() > most) {
+            events.removeLast();
         }
     }
 
@@ -147,13 +219,20 @@ public final class WorldMapModel {
         long second = frame.second();
         if (this.first == Long.MIN_VALUE) {
             this.first = second;
+            // From here on the frames tell it themselves.
+            this.told.removeIf(event -> event.at().getEpochSecond() >= second);
         }
         this.latest = Math.max(this.latest, second);
         Map<String, Long> ordinary = new LinkedHashMap<>();
         for (LiveSource source : frame.sources()) {
             StoppedAt place = StoppedAt.ofSource(source.source());
             if (place == StoppedAt.KERNEL) {
-                plate.kernel = source.bytesSent();
+                if (second - plate.kernelSecond > 5 || plate.kernelSecond == Long.MIN_VALUE) {
+                    // A new minute's reading: a rule that is not read any more is gone.
+                    plate.kernel.clear();
+                }
+                plate.kernelSecond = second;
+                plate.kernel.merge(StoppedAt.ruleOf(source.source()), source.bytesSent(), Long::sum);
                 plate.kernelSince += source.bytesSent();
                 continue;
             }
@@ -219,6 +298,9 @@ public final class WorldMapModel {
             birth = new Birth(plate, null, from, verdict, 1, offset(hit, second), hit, place);
         } else {
             Lane lane = this.lane(countryOf(facts));
+            if (place == null) {
+                lane.owed.computeIfAbsent(plate.server.key(), key -> new Owed()).asked.add(second, 1);
+            }
             if (verdict != HitVerdict.BANNED) {
                 // A ban is told beside the attack it was earned with, never as one more.
                 lane.judged.add(second, 1);
@@ -240,6 +322,7 @@ public final class WorldMapModel {
         lane.lastSecond = second;
         Owed owed = lane.owed.computeIfAbsent(plate.server.key(), key -> new Owed());
         owed.sent.add(second, count);
+        owed.asked.add(second, count);
         owed.waiting += count;
         // Over ten seconds at least: a first second alone says nothing of a rate.
         double perSecond = (double) owed.sent.sum(second) / Math.max(10, Math.min(MINUTE, this.heard()));
@@ -271,28 +354,23 @@ public final class WorldMapModel {
             }
             case BANNED -> {
                 this.bannedSince++;
-                lane.banned.add(second, 1);
             }
             case DOOR -> {
                 birth.to().door.add(second, 1);
                 this.doorSince++;
             }
         }
-        if (verdict != HitVerdict.BANNED) {
-            lane.attacks.add(second, 1);
-        }
+        lane.lately.add(second, verdict);
+        birth.to().lately.add(second, verdict);
         LiveHit hit = birth.hit();
         if (hit != null) {
-            Event event = new Event(Instant.ofEpochMilli(hit.at()), lane.code, verdict,
-                birth.to().server.name(), birth.place(), hit.method(), hit.path(), hit.visitor());
-            int newer = 0;
-            while (newer < this.events.size() && this.events.get(newer).at().isAfter(event.at())) {
-                newer++;
-            }
-            this.events.add(newer, event);
-            if (this.events.size() > EVENTS) {
-                this.events.removeLast();
-            }
+            StoppedAt.Banned banned = birth.place() != StoppedAt.BAN || hit.visitor() == null ? null
+                : StoppedAt.Banned.parse(hit.visitor());
+            Event event = new Event(this.tellings++, Instant.ofEpochMilli(hit.at()), lane.code, verdict,
+                birth.to().server, birth.place(), hit.method(), banned == null ? hit.path() : banned.reason(),
+                banned == null ? hit.visitor() : banned.visitor());
+            this.tell(this.events, EVENTS, event);
+            this.tell(this.told, TOLD, event);
         }
     }
 
@@ -316,6 +394,11 @@ public final class WorldMapModel {
         return this.lanes.values();
     }
 
+    /** @return what a country sent, null while it sent nothing */
+    @Nullable Lane laneOf(@NonNull String country) {
+        return this.lanes.get(country);
+    }
+
     /** @return the calls between our servers a minute, by the servers they go from and to */
     @NonNull Map<List<String>, SecondCounts> own() {
         return this.own;
@@ -331,6 +414,22 @@ public final class WorldMapModel {
 
     @NonNull Collection<Event> events() {
         return this.events;
+    }
+
+    /** @return what was judged in the last ten minutes, one by one, the newest first */
+    @NonNull List<Event> told() {
+        long oldest = this.latest - ATTACKS_SECONDS;
+        while (this.latest != Long.MIN_VALUE && !this.told.isEmpty()
+                && this.told.getLast().at().getEpochSecond() <= oldest) {
+            this.told.removeLast();
+        }
+        return this.told;
+    }
+
+    /** @return what a country asked the sites of a server in the last minute */
+    long asked(@NonNull Lane lane, @NonNull Plate plate) {
+        Owed owed = lane.owed.get(plate.server.key());
+        return owed == null || this.latest == Long.MIN_VALUE ? 0 : owed.asked.sum(this.latest);
     }
 
     /** @return the latest second heard, {@code Long.MIN_VALUE} before the first */
@@ -370,7 +469,12 @@ public final class WorldMapModel {
 
     /** @return what the page says of the model now, its countries by code, outside a picture */
     public @NonNull WorldMapSummary summary() {
-        return WorldMapSummary.of(this, Map.of(), null, false);
+        return this.summary(WorldMapPick.NONE);
+    }
+
+    /** @return the same with the sheet of what is pressed, which offers nothing */
+    public @NonNull WorldMapSummary summary(@NonNull WorldMapPick pick) {
+        return WorldMapSummary.of(this, null, Map.of(), null, false, pick);
     }
 
     /** @return today's figures over every plate, each one null while no server counts it */
@@ -386,7 +490,7 @@ public final class WorldMapModel {
             attacks = sum(attacks, today.attacks());
             banned = sum(banned, today.banned());
             door = sum(door, today.door());
-            kernel = sum(kernel, plate.kernel == null ? today.kernel()
+            kernel = sum(kernel, plate.kernelSecond == Long.MIN_VALUE ? today.kernel()
                 : Long.valueOf((today.kernel() == null ? 0 : today.kernel()) + plate.kernelSince));
         }
         return new WorldMapView.Today(plus(requests, this.requestsSince), plus(attacks, this.attacksSince),

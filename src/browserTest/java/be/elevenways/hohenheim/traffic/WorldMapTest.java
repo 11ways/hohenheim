@@ -1,8 +1,11 @@
 package be.elevenways.hohenheim.traffic;
 
+import be.elevenways.hohenheim.traffic.map.StoppedAt;
+import be.elevenways.hohenheim.traffic.map.WorldGrid;
 import be.elevenways.hohenheim.traffic.map.WorldMapDriver;
 import be.elevenways.hohenheim.traffic.map.WorldMapFigures;
 import be.elevenways.hohenheim.traffic.map.WorldMapModel;
+import be.elevenways.hohenheim.traffic.map.WorldMapPick;
 import be.elevenways.hohenheim.traffic.map.WorldMapSummary;
 import be.elevenways.hohenheim.traffic.map.WorldMapView;
 import be.elevenways.protoblast.common.Blast;
@@ -13,6 +16,7 @@ import be.elevenways.zenit.traffic.common.LiveHits;
 import be.elevenways.zenit.traffic.common.LiveSource;
 import be.elevenways.zenit.traffic.common.LiveTally;
 import be.elevenways.zenit.traffic.common.StatusClass;
+import be.elevenways.zenit3d.common.input.InputEvent;
 import be.elevenways.zenit3d.common.surface.SurfaceOptions;
 import be.elevenways.zenit3d.common.text.TextStyle;
 import be.elevenways.zenit3d.server.OffscreenSurface;
@@ -26,6 +30,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -46,6 +51,7 @@ class WorldMapTest {
     private final List<Integer> flown = new ArrayList<>();
     private WorldMapFigures figures;
     private String said;
+    private boolean pointing;
     private WorldMapModel model;
     private WorldMapDriver driver;
     private OffscreenSurface surface;
@@ -56,7 +62,7 @@ class WorldMapTest {
         WorldMapView view = view();
         this.model = new WorldMapModel(view.servers());
         this.driver = new WorldMapDriver(this.model, view, WorldMapTest::worded, new WorldMapDriver.Colours(
-            0xFFFFFFFF, 0x999999FF, 0x5EE7FFFF, 0xC8F65AFF, 0xFF5C6CFF, 0xFF8C9CFF, 0x070B16FF, 0x0D1424FF),
+            0xFFFFFFFF, 0x999999FF, 0x5EE7FFFF, 0xC8F65AFF, 0xFF5C6CFF, 0xFF8C9CFF, 0x070B16FF, 0x0D1424FF, 0x7AA6FFFF),
             TextStyle.DEFAULT, TextStyle.DEFAULT, false, new WorldMapDriver.Shown() {
                 @Override
                 public void minute(String picture) {
@@ -75,6 +81,11 @@ class WorldMapTest {
 
                 @Override
                 public void fits(float heightPx) {
+                }
+
+                @Override
+                public void pointing(boolean pressable) {
+                    WorldMapTest.this.pointing = pressable;
                 }
             });
         this.surface = new OffscreenSurface(720, 520, SurfaceOptions.TRANSPARENT);
@@ -157,8 +168,10 @@ class WorldMapTest {
         model.accept("a", new LiveHits(SECOND, List.of(
             told("ssh", 0, new LiveHit(SECOND * 1_000, "", "unknown_name", 403, 0, "", 1, "203.0.113.7", ATTACK)),
             told("door", 0, new LiveHit(SECOND * 1_000 + 1, "GET", "/x", 403, 0, "", 1, "203.0.113.8", door)),
-            told("ban", 0, new LiveHit(SECOND * 1_000 + 2, "24", "Tried 3 names", 403, 0, "", 1, "203.0.113.7", banned)),
-            told("kernel", 90, new LiveHit(SECOND * 1_000, "", "", 403, 90, "", 1, "", HitFacts.NONE)))));
+            told("ban", 0, new LiveHit(SECOND * 1_000 + 2, "24", "", 403, 0, "", 1,
+                new StoppedAt.Banned("203.0.113.7", "Tried 3 names").spelled(), banned)),
+            told("kernel/listed", 60, new LiveHit(SECOND * 1_000, "", "", 403, 60, "", 1, "", HitFacts.NONE)),
+            told("kernel/banned", 30, new LiveHit(SECOND * 1_000, "", "", 403, 30, "", 1, "", HitFacts.NONE)))));
         // Nothing is drawn, so what flies lands as on a page that is paused.
         this.land(model);
         WorldMapView.Today today = model.today();
@@ -177,15 +190,77 @@ class WorldMapTest {
         WorldMapSummary.Country before = model.summary().attacks().getFirst();
         assertEquals("BE 5 1", before.code() + " " + before.count() + " " + before.banned(), "step 3: counted before");
         assertNull(model.summary().attacksSince(), "step 3: so it is the whole ten minutes");
+
+        // 4. The server's sheet keeps them apart: what was refused, banned and stopped at the door, and each rule.
+        WorldMapSummary.ServerSheet sheet = model.summary(WorldMapPick.server("a")).server();
+        assertEquals("6 2 1", sheet.stopped().refused() + " " + sheet.stopped().banned() + " " + sheet.stopped().door(),
+            "step 4: over ten minutes, before the page opened too");
+        assertEquals("[listed 60, banned 30]", sheet.packets().stream().map(read -> read.rule() + " " + read.count())
+            .toList().toString(), "step 4: by rule");
+        assertEquals(3, sheet.stopped().told(), "step 4: one by one, what was told so");
+        assertFalse(sheet.stopped().whole(), "step 4: which is not all that was counted");
+        assertEquals("203.0.113.7", sheet.stopped().events().getFirst().visitor(), "step 4: the ban's address");
+
+        // 5. A rule that is not read in the next minute is gone; nothing of a ban's reason goes where no visitor does.
+        model.accept("a", new LiveHits(SECOND + 60, List.of(
+            told("kernel/listed", 5, new LiveHit(SECOND * 1_000, "", "", 403, 5, "", 1, "", HitFacts.NONE)))));
+        assertEquals(5L, model.summary(WorldMapPick.server("a")).server().kernel(), "step 5: the latest reading alone");
+        assertEquals(95L, model.today().kernel(), "step 5: today adds up");
+        assertEquals("", new LiveHit(SECOND * 1_000, "24", "", 403, 0, "", 1, "1.2.3.4 why", banned).withoutVisitor()
+            .path(), "step 5: a wall screen's frame holds no reason");
+    }
+
+    @Test
+    void aPressOpensTheSheetOfWhatStandsThere() {
+        this.driver.offer("a", frame(SECOND, 6, List.of(hit(SECOND, 100, "/.env", ATTACK)), new LiveTally(BELGIUM, 5),
+            new LiveTally(ATTACK, 1)));
+        this.draw(1_000);
+        this.draw(4_000);
+
+        // 1. The land of the first third is Belgium's: the pointer says it can be pressed, the press opens its sheet.
+        this.driver.input(new InputEvent.PointerMove(1, 60, 480));
+        assertTrue(this.pointing, "step 1: over land");
+        this.press(60, 480);
+        this.draw(4_100);
+        assertEquals("BE", this.driver.picked().country(), "step 1: pressed");
+        WorldMapSummary.CountrySheet sheet = this.model.summary(this.driver.picked()).country();
+        assertEquals("5 a", sheet.requests() + " " + sheet.servers().getFirst().key(), "step 1: what it asked, of whom");
+
+        // 2. The sea lets go of it; a drag presses nothing.
+        this.press(300, 480);
+        assertTrue(this.driver.picked().isNone(), "step 2: nothing stands there");
+        this.driver.input(new InputEvent.PointerDown(1, 60, 480, 0));
+        this.driver.input(new InputEvent.PointerUp(1, 90, 480));
+        assertTrue(this.driver.picked().isNone(), "step 2: a drag");
+
+        // 3. A plate opens its server's; it stands while paused too, and a wall screen has nothing to press.
+        this.driver.pause(true);
+        this.draw(4_200);
+        int drawn = this.driver.frames();
+        this.press(300, 60);
+        this.draw(4_300);
+        assertEquals("a", this.driver.picked().server(), "step 3: the first plate");
+        assertEquals(drawn + 1, this.driver.frames(), "step 3: drawn though paused");
+        assertEquals("BE 5", this.model.summary(this.driver.picked()).server().from().getFirst().key() + " "
+            + this.model.summary(this.driver.picked()).server().from().getFirst().count(), "step 3: who asks it most");
+        this.driver.wall(true);
+        this.press(300, 60);
+        assertTrue(this.driver.picked().isNone(), "step 3: not on a wall screen");
+    }
+
+    private void press(double x, double y) {
+        this.driver.input(new InputEvent.PointerDown(1, x, y, 0));
+        this.driver.input(new InputEvent.PointerUp(1, x, y));
     }
 
     private void land(WorldMapModel model) {
         WorldMapDriver paused = new WorldMapDriver(model, view(), WorldMapTest::worded, new WorldMapDriver.Colours(
-            0, 0, 0, 0, 0, 0, 0, 0), TextStyle.DEFAULT, TextStyle.DEFAULT, false, new WorldMapDriver.Shown() {
+            0, 0, 0, 0, 0, 0, 0, 0, 0), TextStyle.DEFAULT, TextStyle.DEFAULT, false, new WorldMapDriver.Shown() {
                 @Override public void minute(String picture) { }
                 @Override public void figures(WorldMapFigures rolled) { }
                 @Override public void flying(int marks) { }
                 @Override public void fits(float heightPx) { }
+                @Override public void pointing(boolean pressable) { }
             });
         paused.pause(true);
     }
@@ -238,13 +313,23 @@ class WorldMapTest {
 
     private static WorldMapView view() {
         WorldMapView.Today none = new WorldMapView.Today(400L, 0L, null, null, null);
-        return new WorldMapView("every", List.of(new WorldMapView.Server("a", "Alpha", "BE", 60, null, none),
-            new WorldMapView.Server("b", "Beta", null, 12, null, new WorldMapView.Today(600L, null, null, null, null))),
+        return new WorldMapView("every", List.of(new WorldMapView.Server("a", "Alpha", "BE", 60, null, none, null),
+            new WorldMapView.Server("b", "Beta", null, 12, null, new WorldMapView.Today(600L, null, null, null, null), null)),
             true, List.of(new WorldMapView.Place("BE", 50.8f, 4.4f, "Belgium"),
                 new WorldMapView.Place("US", 38f, -97f, "United States"),
                 new WorldMapView.Place("??", -38f, -128f, "Unknown country")),
-            List.of("US"), List.of(new WorldMapView.Before(SECOND - 120, "BE", 5, 1)),
-            Base64.getEncoder().encodeToString(new byte[] {1, 120, 0, 120, 2, 120}));
+            List.of("US"), List.of(new WorldMapView.Before("a", SECOND - 120, "BE", 5, 0, 1)),
+            List.of(), null, null, null,
+            thirds());
+    }
+
+    /** @return a world whose left third is Belgium and its right third the United States, sea between them */
+    private static String thirds() {
+        byte[] runs = new byte[WorldGrid.ROWS * 6];
+        for (int i = 0; i < runs.length; i += 6) {
+            System.arraycopy(new byte[] {1, 120, 0, 120, 2, 120}, 0, runs, i, 6);
+        }
+        return Base64.getEncoder().encodeToString(runs);
     }
 
     private static LiveHit hit(long second, long offset, String path, HitFacts facts) {

@@ -1,8 +1,11 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.security.CountryGate;
+import be.elevenways.hohenheim.server.security.KnownPeople;
 import be.elevenways.hohenheim.server.security.VisitorCountries;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
@@ -10,12 +13,15 @@ import be.elevenways.hohenheim.traffic.ActivityAsk;
 import be.elevenways.hohenheim.traffic.map.StoppedAt;
 import be.elevenways.hohenheim.traffic.map.WorldMapView;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.brand.Brands;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.routing.BoundEndpoint;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.ui.Regions;
+import be.elevenways.zenit.server.setting.SettingLocations;
 import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
 import be.elevenways.zenit.traffic.server.TrafficStore;
@@ -61,6 +67,9 @@ final class WorldMapReads {
     private static final String CELLS = resource("/world-map/cells.txt").strip();
     private static final List<Point> POINTS = points();
 
+    /** How much of what was stopped before a page opened travels with it, one by one. */
+    private static final int MOST_TOLD = 300;
+
     private WorldMapReads() {
     }
 
@@ -81,13 +90,28 @@ final class WorldMapReads {
             reader.text(HohenheimMicrocopy.TRAFFIC_SCREEN.of("map_unknown_country"))));
         boolean every = shows.kind() == ActivityAsk.Kind.EVERY;
         // One site's picture hears that site alone; what this server stopped is of every site and of none.
-        return new WorldMapView(open, List.of(server(conduit, shows)), visitors, places,
-            every ? List.copyOf(CountryGate.INSTANCE.refusedNow()) : List.of(), every ? before() : null, CELLS);
+        boolean sheets = every && visitors;
+        BoundEndpoint<?> refuse = sheets
+            ? SettingLocations.SEAM.require().editedAt(HohenheimSettings.Security.REFUSED_COUNTRIES, reader) : null;
+        List<WorldMapView.Told> told = sheets ? StoppedVisitors.lately() : List.of();
+        return new WorldMapView(open, List.of(server(conduit, shows, visitors)), visitors, places,
+            every ? List.copyOf(CountryGate.INSTANCE.refusedNow()) : List.of(), every ? before() : null,
+            told.subList(Math.max(0, told.size() - MOST_TOLD), told.size()), sheets ? signedIn() : null,
+            refuse == null ? null : new WorldMapView.ListSetting(refuse.toUrl(),
+                HohenheimSettings.Security.REFUSED_COUNTRIES.getPath()),
+            refuse == null ? null : CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.SITES).toUrl(), CELLS);
+    }
+
+    private static @Nullable List<WorldMapView.SignedIn> signedIn() {
+        Map<String, Long> counted = KnownPeople.INSTANCE.addressesByCountry();
+        return counted == null ? null : counted.entrySet().stream().sorted(Map.Entry.comparingByKey())
+            .map(each -> new WorldMapView.SignedIn(each.getKey(), each.getValue())).toList();
     }
 
     /** @return what was stopped in each of the last ten minutes by country; null when nothing counts it */
     private static @Nullable List<WorldMapView.Before> before() {
         List<WorldMapView.Before> minutes = new ArrayList<>();
+        String here = String.valueOf(HostModel.localHostId());
         Instant now = Now.instant().truncatedTo(ChronoUnit.MINUTES);
         for (int ago = 9; ago >= 0; ago--) {
             Instant from = now.minus(ago, ChronoUnit.MINUTES);
@@ -97,20 +121,24 @@ final class WorldMapReads {
                 return null;
             }
             Map<String, Long> attacks = new HashMap<>();
-            for (StoppedAt place : List.of(StoppedAt.SITE, StoppedAt.SSH, StoppedAt.DOOR)) {
+            for (StoppedAt place : List.of(StoppedAt.SITE, StoppedAt.SSH)) {
                 stopped.byCountry().getOrDefault(place, Map.of())
                     .forEach((country, count) -> attacks.merge(country, count, Long::sum));
             }
+            Map<String, Long> door = stopped.byCountry().getOrDefault(StoppedAt.DOOR, Map.of());
             Map<String, Long> banned = stopped.byCountry().getOrDefault(StoppedAt.BAN, Map.of());
-            banned.keySet().forEach(country -> attacks.putIfAbsent(country, 0L));
-            attacks.forEach((country, count) -> minutes.add(new WorldMapView.Before(from.getEpochSecond(), country,
-                count, banned.getOrDefault(country, 0L))));
+            for (Map<String, Long> beside : List.of(door, banned)) {
+                beside.keySet().forEach(country -> attacks.putIfAbsent(country, 0L));
+            }
+            attacks.forEach((country, count) -> minutes.add(new WorldMapView.Before(here, from.getEpochSecond(),
+                country, count, door.getOrDefault(country, 0L), banned.getOrDefault(country, 0L))));
         }
         return minutes;
     }
 
     /** @return this server's plate: its requests today and in the last whole minute, as the totals counted them */
-    private static WorldMapView.@NonNull Server server(@NonNull Conduit conduit, @NonNull ActivityAsk shows) {
+    private static WorldMapView.@NonNull Server server(@NonNull Conduit conduit, @NonNull ActivityAsk shows,
+                                                       boolean visitors) {
         Set<String> sources = shows.kind() == ActivityAsk.Kind.EVERY ? Set.of()
             : Set.of(Objects.requireNonNull(shows.value(), "one site's ask names it"));
         Instant now = Now.instant();
@@ -131,10 +159,13 @@ final class WorldMapReads {
             TrafficGranularity.MINUTE) : null;
         return new WorldMapView.Server(String.valueOf(HostModel.localHostId()), Brands.nameOrDefault(conduit),
             host == null ? null : VisitorCountries.INSTANCE.of(host.get(HostModel.PUBLIC_IPV4)), before,
-            lately == null ? null : lately.allPackets(),
+            lately == null || lately.packets().isEmpty() ? null : WorldMapView.RULES.stream()
+                .filter(lately.packets()::containsKey)
+                .map(rule -> new WorldMapView.Packets(rule, lately.packets().get(rule))).toList(),
             stopped == null ? new WorldMapView.Today(today, null, null, null, null)
                 : new WorldMapView.Today(today, stopped.at(StoppedAt.SITE) + stopped.at(StoppedAt.SSH),
-                    stopped.at(StoppedAt.BAN), stopped.at(StoppedAt.DOOR), stopped.allPackets()));
+                    stopped.at(StoppedAt.BAN), stopped.at(StoppedAt.DOOR), stopped.allPackets()),
+            every && visitors ? CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.TRAFFIC).toUrl() : null);
     }
 
     private static @NonNull List<Point> points() {

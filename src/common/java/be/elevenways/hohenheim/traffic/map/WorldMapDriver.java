@@ -81,6 +81,10 @@ public final class WorldMapDriver implements SurfaceDriver {
     private static final int ARC_STEPS = 28;
     private static final int FLYING = 600;
 
+    /** How near the point where a line starts a press still means its country, and how far a press may slip. */
+    private static final float NEAR = 14f;
+    private static final double SLIP = 6;
+
     /** The look of the picture by the room it has. */
     private enum Form {
         PANEL, PHONE, WALL
@@ -112,6 +116,9 @@ public final class WorldMapDriver implements SurfaceDriver {
 
         /** When the height the picture takes at its width changes. */
         void fits(float heightPx);
+
+        /** When the pointer comes over something that can be pressed, or leaves it. */
+        void pointing(boolean pressable);
     }
 
     /**
@@ -119,9 +126,10 @@ public final class WorldMapDriver implements SurfaceDriver {
      *
      * @param attack     what an attack is drawn in
      * @param attackText the same for words, which need more contrast than a shape
+     * @param primary    what is pressed
      */
     public record Colours(int text, int muted, int signal, int own, int attack, int attackText, int ground,
-                          int plate) {
+                          int plate, int primary) {
     }
 
     /** Something standing on a plate for a while. */
@@ -226,6 +234,10 @@ public final class WorldMapDriver implements SurfaceDriver {
     private int frames;
     private float fit = -1f;
     private @Nullable WorldMapFigures figures;
+    private @NonNull WorldMapPick pick = WorldMapPick.NONE;
+    private boolean pickedNow;
+    private boolean pointing;
+    private InputEvent.@Nullable PointerDown press;
 
     /**
      * @param sans  the font of names
@@ -278,6 +290,21 @@ public final class WorldMapDriver implements SurfaceDriver {
     public void wall(boolean wall) {
         this.wall = wall;
         this.width = 0f;
+        if (wall) {
+            this.pick(WorldMapPick.NONE);
+        }
+    }
+
+    /** Marks what is pressed, or nothing, and hands the page its sheet at the next draw, paused or not. */
+    void pick(@NonNull WorldMapPick pick) {
+        if (!pick.equals(this.pick)) {
+            this.pick = pick;
+            this.pickedNow = true;
+        }
+    }
+
+    public @NonNull WorldMapPick picked() {
+        return this.pick;
     }
 
     /** @return how many frames this driver drew */
@@ -304,6 +331,7 @@ public final class WorldMapDriver implements SurfaceDriver {
         } else {
             changed = true;
         }
+        changed |= this.pickedNow;
         if (!this.rest.drawOrRest(surface, !this.paused && !this.still, changed)) {
             return;
         }
@@ -315,6 +343,9 @@ public final class WorldMapDriver implements SurfaceDriver {
             this.depart(surface);
         }
         boolean second = this.model.latest() != this.drawnSecond || !this.drawnStill && this.still;
+        if (this.pickedNow) {
+            this.landWas = "";
+        }
         this.paintLand();
         this.lattice();
         if (second || this.landWas.isEmpty()) {
@@ -353,11 +384,12 @@ public final class WorldMapDriver implements SurfaceDriver {
             this.figures = rolled;
             this.shown.figures(rolled);
         }
-        if (second || this.landedNow || this.frames == 1) {
+        if (second || this.landedNow || this.pickedNow || this.frames == 1) {
             this.landedNow = false;
+            this.pickedNow = false;
             this.shown.minute(this.described());
         }
-        this.shown.flying(this.flights.flying());
+        this.shown.flying(this.still ? 0 : this.flights.flying());
     }
 
     private @Nullable Long rolled(int figure, @Nullable Long value) {
@@ -366,6 +398,56 @@ public final class WorldMapDriver implements SurfaceDriver {
 
     @Override
     public void input(@NonNull InputEvent event) {
+        switch (event) {
+            case InputEvent.PointerDown down -> this.press = down.button() == 0 ? down : null;
+            case InputEvent.PointerMove move -> this.point(!this.at(move.x(), move.y()).isNone());
+            case InputEvent.PointerUp up -> {
+                InputEvent.PointerDown down = this.press;
+                this.press = null;
+                if (!this.wall && down != null && down.pointerId() == up.pointerId()
+                        && Math.hypot(up.x() - down.x(), up.y() - down.y()) <= SLIP) {
+                    this.pick(this.at(up.x(), up.y()));
+                }
+            }
+            case InputEvent.PointerCancel cancel -> this.press = null;
+            case InputEvent.Wheel wheel -> { }
+            case InputEvent.Resize resize -> { }
+        }
+    }
+
+    private void point(boolean pressable) {
+        if (pressable != this.pointing) {
+            this.pointing = pressable;
+            this.shown.pointing(pressable);
+        }
+    }
+
+    /** @return what stands at a point: a plate, the country whose line starts near it, the country whose land it is */
+    private @NonNull WorldMapPick at(double x, double y) {
+        if (this.wall || this.mapWidth <= 0f) {
+            return WorldMapPick.NONE;
+        }
+        for (Deck deck : this.decks) {
+            if (x >= deck.x && x <= deck.x + deck.width && y >= deck.y && y <= deck.y + deck.height) {
+                return WorldMapPick.server(deck.plate.server.key());
+            }
+        }
+        double nearest = NEAR * this.scale;
+        String near = null;
+        for (WorldMapModel.Lane lane : this.model.lanes()) {
+            double away = Math.hypot(this.placeX(lane.code) - x, this.placeY(lane.code) - y);
+            if (away < nearest && this.alive(lane) > 0f) {
+                nearest = away;
+                near = this.place(lane.code).code();
+            }
+        }
+        if (near != null) {
+            return WorldMapPick.country(near);
+        }
+        int land = this.grid.at((x - this.mapX) / this.mapWidth, (y - this.mapY) / this.mapHeight);
+        // Past the last country stands land of none, and the unknown one's station has no land.
+        return land == 0 || land > this.view.places().size() - 1 ? WorldMapPick.NONE
+            : WorldMapPick.country(this.view.places().get(land - 1).code());
     }
 
     @Override
@@ -614,6 +696,7 @@ public final class WorldMapDriver implements SurfaceDriver {
                 refused[number] = true;
             }
         }
+        int picked = this.pick.country() == null ? 0 : WorldGrid.numberOf(this.view.places(), this.pick.country());
         this.land.renew();
         float pitch = switch (this.form) {
             case WALL -> 8.4f * s / 1.9f;
@@ -642,7 +725,11 @@ public final class WorldMapDriver implements SurfaceDriver {
                 if (refused[number]) {
                     // Hollow: nothing arrives from there.
                     this.land.shimmer(0).line(Math.max(0.8f, radius * 0.45f)).mark(MarkShape.RING, x, y, radius * 1.05f,
-                        Rgba.withAlpha(this.ink.muted, 0.6f));
+                        number == picked ? this.ink.primary : Rgba.withAlpha(this.ink.muted, 0.6f));
+                    continue;
+                }
+                if (number == picked) {
+                    this.land.shimmer(0).mark(MarkShape.DOT, x, y, radius * 1.2f, this.ink.primary);
                     continue;
                 }
                 float shine = shines[number];
@@ -706,7 +793,12 @@ public final class WorldMapDriver implements SurfaceDriver {
                 continue;
             }
             long ordinary = lane.ordinary.sum(second);
-            if (ordinary > 0) {
+            if (lane.code.equals(this.pick.country())) {
+                float line = 2.6f * s;
+                this.lines.style(line, Rgba.withAlpha(this.ink.primary, 0.95f)).glow(line * 3f, 0.2f, line * 7f, 0.08f)
+                    .core(Math.max(0.6f, line * 0.3f), Rgba.withAlpha(this.ink.text, 0.95f), 0.28f)
+                    .leg(this.line(lane.code, false), 0);
+            } else if (ordinary > 0) {
                 float strength = clamp(0.3f + 0.22f * tens(ordinary), 0.3f, 0.95f) * alive;
                 float line = (1f + 0.65f * tens(ordinary)) * s;
                 this.lines.style(line, Rgba.withAlpha(this.ink.signal, strength))
@@ -842,7 +934,8 @@ public final class WorldMapDriver implements SurfaceDriver {
         for (WorldMapModel.Lane lane : this.model.lanes()) {
             if (this.alive(lane) > 0f) {
                 boolean fresh = lane.lastJudged != Long.MIN_VALUE && second - lane.lastJudged < 6;
-                scores.put(lane.code, (fresh ? 1e6 : 0) + lane.ordinary.sum(second) + lane.judged.sum(second) * 20.0);
+                scores.put(lane.code, (lane.code.equals(this.pick.country()) ? 1e7 : 0) + (fresh ? 1e6 : 0)
+                    + lane.ordinary.sum(second) + lane.judged.sum(second) * 20.0);
                 ranked.add(lane);
             }
         }
@@ -962,10 +1055,11 @@ public final class WorldMapDriver implements SurfaceDriver {
             }
         }
         float hot = ban != null ? 1f : skull != null && !skull.quiet() ? 1f - this.share(skull, SKULL_MS) : 0f;
+        boolean pressed = deck.plate.server.key().equals(this.pick.server());
         int edge = hot > 0.05f ? Rgba.withAlpha(this.ink.attack, 0.4f + 0.6f * hot)
-            : Rgba.withAlpha(this.ink.signal, 0.36f);
+            : pressed ? this.ink.primary : Rgba.withAlpha(this.ink.signal, 0.36f);
         this.boxes.cutRect(deck.x, deck.y, deck.width, deck.height, cut,
-            Rgba.withAlpha(Rgba.mix(this.ink.plate, this.ink.attack, 0.16f * hot), 0.92f), edge, s);
+            Rgba.withAlpha(Rgba.mix(this.ink.plate, this.ink.attack, 0.16f * hot), 0.92f), edge, pressed ? 2f * s : s);
         this.paintDoor(deck, door);
 
         long rate = this.model.perMinute(deck.plate);
@@ -1036,7 +1130,7 @@ public final class WorldMapDriver implements SurfaceDriver {
                 TextAnchor.LEFT, this.ink.attackText);
             x += size * 1.1f + this.text.width(deck.at + ".door", count, style) + 7f * s;
         }
-        Long kernel = deck.plate.kernel;
+        Long kernel = deck.plate.packets();
         if (kernel != null && deck.x + deck.width - x > size * 4.2f) {
             String count = this.number(deck.at + ".kernel", kernel);
             this.marks.line(1f).mark(MarkShape.HATCHED_SQUARE, x + size * 0.4f, baseline - size * 0.38f, size * 0.4f,

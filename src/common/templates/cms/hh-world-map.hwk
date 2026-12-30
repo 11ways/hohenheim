@@ -16,6 +16,11 @@
     private figures: WorldMapFigures
     private paused: Boolean = false
     private staged: Boolean = false
+    /* What is pressed on the picture or in a list; its sheet stands where the lists stood until it is closed. */
+    private country: CountrySheet
+    private server: ServerSheet
+    private every: Boolean = false
+    private opener: String = ""
     private surfaceEl: DominoElement
     private regionEl: DominoElement
 
@@ -115,6 +120,10 @@
             /* As tall as its width asks, but never so tall that the latest attacks fall off a wide screen. */
             block-size: min(var(--hh-map-fit, 24rem), max(26rem, 100vh - 25rem));
             font-family: var(--pl-font-family-mono);
+        }
+
+        .hh-map-surface[data-pressable] {
+            cursor: pointer;
         }
 
         .hh-map-head {
@@ -301,6 +310,117 @@
             white-space: nowrap;
         }
 
+        .hh-map-reach {
+            position: absolute;
+            inset-block-start: 0;
+            inset-inline-start: 0;
+            z-index: 1;
+            display: flex;
+            gap: var(--pl-space-xs);
+        }
+
+        .hh-map-reach:not(:focus-within) {
+            clip-path: inset(50%);
+            pointer-events: none;
+        }
+
+        .hh-map-sheet {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-lg);
+            min-inline-size: 0;
+        }
+
+        .hh-map-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            gap: var(--pl-space-sm) var(--pl-space-md);
+        }
+
+        .hh-map-row:empty {
+            display: none;
+        }
+
+        .hh-map-sheet-name {
+            margin: 0;
+            font-size: var(--pl-font-size-xl);
+            line-height: 1.2;
+        }
+
+        .hh-map-close {
+            margin-inline-start: auto;
+        }
+
+        .hh-map-sheet .hh-map-place {
+            font-size: var(--pl-font-size-sm);
+            color: var(--pl-color-text-muted);
+        }
+
+        .hh-map-facts {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            margin: 0;
+            font-size: var(--pl-font-size-sm);
+        }
+
+        .hh-map-facts dt {
+            margin-block-start: var(--pl-space-xs);
+            font-size: var(--pl-font-size-xs);
+            color: var(--pl-color-text-muted);
+        }
+
+        .hh-map-facts dd {
+            margin: 0;
+            font-weight: var(--pl-font-weight-semibold);
+        }
+
+        .hh-map-told {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            margin: 0;
+            padding: 0;
+            list-style: none;
+            font-family: var(--pl-font-family-mono);
+            font-size: 0.8rem;
+        }
+
+        .hh-map-told[data-every] {
+            max-block-size: 24rem;
+            overflow-y: auto;
+        }
+
+        .hh-map-told-line {
+            display: grid;
+            grid-template-columns: max-content minmax(0, 1fr);
+            column-gap: 0.8em;
+            overflow-wrap: anywhere;
+        }
+
+        .hh-map-told-line > span:first-child,
+        .hh-map-told-what {
+            color: var(--pl-color-text-muted);
+        }
+
+        .hh-map-told-what {
+            display: block;
+        }
+
+        .hh-map-note {
+            margin: 0;
+            font-size: var(--pl-font-size-sm);
+            color: var(--pl-color-text-muted);
+        }
+
+        /* Where requests come from is no attack: a plain bar in the picture's own light. */
+        .hh-map-calm .hh-map-bar-fill {
+            opacity: 0.7;
+            @include m.picture(linear-gradient(var(--pl-night-signal) 0 0), $outline: (0 0 0.7em
+                oklch(from var(--pl-night-signal) l c h / 0.5)));
+        }
+
         /* The servers in a list: on a phone, where their plates hold a code and a figure alone. */
         .hh-map-servers-part {
             display: none;
@@ -374,6 +494,8 @@
                 min-block-size: 5.6em;
             }
 
+            /* A ban's length needs the room its reason would take; the sheet says why. */
+            .hh-map-line[data-verdict="banned"] .hh-map-asked,
             .hh-map-line:nth-child(n + 4),
             .hh-map-country:nth-child(n + 5) {
                 display: none;
@@ -501,14 +623,43 @@
     }
 
     function listen(heard: WorldMapSummary) {
+        let ended = summary != null && summary.ended
         summary = heard
+        if country == null && server == null && (heard.country != null || heard.server != null) {
+            Focus.request(this, "map-sheet")
+        }
+        country = heard.country
+        server = heard.server
         if heard.ended {
-            LiveRegion.announce(regionEl, t("activity_ended"))
+            if !ended {
+                LiveRegion.announce(regionEl, t("activity_ended"))
+            }
         } else {
             if heard.speak && figures != null {
                 LiveRegion.announce(regionEl, t("map_spoken", count: figures.rate, attacks: heard.minuteAttacks))
             }
         }
+    }
+
+    /* A list's row pressed: the sheet its country or server on the picture opens. */
+    function press(code: String, key: String) {
+        opener = code != null ? "map-country-" + code : "map-server-" + key
+        every = false
+        WorldMap.pick(this, surfaceEl, code, key)
+    }
+
+    function toggleEvery() {
+        every = !every
+        WorldMap.listEvery(this, surfaceEl, every)
+    }
+
+    function close() {
+        every = false
+        if opener != "" {
+            Focus.request(this, opener)
+        }
+        opener = ""
+        WorldMap.pick(this, surfaceEl, null, null)
     }
 
     function togglePause() {
@@ -563,6 +714,14 @@
                                 <z3d-surface class="hh-map-surface" :ref={% surfaceEl %} role="img"
                                              aria-label={% summary{:} != null && summary{:}.picture != null ? summary{:}.picture : t("map_heading") %}
                                              data-hh-map-surface></z3d-surface>
+                                {% if !wall{:} && summary{:} != null %}
+                                {#- The plates for the keyboard: drawn while one of them holds the focus. -#}
+                                <div class="hh-map-reach">
+                                    {% each summary{:}.servers as plate key plate.key %}
+                                    <pl-button variant="outline" size="sm" type={% "button" %} event:click={% press(null, plate.key) %} data-hh-map-plate={% plate.key %}>{{ plate.name }}</pl-button>
+                                    {% /each %}
+                                </div>
+                                {% /if %}
                             </div>
                             <section class="hh-map-part" data-empty={% summary{:} == null || summary{:}.events.size() == 0 ? "" : null %} data-hh-map-latest>
                                 <h2 class="hh-map-head">{{ t("map_just_now") }}</h2>
@@ -587,12 +746,109 @@
                                 <span class="hh-map-title">{{ t("tv_title") }}</span>
                                 <span class="hh-map-live">{% if summary{:} != null && summary{:}.ended %}{{ t("activity_tv_ended") }}{% elseif figures{:} != null %}<strong>{{ t("activity_count", count: figures{:}.rate) }}</strong> {{ t("map_rate", count: figures{:}.rate) }}{% /if %}</span>
                             </div>
+                            {% if country{:} != null %}
+                            <section class="hh-map-sheet" aria-label={% country{:}.name %} data-hh-map-sheet="country">
+                                <div class="hh-map-row">
+                                    <h2 class="hh-map-sheet-name">{{ country{:}.name }}</h2>
+                                    <pl-button class="hh-map-close" variant="ghost" size="sm" type={% "button" %} event:click={% close() %} use:Focus.answer={% "map-sheet" %} data-hh-sheet-close>{{ t("map_sheet_close") }}</pl-button>
+                                </div>
+                                <dl class="hh-map-facts">
+                                    <dt>{{ country{:}.since != null ? t("map_requests_since", at: country{:}.since) : t("map_requests_minute") }}</dt>
+                                    <dd data-hh-sheet-requests>{% if country{:}.servers.size() == 0 %}{{ t("activity_count", count: country{:}.requests) }}{% elseif country{:}.servers.size() == 1 %}{{ t("map_sheet_to", count: country{:}.requests, server: country{:}.servers.get(0).name) }}{% else %}{{ t("activity_count", count: country{:}.requests) }}: {% each country{:}.servers as i, server key server.key %}{% if i > 0 %}, {% /if %}{{ t("map_sheet_share", count: server.count, server: server.name) }}{% /each %}{% /if %}</dd>
+                                    <dt>{{ country{:}.stopped.since != null ? t("map_attacks_since", at: country{:}.stopped.since) : t("map_attacks") }}</dt>
+                                    <dd data-hh-sheet-stopped>{{ t("map_sheet_refused", count: country{:}.stopped.refused) }}{% if country{:}.stopped.banned > 0 %}, {{ t("map_sheet_banned", count: country{:}.stopped.banned) }}{% /if %}{% if country{:}.stopped.door > 0 %}, {{ t("map_sheet_door", count: country{:}.stopped.door) }}{% /if %}</dd>
+                                    {% if country{:}.signedIn != null %}
+                                    <dt>{{ t("map_sheet_signed_in") }}</dt>
+                                    <dd data-hh-sheet-signed-in>{{ country{:}.signedIn == 0 ? t("map_sheet_nobody") : t("map_sheet_addresses", count: country{:}.signedIn) }}</dd>
+                                    {% /if %}
+                                </dl>
+                                {% if country{:}.stopped.told > 0 %}
+                                <div class="hh-map-part" data-hh-sheet-told>
+                                    <h3 class="hh-map-head">{{ t("map_sheet_asked") }}</h3>
+                                    <ol class="hh-map-told" data-every={% every{:} ? "" : null %}>
+                                    {% each country{:}.stopped.events as event key event.key %}
+                                    <li class="hh-map-told-line" data-verdict={% event.verdict %}>
+                                        <span>{{ t("tv_clock", at: event.at) }}</span>
+                                        <span>{% if event.visitor != null %}{{ event.visitor }} {% /if %}{{ t("map_to", server: event.server) }}<span class="hh-map-told-what">{% if event.login == "unknown_name" %}{{ t("map_ssh_unknown") }}{% elseif event.login != null %}{{ t("map_ssh_failed") }}{% else %}{{ event.asked }}{% /if %}{% if event.asked != "" || event.login != null %}, {% /if %}{% if event.banDays != null %}{{ t("map_banned_days", count: event.banDays) }}{% elseif event.banHours != null %}{{ t("map_banned_hours", count: event.banHours) }}{% elseif event.verdict == "banned" %}{{ t("map_banned") }}{% elseif event.verdict == "door" %}{{ t("map_stopped") }}{% else %}{{ t("map_refused") }}{% /if %}</span></span>
+                                    </li>
+                                    {% /each %}
+                                </ol>
+                                    <div class="hh-map-row">
+                                    {% if country{:}.stopped.told > 4 %}<pl-button variant="link" type={% "button" %} event:click={% toggleEvery() %} data-hh-sheet-every>{{ every{:} ? t("map_sheet_fewer") : (country{:}.stopped.whole ? t("map_sheet_every", count: country{:}.stopped.told) : t("map_sheet_latest", count: country{:}.stopped.told)) }}</pl-button>{% /if %}
+                                    
+                                </div>
+                                </div>
+                                {% /if %}
+                                {% if country{:}.refuse != null %}
+                                <div class="hh-map-part" data-hh-sheet-refuse>
+                                    <h3 class="hh-map-head">{{ t("map_sheet_refuse_head") }}</h3>
+                                    <p class="hh-map-note">{{ t("map_sheet_refuse_does", country: country{:}.name) }}</p>
+                                    <div class="hh-map-row">
+                                        <pl-button variant="outline" href={% country{:}.refuse %} data-hh-sheet-refuse-everywhere>{{ t("map_sheet_refuse", country: country{:}.name) }}</pl-button>
+                                        <pl-button variant="link" href={% country{:}.addresses %} data-hh-sheet-refuse-address>{{ t("map_sheet_refuse_address") }}</pl-button>
+                                    </div>
+                                    <p class="hh-map-note">{{ t("map_sheet_refuse_opens", country: country{:}.name) }}</p>
+                                </div>
+                                {% elseif country{:}.gone %}
+                                <p class="hh-map-note" data-hh-sheet-gone>{{ t("map_sheet_refuse_gone", country: country{:}.name) }}</p>
+                                {% /if %}
+                            </section>
+                            {% elseif server{:} != null %}
+                            <section class="hh-map-sheet" aria-label={% server{:}.name %} data-hh-map-sheet="server">
+                                <div class="hh-map-row">
+                                    <h2 class="hh-map-sheet-name">{{ server{:}.name }}</h2>
+                                    {% if server{:}.place != null %}<span class="hh-map-place">{{ server{:}.place }}</span>{% /if %}
+                                    <pl-button class="hh-map-close" variant="ghost" size="sm" type={% "button" %} event:click={% close() %} use:Focus.answer={% "map-sheet" %} data-hh-sheet-close>{{ t("map_sheet_close") }}</pl-button>
+                                </div>
+                                <dl class="hh-map-facts">
+                                    <dt>{{ t("map_requests_minute") }}</dt>
+                                    <dd data-hh-sheet-requests>{{ t("activity_count", count: server{:}.requests) }}</dd>
+                                    <dt>{{ server{:}.stopped.since != null ? t("map_attacks_since", at: server{:}.stopped.since) : t("map_attacks") }}</dt>
+                                    <dd data-hh-sheet-stopped>{{ t("map_sheet_refused", count: server{:}.stopped.refused) }}{% if server{:}.stopped.banned > 0 %}, {{ t("map_sheet_banned", count: server{:}.stopped.banned) }}{% /if %}{% if server{:}.stopped.door > 0 %}, {{ t("map_sheet_door", count: server{:}.stopped.door) }}{% /if %}</dd>
+                                    {% if server{:}.kernel != null %}
+                                    <dt>{{ t("map_sheet_kernel") }}</dt>
+                                    <dd data-hh-sheet-kernel>{{ t("map_sheet_packets", count: server{:}.kernel) }}{% each server{:}.packets as i, read key read.rule %}{{ i == 0 ? ": " : ", " }}{% if read.rule == "listed" %}{{ t("map_rule_listed", count: read.count) }}{% elseif read.rule == "countries" %}{{ t("map_rule_countries", count: read.count) }}{% else %}{{ t("map_rule_banned", count: read.count) }}{% /if %}{% /each %}</dd>
+                                    {% /if %}
+                                </dl>
+                                {% if server{:}.from.size() > 0 %}
+                                <div class="hh-map-part" data-hh-sheet-from>
+                                    <h3 class="hh-map-head">{{ t("map_sheet_from") }}</h3>
+                                    <ol class="hh-map-attacks">
+                                        {% each server{:}.from as asker key asker.key %}
+                                        <li class="hh-map-country hh-map-calm">
+                                            <pl-button class="hh-map-name" variant="link" size="sm" type={% "button" %} event:click={% press(asker.key, null) %}>{{ asker.name }}</pl-button>
+                                            <span class="hh-map-bar-fill" style={% "--hh-share:" + asker.share + "%" %}></span>
+                                            <span class="hh-map-count">{{ t("activity_count", count: asker.count) }}</span>
+                                        </li>
+                                        {% /each %}
+                                    </ol>
+                                </div>
+                                {% /if %}
+                                {% if server{:}.stopped.told > 0 %}
+                                <div class="hh-map-part" data-hh-sheet-told>
+                                    <h3 class="hh-map-head">{{ t("map_sheet_stopped") }}</h3>
+                                    <ol class="hh-map-told" data-every={% every{:} ? "" : null %}>
+                                    {% each server{:}.stopped.events as event key event.key %}
+                                    <li class="hh-map-told-line" data-verdict={% event.verdict %}>
+                                        <span>{{ t("tv_clock", at: event.at) }}</span>
+                                        <span>{{ event.country }}{% if event.visitor != null %} {{ event.visitor }}{% /if %}<span class="hh-map-told-what">{% if event.login == "unknown_name" %}{{ t("map_ssh_unknown") }}{% elseif event.login != null %}{{ t("map_ssh_failed") }}{% else %}{{ event.asked }}{% /if %}{% if event.asked != "" || event.login != null %}, {% /if %}{% if event.banDays != null %}{{ t("map_banned_days", count: event.banDays) }}{% elseif event.banHours != null %}{{ t("map_banned_hours", count: event.banHours) }}{% elseif event.verdict == "banned" %}{{ t("map_banned") }}{% elseif event.verdict == "door" %}{{ t("map_stopped") }}{% else %}{{ t("map_refused") }}{% /if %}</span></span>
+                                    </li>
+                                    {% /each %}
+                                </ol>
+                                </div>
+                                {% /if %}
+                                <div class="hh-map-row">
+                                    {% if server{:}.stopped.told > 4 %}<pl-button variant="link" type={% "button" %} event:click={% toggleEvery() %} data-hh-sheet-every>{{ every{:} ? t("map_sheet_fewer") : (server{:}.stopped.whole ? t("map_sheet_every", count: server{:}.stopped.told) : t("map_sheet_latest", count: server{:}.stopped.told)) }}</pl-button>{% /if %}
+                                    {% if server{:}.report != null %}<pl-button variant="link" href={% server{:}.report %} data-hh-sheet-report>{{ t("map_sheet_report", server: server{:}.name) }}</pl-button>{% /if %}
+                                </div>
+                            </section>
+                            {% else %}
                             <section class="hh-map-part" data-empty={% summary{:} == null || summary{:}.attacks.size() == 0 ? "" : null %} data-hh-map-attacks>
                                 <h2 class="hh-map-head">{{ summary{:} != null && summary{:}.attacksSince != null ? t("map_attacks_since", at: summary{:}.attacksSince) : t("map_attacks") }}</h2>
                                 <ol class="hh-map-attacks">
                                     {% if summary{:} != null %}{% each summary{:}.attacks as country key country.code %}
                                     <li class="hh-map-country" data-country={% country.code %}>
-                                        <span class="hh-map-name">{{ country.name }}</span>
+                                        {% if wall{:} %}<span class="hh-map-name">{{ country.name }}</span>{% else %}<pl-button class="hh-map-name" variant="link" size="sm" type={% "button" %} event:click={% press(country.code, null) %} use:Focus.answer={% "map-country-" + country.code %}>{{ country.name }}</pl-button>{% /if %}
                                         <span class="hh-map-bar-fill" style={% "--hh-share:" + country.share + "%" %}></span>
                                         <span class="hh-map-count">{{ t("activity_count", count: country.count) }}</span>
                                         {% if country.banned > 0 %}<span class="hh-map-banned">{{ t("map_country_banned", count: country.banned) }}</span>{% /if %}
@@ -605,7 +861,7 @@
                                 <ol class="hh-map-servers">
                                     {% if summary{:} != null %}{% each summary{:}.servers as server key server.key %}
                                     <li class="hh-map-server">
-                                        <span class="hh-map-name">{{ server.name }}</span>
+                                        <pl-button class="hh-map-name" variant="link" size="sm" type={% "button" %} event:click={% press(null, server.key) %} use:Focus.answer={% "map-server-" + server.key %}>{{ server.name }}</pl-button>
                                         <span class="hh-map-place">{{ server.country }}</span>
                                         <span class="hh-map-count">{{ t("activity_count", count: server.requests) }}</span>
                                         <span>{% if server.attacks > 0 %}<hh-map-mark mark="skull"></hh-map-mark>{% /if %}</span>
@@ -625,6 +881,7 @@
                                     {% if figures{:}.today.kernel != null %}<div class="hh-map-figure" data-figure="kernel"><strong>{{ t("activity_count", count: figures{:}.today.kernel) }}</strong>{{ t("map_today_kernel") }}</div>{% /if %}
                                 </div>
                             </section>
+                            {% /if %}
                             {% /if %}
                         </div>
                     </div>

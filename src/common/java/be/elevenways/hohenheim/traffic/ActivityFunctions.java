@@ -13,6 +13,7 @@ import be.elevenways.zenit.common.channel.ClientChannelLink;
 import be.elevenways.zenit.common.channel.ChannelLinks;
 import be.elevenways.zenit.traffic.common.LiveHits;
 import be.elevenways.zenit.traffic.common.StatusClass;
+import be.elevenways.zenit3d.common.shape.Rgba;
 import be.elevenways.zenit3d.common.shape.ThemeColors;
 import be.elevenways.zenit3d.common.surface.SurfaceOptions;
 import be.elevenways.zenit3d.common.surface.Surfaces;
@@ -172,6 +173,10 @@ public final class ActivityFunctions {
             classes.add(ThemeColors.resolve(surface, ActivityPalette.colour(statusClass)));
         }
         PictureInk ink = PictureInk.of(surface);
-        return new ActivityDriver.Colours(ink.box(), ink.edge(), ink.guide(), ink.text(), ink.muted(), classes);
+        int attack = ThemeColors.resolve(surface, "var(--pl-color-destructive)");
+        // The threads stand back behind the glowing dots.
+        return new ActivityDriver.Colours(ink.box(), ink.edge(), Rgba.withAlpha(ink.muted(), 0.22f), ink.text(),
+            ink.muted(), attack, Rgba.mix(attack, ThemeColors.resolve(surface,
+                "var(--pl-color-destructive-strong)"), 0.4f), classes);
     }
 }
