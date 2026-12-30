@@ -10,6 +10,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What one call of the helper's volume-repair arm ({@link PrivilegedHelper.Verb#VOLUME_REPAIR}) walked of a shared
@@ -52,6 +53,23 @@ public record AccessWalk(long walked, long entries, long groups, long modes, lon
 
     /** The most seconds one call of a repair walks. */
     public static final int CALL_SECONDS = 20;
+
+    /**
+     * The users a walk has every entry name beside the folder's groups.
+     *
+     * @param named   the users named, with the rights the folder's group has
+     * @param leaving the users named once and no longer: their names are taken off
+     */
+    public record Users(@NonNull Set<Long> named, @NonNull Set<Long> leaving) {
+
+        /** A walk that names no user and takes none off. */
+        public static final Users NONE = new Users(Set.of(), Set.of());
+
+        /** @return whether there is nobody to name nor to take off */
+        public boolean isNone() {
+            return this.named.isEmpty() && this.leaving.isEmpty();
+        }
+    }
 
     /**
      * One entry that changes, as the arm printed it.

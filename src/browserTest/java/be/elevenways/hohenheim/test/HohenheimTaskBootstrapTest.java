@@ -221,10 +221,13 @@ class HohenheimTaskBootstrapTest {
             .isNotEmpty();
 
         for (String type : bootTypes) {
-            // Boot fires run async on virtual threads, so the row may land shortly after.
-            Poll.until("BOOT_AND_CRON task should have a history row shortly after boot: " + type,
+            // Boot fires run async on virtual threads, so the row may land shortly after. One that found nothing to do
+            // leaves no row, but its schedule says when it looked (TaskContext.reportIdle).
+            Poll.until("BOOT_AND_CRON task should have run shortly after boot: " + type,
                 Duration.ofSeconds(5), Duration.ofMillis(100),
-                () -> !service.historyModel().findRecentForType(type, 5).isEmpty());
+                () -> !service.historyModel().findRecentForType(type, 5).isEmpty()
+                    || service.taskModel().findAllSystemRows().stream().anyMatch(row ->
+                        type.equals(row.get(SystemTaskModel.TYPE)) && row.get(SystemTaskModel.LAST_IDLE_AT) != null));
         }
     }
 

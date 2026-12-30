@@ -21,7 +21,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -195,20 +196,41 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
     @Override
     public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, boolean close,
                                           @Nullable String top, @Nullable String cursor, int mostEntries,
-                                          int mostSeconds, @Nullable Instant since) {
+                                          int mostSeconds, @Nullable Instant since,
+                                          AccessWalk.@NonNull Users users) {
         String tail = since == null ? null : String.valueOf(since.getEpochSecond());
         String mode = (repair ? "repair" : "preview") + (close ? "-close" : "");
-        String[] args = Stream.of(hostPath, mode, top == null ? "-" : top, cursor == null ? "-" : cursor,
-            String.valueOf(mostEntries), String.valueOf(mostSeconds), tail).filter(Objects::nonNull)
-            .toArray(String[]::new);
+        Stream<String> walk = Stream.of(hostPath, mode, top == null ? "-" : top, cursor == null ? "-" : cursor,
+            String.valueOf(mostEntries), String.valueOf(mostSeconds));
+        String[] args = Stream.concat(walk, users.isNone() ? Stream.ofNullable(tail) : Stream.of(
+            tail == null ? "-" : tail, listed(users.named()), listed(users.leaving()))).toArray(String[]::new);
         int helper = since == null ? PrivilegedHelper.Verb.VOLUME_REPAIR.since()
             : Math.max(this.helperMinimum, PrivilegedHelper.KEEP_ACCESS_SINCE);
         if (close) {
             helper = Math.max(helper, Math.max(PrivilegedHelper.CLOSE_OTHERS_SINCE,
                 PrivilegedHelper.NAMES_EVERY_GROUP_SINCE));
         }
+        if (!users.isNone()) {
+            helper = Math.max(helper, PrivilegedHelper.NAMES_USERS_SINCE);
+        }
         return AccessWalk.parse(this.shell.run(PrivilegedHelper.throughHelper(this.shell, helper,
             PrivilegedHelper.Verb.VOLUME_REPAIR, args), mostSeconds + 60L));
+    }
+
+    /** @return numbers as the helper takes them, "-" for none */
+    private static @NonNull String listed(@NonNull Set<Long> numbers) {
+        return numbers.isEmpty() ? "-" : numbers.stream().sorted().map(String::valueOf)
+            .collect(Collectors.joining(","));
+    }
+
+    @Override
+    public @NonNull AccessReach reachAccess(@NonNull String hostPath, @NonNull List<AccessReach.Who> programs,
+                                            @Nullable Instant before) {
+        String[] args = Stream.concat(Stream.of(hostPath, before == null ? "-"
+            : String.valueOf(before.getEpochSecond())), programs.stream().map(AccessReach.Who::argument))
+            .toArray(String[]::new);
+        return AccessReach.parse(this.shell.run(PrivilegedHelper.throughHelper(this.shell,
+            PrivilegedHelper.Verb.VOLUME_REACH.since(), PrivilegedHelper.Verb.VOLUME_REACH, args), 120L));
     }
 
     @Override

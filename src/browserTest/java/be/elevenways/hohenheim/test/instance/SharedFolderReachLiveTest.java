@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolReadings;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
 import be.elevenways.hohenheim.server.instance.AccessRepairs;
+import be.elevenways.hohenheim.server.instance.FolderNames;
+import be.elevenways.hohenheim.server.runtime.HostProcesses;
 import be.elevenways.hohenheim.server.instance.FolderReach;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
@@ -23,7 +25,6 @@ import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
@@ -39,9 +40,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * Every app given a shared folder with writes changes all of it through the folder's groups, whatever its image does
@@ -76,7 +77,9 @@ class SharedFolderReachLiveTest {
     @Test
     void everyAppGivenTheFolderWritesAllOfItThroughOneOfItsGroups() throws Exception {
         long started = System.nanoTime();
-        daystrom = LiveIncusHost.requirePrimary();
+        // Either live host will do: -Dhohenheim.reach.second=true takes the second where the first is short of memory.
+        daystrom = Boolean.getBoolean("hohenheim.reach.second") ? LiveIncusHost.requireSecondary()
+            : LiveIncusHost.requirePrimary();
         vm = "g1-" + UUID.randomUUID().toString().substring(0, 8);
         shell = daystrom.guestShell(vm);
         try {
@@ -155,7 +158,7 @@ class SharedFolderReachLiveTest {
             //    holds both; the one that switched to its own user holds none.
             Map<Integer, FolderReach.Reach> before = Poll.value("step 3: SABnzbd's program runs",
                 Duration.ofSeconds(90), Duration.ofSeconds(2), () -> {
-                    Map<Integer, FolderReach.Reach> read = reaches(folder, false, sab, first, own);
+                    Map<Integer, FolderReach.Reach> read = reaches(folder, FolderNames.NONE, sab, first, own);
                     FolderReach.Reach program = read.get(sab);
                     return program.program() != null && "python3".equals(program.program().name()) ? read : null;
                 });
@@ -175,45 +178,33 @@ class SharedFolderReachLiveTest {
                     + " it changes only what it owns and what anyone may.");
             lap("read");
 
-            // 4. THE ASSERTION, the closing preview names the app that would lose write (the one in none of the
-            //    groups) and no other; the closing repair is refused before it walks, nothing changed on the drives.
-            String preview = MicrocopyText.say(AccessRepairs.preview(folder, null, true, List.of()));
-            assertThat(preview).as("step 4: THE ASSERTION, the preview names it")
-                .contains("A repair closing to everyone else would be refused: these apps would lose write by it, or it"
-                    + " is not known whether they would (" + code(own) + ").")
-                .doesNotContain(code(sab) + ":").doesNotContain(code(first) + ":")
-                .contains("Files and folders it would have name every group of the folder (8002, 8003): ");
-            String snapshot = "for m in /srv/pool/.tardis/*; do (cd $m/shared/tardis && getfacl -R -p -n . 2>/dev/null;"
-                + " find . -printf '%i %G %m\\n'); done | md5sum";
-            String untouched = in(snapshot, 60);
-            Throwable held = catchThrowable(() -> AccessRepairs.repair(folder, null, true, List.of(), progress()));
-            assertThat(held).as("step 4: refused").isInstanceOf(Violations.class);
-            assertThat(List.of(MicrocopyText.say(((Violations) held).all().getFirst().message()), in(snapshot, 60)))
-                .as("step 4: THE ASSERTION, held in words, nothing changed").satisfiesExactly(
-                    words -> assertThat(String.valueOf(words)).startsWith("Not closed to everyone else, and nothing"
-                        + " was changed: these apps would lose write by it, or it is not known whether they would ("
-                        + code(own) + ")."),
-                    after -> assertThat(after).isEqualTo(untouched));
-
-            // 5. Repaired closing to everyone else, the app of its own user named to close despite: every entry names
-            //    both groups, what anyone could change is closed; SABnzbd's program (8003 alone) now changes videos,
-            //    makes a series folder whose files a writer of 8002 alone changes, and a stranger only reads.
+            // 4. THE ASSERTION, by itself: the folder's own keeping finds two programs refused, asked of the kernel as
+            //    they run, walks everything once, and after it both write everywhere, through the join and on each
+            //    drive: SABnzbd (8003 alone) by the folder's groups, the program of its own user by its name.
+            int folderId = folder.get(SharedFolderModel.ID);
+            List<String> programs = List.of(ids(before.get(sab)), ids(before.get(own)));
+            assertThat(acts(programs)).as("step 4: before, the real programs are refused").contains("no");
             long walking = System.nanoTime();
-            String repaired = MicrocopyText.say(AccessRepairs.repair(folder, null, true, List.of(code(own)),
-                progress()));
-            SECONDS.add("repair " + (System.nanoTime() - walking) / 1_000_000L + " ms");
-            Row walked = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(folder.get(
-                SharedFolderModel.ID)));
-            assertThat(List.of(AccessRepairs.namesEveryGroup(walked), repaired.contains("Files and folders that now"
-                + " name every group of the folder (8002, 8003): ")))
-                .as("step 5: THE ASSERTION, every entry named both: " + repaired).containsExactly(true, true);
-            assertThat(in("cd " + FOLDER + " && stat -c '%n %a' downloads/open.nzb && getfacl -p -n videos/series"
-                + " downloads/open.nzb | grep -E '^(group|default:group):800[23]:'", 30))
-                .as("step 5: THE ASSERTION, closed, both groups named").isEqualTo("downloads/open.nzb 664\n"
-                    + "group:8003:rwx\ndefault:group:8002:rwx\ndefault:group:8003:rwx\ngroup:8002:rw-");
-            assertThat(asProgram(sabHandle, "echo x >> /data/videos/series/ep.mkv", "umask 022; mkdir /data/videos/s2"
-                + " && echo e > /data/videos/s2/e1.mkv", "echo n >> /data/downloads/open.nzb"))
-                .as("step 5: THE ASSERTION, as SABnzbd's program it changes all of it").isEqualTo("yes\nyes\nyes");
+            AccessRepairs.Kept kept = AccessRepairs.keep(folder);
+            SECONDS.add("keeping " + (System.nanoTime() - walking) / 1_000_000L + " ms");
+            assertThat(List.of(String.valueOf(kept.said()), kept.standing().refused(), kept.standing().users()))
+                .as("step 4: THE ASSERTION, walked by itself, nobody refused, the nameless program's user named")
+                .containsExactly("null", List.of(), Map.of(own, 9100L));
+            Row walked = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(folderId));
+            assertThat(AccessRepairs.namesEveryGroup(walked)).as("step 4: every entry named both").isTrue();
+            assertThat(acts(programs)).as("step 4: THE ASSERTION, every act of every real program, in what the other"
+                + " made with 775 and 777, on the pool and on each drive").doesNotContain("no").contains("yes");
+            // 5. A folder one of them closed to its group (chmod 755) is put right by the next keeping, which
+            //    walks only what changed.
+            in("chmod 755 " + FOLDER + "/videos/series", 30);
+            assertThat(in("cd " + FOLDER + "/videos/series; " + act(ids(before.get(own)), "mkdir s9"), 30))
+                .as("step 5: a folder set to 755 refuses the others until then").isEqualTo("no");
+            AccessRepairs.Kept again = AccessRepairs.keep(walked);
+            assertThat(List.of(again.right() > 0, again.standing().refused(), in("getfacl -p -n " + FOLDER
+                + "/videos/series | grep -E '^(user:9100|group:8003|mask)'", 30))).as("step 5: put right")
+                .containsExactly(true, List.of(), "user:9100:rwx\ngroup:8003:rwx\nmask::rwx");
+            in("mkdir " + FOLDER + "/videos/s2; chown 8003:8003 " + FOLDER + "/videos/s2; echo e > " + FOLDER
+                + "/videos/s2/e1.mkv", 30);
             assertThat(in("docker run --rm --user 8005:8002 -v " + FOLDER + ":/data alpine:3.21 sh -c 'echo r >>"
                 + " /data/videos/s2/e1.mkv && mv /data/videos/s2/e1.mkv /data/videos/s2/e2.mkv && echo yes';"
                 + " docker run --rm --user 9302:9302 -v " + FOLDER + ":/data alpine:3.21 sh -c 'cat"
@@ -221,7 +212,7 @@ class SharedFolderReachLiveTest {
                 + " || echo refused'", 120))
                 .as("step 5: THE ASSERTION, a writer of 8002 alone changes what it made; a stranger only reads")
                 .isEqualTo("yes\nreads\nrefused");
-            assertThat(said(reaches(folder, true, sab).get(sab), groups))
+            assertThat(said(reaches(folder, AccessRepairs.namesOf(walked), sab).get(sab), groups))
                 .as("step 5: THE ASSERTION, the read says it changes all of it").isEqualTo(code(sab) + ": its program"
                     + " runs as python3 as user 8003, group 8003, other groups 1000, 8003, in 8003 of the folder's"
                     + " groups (8002, 8003); every file and folder names all of them, so it changes all of it.");
@@ -238,7 +229,7 @@ class SharedFolderReachLiveTest {
     }
 
     /** @return each app's reach of the folder by its id, read from its running program now */
-    private static @NonNull Map<Integer, FolderReach.Reach> reaches(@NonNull Row folder, boolean named,
+    private static @NonNull Map<Integer, FolderReach.Reach> reaches(@NonNull Row folder, @NonNull FolderNames named,
                                                                     int... apps) {
         List<FolderReach.Reach> read = FolderReach.of(folder, named);
         Map<Integer, FolderReach.Reach> byApp = new LinkedHashMap<>();
@@ -271,6 +262,41 @@ class SharedFolderReachLiveTest {
         return row.get(InstanceModel.ID);
     }
 
+    /** @return a program's user, group and groups as setpriv takes them, read from its own /proc */
+    private static @NonNull String ids(FolderReach.@NonNull Reach reach) {
+        HostProcesses.Program program = Objects.requireNonNull(reach.program());
+        return "--reuid=" + program.uid() + " --regid=" + program.gid() + " --groups=" + program.groups().stream()
+            .map(String::valueOf).collect(Collectors.joining(","));
+    }
+
+    /**
+     * Has each program make a tree in both top folders, setting 775 or 777 on the folders it makes, then each other one
+     * create in it, change, rename, hard link and delete; once through the pool and once on each drive.
+     *
+     * @return per act "yes" or "no"
+     */
+    private static @NonNull String acts(@NonNull List<String> programs) {
+        StringBuilder script = new StringBuilder("i=0; for place in " + FOLDER
+            + " /srv/pool/.tardis/*/shared/tardis; do cd $place; for top in videos downloads; do"
+            + " for mode in 775 777; do i=$((i+1)); t=$top/t$$-$i;");
+        for (int maker = 0; maker < programs.size(); maker++) {
+            script.append(act(programs.get(maker), "mkdir -p $t-" + maker + "/in && echo a > $t-" + maker
+                + "/in/f && chmod $mode $t-" + maker + " $t-" + maker + "/in"));
+            if (maker > 0) {
+                script.append(act(programs.get(maker), "echo n > $t-0/in/new && echo b >> $t-0/in/f"
+                    + " && mv $t-0/in/f $t-0/in/g && ln $t-0/in/g $t-0/in/h && rm $t-0/in/g"));
+                script.append(act(programs.getFirst(), "echo n > $t-" + maker + "/in/new && echo b >> $t-" + maker
+                    + "/in/f && mv $t-" + maker + "/in/f $t-" + maker + "/in/g && rm $t-" + maker + "/in/g"));
+            }
+        }
+        return in(script + " done; done; done; rm -rf /srv/pool/.tardis/*/shared/tardis/*/t$$-*", 120);
+    }
+
+    private static @NonNull String act(@NonNull String ids, @NonNull String command) {
+        return " t=$t mode=$mode setpriv " + ids + " sh -c " + HostShell.quote(command)
+            + " >/dev/null 2>&1 && echo yes || echo no;";
+    }
+
     /** @return the app's code, as the folder's read names it */
     private static @NonNull String code(int app) {
         return Objects.requireNonNull(OwnedInstances.codesOf(OwnedInstances.knownAsAll(List.of(Objects.requireNonNull(
@@ -292,19 +318,6 @@ class SharedFolderReachLiveTest {
                 .append(" >/dev/null 2>&1 && echo yes || echo no");
         }
         return in("sleep 2; docker exec " + handle + " sh -c " + HostShell.quote(each.toString()), 60);
-    }
-
-    private static AccessRepairs.@NonNull Progress progress() {
-        return new AccessRepairs.Progress() {
-            @Override
-            public void walked(AccessRepairs.@NonNull Tally tally) {
-            }
-
-            @Override
-            public boolean stopRequested() {
-                return false;
-            }
-        };
     }
 
     @AfterAll

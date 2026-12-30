@@ -48,6 +48,8 @@ import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolUnmountHook;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.cms.AttentionCollector;
+import be.elevenways.hohenheim.server.host.AccessReach;
 import be.elevenways.hohenheim.server.instance.AccessRepairs;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
@@ -136,6 +138,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.function.Supplier;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1453,8 +1456,11 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     .contains(mediaCode + ": its program runs as Sonarr as user 8004, group 8003, other groups 1000,"
                         + " 8003, in none of the folder's groups (" + group + "); it changes only what it owns and what"
                         + " anyone may.");
-                //  The preview closing to everyone else names it as holding such a repair; the repair is refused
-                //  before it walks anything; named in Close despite, it closes.
+                //  Its first walk will name its user, so it holds no closing; an app whose program cannot be read
+                //  does. The preview names it; the repair is refused before it walks anything; named in Close despite,
+                //  it closes.
+                String none = proc[0];
+                proc[0] = "";
                 FakeHostVolumes.SEEN.clear();
                 FakeHostVolumes.WALKS.add(walked(0, 130, 0, 0, 0, 0, "@@done"));
                 assertThat(admin.call("shared_folder_set", Map.of("code", folderCode, "repair_access", "preview"))
@@ -1463,7 +1469,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     .contains("A repair closing to everyone else would be refused: these apps would lose write by it,"
                         + " or it is not known whether they would (" + mediaCode + "). Name each in Close despite to"
                         + " close all the same, or repair without closing.")
-                    .contains(mediaCode + ": its program runs as Sonarr as user 8004")
+                    .contains(mediaCode + " does not run now")
                     .contains("Nothing was changed.");
                 OperationRun held = repairRun(admin, folderCode, folderId, "", true, null, "step 13j");
                 assertThat(List.of(held.status(), english(Objects.requireNonNull(held.outcome())), walks().size()))
@@ -1471,7 +1477,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                         status -> assertThat(status).isEqualTo(OperationRunStatus.FAILED),
                         said -> assertThat(String.valueOf(said)).startsWith("Not closed to everyone else, and nothing"
                             + " was changed: these apps would lose write by it, or it is not known whether they would ("
-                            + mediaCode + ").").contains(mediaCode + ": its program runs as Sonarr"),
+                            + mediaCode + ").").contains(mediaCode + " does not run now"),
                         walked -> assertThat(walked).isEqualTo(1));
                 FakeHostVolumes.WALKS.add(walked(0, 130, 0, 0, 0, 0, "@@done"));
                 OperationRun despite = repairRun(admin, folderCode, folderId, "", true,
@@ -1479,10 +1485,72 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 assertThat(List.of(despite.status(), walks().getLast()))
                     .as("step 13j: THE ASSERTION, named in Close despite, it closes")
                     .containsExactly(OperationRunStatus.SUCCEEDED, "walk " + hostPath + " repair-close null null");
-                //  Its program run in the folder's group: it changes all of it, and nothing holds a closing.
+                //  Its program read again, in none of the groups: the folder owes it a walk of everything, which its
+                //  own keeping does, never closing. It could not (a drive away): the kernel refuses the program, so
+                //  Needs attention says who it is, where and what to do, and its one alert goes out.
+                proc[0] = none;
+                Supplier<AccessRepairs.Kept> keeps = () -> AccessRepairs.keep(Objects.requireNonNull(
+                    Models.get(SharedFolderModel.class).findById(folderId)));
+                String app = InstanceModel.nameOf(Objects.requireNonNull(Models.get(InstanceModel.class)
+                    .findById(media)));
+                String every = "@@every " + group;
+                AccessReach allowed = new AccessReach(List.of(), null);
+                FakeHostVolumes.WALKS.add(new HostShell.Result(77, "hohenheim-helper: refused: a drive is away\n"));
+                FakeHostVolumes.REACHES.add(new AccessReach(List.of(new AccessReach.Refused(0, "-", false, "videos")),
+                    null));
+                assertThat(List.of(String.valueOf(keeps.get().said()), walks().getLast(), refusals(folderId, media)))
+                    .as("step 13j: THE ASSERTION, tried whole, refused, said and alerted").containsExactly(
+                        "hohenheim-helper: refused: a drive is away",
+                        "walk " + hostPath + " repair null null names [8004] leaves []",
+                        List.of(app + " cannot write in " + name, "The program of " + app + " runs as user 8004 in"
+                            + " group 8003, and may not write everywhere in videos of " + name + ". Hohenheim could not"
+                            + " put it right and tries again each hour: hohenheim-helper: refused: a drive is away",
+                            "refused"));
+                assertThat(FakeHostVolumes.SEEN).as("step 13j: asked as the program's own numbers, never Docker's")
+                    .contains("reach " + hostPath + " [Who[uid=8004, gid=8003, groups=[1000, 8003]]]");
+                //  Still owed, the next keeping does it, in two calls, and the kernel lets the program write.
+                FakeHostVolumes.WALKS.add(walked(0, 100, 90, 0, 0, 0, every, "@@next " + hex("-/audio")));
+                FakeHostVolumes.WALKS.add(walked(0, 30, 30, 0, 0, 0, every, "@@done"));
+                FakeHostVolumes.REACHES.add(allowed);
+                AccessRepairs.Kept whole = keeps.get();
+                assertThat(List.of(whole.right(), walks().subList(walks().size() - 2, walks().size()),
+                        refusals(folderId, media))).as("step 13j: THE ASSERTION, remembered and done by itself")
+                    .containsExactly(120L, List.of("walk " + hostPath + " repair null null names [8004] leaves []",
+                        "walk " + hostPath + " repair null " + hex("-/audio") + " names [8004] leaves []"),
+                        List.of("writes"));
+                assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                    .as("step 13j: the read says it writes by its user").contains("in none of the folder's groups ("
+                        + group + "); every file and folder names its user, so it changes all of it.");
+                //  A repair of one top folder does not take that away: only what changed is walked after it. Refused
+                //  through the pool's join alone, the step is the pool's.
+                FakeHostVolumes.WALKS.add(walked(0, 10, 0, 0, 0, 0, every, "@@done"));
+                repairRun(admin, folderCode, folderId, "audio", true, null, "step 13j");
+                FakeHostVolumes.WALKS.add(walked(0, 130, 0, 0, 0, 0, every, "@@done"));
+                FakeHostVolumes.REACHES.add(new AccessReach(List.of(new AccessReach.Refused(0, AccessReach.JOIN, false,
+                    "")), null));
+                keeps.get();
+                assertThat(List.of(walks().getLast(), refusals(folderId, media))).as("step 13j: THE ASSERTION, whole"
+                    + " stays whole; the join's step").containsExactly("walk " + hostPath + " repair-close null null"
+                        + " since " + whole.since().getEpochSecond() + " names [8004] leaves []",
+                    List.of(app + " cannot write in " + name, "The program of " + app + " runs as user 8004 in group"
+                        + " 8003, and may not write in " + name + ". The drives let it write, but the pool was joined"
+                        + " before it could hand that on: close the pool and open it, or restart the server.",
+                        "refused"));
+                //  Not read, it starts nothing and is named on; run in the folder's group, its user's name is taken
+                //  off everything.
+                proc[0] = "";
+                FakeHostVolumes.WALKS.add(walked(0, 130, 0, 0, 0, 0, every, "@@done"));
+                keeps.get();
+                assertThat(walks().getLast()).as("step 13j: THE ASSERTION, not read, nothing owed")
+                    .contains(" since ").endsWith(" names [8004] leaves []");
                 proc[0] = pid + "|s6-svscan|S (sleeping)|0 0 0 0|0 0 0 0|" + group + "\n" + (pid + 1)
                     + "|Sonarr|S (sleeping)|8004 8004 8004 8004|" + group + " " + group + " " + group + " " + group
                     + "|1000 " + group + "\n";
+                FakeHostVolumes.WALKS.add(walked(0, 130, 130, 0, 0, 0, every, "@@done"));
+                FakeHostVolumes.REACHES.add(allowed);
+                keeps.get();
+                assertThat(walks().getLast()).as("step 13j: THE ASSERTION, its user's name taken off")
+                    .isEqualTo("walk " + hostPath + " repair null null names [] leaves [8004]");
                 assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
                     .as("step 13j: THE ASSERTION, in the folder's group, it changes all of it")
                     .contains(mediaCode + ": its program runs as Sonarr as user 8004, group " + group + ", other groups"
@@ -3366,6 +3434,21 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
     /** @return a path or name as the helper prints it: its bytes in hex */
     private static String hex(String text) {
         return HexFormat.of().formatHex(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** @return what Needs attention says of the folder's refused apps, title and words, then the app's alert's state */
+    private static List<String> refusals(int folderId, int app) {
+        List<String> said = new ArrayList<>();
+        for (AttentionItem item : AttentionCollector.collect()) {
+            if ("shared_folder_refused".equals(item.title().key())) {
+                said.add(english(item.title()));
+                said.add(english(Objects.requireNonNull(item.detail())));
+            }
+        }
+        Row folder = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(folderId));
+        said.add(String.valueOf(HostAlerts.of(Objects.requireNonNull(SharedFolders.serverOf(folder)))
+            .judged("folder-access:" + folderId + ":" + app)));
+        return said;
     }
 
     /** @return the walks the fake host was asked for, in order */

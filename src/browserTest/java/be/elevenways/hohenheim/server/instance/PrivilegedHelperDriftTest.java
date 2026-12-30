@@ -123,7 +123,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("84 19614a06d3090379778cd9e60d4f6465606a84ee7fa248215569e2050e9369a8");
+            .isEqualTo("85 1ebdc79e5b7d0179736c25058a61c20f35f62f313ae58a34c4d9ae2614b39039");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -619,7 +619,8 @@ class PrivilegedHelperDriftTest {
             .as("step 30: others keep at most what they had, without write")
             .contains("(my $kept = $others) =~ tr/w/-/;")
             .contains("push @spec, \"d:g:$gid:rwx\", \"d:o::$kept\";")
-            .contains("system('setfacl', '-m', $spec, '--', @{ $wanted{$spec} }) == 0")
+            .as("step 30: set in one call that names whom it must and (85) takes the users that left off")
+            .contains("system('setfacl', (length $off ? ('-x', $off) : ()), '-m', $set, '--', @{ $wanted{$spec} }) == 0")
             .as("step 30: the folder of a pool's drives inherits as volume-share's does")
             .contains("setfacl -m \"d:g:$group:rwx,d:o::rx\" -- \"$point/shared/$folder\"")
             .as("step 30: a pool's inner group files-serve named is still its writers' (volume-files, volume-repair)")
@@ -770,13 +771,14 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.needed()).as("step 36: no server is asked for 57").isLessThan(57);
         assertThat(body).as("step 36: every group but the entry's own, by name, and in a folder's default ACL")
             .contains("        my @named = $many ? grep { $_ != $gid } @every : ();\n")
-            .contains("            push @spec, \"g::$p\", \"m::$p\", map { \"g:$_:$p\" } @named;\n")
-            .contains("                push @spec, map { \"d:g:$_:rwx\" } @named;\n")
+            .as("step 36: and (85) the user of each program in none of them, the mask set with the names")
+            .contains("push @spec, \"g::$p\", \"m::$p\", (map { \"g:$_:$p\" } @named), map { \"u:$_:$p\" } @users;\n")
+            .contains("push @spec, (map { \"d:g:$_:rwx\" } @named), map { \"d:u:$_:rwx\" } @users;\n")
             .as("step 36: it says which groups every entry names")
             .contains("    print \"\\@\\@every \", join(',', @every), \"\\n\";\n");
         assertThat(script).as("step 36: the join hands an entry's ACL to the kernel")
             .containsPattern("\nJOIN_OPTIONS=[^\n]*,posix_acl=true\n");
-        assertThat(body.indexOf("system('setfacl', '-m', $spec")).as("step 36: others lose write after the names")
+        assertThat(body.indexOf("system('setfacl', (length $off")).as("step 36: others lose write after the names")
             .isPositive().isLessThan(body.indexOf("chmod($e->{want}, $e->{fh})"));
 
         // 37. (B1, 2026-12-16) Helper 59: backups-own makes an area's backups folder, named as the controller names

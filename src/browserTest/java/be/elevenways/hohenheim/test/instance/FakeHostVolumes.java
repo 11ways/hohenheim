@@ -3,12 +3,14 @@ package be.elevenways.hohenheim.test.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.AccessReach;
 import be.elevenways.hohenheim.server.host.AccessWalk;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.RootFacts;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.hohenheim.server.instance.AccessRepairs;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.util.CountingOutputStream;
 import be.elevenways.hohenheim.server.util.PosixPaths;
@@ -142,6 +144,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
      */
     public static final Deque<HostShell.Result> WALKS = new ConcurrentLinkedDeque<>();
 
+    /** What the kernel answers the next looks at a folder's programs; none left leaves them not known. */
+    public static final Deque<AccessReach> REACHES = new ConcurrentLinkedDeque<>();
+
     /**
      * Whose an entry of the fake tree is, by its path there: a folder given to an app's user ({@code own}), an entry a
      * test gave to somebody ({@link #give}); one nobody gave is this test's own user's, as every file here really is.
@@ -207,11 +212,14 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         DURING_REVERT.set(null);
         FOLDER_FILE_GROUPS.clear();
         WALKS.clear();
+        REACHES.clear();
+        AccessRepairs.settlesIn = null;
         OWNED.clear();
         return fake;
     }
 
     public static void uninstall() {
+        AccessRepairs.settlesIn = AccessRepairs.SETTLES_IN;
         VolumeOperations.HOSTS.uninstall();
     }
 
@@ -626,14 +634,24 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         @Override
         public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, boolean close,
                                               @Nullable String top, @Nullable String cursor, int mostEntries,
-                                              int mostSeconds, @Nullable Instant since) {
+                                              int mostSeconds, @Nullable Instant since,
+                                              AccessWalk.@NonNull Users users) {
             SEEN.add("walk " + hostPath + " " + (repair ? "repair" : "preview") + (close ? "-close" : "") + " " + top
-                + " " + cursor + (since == null ? "" : " since " + since.getEpochSecond()));
+                + " " + cursor + (since == null ? "" : " since " + since.getEpochSecond())
+                + (users.isNone() ? "" : " names " + users.named() + " leaves " + users.leaving()));
             HostShell.Result answer = WALKS.poll();
             if (answer == null) {
                 throw new IllegalStateException("walked " + hostPath + " with no walk the test scripted");
             }
             return AccessWalk.parse(answer);
+        }
+
+        @Override
+        public @NonNull AccessReach reachAccess(@NonNull String hostPath, @NonNull List<AccessReach.Who> programs,
+                                                @Nullable Instant before) {
+            SEEN.add("reach " + hostPath + " " + programs);
+            AccessReach answer = REACHES.poll();
+            return answer != null ? answer : new AccessReach(List.of(), "no answer the test scripted");
         }
 
         @Override

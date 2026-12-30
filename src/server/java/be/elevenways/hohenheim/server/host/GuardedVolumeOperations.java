@@ -134,8 +134,14 @@ final class GuardedVolumeOperations implements VolumeOperations {
     @Override
     public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, boolean close, @Nullable String top,
                                           @Nullable String cursor, int mostEntries, int mostSeconds,
-                                          @Nullable Instant since) {
-        return asked().walkAccess(hostPath, repair, close, top, cursor, mostEntries, mostSeconds, since);
+                                          @Nullable Instant since, AccessWalk.@NonNull Users users) {
+        return asked().walkAccess(hostPath, repair, close, top, cursor, mostEntries, mostSeconds, since, users);
+    }
+
+    @Override
+    public @NonNull AccessReach reachAccess(@NonNull String hostPath, @NonNull List<AccessReach.Who> programs,
+                                            @Nullable Instant before) {
+        return asked().reachAccess(hostPath, programs, before);
     }
 
     @Override

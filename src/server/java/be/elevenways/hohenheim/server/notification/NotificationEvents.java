@@ -126,6 +126,10 @@ public enum NotificationEvents {
     SHARED_FOLDER_AWAY("shared_folder_away"),
     /** RemoteFolders raises this when a shared folder on another machine it alerted about is there again. */
     SHARED_FOLDER_BACK("shared_folder_back"),
+    /** RefusedApps raises this ONCE when an app cannot write in a shared folder it was given and will not by itself. */
+    SHARED_FOLDER_REFUSED("shared_folder_refused"),
+    /** RefusedApps raises this when an app it alerted about writes in its shared folder again. */
+    SHARED_FOLDER_WRITTEN("shared_folder_written"),
     /** ServedFolders raises this ONCE when a server does not serve its shared folders as set. */
     SERVED_FOLDERS_UNSETTLED("served_folders_unsettled"),
     /** ServedFolders raises this when a server it alerted about serves its shared folders as set again. */

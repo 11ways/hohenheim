@@ -3,15 +3,26 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.AccessWalk;
 import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
+import be.elevenways.zenit.common.orm.datasource.Datasource;
+import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -49,7 +60,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * Hourly, not as it happens: the walk costs about 1 s per 150,000 entries on Daystrom's disks and 36 s on Gobelijn's
  * (RA1's preview of audio), while a watch needs a resident root process and an inotify watch per directory (the
  * machine's limit is ~10,000 per 1.5 GiB of memory). It judges only entries whose ctime is from its last walk's start
- * on, which a chmod, a chown and a rename all set; what lay wrong before is an operator's Repair access, never this.
+ * on, which a chmod, a chown and a rename all set. What lay wrong before it walks too, the whole folder once, when an
+ * app writing in it needs every entry to name it and the last whole walk did not (FolderStanding): never closing to
+ * others, at a quiet moment, and by itself. Who an app is, is its RUNNING program (FolderReach).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -61,6 +74,24 @@ public final class AccessRepairs {
 
     /** How long one keeping of a folder walks before it leaves the rest of its walk to the next one. */
     static final Duration KEEP_FOR = Duration.ofMinutes(5);
+
+    /** How long one keeping walks a whole folder that owes it before it leaves the rest to the next one. */
+    static final Duration WHOLE_FOR = Duration.ofMinutes(30);
+
+    /** The share of the last minute work stood waiting for a disk from which on a server is no quiet moment. */
+    private static final double BUSY = 0.25;
+
+    /** How long after an app's start its folders are looked at, so its image has switched to its own user by then. */
+    public static final Duration SETTLES_IN = Duration.ofSeconds(40);
+
+    /** {@link #SETTLES_IN}; null, on a test's scripted server, for no look at an app's start. */
+    public static volatile @Nullable Duration settlesIn = SETTLES_IN;
+
+    private static final JobRunnerGroup.Member LOOKS =
+        RuntimeJobs.GROUP.member("hh-folder-access", JobRunnerGroup.StopMode.CANCEL);
+
+    /** The folders an app's start asked a look at that did not begin yet. */
+    private static final Set<Integer> LOOKING = ConcurrentHashMap.newKeySet();
 
     /** The examples a preview or a result names at most. */
     private static final int EXAMPLES = 3;
@@ -241,10 +272,11 @@ public final class AccessRepairs {
         String top = topOf(asked);
         Instant until = Now.instant().plus(PREVIEW_FOR);
         Place place = placeOf(folder);
+        AccessWalk.Users users = wantedOf(folder).walked(Set.of());
         Tally tally = Tally.start(top, close);
         do {
             AccessWalk walk = place.operations().walkAccess(place.path(), false, close, top, tally.cursor(),
-                AccessWalk.CALL_ENTRIES, AccessWalk.CALL_SECONDS, null);
+                AccessWalk.CALL_ENTRIES, AccessWalk.CALL_SECONDS, null, users);
             tally = tally.plus(walk);
             if (walk.refusal() != null) {
                 throw Violations.ofForm(words("sf_repair_preview_refused").withArg("place", place(folder, top))
@@ -259,14 +291,14 @@ public final class AccessRepairs {
     /**
      * @return the words of a closing repair held by the apps that would lose write by it, or of which that is not
      *         known, less those named to close despite; null when none holds it. A closing walk has every entry name
-     *         every group before others lose write, so a program holding any one of them keeps write wherever the
-     *         folder's area hands those names on.
+     *         every group, and the user of each program in none of them, before others lose write, so each keeps write
+     *         wherever the folder's area hands those names on.
      */
     private static @Nullable Microcopy held(@NonNull Row folder, @NonNull Collection<String> despite,
                                             @NonNull String key) {
         Boolean byName = FolderReach.takesGroupsByName(folder);
-        List<FolderReach.Reach> holding = FolderReach.holding(FolderReach.of(folder, Boolean.TRUE.equals(byName)),
-            despite);
+        List<FolderReach.Reach> holding = FolderReach.holding(FolderReach.of(folder, Boolean.TRUE.equals(byName)
+            ? wantedOf(folder) : FolderNames.NONE), despite);
         return holding.isEmpty() ? null : FolderReach.heldWords(key, holding, FolderReach.groupsOf(folder), byName);
     }
 
@@ -275,9 +307,29 @@ public final class AccessRepairs {
      *         program holding any one of them reaches all of it where the area hands those names on
      */
     public static boolean namesEveryGroup(@NonNull Row folder) {
+        return namesOf(folder).groups().containsAll(FolderReach.groupsOf(folder));
+    }
+
+    /** @return whom every entry of the folder names since its last whole walk, a person's or its own */
+    public static @NonNull FolderNames namesOf(@NonNull Row folder) {
+        return standingOf(folder).names();
+    }
+
+    /**
+     * @return how the folder stands as stored; a whole repair of before the standing was kept is its last whole walk
+     */
+    private static @NonNull FolderStanding standingOf(@NonNull Row folder) {
+        Kept kept = keptOf(folder);
+        FolderStanding standing = kept == null ? FolderStanding.NEW : kept.standing();
         Tally tally = lastOf(folder);
-        return tally != null && tally.top() == null && DONE.equals(tally.state())
-            && tally.every().containsAll(FolderReach.groupsOf(folder));
+        return standing.aim() != null || tally == null || tally.top() != null || !DONE.equals(tally.state())
+            || tally.every().isEmpty() ? standing
+            : standing.begun(FolderNames.of(tally.every(), Set.of())).ended(tally.started());
+    }
+
+    /** @return whom every entry must name for the apps writing in the folder now, their programs read */
+    private static @NonNull FolderNames wantedOf(@NonNull Row folder) {
+        return standingOf(folder).read(FolderReach.of(folder, FolderNames.NONE)).wanted(FolderReach.groupsOf(folder));
     }
 
     /**
@@ -306,8 +358,12 @@ public final class AccessRepairs {
         }
         try {
             Tally last = lastOf(folder);
-            Tally tally = last != null && last.goesOn(top, close) ? last.in(RUNNING) : Tally.start(top, close);
+            Row stored = asStored(folder);
+            FolderNames wanted = wantedOf(stored);
+            FolderStanding begun = standingOf(stored).begun(wanted);
             boolean resumed = last != null && last.goesOn(top, close);
+            Tally tally = resumed ? last.in(RUNNING) : Tally.start(top, close);
+            AccessWalk.Users users = wanted.walked(top == null ? begun.leaving() : Set.of());
             while (true) {
                 if (progress.stopRequested()) {
                     store(folderId, tally.in(STOPPED), true);
@@ -317,7 +373,7 @@ public final class AccessRepairs {
                 AccessWalk walk;
                 try {
                     walk = place.operations().walkAccess(place.path(), true, close, top, tally.cursor(),
-                        AccessWalk.CALL_ENTRIES, AccessWalk.CALL_SECONDS, null);
+                        AccessWalk.CALL_ENTRIES, AccessWalk.CALL_SECONDS, null, users);
                 } catch (RuntimeException unanswered) {
                     // No answer is no walk: what this call did is not known, and the repair is no longer running.
                     store(folderId, tally.in(FAILED), true);
@@ -338,6 +394,10 @@ public final class AccessRepairs {
                 store(folderId, tally, tally.cursor() == null);
                 progress.walked(tally);
                 if (tally.cursor() == null) {
+                    if (top == null && !resumed) {
+                        // Whom the first half of one that went on named is not known: the folder's own keeping asks.
+                        standStored(folder, begun.ended(Now.instant()));
+                    }
                     Microcopy done = said(folder, tally, false);
                     return resumed ? Microcopy.sentences(List.of(words("sf_repair_went_on")
                         .withArg("at", tally.started()), done)) : done;
@@ -384,9 +444,27 @@ public final class AccessRepairs {
      * @param rightAt  when the last walk that changed something ended; null while none did
      * @param right    what that walk changed
      * @param said     why its last call could not walk, null when it could
+     * @param standing how it stands toward the apps writing in it, and the whole walk it owes them
      */
     public record Kept(@NonNull Instant since, @Nullable String cursor, @Nullable Instant walking, long changing,
-                       @Nullable Instant rightAt, long right, @Nullable String said) {
+                       @Nullable Instant rightAt, long right, @Nullable String said,
+                       @NonNull FolderStanding standing) {
+
+        @NonNull Kept with(@NonNull FolderStanding now) {
+            return new Kept(this.since, this.cursor, this.walking, this.changing, this.rightAt, this.right, this.said,
+                now);
+        }
+
+        /** @return this keeping with the walk under way given up: the next one begins at the folder itself */
+        @NonNull Kept afresh() {
+            return new Kept(this.since, null, null, 0, this.rightAt, this.right, this.said, this.standing);
+        }
+
+        /** @return the keeping of a folder that never walked: its first walk judges what changed since it was made */
+        static @NonNull Kept first(@NonNull Row folder) {
+            Instant made = folder.get(SharedFolderModel.CREATED_AT);
+            return new Kept(made == null ? Now.instant() : made, null, null, 0, null, 0, null, FolderStanding.NEW);
+        }
 
         @NonNull String json() {
             Map<String, Object> map = new LinkedHashMap<>();
@@ -397,6 +475,7 @@ public final class AccessRepairs {
             map.put("right_at", this.rightAt == null ? null : this.rightAt.toString());
             map.put("right", this.right);
             map.put("said", this.said);
+            map.put("standing", this.standing.map());
             return Zenit.DRY.toJson(map);
         }
 
@@ -408,7 +487,8 @@ public final class AccessRepairs {
             try {
                 return new Kept(Instant.parse(Objects.requireNonNull(Tally.text(map.get("since")))),
                     Tally.text(map.get("cursor")), instant(map.get("walking")), Tally.number(map.get("changing")),
-                    instant(map.get("right_at")), Tally.number(map.get("right")), Tally.text(map.get("said")));
+                    instant(map.get("right_at")), Tally.number(map.get("right")), Tally.text(map.get("said")),
+                    FolderStanding.of(map.get("standing")));
             } catch (RuntimeException unread) {
                 return null;
             }
@@ -425,83 +505,241 @@ public final class AccessRepairs {
     }
 
     /**
-     * Walks every folder of a server's own storage that keeps its own access ({@link #keep}), skipping a server set
-     * apart or whose shell is not its own machine, as the drives' checks do.
+     * Has every folder of a server's own storage keep its own access ({@link #keep}), skipping a server set apart or
+     * whose shell is not its own machine, as the drives' checks do.
      *
-     * @return the folders walked
+     * @return the folders that keep it; one whose keeping a person switched off is only looked at
      */
     public static int keepAll() {
         int walked = 0;
         for (Row folder : Models.get(SharedFolderModel.class).find().noCache().all()) {
-            if (Boolean.FALSE.equals(folder.get(SharedFolderModel.KEEPS_ACCESS)) || RemoteFolders.isRemote(folder)) {
+            if (RemoteFolders.isRemote(folder)) {
                 continue;
             }
             Row server = SharedFolders.serverOf(folder);
             if (server == null || server.get(HostModel.QUARANTINED_AT) != null || !HostReadings.measurable(server)) {
                 continue;
             }
-            keep(folder);
-            walked++;
+            try {
+                keep(folder);
+            } catch (RuntimeException failed) {
+                // One folder's trouble never keeps the others from theirs; the next keeping tries it again.
+                Blast.log("FOLDER ACCESS: the keeping of shared folder", folder.get(SharedFolderModel.ID), "failed -",
+                    failed);
+            }
+            if (!Boolean.FALSE.equals(folder.get(SharedFolderModel.KEEPS_ACCESS))) {
+                walked++;
+            }
         }
         return walked;
     }
 
     /**
+     * Has the folders an app writes in looked at once its program settled: a folder that then owes a whole walk begins
+     * it, one that owes none is left to its hourly keeping. An app that starts is every way a new program comes to a
+     * folder: given it, updated, or set to another user or group.
+     *
+     * @param workload the app's own record, or its release's
+     */
+    static void appStarted(@NonNull Row workload) {
+        Duration wait = settlesIn;
+        if (wait == null) {
+            return;
+        }
+        for (Row use : Models.get(SharedFolderUseModel.class).findOfApp(ApplicationReleases.linkOwnerOf(workload))) {
+            Integer folderId = use.get(SharedFolderUseModel.FOLDER_ID);
+            if (!Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES)) || !LOOKING.add(folderId)) {
+                continue;
+            }
+            Datasource datasource = Db.currentOrDefault();
+            try {
+                LOOKS.get().schedule(() -> ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.FOLDER_ACCESS,
+                    () -> HandlerSupport.inScope(datasource, () -> settled(folderId))), wait.toMillis());
+            } catch (IllegalStateException stopped) {
+                // The runtime stops: the keeping at the next start looks.
+                LOOKING.remove(folderId);
+            }
+        }
+    }
+
+    private static void settled(int folderId) {
+        LOOKING.remove(folderId);
+        try {
+            Row folder = Models.get(SharedFolderModel.class).findById(folderId);
+            Row server = folder == null || RemoteFolders.isRemote(folder) ? null : SharedFolders.serverOf(folder);
+            if (server != null && server.get(HostModel.QUARANTINED_AT) == null && HostReadings.measurable(server)) {
+                keep(folder, false);
+            }
+        } catch (RuntimeException failed) {
+            Blast.log("FOLDER ACCESS: the look at shared folder", folderId, "failed -", failed);
+        }
+    }
+
+    /**
      * Puts right what changed in the folder since its last walk ended: the walk of a repair judging only entries whose
      * ctime is from then on, closing to others as the folder's last repair did (never for one never repaired so), for
-     * at most {@link #KEEP_FOR}, going on at its next call where it stopped. A repair of the folder running now leaves
-     * it as it stands.
+     * at most {@link #KEEP_FOR}, going on at its next call where it stopped. A folder that owes its apps a whole walk
+     * ({@link FolderStanding}) judges every entry instead, once, never closing. Then the kernel says which of its apps
+     * may write in it ({@link RefusedApps}). A repair of the folder running now leaves it as it stands.
      *
      * @return how the folder keeps its access now
      */
     public static @NonNull Kept keep(@NonNull Row folder) {
-        int folderId = folder.get(SharedFolderModel.ID);
-        Kept kept = keptOf(folder);
-        Tally repaired = lastOf(folder);
-        boolean close = repaired != null && repaired.closes();
-        if (kept == null) {
-            // Its first walk judges what changed since it was made: what was there before is Repair access's.
-            Instant made = folder.get(SharedFolderModel.CREATED_AT);
-            kept = new Kept(made == null ? Now.instant() : made, null, null, 0, null, 0, null);
-        }
+        return keep(folder, true);
+    }
+
+    /** @param hourly whether what changed is walked too; without it only a whole walk that is owed */
+    private static @NonNull Kept keep(@NonNull Row asked, boolean hourly) {
+        int folderId = asked.get(SharedFolderModel.ID);
         if (!REPAIRING.add(folderId)) {
-            return kept;
+            return Objects.requireNonNullElseGet(keptOf(asked), () -> Kept.first(asked));
         }
         try {
-            Instant started = kept.walking() != null ? kept.walking() : Now.instant();
-            String cursor = kept.cursor();
-            long changing = kept.walking() != null ? kept.changing() : 0;
-            Instant until = Now.instant().plus(KEEP_FOR);
-            while (true) {
-                AccessWalk walk;
-                try {
-                    Place place = placeOf(folder);
-                    walk = place.operations().walkAccess(place.path(), true, close, null, cursor,
-                        AccessWalk.CALL_ENTRIES, AccessWalk.CALL_SECONDS, kept.since());
-                } catch (RuntimeException unanswered) {
-                    // No answer is no walk: what this call did is not known; the next keeping walks from here again.
-                    return keepStored(folderId, new Kept(kept.since(), cursor, started, changing, kept.rightAt(),
-                        kept.right(), Objects.toString(unanswered.getMessage(), unanswered.toString())));
-                }
-                changing += walk.entries();
-                if (walk.refusal() != null) {
-                    return keepStored(folderId, new Kept(kept.since(), walk.next() != null ? walk.next() : cursor,
-                        started, changing, kept.rightAt(), kept.right(), walk.refusal()));
-                }
-                cursor = walk.next();
-                if (cursor == null) {
-                    boolean changed = changing > 0;
-                    return keepStored(folderId, new Kept(started, null, null, 0,
-                        changed ? Now.instant() : kept.rightAt(), changed ? changing : kept.right(), null));
-                }
-                if (!Now.instant().isBefore(until)) {
-                    return keepStored(folderId, new Kept(kept.since(), cursor, started, changing, kept.rightAt(),
-                        kept.right(), null));
-                }
+            Row folder = asStored(asked);
+            Place place;
+            Kept kept = Objects.requireNonNullElseGet(keptOf(folder), () -> Kept.first(folder));
+            try {
+                place = placeOf(folder);
+            } catch (RuntimeException unplaced) {
+                return keepStored(folderId, said(kept, unplaced));
             }
+            Row server = Objects.requireNonNull(SharedFolders.serverOf(folder), "a shared folder's server");
+            List<FolderReach.Reach> apps = FolderReach.of(folder, FolderNames.NONE);
+            FolderStanding standing = standingOf(folder).read(apps);
+            FolderNames wanted = standing.wanted(FolderReach.groupsOf(folder));
+            boolean keeps = !Boolean.FALSE.equals(folder.get(SharedFolderModel.KEEPS_ACCESS));
+            boolean writes = apps.stream().anyMatch(app -> app.program() != null);
+            boolean owes = standing.owes(wanted, writes, Now.instant());
+            standing = standing.owed(!owes ? null : standing.owedSince() != null ? standing.owedSince()
+                : Now.instant());
+            boolean whole = keeps && owes && (standing.walking(wanted) || mayBegin(server, place, apps, standing));
+            if (whole && !standing.walking(wanted)) {
+                standing = standing.begun(wanted);
+                kept = kept.afresh();
+            } else if (!whole && standing.aim() != null && standing.namedAt() == null) {
+                // Where a whole walk that waits stopped is no place a walk of what changed goes on from.
+                kept = kept.afresh();
+            }
+            kept = kept.with(standing);
+            if (!keeps) {
+                return keepStored(folderId, looked(folder, server, place, apps, kept, RefusedApps.Why.OFF, null));
+            }
+            if (!whole && !hourly) {
+                return keepStored(folderId, owes ? looked(folder, server, place, apps, kept, RefusedApps.Why.NOW, null)
+                    : kept);
+            }
+            kept = walked(folder, place, kept, wanted, whole);
+            RefusedApps.Why why = kept.said() != null ? RefusedApps.Why.FAILED
+                : kept.standing().owedSince() != null || kept.cursor() != null ? RefusedApps.Why.NOW
+                : RefusedApps.Why.DENIED;
+            Instant until = Now.instant();
+            RefusedApps.Look look = look(place, apps, kept, why, until);
+            if (why == RefusedApps.Why.DENIED
+                    && look.refused().stream().anyMatch(refusal -> refusal.why() == RefusedApps.Why.DENIED)) {
+                // A writer may have set one otherwise behind the walk: put right once more before it is said.
+                kept = walked(folder, place, kept, wanted, false);
+                look = look(place, apps, kept, why, until);
+            }
+            return keepStored(folderId, said(folder, server, apps, kept, look));
         } finally {
             REPAIRING.remove(folderId);
         }
+    }
+
+    /**
+     * @return whether a whole walk begins now: while the server's drives are quiet or how busy they are is not known,
+     *         when an app is refused as it stands, or when it waited for a quiet moment a day
+     */
+    private static boolean mayBegin(@NonNull Row server, @NonNull Place place, @NonNull List<FolderReach.Reach> apps,
+                                    @NonNull FolderStanding standing) {
+        HostReadings.Usage usage = HostReadings.freshUsageOf(server);
+        Double waiting = usage == null ? null : usage.waitingDisk();
+        Instant since = standing.owedSince();
+        return waiting == null || waiting < BUSY
+            || since != null && since.plus(FolderStanding.AT_LATEST).isBefore(Now.instant())
+            || !RefusedApps.look(place.operations(), place.path(), apps, null, RefusedApps.Why.NOW,
+                standing.refused()).refused().isEmpty();
+    }
+
+    /** One keeping's walk: the whole folder, or what changed in it since the last walk that ended. */
+    private static @NonNull Kept walked(@NonNull Row folder, @NonNull Place place, @NonNull Kept kept,
+                                        @NonNull FolderNames wanted, boolean whole) {
+        int folderId = folder.get(SharedFolderModel.ID);
+        FolderStanding standing = kept.standing();
+        Tally repaired = lastOf(folder);
+        boolean close = !whole && repaired != null && repaired.closes();
+        AccessWalk.Users users = wanted.walked(whole ? standing.leaving() : Set.of());
+        Instant started = kept.walking() != null ? kept.walking() : Now.instant();
+        String cursor = kept.cursor();
+        long changing = kept.walking() != null ? kept.changing() : 0;
+        Instant until = Now.instant().plus(whole ? WHOLE_FOR : KEEP_FOR);
+        while (true) {
+            AccessWalk walk;
+            try {
+                walk = place.operations().walkAccess(place.path(), true, close, null, cursor, AccessWalk.CALL_ENTRIES,
+                    AccessWalk.CALL_SECONDS, whole ? null : kept.since(), users);
+            } catch (RuntimeException unanswered) {
+                // No answer is no walk: what this call did is not known; the next keeping walks from here again.
+                return said(new Kept(kept.since(), cursor, started, changing, kept.rightAt(), kept.right(), null,
+                    standing), unanswered);
+            }
+            changing += walk.entries();
+            String refusal = walk.refusal() != null ? walk.refusal()
+                // A helper that does not say whom it had every entry name named each entry's own group alone.
+                : whole && !walk.every().containsAll(wanted.groups()) ? PrivilegedHelper.TOO_OLD : null;
+            if (refusal != null) {
+                return new Kept(kept.since(), walk.next() != null ? walk.next() : cursor, started, changing,
+                    kept.rightAt(), kept.right(), refusal, standing);
+            }
+            cursor = walk.next();
+            if (cursor == null) {
+                boolean changed = changing > 0;
+                return new Kept(started, null, null, 0, changed ? Now.instant() : kept.rightAt(),
+                    changed ? changing : kept.right(), null, whole ? standing.ended(Now.instant()) : standing);
+            }
+            Kept further = new Kept(kept.since(), cursor, started, changing, kept.rightAt(), kept.right(), null,
+                standing);
+            if (!Now.instant().isBefore(until)) {
+                return further;
+            }
+            if (whole) {
+                // Hohenheim may stop at any moment of a long walk: the next one goes on from here.
+                keepStored(folderId, further);
+            }
+        }
+    }
+
+    private static @NonNull Kept said(@NonNull Kept kept, @NonNull RuntimeException why) {
+        return new Kept(kept.since(), kept.cursor(), kept.walking(), kept.changing(), kept.rightAt(), kept.right(),
+            Objects.toString(why.getMessage(), why.toString()), kept.standing());
+    }
+
+    private static RefusedApps.@NonNull Look look(@NonNull Place place, @NonNull List<FolderReach.Reach> apps,
+                                                  @NonNull Kept kept, RefusedApps.@NonNull Why why,
+                                                  @Nullable Instant before) {
+        return RefusedApps.look(place.operations(), place.path(), apps, before, why, kept.standing().refused());
+    }
+
+    /** @return the keeping with what a look found, its alerts sent */
+    private static @NonNull Kept said(@NonNull Row folder, @NonNull Row server,
+                                      @NonNull List<FolderReach.Reach> apps, @NonNull Kept kept,
+                                      RefusedApps.@NonNull Look look) {
+        RefusedApps.alert(folder, server, look, kept.said(), apps);
+        return kept.with(kept.standing().refusing(look.refused()));
+    }
+
+    private static @NonNull Kept looked(@NonNull Row folder, @NonNull Row server, @NonNull Place place,
+                                        @NonNull List<FolderReach.Reach> apps, @NonNull Kept kept,
+                                        RefusedApps.@NonNull Why why, @Nullable Instant before) {
+        return said(folder, server, apps, kept, look(place, apps, kept, why, before));
+    }
+
+    /** Stores the standing alone, a repair's: what the folder's own keeping walks stays as it is, its whole walk ended. */
+    private static void standStored(@NonNull Row folder, @NonNull FolderStanding standing) {
+        Row stored = asStored(folder);
+        Kept kept = Objects.requireNonNullElseGet(keptOf(stored), () -> Kept.first(stored));
+        keepStored(folder.get(SharedFolderModel.ID), (kept.standing().namedAt() == null ? kept.afresh() : kept)
+            .with(standing));
     }
 
     /**
@@ -517,13 +755,17 @@ public final class AccessRepairs {
         // A folder made of files as they were (a pool's) takes its access below its folders only once a whole
         // repair walked them: until then the line says where it holds, never more than is known.
         Tally repaired = lastOf(folder);
-        boolean whole = repaired != null && repaired.top() == null && DONE.equals(repaired.state());
+        FolderStanding standing = standingOf(folder);
+        boolean whole = standing.namedAt() != null
+            || repaired != null && repaired.top() == null && DONE.equals(repaired.state());
         boolean asTheyWere = area != null && area.kind().adoptsFiles();
         Microcopy inherits = words(asTheyWere && !whole ? "sf_kept_inherits_walked" : "sf_kept_inherits");
         Kept kept = keptOf(folder);
         Microcopy keeps;
+        List<Microcopy> said = new ArrayList<>();
+        said.add(inherits);
         if (Boolean.FALSE.equals(folder.get(SharedFolderModel.KEEPS_ACCESS))) {
-            return Microcopy.sentences(List.of(inherits, words("sf_kept_off")));
+            keeps = words("sf_kept_off");
         } else if (kept != null && kept.said() != null) {
             keeps = words("sf_kept_refused").withArg("reason", kept.said());
         } else if (kept != null && kept.rightAt() != null) {
@@ -532,8 +774,24 @@ public final class AccessRepairs {
             keeps = words("sf_kept_never");
         }
         // What turns up open to anyone is closed by the keeping only of a folder whose last repair closed so.
-        return Microcopy.sentences(repaired != null && repaired.closes()
-            ? List.of(inherits, keeps, words("sf_kept_closes")) : List.of(inherits, keeps));
+        said.add(keeps);
+        if (!Boolean.FALSE.equals(folder.get(SharedFolderModel.KEEPS_ACCESS))) {
+            if (repaired != null && repaired.closes()) {
+                said.add(words("sf_kept_closes"));
+            }
+            if (standing.owedSince() != null) {
+                said.add(words("sf_kept_owes"));
+            }
+        }
+        Map<Integer, String> names = RefusedApps.namesOf(standing.refused().stream().map(RefusedApps.Refusal::app)
+            .toList());
+        for (RefusedApps.Refusal refusal : standing.refused()) {
+            String app = names.get(refusal.app());
+            if (app != null) {
+                said.add(RefusedApps.words(refusal, app, folder, kept == null ? null : kept.said()));
+            }
+        }
+        return Microcopy.sentences(said);
     }
 
     // -- the folder ---------------------------------------------------------------------------------------------------
@@ -555,6 +813,12 @@ public final class AccessRepairs {
     /** @return the top folder asked for, null for the whole folder */
     private static @Nullable String topOf(@Nullable String asked) {
         return asked == null || asked.isBlank() ? null : asked.trim();
+    }
+
+    /** @return the folder as stored now, read while its walk is held: what another look stored is never written over */
+    private static @NonNull Row asStored(@NonNull Row folder) {
+        return Objects.requireNonNullElse(Models.get(SharedFolderModel.class).find().noCache()
+            .where(SharedFolderModel.ID.eq(folder.get(SharedFolderModel.ID))).first(), folder);
     }
 
     private static void store(int folderId, @NonNull Tally tally, boolean ended) {

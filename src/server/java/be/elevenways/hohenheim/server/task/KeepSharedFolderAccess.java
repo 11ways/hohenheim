@@ -15,7 +15,8 @@ import java.util.List;
 /**
  * Each shared folder puts right, hourly, what a writer set otherwise or moved in since its last walk
  * ({@link AccessRepairs#keepAll}): the folder's group and the group's rights, as Repair access gives them, and others'
- * write taken away when the folder's last repair took it.
+ * write taken away when the folder's last repair took it; and the whole folder once when its apps need it. At a start
+ * too: a restart is when a pool is mounted again and its apps' programs are new.
  *
  * AIDEV-NOTE: a bare schedule list on purpose, as SettleSharedGroups: a shared folder lives on any server whatever
  * its roles. Two installations or two runs never walk one folder at once: the helper holds one lock per folder.
@@ -42,7 +43,7 @@ public class KeepSharedFolderAccess extends ScheduledTask {
 
     @Override
     public @NonNull List<ScheduleDeclaration> schedules() {
-        return List.of(ScheduleDeclaration.fallback("23 * * * *"));
+        return List.of(ScheduleDeclaration.bootAndCron("23 * * * *"));
     }
 
     @Override

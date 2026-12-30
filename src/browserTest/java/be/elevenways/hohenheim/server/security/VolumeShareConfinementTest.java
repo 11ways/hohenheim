@@ -150,6 +150,22 @@ class VolumeShareConfinementTest {
         Result result = run("volume-repair", whole(path), "repair", top, cursor, "100", "5");
         assertThat(result.exitCode()).as(shape + " is refused (" + result.stderr().trim() + ")").isEqualTo(REFUSED);
         assertThat(result.stderr()).as(shape + " says so").contains("hohenheim-helper: refused:");
+        if ("-".equals(top) && "-".equals(cursor)) {
+            Result asked = run("volume-reach", whole(path), "-", "8004:8003:1000,8003");
+            assertThat(asked.exitCode()).as(shape + " is not asked about either").isEqualTo(REFUSED);
+        }
+    }
+
+    /** Users a walk names are numbers of programs, never root's; a program asked about is one user, group and groups. */
+    @Test
+    void noOtherUserIsNamedOrAskedAs() {
+        String films = root + "/shared/films";
+        for (String user : List.of("0", "8001,0", "abc", "8001;id", "-1")) {
+            assertThat(run("volume-repair", films, "repair", "-", "-", "100", "5", "-", user, "-").exitCode())
+                .as("named: " + user).isEqualTo(USAGE);
+            assertThat(run("volume-reach", films, "-", user + ":8003:").exitCode()).as("asked: " + user)
+                .isEqualTo(USAGE);
+        }
     }
 
     /** A call with a third argument (the old "all" walk) is the usage, never a recursive chgrp. */

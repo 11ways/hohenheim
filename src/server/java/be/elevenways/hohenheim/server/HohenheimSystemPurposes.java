@@ -46,6 +46,8 @@ public final class HohenheimSystemPurposes {
     public static final @NonNull SystemPurpose SYSTEM_USERS = declare("system_users");
     /** An app's deploy starting a database workload it is attached to that is down. */
     public static final @NonNull SystemPurpose DATABASE_START = declare("database_start");
+    /** The look at the shared folders of an app that started, once its program settled. */
+    public static final @NonNull SystemPurpose FOLDER_ACCESS = declare("folder_access");
     /** A container that takes its image from an app restarted on the version its app now serves. */
     public static final @NonNull SystemPurpose IMAGE_FOLLOW = declare("image_follow");
     /** A join code redeemed by another Hohenheim: the code was the gate, and the row of its master is made. */

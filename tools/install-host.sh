@@ -2368,7 +2368,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=84
+HELPER_VERSION=85
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3928,7 +3928,8 @@ usage() {
     printf '       hohenheim-helper volume-files <path> rename <from> <to> | delete <path> [recursive]\n' >&2
     printf '       hohenheim-helper volume-files <path> mode <path> <octal> | time <path> <epoch>\n' >&2
     printf '       hohenheim-helper files-serve write < served state | read\n' >&2
-    printf '       hohenheim-helper volume-repair <path> preview|repair|preview-close|repair-close <top folder>|- <cursor>|- <most entries> <most seconds> [<changed since>]\n' >&2
+    printf '       hohenheim-helper volume-repair <path> preview|repair|preview-close|repair-close <top folder>|- <cursor>|- <most entries> <most seconds> [<changed since>|- [<users>|- <users leaving>|-]]\n' >&2
+    printf '       hohenheim-helper volume-reach <path> <changed before>|- <uid>:<gid>:<groups>...\n' >&2
     printf '       hohenheim-helper fan-control set <chip> <connector>:<pwm>... | release <chip> <connector>... | guard\n' >&2
     printf '       hohenheim-helper drive-stop <serial>...\n' >&2
     printf '       hohenheim-helper system-mirror <new serial> <healthy serial>\n' >&2
@@ -5034,7 +5035,8 @@ files_as() {
 # folder's groups, any other is left alone and named), the folder's group, the folder's groups (comma separated), the
 # one top folder or "", where an earlier call stopped (hex) or "", the most entries and seconds this call walks, the
 # epoch second from which on an entry changed is judged or "" for every entry (since 49), the folder as the join shows
-# it, then each place walked as <key>=<path> (a join's drive by its UUID, "-" for a plain folder). A directory gets its
+# it, the users every entry names beside the groups and those whose name is taken off (since 85, comma separated or ""),
+# then each place walked as <key>=<path> (a join's drive by its UUID, "-" for a plain folder). A directory gets its
 # group, the setgid bit, group rwx and a default ACL giving that group rwx and others at most what they have without
 # write; a file its group and group rw; owners and others' read and execute never change, nor a folder's sticky bit;
 # with -close others lose write once the group has its rights (and, of a folder of several groups, once the entry names
@@ -5068,18 +5070,31 @@ files_as() {
 # write, or every file made in a 0777 folder would be writable by anyone. With a since, an entry whose ctime is older
 # is walked and left unjudged: a chmod, a chown and a rename all set ctime, so what a writer set wrong, or moved in
 # from another top folder, is met by the next walk from the folder's keeping (AccessRepairs.keep).
+# AIDEV-NOTE: a user is named for a program that holds none of the folder's groups (its image switched to a user of its
+# own): its user and never its group, as such a group is often one of the machine's own (100 is "users" on Debian) and
+# naming it would let everyone in it change the folder. Which users is Hohenheim's to say (AccessRepairs).
+# Mode reach (since 85) walks and changes nothing: it asks the kernel, as each program of <users> (here
+# <uid>:<gid>:<group>,<group>;...) with no capability, whether it may read, write and enter the folder, its top folders
+# and the folders directly in them, on every drive and through the join ("join"), at most <most entries> a place; a top
+# folder of a group none of the folder's is left out, as the walk leaves it, and so is one changed from <since> on. It
+# prints @@refused <program's place in the list> <key> denied|readonly <hex top folder or -> <hex path or ->, one per
+# top folder and place, then @@asked <folders> and @@done.
 access_walk() {
     perl - "$@" <<'ACCESSWALK'
 use strict;
 use warnings;
 use Fcntl qw(O_RDONLY O_DIRECTORY O_NOFOLLOW O_NONBLOCK O_NOCTTY S_ISDIR S_ISREG S_ISLNK);
 use Errno;
-my ($mode, $joined, $own, $groups, $top, $cursor, $most, $seconds, $since, $view, @roots) = @ARGV;
+use POSIX ();
+my ($mode, $joined, $own, $groups, $top, $cursor, $most, $seconds, $since, $view, $users, $leaving, @roots) = @ARGV;
 my $repair = $mode eq 'repair' || $mode eq 'repair-close';
 my $closing = $mode eq 'preview-close' || $mode eq 'repair-close';
 my %in = map { $_ => 1 } split /,/, $groups;
 my @every = sort { $a <=> $b } keys %in;
-my $many = @every > 1;
+my @users = $mode eq 'reach' ? () : split /,/, $users;
+my @leaving = split /,/, $leaving;
+# Whether an entry names anyone beside its own group, so its ACL is read and set.
+my $many = @every > 1 || @users || @leaving;
 my $deadline = time + $seconds;
 my %n = map { $_ => 0 } qw(walked entries groups modes acls named world closed links other elsewhere);
 my (@samples, @batch, %tops, %foreign, %top_gid, %linked);
@@ -5154,22 +5169,25 @@ sub flush {
             push @spec, "d:g:$gid:rwx", "d:o::$kept";
         }
         my @named = $many ? grep { $_ != $gid } @every : ();
-        if (@named) {
+        if ($many) {
             # The mask is set, never recalculated: an entry may carry a named entry for its own group from a default
             # (rwx), which would otherwise widen the mask to rwx and give a file the execute bit (live, 2026-12-16).
-            push @want, "group::$p", "mask::$p", map { "group:$_:$p" } @named;
-            push @spec, "g::$p", "m::$p", map { "g:$_:$p" } @named;
+            push @want, "group::$p", "mask::$p", (map { "group:$_:$p" } @named), map { "user:$_:$p" } @users;
+            push @spec, "g::$p", "m::$p", (map { "g:$_:$p" } @named), map { "u:$_:$p" } @users;
             if ($e->{dir}) {
-                push @want, map { "default:group:$_:rwx" } @named;
-                push @spec, map { "d:g:$_:rwx" } @named;
+                push @want, (map { "default:group:$_:rwx" } @named), map { "default:user:$_:rwx" } @users;
+                push @spec, (map { "d:g:$_:rwx" } @named), map { "d:u:$_:rwx" } @users;
             }
         }
-        my $need = grep { !$has->{$_} } @want;
-        my $unnamed = grep { !$has->{"group:$_:$p"} } @named;
+        my %named_users = map { /^(?:default:)?user:([0-9]+):/ ? ($1 => 1) : () } @leaving ? keys %$has : ();
+        my @gone = grep { $named_users{$_} } @leaving;
+        my $need = @gone + grep { !$has->{$_} } @want;
+        my $unnamed = (grep { !$has->{"group:$_:$p"} } @named) + grep { !$has->{"user:$_:$p"} } @users;
         if ($need) {
             $n{acls}++ if $e->{dir} && grep { !$has->{$_} } @want[0 .. 2];
             $n{named}++ if $unnamed;
-            push @{ $wanted{ join(',', @spec) } }, $paths[$i];
+            push @{ $wanted{ join(',', @spec) . ' ' . join(',', map { $e->{dir} ? ("u:$_", "d:u:$_") : "u:$_" } @gone) } },
+                $paths[$i];
         }
         if ($e->{changed} || $need) {
             $n{entries}++;
@@ -5178,7 +5196,8 @@ sub flush {
     }
     if ($repair) {
         for my $spec (sort keys %wanted) {
-            system('setfacl', '-m', $spec, '--', @{ $wanted{$spec} }) == 0
+            my ($set, $off) = split / /, $spec, -1;
+            system('setfacl', (length $off ? ('-x', $off) : ()), '-m', $set, '--', @{ $wanted{$spec} }) == 0
                 or do { $last = $from; fail('the access of the entries walked could not be set'); };
         }
         # Others lose write only now, once the entry names every group that may change it.
@@ -5373,8 +5392,69 @@ if ($joined) {
     }
     closedir $vh;
 }
+my @places = sort { $a->[0] cmp $b->[0] } map { [ split /=/, $_, 2 ] } @roots;
+
+# The folders a program is asked about in the working directory: itself, its top folders and those directly in them,
+# each as [top folder, path]; none that changed from $since on, which the next keeping puts right first.
+sub asked_of {
+    my ($home) = @_;
+    my @asked = (['', '.']);
+    my $folders = sub {
+        opendir(my $dh, '.') or fail("a folder could not be listed: $!");
+        my @names = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        closedir $dh;
+        return grep { my @st = lstat($_); @st && S_ISDIR($st[2]) && !(length $since && $st[10] >= $since) } @names;
+    };
+    my @tops = grep { !exists $foreign{$_} } $folders->();
+    push @asked, map { [$_, $_] } @tops;
+    for my $name (@tops) {
+        last if @asked >= $most;
+        sysopen(my $in, $name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or next;
+        chdir($in) or fail("'$name' could not be entered: $!");
+        push @asked, map { [$name, "$name/$_"] } $folders->();
+        chdir($home) or fail("the folder holding '$name' could not be entered again: $!");
+    }
+    splice(@asked, $most) if @asked > $most;
+    return @asked;
+}
+
+if ($mode eq 'reach') {
+    $| = 1;
+    my @programs = map { [ split /:/, $_, -1 ] } split /;/, $users;
+    my $asked = 0;
+    for my $place (@places, $joined ? ['join', $view] : ()) {
+        my ($key, $path) = @$place;
+        my $home = open_root($path) or fail("the folder is not on the drive $key");
+        my @asked = asked_of($home);
+        $asked += @asked;
+        for my $i (0 .. $#programs) {
+            my ($uid, $gid, $also) = @{ $programs[$i] };
+            defined(my $pid = fork) or fail("no process could be started: $!");
+            if (!$pid) {
+                # The groups first, while root may still set them; with every user id another's, no capability is left.
+                $( = $gid;
+                $) = join(' ', $gid, $gid, split(/,/, $also));
+                POSIX::_exit(3) unless POSIX::setuid($uid) && $< == $uid && $> == $uid && (split / /, $()[0] == $gid;
+                my %said;
+                for my $folder (@asked) {
+                    my ($top_of, $at) = @$folder;
+                    next if $said{$top_of};
+                    next if POSIX::access($at, &POSIX::R_OK | &POSIX::W_OK | &POSIX::X_OK) || $!{ENOENT};
+                    $said{$top_of} = 1;
+                    print "\@\@refused $i $key ", $!{EROFS} ? 'readonly' : 'denied', ' ', length $top_of ? hex_of($top_of)
+                        : '-', ' ', $at eq '.' ? '-' : hex_of($at), "\n";
+                }
+                POSIX::_exit(0);
+            }
+            waitpid($pid, 0);
+            fail("the kernel could not be asked as user $uid") if $?;
+        }
+    }
+    print "\@\@asked $asked\n\@\@done\n";
+    exit 0;
+}
 my $first = @resume ? shift @resume : undef;
-for my $root (sort { $a->[0] cmp $b->[0] } map { [ split /=/, $_, 2 ] } @roots) {
+for my $root (@places) {
     last if $stopped;
     my ($key, $path) = @$root;
     my $resume;
@@ -5399,6 +5479,49 @@ for my $root (sort { $a->[0] cmp $b->[0] } map { [ split /=/, $_, 2 ] } @roots) 
 flush();
 report();
 ACCESSWALK
+}
+
+# Sets joined and places, the places access_walk goes through, for the shared folder asked for as $1, at $2 and $3 below
+# its area: each mounted drive of a pool, never its join, or the folder itself.
+access_places() {
+    local pool branches part parts point uuid
+    joined=0
+    places=()
+    if on_join; then
+        joined=1
+        pool="${VOLUME_ROOT#"$POOL_MOUNTS"/}"
+        pool_name "$pool"
+        branches="$(getfattr --only-values -n user.mergerfs.branches -- "$VOLUME_ROOT/.mergerfs" 2>/dev/null)" \
+            || refuse "the drives of pool $pool cannot be read, so nothing was done"
+        IFS=: read -r -a parts <<< "$branches"
+        for part in "${parts[@]}"; do
+            point="${part%%=*}"
+            case "$point" in
+                "$POOL_MOUNTS/.$pool/"*) ;;
+                *) refuse "'$point' is no drive of pool $pool" ;;
+            esac
+            uuid="${point#"$POOL_MOUNTS/.$pool/"}"
+            join_uuid "$uuid"
+            mountpoint -q -- "$point" || refuse "the drive $uuid of pool $pool is not mounted, so nothing was done"
+            places+=("$uuid=$point/$3")
+        done
+    else
+        places=("-=$2")
+    fi
+}
+
+# Reads the shared folder asked for as $1: rel (below its area), folder, and its groups (files_groups).
+access_folder() {
+    volume "$1"
+    rel="$BELOW"
+    case "$rel" in
+        shared/*) ;;
+        *) refuse "'$1' is not a shared folder" ;;
+    esac
+    folder="$VOLUME_ROOT/$rel"
+    enter "$VOLUME_ROOT" "$rel"
+    cd / || refuse "cannot leave '$1'"
+    command -v perl >/dev/null 2>&1 || refuse "perl is missing, so no folder can be read; nothing was changed"
 }
 
 # Lets the machine's root map group $1 straight into an unprivileged guest: "root:<group>:1" in $SUBGID, only where
@@ -10272,18 +10395,23 @@ case "$verb" in
         # With <changed since> (an epoch second, since 49) only what changed from then on is judged: a folder keeping
         # itself right (AccessRepairs.keep) walks so, and leaves what was there before to an operator's repair.
         # preview-close and repair-close (since 55) also take others' write away, once the group's rights are right.
-        # Of a folder of several groups (since 57) every entry also names them all, before others lose write.
-        [ $# -eq 6 ] || [ $# -eq 7 ] || usage
+        # Of a folder of several groups (since 57) every entry also names them all, before others lose write; with
+        # <users> (since 85) every entry names those users too, and none of <users leaving>. It gives way to everything
+        # else the machine does (since 85): the idle disk class and the lowest processor share.
+        [ $# -eq 6 ] || [ $# -eq 7 ] || [ $# -eq 9 ] || usage
         case "$2" in preview|repair|preview-close|repair-close) ;; *) usage ;; esac
         [[ "$5" =~ ^[1-9][0-9]{0,7}$ ]] && [[ "$6" =~ ^[1-9][0-9]{0,3}$ ]] || usage
         since="${7:-}"
+        [ $# -ne 9 ] || [ "$since" != - ] || since=""
         [ -z "$since" ] || [[ "$since" =~ ^[1-9][0-9]{0,11}$ ]] || usage
-        volume "$1"
-        rel="$BELOW"
-        case "$rel" in
-            shared/*) ;;
-            *) refuse "'$1' is not a shared folder" ;;
-        esac
+        named="${8:--}"
+        leaving="${9:--}"
+        users_shape='^[1-9][0-9]{0,9}(,[1-9][0-9]{0,9}){0,63}$'
+        [ "$named" != - ] || named=""
+        [ "$leaving" != - ] || leaving=""
+        [ -z "$named" ] || [[ "$named" =~ $users_shape ]] || usage
+        [ -z "$leaving" ] || [[ "$leaving" =~ $users_shape ]] || usage
+        access_folder "$1"
         top="$3"
         if [ "$top" = - ]; then
             top=""
@@ -10299,10 +10427,6 @@ case "$verb" in
             cursor_shape='^([0-9a-f]{2}){1,4096}$'
             [[ "$cursor" =~ $cursor_shape ]] || refuse "'$cursor' is not where a repair stopped"
         fi
-        folder="$VOLUME_ROOT/$rel"
-        enter "$VOLUME_ROOT" "$rel"
-        cd / || refuse "cannot leave '$1'"
-        command -v perl >/dev/null 2>&1 || refuse "perl is missing, so no folder can be walked; nothing was changed"
         command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1 \
             || refuse "getfacl or setfacl is missing (package acl); nothing was changed"
         files_groups "$folder"
@@ -10310,30 +10434,30 @@ case "$verb" in
         exec 7>"$REPAIR_LOCKS/$(printf '%s' "$folder" | sha256sum | cut -c 1-32).lock" \
             || refuse "the lock of a repair cannot be opened; nothing was changed"
         flock -n 7 || refuse "another repair of '$1' runs now; nothing was changed"
-        joined=0
-        places=()
-        if on_join; then
-            joined=1
-            pool="${VOLUME_ROOT#"$POOL_MOUNTS"/}"
-            pool_name "$pool"
-            branches="$(getfattr --only-values -n user.mergerfs.branches -- "$VOLUME_ROOT/.mergerfs" 2>/dev/null)" \
-                || refuse "the drives of pool $pool cannot be read, so nothing was walked"
-            IFS=: read -r -a parts <<< "$branches"
-            for part in "${parts[@]}"; do
-                point="${part%%=*}"
-                case "$point" in
-                    "$POOL_MOUNTS/.$pool/"*) ;;
-                    *) refuse "'$point' is no drive of pool $pool" ;;
-                esac
-                uuid="${point#"$POOL_MOUNTS/.$pool/"}"
-                join_uuid "$uuid"
-                mountpoint -q -- "$point" || refuse "the drive $uuid of pool $pool is not mounted, so nothing was walked"
-                places+=("$uuid=$point/$rel")
-            done
-        else
-            places=("-=$folder")
-        fi
+        access_places "$1" "$folder" "$rel"
+        renice -n 19 -p $$ >/dev/null 2>&1 || true
+        ionice -c 3 -p $$ >/dev/null 2>&1 || true
         access_walk "$2" "$joined" "$FILES_GROUP" "$FILES_GROUPS" "$top" "$cursor" "$5" "$6" "$since" "$folder" \
+            "$named" "$leaving" "${places[@]}"
+        ;;
+    volume-reach)
+        # Whether running programs may write in a shared folder (since 85), asked of the kernel as each one's user,
+        # group and groups, which its caller read from /proc: access_walk's reach. Changes nothing. A folder changed
+        # from <changed before> on is not judged: the folder's next keeping puts it right first.
+        [ $# -ge 3 ] && [ $# -le 66 ] || usage
+        since="$2"
+        [ "$since" != - ] || since=""
+        [ -z "$since" ] || [[ "$since" =~ ^[1-9][0-9]{0,11}$ ]] || usage
+        program_shape='^[1-9][0-9]{0,9}:[0-9]{1,10}:([0-9]{1,10}(,[0-9]{1,10})*)?$'
+        programs=""
+        for program in "${@:3}"; do
+            [[ "$program" =~ $program_shape ]] || usage
+            programs="${programs:+$programs;}$program"
+        done
+        access_folder "$1"
+        files_groups "$folder"
+        access_places "$1" "$folder" "$rel"
+        access_walk reach "$joined" "$FILES_GROUP" "$FILES_GROUPS" "" "" 4000 60 "$since" "$folder" "$programs" "" \
             "${places[@]}"
         ;;
     fan-control)

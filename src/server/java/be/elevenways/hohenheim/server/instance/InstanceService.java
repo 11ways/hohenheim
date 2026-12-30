@@ -891,6 +891,7 @@ public final class InstanceService {
                 String.valueOf((Object) resolved.row().get(InstanceModel.NAME)));
             started = true;
             InstanceConsoles.started(instanceId);
+            AccessRepairs.appStarted(resolved.row());
             recordObservedPorts(resolved, instanceId, spec, status);
             if (watch != null) {
                 InstanceConsoles.arm(watch, instanceId);

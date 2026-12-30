@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.ServedFolders;
 import be.elevenways.hohenheim.server.instance.AccessRepairs;
 import be.elevenways.hohenheim.server.instance.FolderOpeners;
+import be.elevenways.hohenheim.server.instance.FolderNames;
 import be.elevenways.hohenheim.server.instance.FolderReach;
 import be.elevenways.hohenheim.server.instance.KerberosKdc;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -206,7 +207,7 @@ public final class SharedFolderParts {
                     : FolderReach.takesGroupsByName(server, area));
             }).orElse(null);
         Map<Integer, List<FolderReach.Reach>> reaches = manages ? FolderReach.of(folders, folder -> Boolean.TRUE
-            .equals(byName.apply(folder)) && AccessRepairs.namesEveryGroup(folder)) : Map.of();
+            .equals(byName.apply(folder)) ? AccessRepairs.namesOf(folder) : FolderNames.NONE) : Map.of();
         for (Row folder : folders) {
             int folderId = folder.get(SharedFolderModel.ID);
             List<RecordReadLines.Line> said = new ArrayList<>();

@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 84;
+    public static final int VERSION = 85;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -223,6 +223,12 @@ public final class PrivilegedHelper {
      * folder's read and a closing repair's preview say (FolderReach).
      */
     public static final int NAMES_EVERY_GROUP_SINCE = 57;
+
+    /**
+     * The lowest helper whose {@link Verb#VOLUME_REPAIR} has every entry name users beside the folder's groups, and
+     * takes the names of users that left off again. Asked only of a folder with such an app, never by a server's check.
+     */
+    public static final int NAMES_USERS_SINCE = 85;
 
     /**
      * The folder Hohenheim keeps a storage's backups in on a storage area of its own machine, below the area's mount
@@ -728,7 +734,7 @@ public final class PrivilegedHelper {
 
         /**
          * {@code <path> preview|repair|preview-close|repair-close <top folder>|- <cursor>|- <most entries> <most
-         * seconds> [<changed since>]}: Repair access of a shared folder of {@code <area>/shared/<name>}, or of its one
+         * seconds> [<changed since>|- [<users>|- <users leaving>|-]]}: Repair access of a shared folder of {@code <area>/shared/<name>}, or of its one
          * top folder: every entry walked set as {@link #VOLUME_SHARE} gives a new folder, or with preview only
          * counted, at most so many entries and seconds a call, each printing where the next goes on (AccessWalk); with
          * a since (from {@link #KEEP_ACCESS_SINCE}) only what changed from then on; with {@code -close} (from
@@ -736,6 +742,13 @@ public final class PrivilegedHelper {
          * keeping its own access, so an older helper refuses that in words (since 40).
          */
         VOLUME_REPAIR("volume-repair", 40, false, true),
+
+        /**
+         * {@code <path> <changed before>|- <uid>:<gid>:<groups>...}: whether running programs may write in a shared
+         * folder, its top folders and the folders directly in them, on every drive, asked of the kernel as each one;
+         * changes nothing (AccessReach). An older helper leaves it not known (since 85).
+         */
+        VOLUME_REACH("volume-reach", 85, false, true),
 
         /**
          * {@code set <chip> <connector>:<pwm>... | release <chip> <connector>... | guard}: a fan connector of one fan

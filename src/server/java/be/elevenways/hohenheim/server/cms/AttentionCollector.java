@@ -184,6 +184,7 @@ public final class AttentionCollector {
             }
         }
         if (HohenheimRoles.enabled(Role.INSTANCES)) {
+            SharedFolderAttention.refusedApps(items);
             InstanceAttention.crashedInstances(items, sitesHeld);
             InstanceAttention.unfinishedDestroys(items);
             InstanceAttention.failedInstanceBackups(items);

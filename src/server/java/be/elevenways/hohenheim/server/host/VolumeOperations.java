@@ -296,10 +296,30 @@ public interface VolumeOperations {
      * @param cursor where an earlier call stopped ({@link AccessWalk#next}); null to begin
      * @param since  only an entry changed from then on is judged (a folder keeping its own access, from helper
      *               {@link PrivilegedHelper#KEEP_ACCESS_SINCE}); null for every entry
+     * @param users  the users every entry names beside the folder's groups, and those whose name is taken off (from
+     *               helper {@link PrivilegedHelper#NAMES_USERS_SINCE}, asked only when there is one)
      * @return what the call walked, its refusal included, never thrown
      */
     @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, boolean close, @Nullable String top,
-                                   @Nullable String cursor, int mostEntries, int mostSeconds, @Nullable Instant since);
+                                   @Nullable String cursor, int mostEntries, int mostSeconds, @Nullable Instant since,
+                                   AccessWalk.@NonNull Users users);
+
+    /** {@link #walkAccess} of a folder whose entries name its groups alone. */
+    default @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, boolean close,
+                                           @Nullable String top, @Nullable String cursor, int mostEntries,
+                                           int mostSeconds, @Nullable Instant since) {
+        return this.walkAccess(hostPath, repair, close, top, cursor, mostEntries, mostSeconds, since,
+            AccessWalk.Users.NONE);
+    }
+
+    /**
+     * Asks the kernel whether running programs may write in a shared folder, changing nothing.
+     *
+     * @param programs who they run as, read from their server's {@code /proc}; none of them root
+     * @param before   a folder changed from then on is not judged; null for all
+     */
+    @NonNull AccessReach reachAccess(@NonNull String hostPath, @NonNull List<AccessReach.Who> programs,
+                                     @Nullable Instant before);
 
     /**
      * Capture a snapshot's contents ({@link #snapshot}) as a tar into {@code sink}, numeric owners and POSIX ACLs kept:
@@ -525,7 +545,13 @@ public interface VolumeOperations {
         @Override public @NonNull InstanceFileSupport folderFiles() { throw refuse(); }
         @Override public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, boolean close,
                                                         @Nullable String top, @Nullable String cursor, int mostEntries,
-                                                        int mostSeconds, @Nullable Instant since) {
+                                                        int mostSeconds, @Nullable Instant since,
+                                                        AccessWalk.@NonNull Users users) {
+            throw refuse();
+        }
+        @Override public @NonNull AccessReach reachAccess(@NonNull String hostPath,
+                                                          @NonNull List<AccessReach.Who> programs,
+                                                          @Nullable Instant before) {
             throw refuse();
         }
 
