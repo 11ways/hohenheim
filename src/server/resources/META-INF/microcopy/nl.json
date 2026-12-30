@@ -5020,6 +5020,10 @@
     "text": "iemand meldde zich hiervandaan aan bij een site of via SFTP, laatst op {$date}",
     "scope": "violations"
   },
+  "ban_refusal_known_sftp": {
+    "text": "iemand meldde zich hiervandaan aan via SFTP, laatst op {$date}",
+    "scope": "violations"
+  },
   "ban_refusal_known_elsewhere": {
     "text": "iemand meldde zich deze week hiervandaan aan op een andere server",
     "scope": "violations"
@@ -19760,7 +19764,7 @@
   "countries_ssh_unknown": {"text": "De netwerken van deze landen kunnen nu niet gelezen worden, dus valt niet te zeggen of SSH dichtgaat voor jou of voor iemand die zich onlangs aanmeldde. Tot ze hier zijn, gaat het voor niemand dicht.", "scope": "ban"},
   "countries_refused_unknown": {"text": "De netwerken van deze landen kunnen nu niet gelezen worden, dus valt niet te zeggen of jij of iemand die zich onlangs aanmeldde geweigerd wordt. Tot ze hier zijn, wordt niemand geweigerd.", "scope": "ban"},
   "countries_ssh_shuts_you": {"text": "Je zit nu op {$ip}, dat in geen van deze landen ligt: SSH gaat ervoor dicht 30 dagen na de laatste aanmelding hier. Hetzelfde geldt voor de andere adressen daarbuiten waarvan iemand zich onlangs aanmeldde: {$count :number}.", "scope": "ban"},
-  "countries_ssh_shuts_others": {"text": "Adressen buiten deze landen waarvan iemand zich onlangs aanmeldde: {$count :number}. SSH blijft voor elk ervan open tot 30 dagen na de laatste aanmelding hier.", "scope": "ban"},
+  "countries_ssh_shuts_others": {"text": "Adressen buiten deze landen waarvan iemand zich onlangs aanmeldde, bij dit paneel of via SSH of SFTP: {$count :number}. SSH blijft voor elk ervan open tot 30 dagen na de laatste aanmelding hier.", "scope": "ban"},
   "countries_refused_shuts_you": {"text": "Je zit nu op {$ip}, dat in een van deze landen ligt. Andere adressen daar waarvan iemand zich onlangs aanmeldde: {$count :number}. Elk ervan wordt toegelaten tot 30 dagen na de laatste aanmelding hier en daarna geweigerd, ook voor dit paneel.", "scope": "ban"},
   "countries_refused_shuts_others": {"text": "Adressen in deze landen waarvan iemand zich onlangs aanmeldde: {$count :number}. Elk ervan wordt toegelaten tot 30 dagen na de laatste aanmelding hier en daarna geweigerd, ook voor dit paneel.", "scope": "ban"},
   "ssh_countries_open": {"text": "SSH staat open voor elk land", "scope": "attention_title"},
@@ -28549,6 +28553,10 @@
   },
   "kept_failing": {
     "text": ".match {$days :integer} {$servers :integer}\none one {{Bleef mislukte aanmeldingen doen: {$count :integer} keer, op 1 dag, op 1 server}}\none * {{Bleef mislukte aanmeldingen doen: {$count :integer} keer, op 1 dag, op {$servers :integer} servers}}\n* one {{Bleef mislukte aanmeldingen doen: {$count :integer} keer, over {$days :integer} dagen, op 1 server}}\n* * {{Bleef mislukte aanmeldingen doen: {$count :integer} keer, over {$days :integer} dagen, op {$servers :integer} servers}}",
+    "scope": "ban_cause"
+  },
+  "kept_guessing": {
+    "text": ".match {$days :integer} {$servers :integer}\none one {{Bleef wachtwoorden proberen op websites: {$count :integer} keer, op 1 dag, op 1 server}}\none * {{Bleef wachtwoorden proberen op websites: {$count :integer} keer, op 1 dag, op {$servers :integer} servers}}\n* one {{Bleef wachtwoorden proberen op websites: {$count :integer} keer, over {$days :integer} dagen, op 1 server}}\n* * {{Bleef wachtwoorden proberen op websites: {$count :integer} keer, over {$days :integer} dagen, op {$servers :integer} servers}}",
     "scope": "ban_cause"
   },
   "kept_probing": {

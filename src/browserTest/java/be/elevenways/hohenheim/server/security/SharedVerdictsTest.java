@@ -170,7 +170,7 @@ class SharedVerdictsTest {
     @Test
     void whatWasAddedUpBansWhomNobodyKnows() throws Exception {
         BanService service = new BanService(new NftService((args, stdin) -> new NftRunner.Result(0, "", ""), () -> true),
-            Now::millis, (event, subject, message) -> { }, Runnable::run, address -> address.endsWith(".24"),
+            Now::millis, (event, subject, message) -> { }, Runnable::run, (address, house) -> address.endsWith(house ? ".24" : ".25"),
             (banId, address, scope, alone, at) -> { }, USES);
         boolean[] signInsKnown = {false};
         SharedVerdicts asking = new SharedVerdicts(service, () -> this.client, () -> signInsKnown[0]);
@@ -178,6 +178,8 @@ class SharedVerdictsTest {
         KnownPeople.INSTANCE.signedInAtServer(Map.of("198.18.9.21", today.minusDays(29), "198.18.9.23",
             today.minusDays(31)));
         KnownPeople.INSTANCE.signedInOverSftp("198.18.9.22");
+        KnownPeople.INSTANCE.signedInAtSite("198.18.9.26");
+        KnownPeople.INSTANCE.signedInAtSite("198.18.8.24");
         KnownPeople.INSTANCE.awaitPendingWrites();
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("198.18.9.25"));
         List<String> told = new ArrayList<>();
@@ -189,6 +191,9 @@ class SharedVerdictsTest {
         told.add(kept("198.18.8.20", ReportedVerdicts.KEPT_PROBING, 3, 2, 1));
         told.add(kept("198.18.8.21", ReportedVerdicts.KEPT_PROBING, 2, 2, 2));
         told.add(kept("198.18.8.22", "mail.kept_failing", 400, 2, 2));
+        for (int last = 23; last <= 25; last++) {
+            told.add(kept("198.18.8." + last, ReportedVerdicts.KEPT_GUESSING, 12, 3, 2));
+        }
         String[] all = told.toArray(String[]::new);
 
         // 1. Who signed in here before is not known yet, then the service cannot tell exits: nobody is banned, a
@@ -203,7 +208,7 @@ class SharedVerdictsTest {
         assertThat(service.isBanned("198.18.7.26")).as("step 1").isTrue();
 
         // 2. Banned from everything: whom nobody knows, and whose sign-in is over a month old. Spared: who signed in
-        //    over SSH or SFTP here, on another server, the never-ban list and a delivery network. An exit is refused
+        //    over SSH or SFTP here or on another server, not who did at a website alone (26), the never-ban list and a delivery network. An exit is refused
         //    SSH alone and briefly.
         this.answers.add(page(T + 3, false));
         this.answers.add(page(T + 3, false, all));
@@ -224,6 +229,10 @@ class SharedVerdictsTest {
         assertThat(service.isBannedFromEverything("198.18.8.20")).as("step 3").isTrue();
         assertThat(service.isBanned("198.18.8.21")).as("step 3").isFalse();
         assertThat(service.isBanned("198.18.8.22")).as("step 3").isFalse();
+        // Guessing at websites is a ban from everything; a sign-in at a website, here or elsewhere, spares it.
+        assertThat(IntStream.rangeClosed(23, 25).mapToObj(last -> "198.18.8." + last).filter(service::isBannedFromEverything)
+            .toList()).as("step 3: guessed").containsExactly("198.18.8.23");
+        assertThat(reason("198.18.8.23")).as("step 3").startsWith("Kept trying passwords at websites: 12 times");
 
         // 4. One login somewhere for a name nobody has closes SSH alone, for what is left of the hour since; over
         //    after it, and for nobody who is known.

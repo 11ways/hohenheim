@@ -195,7 +195,7 @@ class BansOverEverythingLiveTest {
         //    websites' alone in the kernel too, and the image comes in while they last. A new ban there is no wider.
         new BanService(new NftService(kernel, () -> true, () -> List.of("up0"))).enforcementChanged();
         BanService now = new BanService(new NftService(kernel, () -> true, () -> List.of("up0")), Now::millis,
-            (event, subject, message) -> { }, Runnable::run, address -> false,
+            (event, subject, message) -> { }, Runnable::run, (address, house) -> false,
             (banId, address, scope, alone, at) -> { }, new AddressUses() {
                 @Override
                 public AddressUse known(String address) {
@@ -313,6 +313,9 @@ class BansOverEverythingLiveTest {
             assertThat(doors(BANNED)).as("step 13b: Belgium").contains("22+");
             assertThat(doors(OTHER)).as("step 13b: SSH alone is closed").contains("22-").contains("80+").contains("7000+");
             KnownPeople.INSTANCE.signedInAtSite(OTHER);
+            KnownPeople.INSTANCE.awaitPendingWrites();
+            assertThat(doors(OTHER)).as("step 13b: at a website").contains("22-");
+            KnownPeople.INSTANCE.signedInOverSftp(OTHER);
             KnownPeople.INSTANCE.awaitPendingWrites();
             assertThat(doors(OTHER)).as("step 13b: signed in").contains("22+");
             gate.refresh();

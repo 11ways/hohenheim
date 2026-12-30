@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.security;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.spamservice.client.FailedLogins;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -407,7 +408,7 @@ class SshAuthWatchTest {
     /** Nobody signed in at another server but from 203.0.113.24, and nobody can say who comes through an address. */
     private static BanService rule(AddressUses uses) {
         return new BanService(new NftService((args, stdin) -> new NftRunner.Result(0, "", ""), () -> true), Now::millis,
-            (event, subject, message) -> { }, Runnable::run, "203.0.113.24"::equals,
+            (event, subject, message) -> { }, Runnable::run, (address, house) -> address.equals("203.0.113.24"),
             (banId, address, scope, alone, at) -> { }, uses);
     }
 
@@ -566,6 +567,14 @@ class SshAuthWatchTest {
                 }
             }
 
+            // 5b. A sign-in at a website spares nobody here: anybody may make an account at some of those.
+            KnownPeople.INSTANCE.signedInAtSite("203.0.113.29");
+            KnownPeople.INSTANCE.awaitPendingWrites();
+            for (int port = 1; port <= 2; port++) {
+                asksForNobody(watcher, "203.0.113.29", port);
+            }
+            assertThat(service.isBannedFromEverything("203.0.113.29")).as("step 5b").isTrue();
+
             // 6. The spam service is there and says nothing: SSH closes for an hour, and the next try asks again.
             boolean[] answers = {false};
             BanService asking = rule(new AddressUses() {
@@ -642,7 +651,7 @@ class SshAuthWatchTest {
             }
             assertThat(service.blockingNow(OF_THE_PAST)).as("step 1").isEmpty();
             assertThat(told).as("step 1").singleElement().satisfies(event -> {
-                assertThat(event.type()).isEqualTo(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED);
+                assertThat(event.type()).isEqualTo(FailedLogins.VOUCHED);
                 assertThat(event.remoteIp()).isEqualTo("203.0.113.72");
                 assertThat(LocalDate.ofInstant(Instant.ofEpochMilli(event.timestampMs()), OfficeZone.office()))
                     .isEqualTo(day);
@@ -675,8 +684,7 @@ class SshAuthWatchTest {
         // 4. A private server vouches for the address and tells nothing else of its people.
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.REPORTS_NAME_THIS_SERVER, false);
         try {
-            SecurityEvent vouch = new SecurityEvent(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, "203.0.113.40", 1,
-                Map.of(SharedReports.VOUCH_DETAIL, "address"));
+            SecurityEvent vouch = new SecurityEvent(FailedLogins.VOUCHED, "203.0.113.40", 1, null);
             assertThat(SharedReports.INSTANCE.leaves(vouch)).as("step 4").isTrue();
             assertThat(SharedReports.INSTANCE.detailOf(vouch)).as("step 4").isNull();
             assertThat(SharedReports.INSTANCE.leaves(new SecurityEvent(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED,

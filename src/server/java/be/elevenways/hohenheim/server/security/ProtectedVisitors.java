@@ -12,6 +12,7 @@ import be.elevenways.zenit.server.security.SecurityEvent;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -207,8 +208,24 @@ public final class ProtectedVisitors {
             return HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_known_panel")
                 .withArg("date", days.panel().toString());
         }
-        return days.site() == null || suspect == BanLadder.Suspect.PROGRAM ? null
-            : HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_known_site").withArg("date", days.site().toString());
+        LocalDate used = days.site() == null || days.sftp() != null && days.sftp().isAfter(days.site()) ? days.sftp()
+            : days.site();
+        return used == null || suspect == BanLadder.Suspect.PROGRAM ? null
+            : HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_known_site").withArg("date", used.toString());
+    }
+    /**
+     * Why no ban or pause over logins at SSH or SFTP is made of an address: only somebody the house gave an account
+     * spares it those, never a sign-in at a site, where anybody may make one ({@link KnownPeople.Door}).
+     *
+     * @param address as {@link #knownRefusal}'s
+     * @return null when nothing known spares it
+     */
+    static @Nullable Microcopy houseRefusal(@NonNull String address) {
+        KnownPeople.Days days = KnownPeople.INSTANCE.daysOf(address);
+        // Asked as of a program, the answer in which no sign-in at a site counts.
+        Microcopy known = knownRefusal(address, BanLadder.Suspect.PROGRAM);
+        return known != null || days.house() == null ? known
+            : HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_known_sftp").withArg("date", days.house().toString());
     }
 
     /**

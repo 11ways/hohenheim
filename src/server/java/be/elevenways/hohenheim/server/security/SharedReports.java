@@ -2,8 +2,8 @@ package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.spamservice.client.FailedLogins;
 import be.elevenways.spamservice.client.ReportedVerdicts;
-import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.server.security.SecurityEvent;
 import be.elevenways.zenit.server.security.SecurityEventDisclosure;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -17,7 +17,7 @@ import java.util.stream.Collectors;
  * What this installation tells of itself when it shares security events: everybody who may open the spam service reads
  * it. {@link HohenheimSettings.Security#REPORTS_NAME_THIS_SERVER} decides whether that names the server and its sites;
  * off, only what {@link #NAMELESS_DETAILS} lists leaves beside an event's type, address, count and times, and nothing
- * about an address of people of the house but that somebody signed in from it ({@link #VOUCH_DETAIL}), or the other
+ * about an address of people of the house but that somebody signed in from it ({@link FailedLogins#VOUCHED}), or the other
  * servers would ban them.
  *
  * AIDEV-NOTE: a list of what may leave, never of what must stay: a detail a reporter adds later stays home by itself.
@@ -34,9 +34,6 @@ public final class SharedReports implements SecurityEventDisclosure {
 
     /** The detail of a ban that says which event type earned it. */
     static final String EVIDENCE_DETAIL = ReportedVerdicts.EVIDENCE_DETAIL;
-
-    /** The detail of a sign-in that says only that this server vouches for the address ({@link KnownPeople}). */
-    static final String VOUCH_DETAIL = "vouched";
 
     /** The details that name no site, path, server or person. */
     private static final Set<String> NAMELESS_DETAILS = Set.of(SIGNAL_DETAIL, EVIDENCE_DETAIL);
@@ -75,13 +72,8 @@ public final class SharedReports implements SecurityEventDisclosure {
     @Override
     public boolean leaves(@NonNull SecurityEvent event) {
         return ProtectedVisitors.isReported(event) && (named() || IpLiterals.isLiteral(event.remoteIp())
-            && (isVouch(event) || !SecurityEventClassification.isPositive(event.type())
+            && (FailedLogins.VOUCHED.equals(event.type()) || !SecurityEventClassification.isPositive(event.type())
                 && !keepsHome(event.remoteIp())));
-    }
-
-    private static boolean isVouch(@NonNull SecurityEvent event) {
-        return SecurityEventTypes.AUTH_LOGIN_SUCCEEDED.equals(event.type()) && event.detail() != null
-            && event.detail().containsKey(VOUCH_DETAIL);
     }
 
     @Override

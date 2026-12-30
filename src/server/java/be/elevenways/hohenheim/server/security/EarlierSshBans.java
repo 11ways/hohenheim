@@ -62,7 +62,7 @@ public final class EarlierSshBans {
             if (type == null || BanScope.forEventType(type) != BanScope.SSH || !ThreatScorer.onlyAProgram(type)
                     || !BanModel.blockedNow(ban, now) || use != null && use.shared()
                     || BanService.protection(BanService.addressOf(ban.get(BanModel.IP))) != null
-                    || ProtectedVisitors.knownRefusal(ban.get(BanModel.IP), BanLadder.Suspect.PERHAPS_A_PERSON) != null) {
+                    || ProtectedVisitors.houseRefusal(ban.get(BanModel.IP)) != null) {
                 continue;
             }
             if (asked++ >= MOST_PER_SWEEP) {

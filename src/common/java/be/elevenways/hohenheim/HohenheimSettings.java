@@ -1108,7 +1108,8 @@ public class HohenheimSettings {
             .description("Countries, as two-letter codes, that may open a connection to this server's SSH and to "
                 + "Hohenheim's SFTP; nftables drops every other one. Empty lets every country in. Never closed for: "
                 + "never_ban, the server's own and private networks, the VPN, linked servers, delivery networks and "
-                + "addresses somebody signed in from within 30 days. An address of unknown country counts as another "
+                + "addresses somebody signed in from within 30 days at this panel or its tools, over SSH or over SFTP; a "
+                + "sign-in at a hosted website opens nothing here. An address of unknown country counts as another "
                 + "country. Without the countries' networks, read from the spam service, nothing is closed")
             .coercer(Security::coerceCountries)
             .picks(CountryRules.options())
@@ -1121,7 +1122,8 @@ public class HohenheimSettings {
             .description("Countries, as two-letter codes, refused entirely: every new connection from there to this "
                 + "server and to every app and guest behind it. Answers to connections made from here still arrive, "
                 + "port 53 stays open where this server answers DNS, "
-                + "and the same addresses as for ssh_countries are always let in. With nftables off, the websites "
+                + "and always let in are the same addresses as for ssh_countries and those of whoever signed in at a "
+                + "website here. With nftables off, the websites "
                 + "alone refuse them")
             .coercer(Security::coerceCountries)
             .picks(CountryRules.options())

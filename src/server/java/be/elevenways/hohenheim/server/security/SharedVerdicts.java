@@ -189,7 +189,7 @@ public final class SharedVerdicts {
     }
 
     /**
-     * Bans over what an address did at every server together: over failed logins as the service added them up, over one
+     * Bans over what an address did at every server together: over failed logins and sign-ins as the service added them up, over one
      * for a name nobody has for what is left of its pause, over probes only from as many on as ban whoever visits.
      *
      * @return whether it was dealt with
@@ -205,13 +205,14 @@ public final class SharedVerdicts {
         }
         BanScope seenAt = switch (verdict.type()) {
             case ReportedVerdicts.KEPT_FAILING -> BanScope.SSH;
+            case ReportedVerdicts.KEPT_GUESSING -> counts(verdict.type(), settings) ? BanScope.WEB : null;
             case ReportedVerdicts.KEPT_PROBING -> kept.count() * ThreatScorer.PROBE_WEIGHT >= settings.threshold()
                 && counts(verdict.type(), settings) ? BanScope.WEB : null;
             // Nothing this build knows, so nothing it can say a ban over.
             default -> null;
         };
         return seenAt == null || key == null || held.contains(key) || this.bans.keptBan(verdict.ip(), seenAt, reports,
-            HohenheimSecurity.keptCause(seenAt, kept));
+            HohenheimSecurity.keptCause(verdict.type(), kept));
     }
 
     /** @return whether a verdict bans here: one over sites only while its category feeds reputation bans */

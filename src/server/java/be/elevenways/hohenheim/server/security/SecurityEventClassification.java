@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.security;
 
+import be.elevenways.spamservice.client.FailedLogins;
 import be.elevenways.zenit.common.security.KnownSecurityEvents;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -13,7 +14,7 @@ public final class SecurityEventClassification {
     private static final Set<String> POSITIVE_TYPES = ConcurrentHashMap.newKeySet();
 
     static {
-        registerPositive(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED);
+        registerPositive(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, FailedLogins.VOUCHED);
     }
 
     private SecurityEventClassification() {

@@ -110,7 +110,17 @@ public final class BanService {
     private final LiftSink lifts;
 
     /** Whether another server the spam service trusts saw somebody sign in from an address; asked on the ban writer. */
-    private final Predicate<String> signedInElsewhere;
+    private final SignInsElsewhere signedInElsewhere;
+
+    /** What other servers told the shared reputation of who signed in from an address. */
+    interface SignInsElsewhere {
+
+        /**
+         * @param ofTheHouse whether only a sign-in at a server's panel, SSH or SFTP counts, and none at a site
+         * @return whether another server saw one; may take seconds
+         */
+        boolean saw(@NonNull String address, boolean ofTheHouse);
+    }
 
     /** Who comes through an address; asked on the ban writer and by the security sweep. */
     private final AddressUses uses;
@@ -251,23 +261,22 @@ public final class BanService {
     /** Test constructor: additionally inject where automatic bans run; no other server is asked or told. */
     BanService(@NonNull NftService nft, @NonNull LongSupplier clock,
                @NonNull SecurityNotifier notifier, @NonNull Executor writer) {
-        this(nft, clock, notifier, writer, address -> false, (banId, address, scope, alone, at) -> { });
+        this(nft, clock, notifier, writer, (address, house) -> false, (banId, address, scope, alone, at) -> { });
     }
 
     /** Test constructor: nothing is known of who comes through an address. */
     BanService(@NonNull NftService nft, @NonNull LongSupplier clock, @NonNull SecurityNotifier notifier,
-               @NonNull Executor writer, @NonNull Predicate<String> signedInElsewhere, @NonNull LiftSink lifts) {
+               @NonNull Executor writer, @NonNull SignInsElsewhere signedInElsewhere, @NonNull LiftSink lifts) {
         this(nft, clock, notifier, writer, signedInElsewhere, lifts, AddressUses.UNKNOWN);
     }
 
     /**
      * @param writer where automatic bans and cache loads run; {@code Runnable::run} makes them
      *               synchronous, which is what a test asserting on the row right after wants
-     * @param signedInElsewhere whether another server saw somebody sign in from an address; may take seconds
      * @param lifts told of each lift, after its commit and under this object's monitor, so it may not wait for anything
      */
     BanService(@NonNull NftService nft, @NonNull LongSupplier clock, @NonNull SecurityNotifier notifier,
-               @NonNull Executor writer, @NonNull Predicate<String> signedInElsewhere, @NonNull LiftSink lifts,
+               @NonNull Executor writer, @NonNull SignInsElsewhere signedInElsewhere, @NonNull LiftSink lifts,
                @NonNull AddressUses uses) {
         this.nft = nft;
         this.clock = clock;
@@ -282,15 +291,20 @@ public final class BanService {
      * @return whether the shared reputation tells of a sign-in from the address; false while the spam service does not
      *         answer, which changes nothing
      */
-    private static boolean otherServersSawASignIn(@NonNull String address) {
+    private static boolean otherServersSawASignIn(@NonNull String address, boolean ofTheHouse) {
         SpamserviceClient client = SpamserviceConnection.get().client();
         Reputation reputation = client == null ? null : client.reputation(address);
-        Reputation.CategoryEvents signIns = reputation == null ? null
-            : reputation.positiveCategory(SIGN_IN_CATEGORY);
-        return signIns != null && signIns.count() > 0;
+        return reputation != null && (counted(reputation, VOUCH_CATEGORY)
+            || !ofTheHouse && counted(reputation, SIGN_IN_CATEGORY));
+    }
+
+    private static boolean counted(@NonNull Reputation reputation, @NonNull String category) {
+        Reputation.CategoryEvents events = reputation.positiveCategory(category);
+        return events != null && events.count() > 0;
     }
 
     /** The shared reputation's category of {@link SecurityEventTypes#AUTH_LOGIN_SUCCEEDED}, what stands before its dot. */
+    private static final String VOUCH_CATEGORY = FailedLogins.VOUCHED.substring(0, FailedLogins.VOUCHED.indexOf('.'));
     private static final String SIGN_IN_CATEGORY = SecurityEventTypes.AUTH_LOGIN_SUCCEEDED.substring(0,
         SecurityEventTypes.AUTH_LOGIN_SUCCEEDED.indexOf('.'));
 
@@ -527,7 +541,8 @@ public final class BanService {
 
     /**
      * The ban or the pause an address earned by logins that failed at this server's SSH or SFTP ({@link LoginTries}).
-     * A sign-in from it within 30 days, at any server or site, spares it; no budget holds it back, since a rule with
+     * A sign-in from it within 30 days at any server's panel, SSH or SFTP spares it, one at a site does not: anybody may
+     * make an account at some of those. No budget holds it back, since a rule with
      * so few tries bans hundreds a day and holds nobody who only visits.
      *
      * @param whole whether it is refused everything, as a program is; else SSH and SFTP are closed for an hour
@@ -572,9 +587,16 @@ public final class BanService {
 
         /** @return whether any sign-in from the address spares it, a site's too, whatever a program would do */
         private boolean sparesWhoSignedIn() {
+            return this.kind == Kind.KEPT;
+        }
+
+        /** @return whether it is over logins at SSH or SFTP, which only somebody the house gave an account is spared */
+        private boolean isOverLogins(@Nullable String eventType, @NonNull BanScope seenAt) {
             return switch (this.kind) {
-                case KEPT, FAILED_LOGINS, ONE_UNKNOWN_NAME -> true;
-                case SEEN, ONLY_ATTACKED -> false;
+                case FAILED_LOGINS, ONE_UNKNOWN_NAME -> true;
+                // Another server's word on its SSH may be over a few failed logins.
+                case KEPT, SEEN -> REPUTATION.equals(eventType) && seenAt == BanScope.SSH;
+                case ONLY_ATTACKED -> false;
             };
         }
 
@@ -637,7 +659,7 @@ public final class BanService {
      * {@link #verdictBan} over what an address kept doing at all our servers together.
      *
      * AIDEV-NOTE: nobody saw a program at work here, only many tries, so every doubt spares the address: a sign-in
-     * anywhere, a site's too, a delivery network's server, and one nobody can say of whether a crowd shares it.
+     * anywhere, a site's too unless the tries were at SSH, a delivery network's server, and one nobody can say of whether a crowd shares it.
      *
      * @return false when it is still to be made: the hour's budget is spent, or who comes through is not known now
      */
@@ -745,9 +767,8 @@ public final class BanService {
                 verdictOn(bans, normalized, eventType, seenAt, suspect, use, reports).scope()) != null) {
             return true;
         }
-        // Another server's word on its SSH spares whoever is known here too: it may be over a few failed logins.
-        String known = whoIsKnownAt(normalized, reports.sparesWhoSignedIn()
-            || REPUTATION.equals(eventType) && seenAt == BanScope.SSH ? BanLadder.Suspect.PERHAPS_A_PERSON : suspect);
+        String known = reports.isOverLogins(eventType, seenAt) ? whoOfTheHouseIsAt(normalized)
+            : whoIsKnownAt(normalized, reports.sparesWhoSignedIn() ? BanLadder.Suspect.PERHAPS_A_PERSON : suspect);
         if (known != null) {
             logRefusalThrottled(ip, known);
             return true;
@@ -821,7 +842,16 @@ public final class BanService {
     private @Nullable String whoIsKnownAt(@NonNull String normalized, BanLadder.@NonNull Suspect suspect) {
         Microcopy known = ProtectedVisitors.knownRefusal(normalized, suspect);
         if (known == null && suspect == BanLadder.Suspect.PERHAPS_A_PERSON
-                && this.signedInElsewhere.test(addressOf(normalized))) {
+                && this.signedInElsewhere.saw(addressOf(normalized), false)) {
+            known = ProtectedVisitors.KNOWN_ELSEWHERE;
+        }
+        return known == null ? null : HohenheimViolations.textOf(known);
+    }
+
+    /** {@link #whoIsKnownAt} for a ban over logins at SSH or SFTP: a sign-in at a site says nothing there. */
+    private @Nullable String whoOfTheHouseIsAt(@NonNull String normalized) {
+        Microcopy known = ProtectedVisitors.houseRefusal(normalized);
+        if (known == null && this.signedInElsewhere.saw(addressOf(normalized), true)) {
             known = ProtectedVisitors.KNOWN_ELSEWHERE;
         }
         return known == null ? null : HohenheimViolations.textOf(known);

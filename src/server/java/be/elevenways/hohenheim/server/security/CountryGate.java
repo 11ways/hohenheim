@@ -124,7 +124,7 @@ public final class CountryGate {
 
     // Guarded by this object's monitor.
     private @Nullable List<Object> inTheKernel;
-    private @Nullable List<String> admittedThere;
+    private CountryChains.@Nullable Admitted admittedThere;
     private boolean read;
 
     CountryGate(@NonNull Supplier<Path> folder, @NonNull Source source, @NonNull NftService nft) {
@@ -267,16 +267,22 @@ public final class CountryGate {
         return now == null || now.madeAt().plus(LET_GO).isBefore(Now.instant()) ? null : now;
     }
 
-    /** @return whether an address is let in whatever its country; from memory alone */
+    /**
+     * @return whether an address may use the websites and everything else whatever countries are refused; from memory
+     *         alone. SSH opens to fewer ({@link #admittedPast}).
+     */
     private static boolean isAdmitted(@NonNull String ip) {
         return ProtectedVisitors.protects(ip) || KnownPeople.INSTANCE.knows(ip)
             || AddressUses.NETWORKS.holds(IpLiterals.parse(ip));
     }
 
-    /** @return everybody {@link #isAdmitted} says yes to, as the kernel takes it; may resolve names */
-    private static @NonNull List<String> admitted() {
+    /**
+     * @return everybody a rule never closes anything for, as the kernel takes it; may resolve names. SSH opens to nobody
+     *         over a sign-in at a site alone: anybody may make an account at some of those
+     */
+    private static @NonNull List<String> admittedPast(CountryRules.@NonNull Rule rule) {
         List<IpRanges.Range> ranges = new ArrayList<>();
-        for (Collection<String> entries : List.of(ProtectedVisitors.ranges(), KnownPeople.INSTANCE.addresses())) {
+        for (Collection<String> entries : List.of(ProtectedVisitors.ranges(), peopleOf(rule))) {
             for (String entry : entries) {
                 IpRanges.Range range = IpLiterals.entryRange(entry);
                 if (range != null) {
@@ -285,6 +291,18 @@ public final class CountryGate {
             }
         }
         return IpRangeSet.union(List.of(IpRangeSet.of(ranges), AddressUses.NETWORKS.ranges())).texts();
+    }
+
+    /** @return whose sign-ins let them past a rule, by address; may read the database */
+    private static @NonNull Set<String> peopleOf(CountryRules.@NonNull Rule rule) {
+        return switch (rule) {
+            case SSH -> KnownPeople.INSTANCE.houseAddresses();
+            case REFUSED -> KnownPeople.INSTANCE.addresses();
+        };
+    }
+
+    private static CountryChains.@NonNull Admitted admitted() {
+        return new CountryChains.Admitted(admittedPast(CountryRules.Rule.SSH), admittedPast(CountryRules.Rule.REFUSED));
     }
 
     /** Whom a rule would shut out, before it is saved; may ask the spam service for the countries first. */
@@ -304,7 +322,7 @@ public final class CountryGate {
         IpRangeSet named = IpRangeSet.union(countries.stream().map(now.networks()::get).toList());
         String mine = here == null ? null : IpLiterals.subnetKey(here);
         int others = 0;
-        for (String address : KnownPeople.INSTANCE.addresses()) {
+        for (String address : peopleOf(rule)) {
             IpRanges.Range range = IpLiterals.entryRange(address);
             if (range != null && !address.equals(mine) && !ProtectedVisitors.protects(IpRanges.format(range.first()))
                 && named.contains(range.first()) == (rule == CountryRules.Rule.REFUSED)) {
@@ -465,7 +483,7 @@ public final class CountryGate {
         }
         // The rules are made anew and count from nothing: what they counted so far is taken in first.
         this.count();
-        List<String> letIn = admitted();
+        CountryChains.Admitted letIn = admitted();
         this.inTheKernel = this.chains.apply(ssh, ports, refusedNow, dns, letIn) ? wanted : null;
         this.notTaken = this.inTheKernel == null;
         if (!this.notTaken) {
@@ -479,7 +497,7 @@ public final class CountryGate {
         if (this.inTheKernel == null || this.refused.isEmpty() && namedBy(CountryRules.Rule.SSH).isEmpty()) {
             return;
         }
-        List<String> letIn = admitted();
+        CountryChains.Admitted letIn = admitted();
         if (!letIn.equals(this.admittedThere)) {
             this.admittedThere = this.chains.admit(letIn) ? letIn : null;
         }

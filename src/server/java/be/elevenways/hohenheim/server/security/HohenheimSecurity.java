@@ -304,10 +304,18 @@ public final class HohenheimSecurity {
         return HohenheimViolations.textOf(cause.withArg("reason", HohenheimViolations.textOf(labelOf(evidence))));
     }
 
-    /** The reason of a ban over what an address kept doing at all our servers together, in words. */
-    static @NonNull String keptCause(@NonNull BanScope seenAt, ReportedVerdicts.@NonNull Kept kept) {
+    /**
+     * The reason of a ban over what an address kept doing at all our servers together, in words.
+     *
+     * @param type what the spam service told of it, the probes for one this build has no words for
+     */
+    static @NonNull String keptCause(@NonNull String type, ReportedVerdicts.@NonNull Kept kept) {
         return HohenheimViolations.textOf(HohenheimMicrocopy.BAN_CAUSE.of(
-                seenAt == BanScope.SSH ? "kept_failing" : "kept_probing")
+                switch (type) {
+                    case ReportedVerdicts.KEPT_FAILING -> "kept_failing";
+                    case ReportedVerdicts.KEPT_GUESSING -> "kept_guessing";
+                    default -> "kept_probing";
+                })
             .withArg("count", kept.count()).withArg("days", kept.days()).withArg("servers", kept.servers()));
     }
 

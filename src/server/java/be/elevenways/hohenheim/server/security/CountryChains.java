@@ -35,7 +35,9 @@ final class CountryChains {
     /** The refused countries at a network card, for the guests on the office's own network ({@link NftService}). */
     static final String CHAIN_CARD = "country_card_";
 
+    /** Who a refused country's lists let in, and who SSH's does: fewer ({@link CountryGate}). */
     static final String SET_ADMITTED = "country_admitted";
+    static final String SET_ADMITTED_TO_SSH = "country_admitted_sshd";
 
     private static final int AFTER_TRACKING = -150;
     private static final int NETWORKS_PER_CALL = 2_000;
@@ -47,6 +49,15 @@ final class CountryChains {
         @NonNull String set(@NonNull String of, boolean v6) {
             return "country_" + of + (this == A ? "_a" : "_b") + family(v6);
         }
+    }
+
+    /**
+     * Who is let in whatever the lists say.
+     *
+     * @param ssh     at the ports of SSH
+     * @param refused everywhere, out of a refused country
+     */
+    record Admitted(@NonNull List<String> ssh, @NonNull List<String> refused) {
     }
 
     private final NftService nft;
@@ -71,7 +82,7 @@ final class CountryChains {
      * @return whether the kernel took it all; when not, what was in force stays
      */
     synchronized boolean apply(@Nullable List<String> ssh, @NonNull List<Integer> ports, @NonNull List<String> refused,
-                               @NonNull List<Integer> dns, @NonNull List<String> admitted) {
+                               @NonNull List<Integer> dns, @NonNull Admitted admitted) {
         if (!this.nft.isEnabled()) {
             return true;
         }
@@ -109,7 +120,7 @@ final class CountryChains {
     }
 
     /** Replaces who is always let in, in one transaction. */
-    synchronized boolean admit(@NonNull List<String> admitted) {
+    synchronized boolean admit(@NonNull Admitted admitted) {
         return !this.nft.isEnabled() || this.isBare() || this.nft.apply(this.admittedLines(admitted));
     }
 
@@ -189,15 +200,21 @@ final class CountryChains {
             .append(NftService.table()).append(' ').append(set).append('\n');
     }
 
-    private @NonNull String admittedLines(@NonNull List<String> admitted) {
+    private @NonNull String admittedLines(@NonNull Admitted admitted) {
         StringBuilder lines = new StringBuilder();
+        admittedSet(lines, SET_ADMITTED, admitted.refused());
+        admittedSet(lines, SET_ADMITTED_TO_SSH, admitted.ssh());
+        return lines.toString();
+    }
+
+    private static void admittedSet(@NonNull StringBuilder lines, @NonNull String name,
+                                    @NonNull List<String> admitted) {
         for (boolean v6 : new boolean[] {false, true}) {
-            String set = SET_ADMITTED + family(v6);
+            String set = name + family(v6);
             emptySet(lines, set, v6);
             NftService.appendElements(lines, set,
                 admitted.stream().filter(network -> network.indexOf(':') >= 0 == v6).toList());
         }
-        return lines.toString();
     }
 
     private void chain(@NonNull StringBuilder lines, @NonNull String chain, @NonNull String hook,
@@ -208,8 +225,8 @@ final class CountryChains {
         rules.forEach(rule -> lines.append("add rule").append(named).append(' ').append(rule).append('\n'));
     }
 
-    private static @NonNull List<String> admitting() {
-        return List.of("ip saddr @" + SET_ADMITTED + "_v4 accept", "ip6 saddr @" + SET_ADMITTED + "_v6 accept");
+    private static @NonNull List<String> admitting(@NonNull String set) {
+        return List.of("ip saddr @" + set + "_v4 accept", "ip6 saddr @" + set + "_v6 accept");
     }
 
     /** @param tracked whether the hook stands after connection tracking; a card's does not, so it judges TCP alone */
@@ -217,7 +234,7 @@ final class CountryChains {
                                                       boolean tracked) {
         String v4 = "ip saddr @" + of.set("refused", false);
         String v6 = "ip6 saddr @" + of.set("refused", true);
-        List<String> rules = new ArrayList<>(admitting());
+        List<String> rules = new ArrayList<>(admitting(SET_ADMITTED));
         if (!dns.isEmpty()) {
             // Closed, the names this server answers for would be unfindable there, for sites on other servers too.
             rules.add("udp dport " + NftService.portSetLiteral(dns) + " accept");
@@ -235,7 +252,7 @@ final class CountryChains {
     }
 
     private static @NonNull List<String> sshRules(@NonNull Generation of, @NonNull List<Integer> ports) {
-        List<String> rules = new ArrayList<>(admitting());
+        List<String> rules = new ArrayList<>(admitting(SET_ADMITTED_TO_SSH));
         rules.add("ip saddr @" + of.set("ssh", false) + " accept");
         rules.add("ip6 saddr @" + of.set("ssh", true) + " accept");
         rules.add("tcp flags ack accept");

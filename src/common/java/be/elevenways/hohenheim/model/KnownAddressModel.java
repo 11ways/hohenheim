@@ -34,13 +34,16 @@ public class KnownAddressModel extends Model {
 
     public static final IntegerField ID = SCHEMA.addField(IntegerField.builder().name("id").build());
 
-    /** The address as a ban would store it: an IPv4 address, or an IPv6 address's /64. One row each. */
+    /**
+     * The address as a ban would store it: an IPv4 address, or an IPv6 address's /64. One row each, and one more with
+     * "sftp " before it where somebody signed in over SFTP, its day in {@link #SITE_ON}.
+     */
     public static final StringField ADDRESS = SCHEMA.addField(StringField.builder().name("address").required().build());
 
     /** The last day somebody signed in used this Hohenheim's own panel or tools from here; null when nobody did. */
     public static final DateField PANEL_ON = SCHEMA.addField(DateField.builder("panel_on").nullable(true).build());
 
-    /** The last day somebody got into a site served here from this address; null when nobody did. */
+    /** The last day somebody got into a site served here, or for an SFTP row its SFTP, from this address; else null. */
     public static final DateField SITE_ON = SCHEMA.addField(DateField.builder("site_on").nullable(true).build());
 
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.untracked());

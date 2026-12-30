@@ -5020,6 +5020,10 @@
     "text": "somebody signed in to a site or over SFTP from here, last on {$date}",
     "scope": "violations"
   },
+  "ban_refusal_known_sftp": {
+    "text": "somebody signed in over SFTP from here, last on {$date}",
+    "scope": "violations"
+  },
   "ban_refusal_known_elsewhere": {
     "text": "somebody signed in from here on another server this week",
     "scope": "violations"
@@ -19760,7 +19764,7 @@
   "countries_ssh_unknown": {"text": "The networks of these countries cannot be read now, so it cannot be said whether SSH closes for you or for somebody who signed in lately. It closes for nobody until they are here.", "scope": "ban"},
   "countries_refused_unknown": {"text": "The networks of these countries cannot be read now, so it cannot be said whether you or somebody who signed in lately is refused. Nobody is refused until they are here.", "scope": "ban"},
   "countries_ssh_shuts_you": {"text": "You are on {$ip} now, which is in none of these countries: SSH closes for it 30 days after its last sign-in here. The same holds for the other addresses outside them that somebody signed in from lately: {$count :number}.", "scope": "ban"},
-  "countries_ssh_shuts_others": {"text": "Addresses outside these countries that somebody signed in from lately: {$count :number}. SSH stays open for each of them until 30 days after its last sign-in here.", "scope": "ban"},
+  "countries_ssh_shuts_others": {"text": "Addresses outside these countries that somebody signed in from lately, at this panel or over SSH or SFTP: {$count :number}. SSH stays open for each of them until 30 days after its last sign-in here.", "scope": "ban"},
   "countries_refused_shuts_you": {"text": "You are on {$ip} now, which is in one of these countries. Other addresses there that somebody signed in from lately: {$count :number}. Each of them is let in until 30 days after its last sign-in here, and then refused, this panel included.", "scope": "ban"},
   "countries_refused_shuts_others": {"text": "Addresses in these countries that somebody signed in from lately: {$count :number}. Each of them is let in until 30 days after its last sign-in here, and then refused, this panel included.", "scope": "ban"},
   "ssh_countries_open": {"text": "SSH is open to every country", "scope": "attention_title"},
@@ -28549,6 +28553,10 @@
   },
   "kept_failing": {
     "text": ".match {$days :integer} {$servers :integer}\none one {{Kept failing to log in: {$count :integer} times, on 1 day, at 1 server}}\none * {{Kept failing to log in: {$count :integer} times, on 1 day, at {$servers :integer} servers}}\n* one {{Kept failing to log in: {$count :integer} times, over {$days :integer} days, at 1 server}}\n* * {{Kept failing to log in: {$count :integer} times, over {$days :integer} days, at {$servers :integer} servers}}",
+    "scope": "ban_cause"
+  },
+  "kept_guessing": {
+    "text": ".match {$days :integer} {$servers :integer}\none one {{Kept trying passwords at websites: {$count :integer} times, on 1 day, at 1 server}}\none * {{Kept trying passwords at websites: {$count :integer} times, on 1 day, at {$servers :integer} servers}}\n* one {{Kept trying passwords at websites: {$count :integer} times, over {$days :integer} days, at 1 server}}\n* * {{Kept trying passwords at websites: {$count :integer} times, over {$days :integer} days, at {$servers :integer} servers}}",
     "scope": "ban_cause"
   },
   "kept_probing": {

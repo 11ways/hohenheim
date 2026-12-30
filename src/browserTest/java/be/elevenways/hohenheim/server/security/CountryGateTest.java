@@ -123,7 +123,7 @@ class CountryGateTest {
 
     private Set<String> admitted() {
         Set<String> both = this.kernel.readBy(CountryChains.CHAIN_SSH, "_admitted_");
-        assertThat(this.kernel.readBy(CountryChains.CHAIN_REFUSED, "_admitted_")).isEqualTo(both);
+        assertThat(this.kernel.readBy(CountryChains.CHAIN_REFUSED, "_admitted_")).containsAll(both);
         return both;
     }
 
@@ -179,10 +179,18 @@ class CountryGateTest {
             assertThat(this.kernel.readBy(CountryChains.CHAIN_SSH, "_admitted_")).as("step 2: let in whatever")
                 .contains("192.168.0.0-192.168.255.255").noneMatch(network -> network.startsWith(TRAVELLER));
 
-            // 3. Somebody abroad signs in: SSH is open for that address once that is remembered, and from now on he is
-            //    counted among those a list shuts out.
+            // 3. Somebody abroad signs in at a website, where anybody may make an account: SSH stays closed for him, and he
+            //    is nobody the list shuts out. Over SFTP the house gave the account: SSH is open for that address
+            //    once that is remembered, also after a restart, and he is counted among those a list shuts out.
             KnownPeople.INSTANCE.signedInAtSite(TRAVELLER);
             KnownPeople.INSTANCE.awaitPendingWrites();
+            gate.refresh();
+            assertThat(this.kernel.readBy(CountryChains.CHAIN_SSH, "_admitted_")).as("step 3: a website")
+                .doesNotContain(TRAVELLER);
+            assertThat(gate.shutsOut(Rule.SSH, List.of("BE"), BELGIAN)).as("step 3: a website").isNull();
+            KnownPeople.INSTANCE.signedInOverSftp(TRAVELLER);
+            KnownPeople.INSTANCE.awaitPendingWrites();
+            KnownPeople.INSTANCE.forget();
             assertThat(this.kernel.readBy(CountryChains.CHAIN_SSH, "_admitted_")).as("step 3").contains(TRAVELLER);
             assertThat(gate.shutsOut(Rule.SSH, List.of("BE"), BELGIAN)).as("step 3").satisfies(said -> {
                 assertThat(said.key()).isEqualTo("countries_ssh_shuts_others");

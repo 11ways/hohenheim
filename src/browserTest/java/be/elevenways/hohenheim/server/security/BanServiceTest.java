@@ -732,7 +732,7 @@ class BanServiceTest {
     void peopleWhoSignedInAreSparedWhatAPersonCouldHaveDone() throws Exception {
         List<String> asked = new ArrayList<>();
         BanService service = new BanService(new NftService((args, stdin) -> new NftRunner.Result(0, "", ""),
-            () -> false), Now::millis, (event, subject, message) -> { }, Runnable::run, address -> {
+            () -> false), Now::millis, (event, subject, message) -> { }, Runnable::run, (address, house) -> {
                 asked.add(address);
                 return address.equals("192.0.2.92") || address.equals("2001:db8:92:1::");
             }, (banId, address, scope, alone, at) -> { });
@@ -1027,7 +1027,7 @@ class BanServiceTest {
         BanService service = new BanService(new NftService((args, stdin) -> {
             nftCommands.addAll(NftCommands.of(args, stdin));
             return new NftRunner.Result(0, "", "");
-        }, () -> true), Now::millis, (event, subject, message) -> { }, Runnable::run, address -> false,
+        }, () -> true), Now::millis, (event, subject, message) -> { }, Runnable::run, (address, house) -> false,
             (banId, address, scope, alone, at) -> { }, told);
         String table = NftService.table();
         String exit = "198.51.100.150";
