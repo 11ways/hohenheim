@@ -61,6 +61,21 @@ public final class TrafficFixtures {
         HohenheimTraffic.start();
     }
 
+    /**
+     * Has the proxy believe the test's own front, so a request can come from outside: one from this machine itself is
+     * our own server's.
+     *
+     * @return the headers of a request from {@code visitor}, the {@code others} after them
+     */
+    static String[] from(Deque<Runnable> cleanUp, String visitor, String... others) {
+        List<String> keys = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.TRUSTED_PROXY_KEYS);
+        cleanUp.push(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.TRUSTED_PROXY_KEYS, keys));
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.TRUSTED_PROXY_KEYS, List.of("traffic-front"));
+        List<String> headers = new ArrayList<>(List.of("X-Hohenheim-Key: traffic-front", "X-Real-IP: " + visitor));
+        headers.addAll(List.of(others));
+        return headers.toArray(String[]::new);
+    }
+
     /** Leaves the store's loss marker even if no record of that day survived. */
     static void lost(HohenheimTraffic.Counted store, TrafficGranularity grain, Instant at) throws IOException {
         Path root = Path.of(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH));

@@ -1,0 +1,35 @@
+{% tag HhMapMark {
+    /* One mark of the world map as its legend and its lists show it: `line` a country's requests, `attack` an attack's
+       dashed line with its diamond, `skull` an attack refused where it landed, `door` a banned address stopped at the
+       door (`cross` the cross alone), `kernel` packets the kernel dropped, `own` calls between our servers. Decoration
+       beside its words, never alone. */
+    public required mark: "line" | "attack" | "skull" | "door" | "cross" | "kernel" | "own"
+
+    style {
+        display: inline-flex;
+        flex: none;
+
+        .hh-map-mark-red { --_ink: var(--pl-color-destructive); }
+        .hh-map-mark-muted { --_ink: var(--pl-color-text-muted); }
+        .hh-map-mark-signal { --_ink: var(--pl-night-signal); }
+        .hh-map-mark-own { --_ink: var(--pl-night-own); }
+    }
+
+    template {
+        {% if mark == "line" %}
+        <svg class="hh-map-mark-signal" width="30" height="13" viewBox="0 0 30 13" aria-hidden="true"><path d="M1 12Q15-2 29 12" fill="none" stroke="var(--_ink)" stroke-width="1.6"/><circle cx="15" cy="5" r="2.4" fill="var(--pl-color-text)"/></svg>
+        {% elseif mark == "attack" %}
+        <svg class="hh-map-mark-red" width="30" height="13" viewBox="0 0 30 13" aria-hidden="true"><path d="M1 12Q15-2 29 12" fill="none" stroke="var(--_ink)" stroke-width="1.6" stroke-dasharray="4 3"/><path d="M15 .5l4.5 4.5-4.5 4.5-4.5-4.5z" fill="var(--_ink)"/></svg>
+        {% elseif mark == "skull" %}
+        <svg class="hh-map-mark-red" width="1.15em" height="1.15em" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 13.5 21.5 22.5M21.5 13.5 2.5 22.5" fill="none" stroke="var(--_ink)" stroke-width="2.6" stroke-linecap="round"/><path fill="var(--_ink)" d="M12 2.5c-4.7 0-8 3.3-8 7.6 0 2.5 1.2 4.4 2.9 5.6v2.8c0 .6.4 1 1 1h8.2c.6 0 1-.4 1-1v-2.8c1.7-1.2 2.9-3.1 2.9-5.6 0-4.3-3.3-7.6-8-7.6z"/><circle cx="8.8" cy="10.2" r="2.2" fill="var(--pl-night-ground)"/><circle cx="15.2" cy="10.2" r="2.2" fill="var(--pl-night-ground)"/></svg>
+        {% elseif mark == "door" %}
+        <svg class="hh-map-mark-red" width="30" height="13" viewBox="0 0 30 13" aria-hidden="true"><path d="M5 2l4.5 4.5L5 11 .5 6.5z" fill="none" stroke="var(--_ink)" stroke-width="1.6"/><path d="M18 2.5l8 8m0-8-8 8" fill="none" stroke="var(--_ink)" stroke-width="2.2" stroke-linecap="round"/></svg>
+        {% elseif mark == "cross" %}
+        <svg class="hh-map-mark-red" width="1em" height="1em" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19" fill="none" stroke="var(--_ink)" stroke-width="3" stroke-linecap="round"/></svg>
+        {% elseif mark == "kernel" %}
+        <svg class="hh-map-mark-muted" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x=".5" y=".5" width="13" height="13" fill="none" stroke="var(--_ink)"/><path d="M-2 9 9-2M2 13 13 2M6 15 15 6" stroke="var(--_ink)"/></svg>
+        {% else %}
+        <svg class="hh-map-mark-own" width="30" height="13" viewBox="0 0 30 13" aria-hidden="true"><path d="M1 12Q15-2 29 12" fill="none" stroke="var(--_ink)" stroke-width="1.6" stroke-dasharray="1.5 4" stroke-linecap="round"/></svg>
+        {% /if %}
+    }
+} %}

@@ -188,6 +188,12 @@ public final class TrafficTvLinks {
             }
             Map<String, Object> vars = new HashMap<>();
             vars.put("title", HohenheimMicrocopy.TRAFFIC_SCREEN.of("tv_title").asString(conduit));
+            if (HohenheimEndpoints.TV_MAP.equals(conduit.getParameter(HohenheimEndpoints.TV_PICTURE))) {
+                // The same link, its traffic by country: its frames carry no address, and the page names no site.
+                vars.put("view", WorldMapReads.view(conduit, shows,
+                    ActivityAsk.tv(Objects.requireNonNull(token)).spelled(), false));
+                return new RenderTemplateResult(HohenheimTemplateIds.TRAFFIC_MAP_TV, vars);
+            }
             vars.put("view", TrafficActivityPage.view(shows, ActivityAsk.tv(Objects.requireNonNull(token)).spelled(),
                 false, true));
             vars.put("apps", AppsSendingReads.onTv(AccessContext.of(conduit), holder, shows));
@@ -224,12 +230,18 @@ public final class TrafficTvLinks {
         }
         String parked = TokenDisclosures.TV_LINKS.claim(viewer, server);
         List<String> addresses = new ArrayList<>();
+        List<String> maps = new ArrayList<>();
         if (parked != null) {
             for (String token : parked.split("\n")) {
-                if (!token.isBlank()) addresses.add(TrafficTvLinkLevel.urlFor(request.conduit(), token.strip()));
+                if (!token.isBlank()) {
+                    String address = TrafficTvLinkLevel.urlFor(request.conduit(), token.strip());
+                    addresses.add(address);
+                    maps.add(address + "?" + HohenheimEndpoints.TV_PICTURE.getName() + "=" + HohenheimEndpoints.TV_MAP);
+                }
             }
         }
-        return new TvLinksCard(form(request, page, MAKE_ACTION, Map.of()), listed, String.join("\n", addresses));
+        return new TvLinksCard(form(request, page, MAKE_ACTION, Map.of()), listed, String.join("\n", addresses),
+            String.join("\n", maps));
     }
 
     /**

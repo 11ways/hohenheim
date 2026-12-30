@@ -25,6 +25,7 @@
         <pl-card-content>
             {% if tv.disclosed %}
             <pl-one-time-secret heading={% t("tv_link_address") %} value={% tv.disclosed %} data-hh-tv-address></pl-one-time-secret>
+            <pl-one-time-secret heading={% t("tv_link_map_address") %} value={% tv.disclosedMap %} data-hh-tv-map-address></pl-one-time-secret>
             {% /if %}
             {% if tv.links %}
             <pl-table>

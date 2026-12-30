@@ -53,6 +53,7 @@ class TrafficActivityJourneyTest extends HohenheimTestBase {
 
     private static final Duration WAIT = Duration.ofSeconds(15);
     private static final String SURFACE = "[data-hh-activity-surface]";
+    private static final String VISITOR = "203.0.113.21";
     private static final String BROWSER = "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101"
         + " Firefox/133.0";
     private static final Pattern RATE = Pattern.compile("(\\d+) requests? a minute");
@@ -63,17 +64,18 @@ class TrafficActivityJourneyTest extends HohenheimTestBase {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("traffic-activity")) {
             TrafficFixtures.countUnder(cleanUp, "activity-" + fixture.tag);
+            String[] visitor = TrafficFixtures.from(cleanUp, VISITOR, BROWSER);
             String activity = CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.TRAFFIC_ACTIVITY).toUrl();
 
-            // 1. The tab under the page's own clock: Report, Activity, Settings, no trail over the title; the legend
-            //    names each class in words; nothing heard yet, or a quiet minute.
+            // 1. The tab under the page's own clock: Report, Activity, World map, Settings, no trail over the title;
+            //    the legend names each class in words; nothing heard yet, or a quiet minute.
             context.clock().install();
             page.setViewportSize(1280, 1000);
             navigateToApp(activity);
             waitForHydration();
             List<String> tabs = page.locator("[data-hh-traffic-tabs] pl-nav-item").allTextContents();
-            assertThat(tabs).as("step 1: three tabs").hasSize(3);
-            assertThat(tabs.get(1)).as("step 1: Activity between Report and Settings").contains("Activity");
+            assertThat(tabs).as("step 1: four tabs").hasSize(4);
+            assertThat(tabs.get(1)).as("step 1: Activity after Report").contains("Activity");
             assertThat(page.locator("[data-hh-traffic-activity] [data-cms-trail]").count())
                 .as("step 1: no trail over the title, as on the Report tab").isZero();
             assertThat(page.locator("[data-hh-activity-legend]").textContent()).as("step 1: the classes in words")
@@ -87,9 +89,9 @@ class TrafficActivityJourneyTest extends HohenheimTestBase {
             // 2. Three requests from one browser, one refused, to two sites: once the picture drew them, the clock is
             //    held a second on, while all three are in flight. The picture's rows name the visitor and each site's
             //    rate, and the line counts what the rates add up to: one count.
-            fixture.request(fixture.siteA, "/ok", BROWSER);
-            fixture.request(fixture.siteA, "/missing", BROWSER);
-            fixture.request(fixture.siteB, "/other-site", BROWSER);
+            fixture.request(fixture.siteA, "/ok", visitor);
+            fixture.request(fixture.siteA, "/missing", visitor);
+            fixture.request(fixture.siteB, "/other-site", visitor);
             this.awaitLined(3);
             // A quarter second ahead: the page's clock runs on while the hold is asked, and is never held in its past.
             context.clock().pauseAt(((Number) page.evaluate("() => Date.now()")).longValue() + 250);
@@ -97,7 +99,7 @@ class TrafficActivityJourneyTest extends HohenheimTestBase {
             String picture = page.locator(SURFACE).getAttribute("aria-label");
             int counted = this.lined();
             assertThat(picture).as("step 2: the visitor's own row, by its address")
-                .containsPattern("127\\.0\\.0\\.1: \\d+ requests");
+                .containsPattern(Pattern.quote(VISITOR) + ": \\d+ requests");
             assertThat(picture).as("step 2: site a's rate").contains(
                 "Access a " + fixture.tag + ": 2 requests a minute");
             assertThat(picture).as("step 2: site b's rate").contains(
@@ -124,7 +126,7 @@ class TrafficActivityJourneyTest extends HohenheimTestBase {
             //     under load: the held time is stepped a frame at a time until the picture counted the six, then until
             //     all six have left, never past the latest leaving (999 ms into their second plus SPREAD_MS), before
             //     which the first cannot land (ActivityDriver.TRAVEL_MS).
-            fixture.requests(fixture.siteA, "/burst", 6, BROWSER);
+            fixture.requests(fixture.siteA, "/burst", 6, visitor);
             int burst = counted + 6;
             for (long step = 0; counted < burst && step < WAIT.toMillis() / 16; step++) {
                 context.clock().runFor(16);
@@ -147,7 +149,7 @@ class TrafficActivityJourneyTest extends HohenheimTestBase {
             int most = 0;
             for (int second = 0; second < 4; second++) {
                 for (int i = 0; i < 15; i++) {
-                    fixture.request(i % 2 == 0 ? fixture.siteA : fixture.siteB, "/stream-" + i, BROWSER);
+                    fixture.request(i % 2 == 0 ? fixture.siteA : fixture.siteB, "/stream-" + i, visitor);
                 }
                 this.awaitLined(counted + 15 * (second + 1));
                 most = Math.max(most, ((Number) page.evaluate("() => document.querySelector('" + SURFACE
@@ -174,7 +176,7 @@ class TrafficActivityJourneyTest extends HohenheimTestBase {
             assertText("[data-hh-activity-pause]", "Resume", "step 5: paused");
             String held = page.locator("[data-hh-activity-line]").textContent();
             counted = this.lined();
-            fixture.request(fixture.siteB, "/while-paused", BROWSER);
+            fixture.request(fixture.siteB, "/while-paused", visitor);
             assertThat(page.locator("[data-hh-activity-line]").textContent()).as("step 5: the line holds")
                 .isEqualTo(held);
             click("[data-hh-activity-pause]");

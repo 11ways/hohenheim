@@ -53,7 +53,8 @@ public final class TrafficActivityPage extends PanelPage {
     /** The Traffic page's tabs that are pages of their own. */
     public enum Tab {
         REPORT,
-        ACTIVITY
+        ACTIVITY,
+        MAP
     }
 
     @Override public @NonNull Identifier id() { return HohenheimIds.id("traffic_activity"); }
@@ -102,13 +103,15 @@ public final class TrafficActivityPage extends PanelPage {
         return new RenderTemplateResult(HohenheimTemplateIds.TRAFFIC_ACTIVITY, vars);
     }
 
-    /** @return the Traffic page's tabs, {@code active} marked: Report, Activity, and Settings (the settings page) */
+    /** @return the Traffic page's tabs, {@code active} marked: Report, Activity, World map, and Settings */
     public static @NonNull List<NavTab> tabs(@NonNull String panel, @NonNull Tab active) {
         return List.of(
             new NavTab(CmsRoutes.list(panel, HohenheimSlugs.TRAFFIC).toUrl(),
                 HohenheimMicrocopy.TRAFFIC_SCREEN.of("report_tab"), "chart-line", active == Tab.REPORT, false),
             new NavTab(CmsRoutes.list(panel, HohenheimSlugs.TRAFFIC_ACTIVITY).toUrl(),
                 HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_tab"), "heart-pulse", active == Tab.ACTIVITY, false),
+            new NavTab(CmsRoutes.list(panel, HohenheimSlugs.TRAFFIC_MAP).toUrl(),
+                HohenheimMicrocopy.TRAFFIC_SCREEN.of("map_tab"), "globe", active == Tab.MAP, false),
             new NavTab(CmsRoutes.settingsAnchor(panel, SettingsPage.DEFAULT_SLUG,
                     HohenheimSettingsSections.INSTALLATION.anchorOf(HohenheimSettings.Traffic.GROUP)).toUrl(),
                 HohenheimMicrocopy.TRAFFIC_SCREEN.of("settings_tab"), "gear", false, false));

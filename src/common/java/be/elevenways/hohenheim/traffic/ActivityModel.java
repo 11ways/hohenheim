@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.traffic;
 
 import be.elevenways.protoblast.common.http.UserAgentFamily;
 import be.elevenways.protoblast.common.math.Scatter;
+import be.elevenways.hohenheim.traffic.map.HitVerdict;
 import be.elevenways.zenit.traffic.common.LiveHit;
 import be.elevenways.zenit.traffic.common.LiveHits;
 import be.elevenways.zenit.traffic.common.LiveSource;
@@ -73,6 +74,8 @@ public final class ActivityModel {
     public enum OriginKind {
         /** One visitor, by address, or (addresses not shown) by its mark, worded as a number. */
         ADDRESS,
+        /** Our own servers' calls ({@link HitVerdict#OWN}), whatever program made them; a row while there are any. */
+        OURS,
         /** Every crawler a user agent family calls a bot. */
         BOTS,
         /** Every client a family calls a tool: scripts, apps, monitors. */
@@ -125,6 +128,8 @@ public final class ActivityModel {
         boolean marksCut;
         final Map<String, Long> sourceRequests = new HashMap<>();
         final Map<String, Integer> addresses = new HashMap<>();
+        /** The hits of our own servers. */
+        int ours;
         final Map<String, Integer> bots = new HashMap<>();
         final Map<String, Integer> tools = new HashMap<>();
         /** Each source's carried hits by path. */
@@ -143,6 +148,7 @@ public final class ActivityModel {
             this.marksCut = false;
             this.sourceRequests.clear();
             this.addresses.clear();
+            this.ours = 0;
             this.bots.clear();
             this.tools.clear();
             this.paths.clear();
@@ -401,6 +407,7 @@ public final class ActivityModel {
         for (Second second : this.window()) {
             sum += switch (origin.kind()) {
                 case ADDRESS -> second.addresses.getOrDefault(origin.address(), 0);
+                case OURS -> second.ours;
                 case BOTS -> total(second.bots);
                 case TOOLS -> total(second.tools);
                 case OTHERS -> {
@@ -463,8 +470,10 @@ public final class ActivityModel {
         second.sourceRequests.merge(source.source(), source.requests(), Long::sum);
         for (LiveHit hit : source.hits()) {
             second.paths.computeIfAbsent(source.source(), any -> new HashMap<>()).merge(hit.path(), 1, Integer::sum);
-            OriginKind group = groupOf(hit.agent());
-            if (group == null) {
+            OriginKind group = groupOf(hit);
+            if (group == OriginKind.OURS) {
+                second.ours++;
+            } else if (group == null) {
                 second.addresses.merge(this.keyOf(hit), 1, Integer::sum);
             } else {
                 String name = nameOf(Objects.requireNonNull(familyOf(hit.agent())), hit.agent());
@@ -491,6 +500,9 @@ public final class ActivityModel {
             int free = 1;
             while (this.numbers.containsValue(free)) free++;
             this.numbers.put(address, free);
+        }
+        if (this.oursHeard()) {
+            ranked.add(new Origin(OriginKind.OURS, null));
         }
         ranked.add(new Origin(OriginKind.BOTS, null));
         ranked.add(new Origin(OriginKind.TOOLS, null));
@@ -552,9 +564,10 @@ public final class ActivityModel {
         }
         for (LiveSource source : frame.sources()) {
             if (source.requests() > 0 && this.siteRowOf(source.source()) < 0) return true;
-            if (addressRows >= ADDRESS_ROWS) continue;
             for (LiveHit hit : source.hits()) {
-                if (groupOf(hit.agent()) == null && !this.hasRow(this.keyOf(hit))) {
+                OriginKind group = groupOf(hit);
+                if (group == OriginKind.OURS && !this.origins.contains(new Origin(OriginKind.OURS, null))
+                        || group == null && addressRows < ADDRESS_ROWS && !this.hasRow(this.keyOf(hit))) {
                     return true;
                 }
             }
@@ -577,7 +590,7 @@ public final class ActivityModel {
     }
 
     private int originRowOf(@NonNull LiveHit hit) {
-        OriginKind kind = groupOf(hit.agent());
+        OriginKind kind = groupOf(hit);
         int others = 0;
         for (int i = 0; i < this.origins.size(); i++) {
             Origin origin = this.origins.get(i);
@@ -595,9 +608,19 @@ public final class ActivityModel {
         return this.visitors && hit.visitor() != null ? hit.visitor() : "#" + hit.mark();
     }
 
-    /** @return the row kind a client stands in by its family: bots, tools, or null for a person */
-    private static @Nullable OriginKind groupOf(@NonNull String agent) {
-        UserAgentFamily family = familyOf(agent);
+    private boolean oursHeard() {
+        for (Second second : this.window()) {
+            if (second.ours > 0) return true;
+        }
+        return false;
+    }
+
+    /** @return the row kind a hit stands in: our own servers', by its client's family bots or tools, null for a person */
+    private static @Nullable OriginKind groupOf(@NonNull LiveHit hit) {
+        if (HitVerdict.OWN.storageKey().equals(hit.facts().verdict())) {
+            return OriginKind.OURS;
+        }
+        UserAgentFamily family = familyOf(hit.agent());
         return family != null && family.bot() ? OriginKind.BOTS
             : family != null && family.tool() ? OriginKind.TOOLS : null;
     }

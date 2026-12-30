@@ -106,6 +106,17 @@ public final class ProtectedVisitors {
         return address != null && current().names(address);
     }
 
+    /**
+     * Whether a request comes from one of our own servers: this one (its own addresses, or itself) or a linked one.
+     * Narrower than {@link #protects}: the operator's own homes are spared too, and a private network holds people (an
+     * office, a VPN) as well as machines, so an address of one says nothing of who asks.
+     */
+    public static boolean isOurServer(@Nullable String ip) {
+        byte[] address = IpLiterals.parse(ip);
+        return address != null && (current().isServer(address)
+            || AddressScope.of(address).reach() == AddressScope.Reach.THIS_HOST);
+    }
+
     /** @return why this one address is never banned; null when it may be */
     static @Nullable Microcopy refusal(byte @NonNull [] address) {
         Microcopy local = localRefusal(address);
@@ -310,11 +321,14 @@ public final class ProtectedVisitors {
     /**
      * The compiled ranges of every source but the local networks, beside the sources they were compiled from.
      *
-     * @param named4 the IPv4 ranges the operator named, which are among {@code v4} too; {@code named6} the IPv6 ones
+     * @param named4   the IPv4 ranges the operator named, which are among {@code v4} too; {@code named6} the IPv6 ones
+     * @param servers4 the IPv4 addresses of this server and the linked ones, whoever else names them too;
+     *                 {@code servers6} the IPv6 ones
      */
     private record Table(@NonNull List<String> own, @NonNull List<String> neverBan, @NonNull Set<String> names,
                          @NonNull Set<String> linked, @NonNull Set<String> needed, @NonNull Family v4, @NonNull Family v6,
-                         @NonNull Family named4, @NonNull Family named6) {
+                         @NonNull Family named4, @NonNull Family named6, @NonNull Family servers4,
+                         @NonNull Family servers6) {
 
         static @NonNull Table of(@NonNull List<String> own, @NonNull List<String> neverBan,
                                  @NonNull Set<String> names, @NonNull Set<String> linked,
@@ -323,15 +337,18 @@ public final class ProtectedVisitors {
             List<Held> named6 = new ArrayList<>();
             hold(NEVER_BAN, neverBan, named4, named6);
             hold(NEVER_BAN_NAME, names, named4, named6);
-            List<Held> v4 = new ArrayList<>();
-            List<Held> v6 = new ArrayList<>();
-            hold(OWN, own, v4, v6);
+            List<Held> servers4 = new ArrayList<>();
+            List<Held> servers6 = new ArrayList<>();
+            hold(OWN, own, servers4, servers6);
+            List<Held> v4 = new ArrayList<>(servers4);
+            List<Held> v6 = new ArrayList<>(servers6);
+            hold(LINKED, linked, servers4, servers6);
             v4.addAll(named4);
             v6.addAll(named6);
             hold(LINKED, linked, v4, v6);
             hold(NEEDED, needed, v4, v6);
             return new Table(own, List.copyOf(neverBan), names, linked, needed, Family.of(v4), Family.of(v6),
-                Family.of(named4), Family.of(named6));
+                Family.of(named4), Family.of(named6), Family.of(servers4), Family.of(servers6));
         }
 
         private static void hold(@NonNull Source source, @NonNull Collection<String> entries,
@@ -369,6 +386,10 @@ public final class ProtectedVisitors {
         boolean shares(IpRanges.@NonNull Range network) {
             Held held = this.heldIn(network);
             return held != null && !(held.has(network.first()) && held.has(network.last()));
+        }
+
+        boolean isServer(byte @NonNull [] address) {
+            return (address.length == 4 ? this.servers4 : this.servers6).holding(address) != null;
         }
 
         boolean names(byte @NonNull [] address) {

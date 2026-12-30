@@ -116,6 +116,12 @@ public final class SiteAccessLogFixture implements AutoCloseable {
         this.awaitLines(++this.sent);
     }
 
+    /** Sends one request for a hostname no site serves and waits for its line. */
+    public void requestUnserved(String hostname, String path, String... headers) throws Exception {
+        ProxyTestSupport.rawRequest(ProxyTestSupport.httpPort(this.proxy), hostname, path, headers);
+        this.awaitLines(++this.sent);
+    }
+
     /** Sends {@code count} requests back to back, a moment's burst, then waits for all their lines. */
     public void requests(int siteId, String path, int count, String... headers) throws Exception {
         for (int i = 0; i < count; i++) {

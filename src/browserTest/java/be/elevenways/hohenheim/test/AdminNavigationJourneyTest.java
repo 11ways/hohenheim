@@ -90,8 +90,8 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
         // Settings: the Notifications and Backups sections list them; the storage records' own address opens the
         // Storages list (step 4).
         "notifications", HohenheimSlugs.STORAGES,
-        // Traffic: the Traffic page's Activity tab, the live picture.
-        HohenheimSlugs.TRAFFIC_ACTIVITY,
+        // Traffic: the Traffic page's Activity and World map tabs, the live pictures.
+        HohenheimSlugs.TRAFFIC_ACTIVITY, HohenheimSlugs.TRAFFIC_MAP,
         // Databases: its toolbar and its Database servers card (board FO135 Database-Servers).
         HohenheimSlugs.DATABASE_ENGINES);
 

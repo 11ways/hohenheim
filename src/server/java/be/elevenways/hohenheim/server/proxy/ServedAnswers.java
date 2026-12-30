@@ -41,6 +41,9 @@ final class ServedAnswers {
     /** Set once the request passed every gate and went to the site, so the answer is the site's. */
     private static final AttachmentKey<Boolean> REACHED_SITE = AttachmentKey.create(Boolean.class);
 
+    /** Set once the request was reported against its visitor, for the count that follows ({@link ProxyTraffic}). */
+    private static final AttachmentKey<Boolean> ATTACK = AttachmentKey.create(Boolean.class);
+
     /** The answers that refuse what was asked, whoever gives them; a 401 only asks the visitor to sign in. */
     private static final Set<Integer> REFUSALS = Set.of(403, 404, 405, 410);
 
@@ -50,6 +53,11 @@ final class ServedAnswers {
     /** Marks that the request went to the site itself, so what it is answered from here on is the site's word. */
     static void reachedSite(@NonNull HttpServerExchange exchange) {
         exchange.putAttachment(REACHED_SITE, Boolean.TRUE);
+    }
+
+    /** @return whether the answered request was reported against its visitor: by a signal, or by the app itself */
+    static boolean isAttack(@NonNull HttpServerExchange exchange) {
+        return exchange.getAttachment(ATTACK) != null;
     }
 
     /**
@@ -94,7 +102,7 @@ final class ServedAnswers {
         }
         String told = AppWord.eventType(exchange);
         if (told != null) {
-            report(told, AppWord.SIGNAL.toString(), status, asked, hostname, clientIp);
+            report(exchange, told, AppWord.SIGNAL.toString(), status, asked, hostname, clientIp);
             return;
         }
         Answer answer = new Answer(status, exchange.getResponseHeaders(),
@@ -109,12 +117,14 @@ final class ServedAnswers {
         }
         String type = judged.outcome().eventType();
         if (type != null) {
-            report(type, judged.signal().id().toString(), status, asked, hostname, clientIp);
+            report(exchange, type, judged.signal().id().toString(), status, asked, hostname, clientIp);
         }
     }
 
-    private static void report(@NonNull String type, @NonNull String signal, int status, @NonNull RequestPath asked,
-                               @NonNull String hostname, @NonNull String clientIp) {
+    private static void report(@NonNull HttpServerExchange exchange, @NonNull String type, @NonNull String signal,
+                               int status, @NonNull RequestPath asked, @NonNull String hostname,
+                               @NonNull String clientIp) {
+        exchange.putAttachment(ATTACK, Boolean.TRUE);
         Map<String, String> detail = new LinkedHashMap<>();
         detail.put(ThreatScorer.SITE_DETAIL, hostname);
         detail.put("path", SignedPathTokens.redactPath(asked.raw()));

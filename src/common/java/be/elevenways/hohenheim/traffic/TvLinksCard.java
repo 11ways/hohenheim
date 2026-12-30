@@ -17,15 +17,18 @@ import java.util.Objects;
  * @param make      the make form, null when the viewer may not make one
  * @param links     every live TV link, the newest first
  * @param disclosed the addresses made for this viewer and not shown yet, one per line; empty for none
+ * @param disclosedMap the same links' addresses for the world map in place of Activity
  * @author Jelle De Loecker
  * @since  0.1.0
  */
 @HawkeyeClass
-public record TvLinksCard(@Nullable PageFormState make, @NonNull List<Link> links, @NonNull String disclosed) {
+public record TvLinksCard(@Nullable PageFormState make, @NonNull List<Link> links, @NonNull String disclosed,
+                          @NonNull String disclosedMap) {
 
     public TvLinksCard {
         links = List.copyOf(links);
         Objects.requireNonNull(disclosed, "disclosed cannot be null");
+        Objects.requireNonNull(disclosedMap, "disclosedMap cannot be null");
     }
 
     /**

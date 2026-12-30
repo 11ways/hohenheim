@@ -1,0 +1,15 @@
+{#- The server's Traffic page, tab World map (WorldMapPage): where every site's requests come from, live. -#}
+{% declare title: String %}
+{% declare tabs: List<NavTab> %}
+{% declare view: WorldMapView %}
+{% declare tvHref: String %}
+{% extend "zenitcms:shell" var:title %}
+
+{% block "main" %}
+<section class="cms-resource-list-page" data-hh-world-map>
+    <hh-world-map {% view, tvHref %}>
+        {% render "zenitcms:page-header" var:title %}
+        <hh-traffic-tabs {% tabs %}></hh-traffic-tabs>
+    </hh-world-map>
+</section>
+{% /block %}

@@ -107,6 +107,8 @@ public final class HohenheimSlugs {
     public static final String TRAFFIC = "traffic";
     /** The server's Traffic page's Activity tab: the live picture of every site's requests. */
     public static final String TRAFFIC_ACTIVITY = "traffic-activity";
+    /** The server's Traffic page's World map tab: where every site's requests come from, live. */
+    public static final String TRAFFIC_MAP = "traffic-map";
     /** The networks of one's own: each listed on its server's overview (NetworkModel). */
     public static final String NETWORKS = "networks";
     /** The apps on a network of one's own: under its network's Apps tab (NetworkMemberModel). */

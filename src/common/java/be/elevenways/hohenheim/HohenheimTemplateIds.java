@@ -58,6 +58,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier TRAFFIC_REPORT = Identifier.of("hohenheim", "cms/traffic-report");
     public static final Identifier TRAFFIC_ACTIVITY = Identifier.of("hohenheim", "cms/traffic-activity");
     public static final Identifier TRAFFIC_TV = Identifier.of("hohenheim", "cms/traffic-tv");
+    public static final Identifier TRAFFIC_MAP = Identifier.of("hohenheim", "cms/traffic-map");
+    public static final Identifier TRAFFIC_MAP_TV = Identifier.of("hohenheim", "cms/traffic-map-tv");
     /** A server's own screen (ServerScreenPages): Traffic, an app's screen, a looping video, or words. */
     public static final Identifier SCREEN_TRAFFIC = Identifier.of("hohenheim", "cms/screen-traffic");
     public static final Identifier SCREEN_APP = Identifier.of("hohenheim", "cms/screen-app");

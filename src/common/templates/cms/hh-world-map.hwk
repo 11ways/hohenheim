@@ -1,0 +1,644 @@
+{% default t(scope: "traffic_screen") %}
+{% tag HhWorldMap {
+    /* The live world map (WorldMap.watch over WorldMapDriver, board FO309): the picture on the night tone, under it the
+       latest attacks, beside it where they come from and what was counted today, below it what each mark means. The
+       head it is given (the page's title and tabs) stands above it, its own controls at the end of that head's first
+       row: Pause, Full screen, and the way to the TV page. On a wall screen (`tv`, or its own Full screen) the clock
+       and the lists stand large beside a picture as tall as the screen leaves, and a TV shows a country's code, never
+       an address: its frames carry none. A list with nothing in it keeps its room and says nothing; what nothing
+       counts has no figure and no mark in the legend. */
+    public required view: WorldMapView
+    attribute tv: Boolean = false
+    /* Where the TV page's links are made, null for a page without a way there. */
+    public tvHref: String = null
+
+    private summary: WorldMapSummary
+    private figures: WorldMapFigures
+    private paused: Boolean = false
+    private staged: Boolean = false
+    private surfaceEl: DominoElement
+    private regionEl: DominoElement
+
+    attribute computed wall: Boolean = tv{:} || staged{:}
+    attribute computed dataEnded: String = summary{:} != null && summary{:}.ended ? "" : null
+
+    style {
+        @use 'plumage/mixins' as m;
+        @use 'plumage/responsive' as bp;
+
+        display: block;
+
+        .hh-map-top {
+            position: relative;
+            margin-block-end: var(--pl-space-lg);
+        }
+
+        .hh-map-actions {
+            position: absolute;
+            inset-block-start: 0;
+            inset-inline-end: 0;
+            display: flex;
+            gap: var(--pl-space-sm);
+        }
+
+        .hh-map {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-md);
+            min-inline-size: 0;
+            padding: var(--pl-space-xl);
+        }
+
+        .hh-map-bar {
+            display: flex;
+            align-items: baseline;
+            flex-wrap: wrap;
+            gap: var(--pl-space-xs) var(--pl-space-md);
+        }
+
+        .hh-map-live {
+            margin-inline-start: auto;
+            font-family: var(--pl-font-family-mono);
+            font-size: var(--pl-font-size-sm);
+            color: var(--pl-color-text-muted);
+        }
+
+        .hh-map-live strong {
+            color: var(--pl-color-text);
+        }
+
+        .hh-map-split {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 19rem;
+            gap: var(--pl-space-lg);
+            align-items: start;
+        }
+
+        .hh-map-main,
+        .hh-map-part {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-sm);
+            min-inline-size: 0;
+        }
+
+        .hh-map-side {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-lg);
+            min-inline-size: 0;
+        }
+
+        /* A list with nothing in it keeps its room, so its first line moves nothing. */
+        .hh-map-part[data-empty] {
+            visibility: hidden;
+        }
+
+        .hh-map-stage {
+            position: relative;
+            min-inline-size: 0;
+        }
+
+        /* The fine lines of a screen over the picture. */
+        .hh-map-stage::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            @include m.picture(repeating-linear-gradient(0deg, transparent 0 2px,
+                oklch(from var(--pl-night-ground) 0 0 h / 0.26) 2px 3px));
+        }
+
+        .hh-map-surface {
+            display: block;
+            inline-size: 100%;
+            /* As tall as its width asks, but never so tall that the latest attacks fall off a wide screen. */
+            block-size: min(var(--hh-map-fit, 24rem), max(26rem, 100vh - 25rem));
+            font-family: var(--pl-font-family-mono);
+        }
+
+        .hh-map-head {
+            margin: 0;
+            font-family: var(--pl-font-family-mono);
+            font-size: var(--pl-font-size-sm);
+            font-weight: var(--pl-font-weight-normal);
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--pl-color-text-muted);
+        }
+
+        .hh-map-head::before {
+            content: "[ ";
+            color: var(--pl-night-signal);
+        }
+
+        .hh-map-head::after {
+            content: " ]";
+            color: var(--pl-night-signal);
+        }
+
+        .hh-map-ticker,
+        .hh-map-attacks,
+        .hh-map-servers {
+            display: flex;
+            flex-direction: column;
+            margin: 0;
+            padding: 0;
+            list-style: none;
+        }
+
+        .hh-map-ticker {
+            gap: 2px;
+            min-block-size: 9.2em;
+            padding-block-start: var(--pl-space-sm);
+            /* The line over the list, in the picture's own light. */
+            @include m.picture(linear-gradient(oklch(from var(--pl-night-signal) l c h / 0.35) 0 0) top / 100% 1px
+                no-repeat);
+            font-family: var(--pl-font-family-mono);
+            font-size: var(--pl-font-size-sm);
+        }
+
+        .hh-map-line {
+            display: flex;
+            align-items: baseline;
+            gap: 0.9em;
+            overflow: hidden;
+            white-space: nowrap;
+            color: var(--pl-color-text-muted);
+        }
+
+        .hh-map-line::before {
+            content: "\203A";
+            margin-inline-end: -0.3em;
+            color: var(--pl-night-signal);
+            opacity: 0;
+        }
+
+        .hh-map-line:first-child {
+            color: var(--pl-color-text);
+        }
+
+        .hh-map-line:first-child::before {
+            opacity: 1;
+        }
+
+        .hh-map-line hh-map-mark {
+            align-self: center;
+        }
+
+        .hh-map-code {
+            min-inline-size: 1.6em;
+            font-weight: var(--pl-font-weight-bold);
+            color: var(--pl-color-text);
+        }
+
+        .hh-map-address {
+            min-inline-size: 8.5em;
+        }
+
+        .hh-map-to,
+        .hh-map-outcome {
+            color: var(--pl-color-text);
+        }
+
+        .hh-map-asked {
+            flex: 1;
+            min-inline-size: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .hh-map-line[data-verdict="banned"] .hh-map-outcome {
+            color: var(--pl-color-destructive-strong);
+            font-weight: var(--pl-font-weight-bold);
+            text-transform: uppercase;
+        }
+
+        .hh-map-attacks {
+            gap: var(--pl-space-xs);
+        }
+
+        .hh-map-country {
+            display: grid;
+            grid-template-columns: minmax(0, 7.5rem) minmax(0, 1fr) 3.2em;
+            column-gap: var(--pl-space-sm);
+            align-items: center;
+            font-size: var(--pl-font-size-sm);
+        }
+
+        .hh-map-name {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .hh-map-count {
+            text-align: end;
+            font-family: var(--pl-font-family-mono);
+            font-variant-numeric: tabular-nums;
+            font-weight: var(--pl-font-weight-bold);
+        }
+
+        /* A hatched bar, so an attack's count is told without its hue. */
+        .hh-map-bar-fill {
+            display: block;
+            box-sizing: border-box;
+            block-size: 0.7em;
+            inline-size: var(--hh-share);
+            @include m.picture(repeating-linear-gradient(135deg, var(--pl-color-destructive) 0 2px, transparent 2px 5px),
+                $outline: (inset 0 0 0 1px var(--pl-color-destructive),
+                    0 0 0.7em oklch(from var(--pl-color-destructive) l c h / 0.5)));
+        }
+
+        .hh-map-banned {
+            grid-column: 1 / -1;
+            color: var(--pl-color-text-muted);
+            font-size: 0.85em;
+        }
+
+        .hh-map-figures {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: var(--pl-space-md) var(--pl-space-lg);
+        }
+
+        .hh-map-figure {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            min-inline-size: 0;
+            color: var(--pl-color-text-muted);
+            font-size: var(--pl-font-size-sm);
+        }
+
+        .hh-map-figure strong {
+            font-family: var(--pl-font-family-mono);
+            font-size: var(--pl-font-size-lg);
+            font-variant-numeric: tabular-nums;
+            line-height: 1.15;
+            color: var(--pl-color-text);
+        }
+
+        .hh-map-figure strong,
+        .hh-map-live strong,
+        .hh-map-clock {
+            text-shadow: 0 0 0.6em color-mix(in oklab, var(--pl-night-signal) 55%, transparent);
+        }
+
+        .hh-map-legend {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: var(--pl-space-sm) var(--pl-space-lg);
+            font-size: var(--pl-font-size-sm);
+            color: var(--pl-color-text-muted);
+        }
+
+        .hh-map-legend > span {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.45em;
+            white-space: nowrap;
+        }
+
+        /* The servers in a list: on a phone, where their plates hold a code and a figure alone. */
+        .hh-map-servers-part {
+            display: none;
+        }
+
+        .hh-map-servers {
+            gap: var(--pl-space-xs);
+        }
+
+        .hh-map-server {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 2em 4em 1.2em 2em;
+            column-gap: var(--pl-space-sm);
+            align-items: center;
+            font-size: var(--pl-font-size-sm);
+        }
+
+        .hh-map-server .hh-map-place {
+            font-family: var(--pl-font-family-mono);
+            color: var(--pl-color-text-muted);
+        }
+
+        .hh-map-server .hh-map-stopped {
+            color: var(--pl-color-destructive-strong);
+        }
+
+        .hh-map-wall-head {
+            display: none;
+        }
+
+        @media (prefers-reduced-motion: no-preference) {
+            .hh-map-line:first-child {
+                animation: hh-map-typed 0.5s steps(34, end);
+            }
+        }
+
+        @keyframes hh-map-typed {
+            from { clip-path: inset(0 100% 0 0); }
+            to { clip-path: inset(0); }
+        }
+
+        @include bp.until(md) {
+            .hh-map-actions [data-hh-map-wide] {
+                display: none;
+            }
+
+            .hh-map {
+                padding: var(--pl-space-lg);
+            }
+
+            .hh-map-bar .hh-map-head,
+            .hh-map-legend,
+            .hh-map-address,
+            .hh-map-to {
+                display: none;
+            }
+
+            .hh-map-live {
+                margin-inline-start: 0;
+            }
+
+            .hh-map-split {
+                grid-template-columns: minmax(0, 1fr);
+            }
+
+            .hh-map-servers-part {
+                display: flex;
+            }
+
+            .hh-map-ticker {
+                min-block-size: 5.6em;
+            }
+
+            .hh-map-line:nth-child(n + 4),
+            .hh-map-country:nth-child(n + 5) {
+                display: none;
+            }
+        }
+
+        /* THE WALL SCREEN: every size from the screen's shorter side, so a 4K screen reads like a 1080p one. */
+        &[wall] {
+            font-size: max(12px, 2.037vmin);
+
+            > pl-kiosk > .pl-kiosk__content > pl-card {
+                flex: 1 1 auto;
+                min-block-size: 0;
+            }
+
+            .hh-map-top,
+            .hh-map-bar,
+            .hh-map-legend,
+            .hh-map-main .hh-map-head {
+                display: none;
+            }
+
+            .hh-map {
+                flex: 1 1 auto;
+                min-block-size: 0;
+                padding: 1.45em 1.9em;
+            }
+
+            .hh-map-split {
+                flex: 1 1 auto;
+                grid-template-columns: minmax(0, 1fr) 18.9em;
+                gap: 1.6em;
+                align-items: stretch;
+                min-block-size: 0;
+            }
+
+            .hh-map-main {
+                gap: 0.75em;
+                min-block-size: 0;
+            }
+
+            .hh-map-stage {
+                flex: 1 1 auto;
+                min-block-size: 0;
+            }
+
+            .hh-map-surface {
+                position: absolute;
+                inset: 0;
+                block-size: 100%;
+            }
+
+            .hh-map-side {
+                gap: 1.45em;
+            }
+
+            .hh-map-wall-head {
+                display: flex;
+                flex-direction: column;
+                gap: 0.35em;
+            }
+
+            .hh-map-clock {
+                font-family: var(--pl-font-family-mono);
+                font-size: 3.8em;
+                font-weight: var(--pl-font-weight-bold);
+                font-variant-numeric: tabular-nums;
+                line-height: 1;
+            }
+
+            .hh-map-title {
+                font-size: 1.36em;
+                font-weight: var(--pl-font-weight-bold);
+            }
+
+            .hh-map-live {
+                margin: 0;
+                font-size: 1em;
+            }
+
+            .hh-map-head {
+                font-size: 0.91em;
+            }
+
+            .hh-map-ticker {
+                flex: none;
+                gap: 5px;
+                min-block-size: 6em;
+                padding-block-start: 0.6em;
+                font-size: 1.045em;
+            }
+
+            .hh-map-line:nth-child(n + 4) {
+                display: none;
+            }
+
+            .hh-map-country {
+                grid-template-columns: minmax(0, 7.8em) minmax(0, 1fr) 3em;
+                font-size: 1.18em;
+            }
+
+            .hh-map-figures {
+                grid-template-columns: auto minmax(0, 1fr);
+                gap: 0.35em 0.7em;
+                align-items: baseline;
+            }
+
+            .hh-map-figure {
+                display: contents;
+                font-size: 0.95em;
+            }
+
+            .hh-map-figure strong {
+                font-size: 1.62em;
+                text-align: end;
+                white-space: nowrap;
+            }
+        }
+    }
+
+    @mount
+    function watch() {
+        WorldMap.watch(this, surfaceEl, view, wall, (heard: WorldMapSummary) => listen(heard),
+            (rolled: WorldMapFigures) => { figures = rolled })
+    }
+
+    function listen(heard: WorldMapSummary) {
+        summary = heard
+        if heard.ended {
+            LiveRegion.announce(regionEl, t("activity_ended"))
+        } else {
+            if heard.speak && figures != null {
+                LiveRegion.announce(regionEl, t("map_spoken", count: figures.rate, attacks: heard.minuteAttacks))
+            }
+        }
+    }
+
+    function togglePause() {
+        paused = !paused
+        WorldMap.pause(this, paused)
+    }
+
+    function stage() {
+        staged = true
+        WorldMap.wall(this, true)
+        Browser.fullScreen(true)
+    }
+
+    /* Left with Escape or the browser's own control: the picture stands in its page again. */
+    @event:fullscreenchange(target: "document")
+    function followFullScreen() {
+        if staged && !Browser.isFullScreen() {
+            staged = false
+            WorldMap.wall(this, tv)
+        }
+    }
+
+    template {
+        {% if !tv %}
+        <div class="hh-map-top">
+            <slot></slot>
+            <div class="hh-map-actions">
+                <pl-button variant="outline" type={% "button" %} event:click={% togglePause() %} data-hh-map-pause>
+                    {% if paused{:} %}{{ t("activity_resume") }}{% else %}{{ t("activity_pause") }}{% /if %}
+                </pl-button>
+                <pl-button variant="outline" type={% "button" %} event:click={% stage() %} data-hh-map-wide data-hh-map-stage>{{ t("map_full_screen") }}</pl-button>
+                {% if tvHref != null %}
+                <pl-button variant="primary" href={% tvHref %} data-hh-map-wide>{{ t("tv_card") }}</pl-button>
+                {% /if %}
+            </div>
+        </div>
+        {% /if %}
+        <pl-kiosk always={% wall{:} %} bar={% tv ? "rests" : "own" %} tone="night">
+            <pl-card tone="night" data-hh-map-card>
+                <div class="hh-map">
+                    <div class="hh-map-bar">
+                        <h2 class="hh-map-head">{{ t("map_heading") }}</h2>
+                        <span class="hh-map-live" data-hh-map-line>
+                            {% if summary{:} != null && summary{:}.ended %}{{ t("activity_ended") }}
+                            {% elseif summary{:} != null && summary{:}.latest != null && figures{:} != null %}<strong>{{ t("tv_clock", at: summary{:}.latest) }}</strong> · <strong data-hh-map-rate>{{ t("activity_count", count: figures{:}.rate) }}</strong> {{ t("map_rate", count: figures{:}.rate) }}
+                            {% else %}{{ t("activity_waiting") }}{% /if %}
+                        </span>
+                    </div>
+                    <div class="hh-map-split">
+                        <div class="hh-map-main">
+                            <div class="hh-map-stage">
+                                <z3d-surface class="hh-map-surface" :ref={% surfaceEl %} role="img"
+                                             aria-label={% summary{:} != null && summary{:}.picture != null ? summary{:}.picture : t("map_heading") %}
+                                             data-hh-map-surface></z3d-surface>
+                            </div>
+                            <section class="hh-map-part" data-empty={% summary{:} == null || summary{:}.events.size() == 0 ? "" : null %} data-hh-map-latest>
+                                <h2 class="hh-map-head">{{ t("map_just_now") }}</h2>
+                                <ol class="hh-map-ticker">
+                                    {% if summary{:} != null %}{% each summary{:}.events as event key event.key %}
+                                    <li class="hh-map-line" data-verdict={% event.verdict %}>
+                                        <span>{{ t("tv_clock", at: event.at) }}</span>
+                                        <hh-map-mark mark={% event.verdict == "door" ? "cross" : "skull" %}></hh-map-mark>
+                                        <span class="hh-map-code">{{ event.country }}</span>
+                                        {% if event.visitor != null %}<span class="hh-map-address">{{ event.visitor }}</span>{% /if %}
+                                        <span class="hh-map-to">{{ t("map_to", server: event.server) }}</span>
+                                        <span class="hh-map-asked">{{ event.asked }}</span>
+                                        <span class="hh-map-outcome">{% if event.verdict == "banned" %}{{ t("map_banned") }}{% elseif event.verdict == "door" %}{{ t("map_stopped") }}{% else %}{{ t("map_refused") }}{% /if %}</span>
+                                    </li>
+                                    {% /each %}{% /if %}
+                                </ol>
+                            </section>
+                        </div>
+                        <div class="hh-map-side">
+                            <div class="hh-map-wall-head">
+                                <span class="hh-map-clock" data-hh-map-clock>{{ summary{:} != null && summary{:}.latest != null ? t("tv_clock", at: summary{:}.latest) : "" }}</span>
+                                <span class="hh-map-title">{{ t("tv_title") }}</span>
+                                <span class="hh-map-live">{% if summary{:} != null && summary{:}.ended %}{{ t("activity_tv_ended") }}{% elseif figures{:} != null %}<strong>{{ t("activity_count", count: figures{:}.rate) }}</strong> {{ t("map_rate", count: figures{:}.rate) }}{% /if %}</span>
+                            </div>
+                            <section class="hh-map-part" data-empty={% summary{:} == null || summary{:}.attacks.size() == 0 ? "" : null %} data-hh-map-attacks>
+                                <h2 class="hh-map-head">{{ summary{:} != null && summary{:}.attacksSince != null ? t("map_attacks_since", at: summary{:}.attacksSince) : t("map_attacks") }}</h2>
+                                <ol class="hh-map-attacks">
+                                    {% if summary{:} != null %}{% each summary{:}.attacks as country key country.code %}
+                                    <li class="hh-map-country" data-country={% country.code %}>
+                                        <span class="hh-map-name">{{ country.name }}</span>
+                                        <span class="hh-map-bar-fill" style={% "--hh-share:" + country.share + "%" %}></span>
+                                        <span class="hh-map-count">{{ t("activity_count", count: country.count) }}</span>
+                                        {% if country.banned > 0 %}<span class="hh-map-banned">{{ t("map_country_banned", count: country.banned) }}</span>{% /if %}
+                                    </li>
+                                    {% /each %}{% /if %}
+                                </ol>
+                            </section>
+                            <section class="hh-map-part hh-map-servers-part">
+                                <h2 class="hh-map-head">{{ t("map_servers") }}</h2>
+                                <ol class="hh-map-servers">
+                                    {% if summary{:} != null %}{% each summary{:}.servers as server key server.key %}
+                                    <li class="hh-map-server">
+                                        <span class="hh-map-name">{{ server.name }}</span>
+                                        <span class="hh-map-place">{{ server.country }}</span>
+                                        <span class="hh-map-count">{{ t("activity_count", count: server.requests) }}</span>
+                                        <span>{% if server.attacks > 0 %}<hh-map-mark mark="skull"></hh-map-mark>{% /if %}</span>
+                                        <span class="hh-map-count hh-map-stopped">{% if server.attacks > 0 %}{{ t("activity_count", count: server.attacks) }}{% /if %}</span>
+                                    </li>
+                                    {% /each %}{% /if %}
+                                </ol>
+                            </section>
+                            {% if figures{:} != null %}
+                            <section class="hh-map-part" data-hh-map-today>
+                                <h2 class="hh-map-head">{{ t("map_today") }}</h2>
+                                <div class="hh-map-figures">
+                                    {% if figures{:}.today.requests != null %}<div class="hh-map-figure" data-figure="requests"><strong>{{ t("activity_count", count: figures{:}.today.requests) }}</strong>{{ t("map_today_requests") }}</div>{% /if %}
+                                    {% if figures{:}.today.attacks != null %}<div class="hh-map-figure" data-figure="attacks"><strong>{{ t("activity_count", count: figures{:}.today.attacks) }}</strong>{{ t("map_today_attacks") }}</div>{% /if %}
+                                    {% if figures{:}.today.banned != null %}<div class="hh-map-figure" data-figure="banned"><strong>{{ t("activity_count", count: figures{:}.today.banned) }}</strong>{{ t("map_today_banned") }}</div>{% /if %}
+                                    {% if figures{:}.today.door != null && !wall{:} %}<div class="hh-map-figure" data-figure="door"><strong>{{ t("activity_count", count: figures{:}.today.door) }}</strong>{{ t("map_today_door") }}</div>{% /if %}
+                                    {% if figures{:}.today.kernel != null %}<div class="hh-map-figure" data-figure="kernel"><strong>{{ t("activity_count", count: figures{:}.today.kernel) }}</strong>{{ t("map_today_kernel") }}</div>{% /if %}
+                                </div>
+                            </section>
+                            {% /if %}
+                        </div>
+                    </div>
+                    <div class="hh-map-legend" data-hh-map-legend>
+                        <span><hh-map-mark mark="line"></hh-map-mark>{{ t("map_mark_line") }}</span>
+                        <span><hh-map-mark mark="attack"></hh-map-mark>{{ t("map_mark_attack") }}</span>
+                        <span><hh-map-mark mark="skull"></hh-map-mark>{{ t("map_mark_skull") }}</span>
+                        {% if figures{:} != null && figures{:}.today.door != null %}<span><hh-map-mark mark="door"></hh-map-mark>{{ t("map_mark_door") }}</span>{% /if %}
+                        {% if figures{:} != null && figures{:}.today.kernel != null %}<span><hh-map-mark mark="kernel"></hh-map-mark>{{ t("map_mark_kernel") }}</span>{% /if %}
+                        {% if view.servers.size() > 1 %}<span><hh-map-mark mark="own"></hh-map-mark>{{ t("map_mark_own") }}</span>{% /if %}
+                    </div>
+                </div>
+            </pl-card>
+            <pl-live-region :ref={% regionEl %} data-hh-map-spoken></pl-live-region>
+        </pl-kiosk>
+    }
+} %}

@@ -5,6 +5,8 @@ import be.elevenways.hohenheim.traffic.ActivityModel.Origin;
 import be.elevenways.hohenheim.traffic.ActivityModel.OriginKind;
 import be.elevenways.hohenheim.traffic.ActivityModel.SiteKind;
 import be.elevenways.hohenheim.traffic.ActivityModel.SiteRow;
+import be.elevenways.hohenheim.traffic.map.HitVerdict;
+import be.elevenways.zenit.traffic.common.HitFacts;
 import be.elevenways.zenit.traffic.common.LiveHit;
 import be.elevenways.zenit.traffic.common.LiveHits;
 import be.elevenways.zenit.traffic.common.LiveSource;
@@ -427,6 +429,34 @@ class ActivityModelTest {
         assertEquals(everyday, classesOf(ActivitySummary.of(model, null, false)), "step 3: gone with the minute");
     }
 
+    @Test
+    void ourOwnServersStandUnderTheirOwnNameWhateverProgramAsks() {
+        ActivityModel model = new ActivityModel(true, UNSERVED, List.of("1"));
+        HitFacts own = new HitFacts(null, HitVerdict.OWN.storageKey());
+
+        // 1. A script of somebody else's is a script; no row of ours stands while none of our servers asked.
+        model.accept(new LiveHits(SECOND, List.of(source("1",
+            List.of(hit(SECOND * 1000, "/", 200, "curl", "198.51.100.9")), 1))));
+        assertEquals(List.of(OriginKind.BOTS, OriginKind.TOOLS, OriginKind.OTHERS),
+            model.origins().stream().map(Origin::kind).toList(), "step 1: no row of ours");
+        model.takeBirths();
+
+        // 2. Our servers' look-ups, by a script and by no known program: at once a row of their own, none of them a
+        //    script's or a visitor's, their dots leaving from it.
+        List<LiveHit> asked = new ArrayList<>();
+        for (String agent : List.of("curl", "firefox")) {
+            asked.add(new LiveHit((SECOND + 1) * 1000, "/api/reputation", 200, 100, agent, 8, "203.0.113.5", own));
+        }
+        model.accept(new LiveHits(SECOND + 1, List.of(source("1", asked, 2))));
+        Origin ours = new Origin(OriginKind.OURS, null);
+        assertEquals(List.of(ours, new Origin(OriginKind.BOTS, null), new Origin(OriginKind.TOOLS, null),
+            new Origin(OriginKind.OTHERS, null)), model.origins(), "step 2: their own row, no visitor's");
+        assertEquals(2, model.hits(ours), "step 2: both counted there");
+        assertEquals(1, model.hits(new Origin(OriginKind.TOOLS, null)), "step 2: the script alone among scripts");
+        assertEquals(List.of(0, 0), model.takeBirths().stream().map(Flight::origin).toList(),
+            "step 2: both leave from their row");
+    }
+
     /** @return the classes a summary's legend names, by their words */
     private static List<StatusClass> classesOf(ActivitySummary summary) {
         List<StatusClass> named = new ArrayList<>();
@@ -461,7 +491,8 @@ class ActivityModelTest {
 
     private static LiveHit hit(long at, String path, int status, String agent, String visitor) {
         // A stand-in for the live seam's mark (an HMAC it alone holds): equal for equal visitors, 7 for none named.
-        return new LiveHit(at, path, status, 100, agent, visitor == null ? 7 : visitor.hashCode(), visitor);
+        return new LiveHit(at, path, status, 100, agent, visitor == null ? 7 : visitor.hashCode(), visitor,
+            HitFacts.NONE);
     }
 
     private static LiveSource source(String source, List<LiveHit> hits, long requests) {
@@ -473,7 +504,7 @@ class ActivityModelTest {
             }
             classes.add(statusClass == StatusClass.SUCCESS ? count + requests - hits.size() : count);
         }
-        return new LiveSource(source, requests, requests * 100, classes, hits, List.of(), 0);
+        return new LiveSource(source, requests, requests * 100, classes, hits, List.of(), 0, List.of());
     }
 
     private static long sum(long[] counts) {

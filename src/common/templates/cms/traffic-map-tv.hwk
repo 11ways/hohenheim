@@ -1,0 +1,11 @@
+{#- The TV page as the world map (HohenheimEndpoints.TV_PAGE asked with TV_PICTURE): what a TV link shows, by country,
+    on a document of its own with no panel around it, never a visitor's address (the link's frames carry none). -#}
+{% declare title: String %}
+{% declare view: WorldMapView %}
+{% extend "plumage:standalone-frame" var:title %}
+
+{% block "main" %}
+<main data-hh-traffic-tv>
+    <hh-world-map tv {% view %}></hh-world-map>
+</main>
+{% /block %}

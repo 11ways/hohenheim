@@ -102,6 +102,7 @@ public final class ActivityDriver implements SurfaceDriver {
     private static final Microcopy HEAD_VISITORS = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_head_visitors");
     private static final Microcopy ORIGIN_BOTS = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_bots");
     private static final Microcopy ORIGIN_MORE = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_more");
+    private static final Microcopy ORIGIN_OURS = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_ours");
     private static final Microcopy ORIGIN_REQUESTS = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_requests");
     private static final Microcopy ORIGIN_TOOLS = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_tools");
     private static final Microcopy ORIGIN_VISITOR = HohenheimMicrocopy.TRAFFIC_SCREEN.of("activity_origin_visitor");
@@ -579,6 +580,7 @@ public final class ActivityDriver implements SurfaceDriver {
         return switch (origin.kind()) {
             case ADDRESS -> this.model.showsAddresses() ? Microcopy.literal(Objects.requireNonNull(origin.address()))
                 : ORIGIN_VISITOR.withArg("number", this.model.number(origin));
+            case OURS -> ORIGIN_OURS;
             case BOTS -> ORIGIN_BOTS;
             case TOOLS -> ORIGIN_TOOLS;
             case OTHERS -> this.model.origins().stream().anyMatch(each -> each.kind() == OriginKind.ADDRESS)
@@ -601,7 +603,7 @@ public final class ActivityDriver implements SurfaceDriver {
                 yield families.size() <= FAMILIES_NAMED ? list
                     : FAMILIES_MORE.withArg("names", list).withArg("count", families.size() - FAMILIES_NAMED);
             }
-            case ADDRESS -> ORIGIN_REQUESTS.withArg("count", this.model.hits(origin));
+            case ADDRESS, OURS -> ORIGIN_REQUESTS.withArg("count", this.model.hits(origin));
             // Beside rows of their own, the others are counted in their name; alone, the row says their requests.
             case OTHERS -> this.model.origins().stream().anyMatch(each -> each.kind() == OriginKind.ADDRESS) ? null
                 : ORIGIN_REQUESTS.withArg("count", this.model.hits(origin));

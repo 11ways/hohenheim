@@ -1645,13 +1645,21 @@ public class HohenheimEndpoints {
     public static final ParameterDefinition<String> TV_TOKEN = ParameterDefinition.builder(String.class)
         .name("token").identifier(HohenheimIds.id("tv_token")).stringResolver(value -> value).build();
 
+    /** Which picture the TV page draws: {@link #TV_MAP} the world map, anything else and nothing Activity. */
+    public static final ParameterDefinition<String> TV_PICTURE = ParameterDefinition.builder(String.class)
+        .name("picture").identifier(HohenheimIds.id("tv_picture")).stringResolver(value -> value).build();
+
+    public static final String TV_MAP = "map";
+
     /**
-     * The TV page: the live Activity picture for whoever holds a TV link, signed in or not, with no panel around it.
+     * The TV page: the live Activity picture, or the world map ({@link #TV_PICTURE}), for whoever holds a TV link,
+     * signed in or not, with no panel around it.
      * The token IS the credential, judged by its handler (TrafficTvPage); a wrong, ended or expired one is not found.
      */
     public static final PageEndpoint TV_PAGE = Endpoint.pageBuilder()
         .identifier(HohenheimIds.id("traffic_tv"))
         .addRoute(EndpointRoute.statics(HttpMethod.GET, "tv").addDelimiter().addParameter(TV_TOKEN).build())
+        .query(MalformedQuery.ABSENT, TV_PICTURE)
         .authenticatesItself()
         .cache(ResponseCachePolicy.noStore())
         .build();

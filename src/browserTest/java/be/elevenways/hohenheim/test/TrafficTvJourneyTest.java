@@ -71,7 +71,7 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
         + " Firefox/133.0";
     private static final Pattern ADDRESS = Pattern.compile("https?://\\S+/tv/(znsl_[A-Za-z0-9_-]+)");
     /** Every visitor of the test proxy calls from here: the address no TV page may carry. */
-    private static final String VISITOR = "127.0.0.1";
+    private static final String VISITOR = "203.0.113.22";
     /** The page's line once it counts the minute's requests. */
     private static final Pattern LINED = Pattern.compile("(\\d+) requests? in the last minute");
 
@@ -81,6 +81,7 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("traffic-tv")) {
             TrafficFixtures.countUnder(cleanUp, "tv-" + fixture.tag);
+            String[] visitor = TrafficFixtures.from(cleanUp, VISITOR, BROWSER);
             String activity = CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.TRAFFIC_ACTIVITY).toUrl();
 
             // 1. The Activity tab's TV page card: the administrator makes a link of every site; its address is shown
@@ -93,6 +94,8 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
             Matcher shown = ADDRESS.matcher(page.locator("[data-hh-tv-address]").textContent());
             assertThat(shown.find()).as("step 1: the address, shown once").isTrue();
             String token = shown.group(1);
+            assertThat(page.locator("[data-hh-tv-map-address]").textContent())
+                .as("step 1: the same link as a world map").contains("/tv/" + token + "?picture=map");
             ShareLink link = Objects.requireNonNull(TrafficTvLinkLevel.open(token), "step 1: a live TV link");
             cleanUp.push(() -> ShareLinks.revokeAt(TenantConduits.operator(), TrafficTvLinkLevel.LEVEL,
                 ControllerIdentity.recordId(), each -> each.id().equals(link.id())));
@@ -132,9 +135,9 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
             //    the picture's time, and it stops stepping once the picture drew all three. The visitor reads as
             //    "Visitor 1", never by address, in the words, the picture's name and the frames.
             context.clock().pauseAt(((Number) tv.evaluate("() => Date.now()")).longValue() + 250);
-            fixture.request(fixture.siteA, "/ok", BROWSER);
-            fixture.request(fixture.siteA, "/missing", BROWSER);
-            fixture.request(fixture.siteB, "/other-site", BROWSER);
+            fixture.request(fixture.siteA, "/ok", visitor);
+            fixture.request(fixture.siteA, "/missing", visitor);
+            fixture.request(fixture.siteB, "/other-site", visitor);
             tv.waitForCondition(() -> List.of("/ok", "/missing", "/other-site").stream()
                 .allMatch(path -> frames.stream().anyMatch(frame -> frame.contains(path))),
                 new Page.WaitForConditionOptions().setTimeout(WAIT.toMillis()));
@@ -171,7 +174,7 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
             int most = 0;
             for (int second = 0; second < 4; second++) {
                 for (int i = 0; i < 15; i++) {
-                    fixture.request(i % 2 == 0 ? fixture.siteA : fixture.siteB, "/stream-" + i, BROWSER);
+                    fixture.request(i % 2 == 0 ? fixture.siteA : fixture.siteB, "/stream-" + i, visitor);
                 }
                 this.awaitLined(tv, counted + 15 * (second + 1));
                 most = Math.max(most, ((Number) tv.evaluate("() => document.querySelector('" + SURFACE
@@ -193,7 +196,7 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
             big.navigate(baseUrl() + "/tv/" + token);
             big.waitForSelector("hh-traffic-activity[tv] pl-kiosk[data-staged]",
                 new Page.WaitForSelectorOptions().setTimeout(WAIT.toMillis()));
-            fixture.request(fixture.siteA, "/on-a-big-screen", BROWSER);
+            fixture.request(fixture.siteA, "/on-a-big-screen", visitor);
             this.awaitLined(big, 1);
             big.waitForFunction("() => document.querySelector('" + SURFACE + "').flyingDots3d > 0", null,
                 new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));

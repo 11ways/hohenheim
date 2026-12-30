@@ -1,7 +1,11 @@
 package be.elevenways.hohenheim.server.proxy;
 
+import be.elevenways.hohenheim.server.security.ProtectedVisitors;
+import be.elevenways.hohenheim.server.security.VisitorFacts;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
+import be.elevenways.hohenheim.traffic.map.HitVerdict;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.traffic.common.HitFacts;
 import be.elevenways.zenit.traffic.common.TrafficHit;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.util.AttachmentKey;
@@ -47,7 +51,8 @@ final class ProxyTraffic {
                 try {
                     HohenheimTraffic.count(HohenheimTraffic.Counted.WEB, new TrafficHit(Now.instant(), source,
                         hostname, path, method, completed.getStatusCode(), completed.getResponseBytesSent(),
-                        received, AccessLog.tookNanos(completed) / 1000, clientIp, userAgent, referrer));
+                        received, AccessLog.tookNanos(completed) / 1000, clientIp, userAgent, referrer,
+                        facts(completed, clientIp)));
                 } catch (RuntimeException ignored) {
                     // Counting traffic never breaks a request.
                 } finally {
@@ -57,5 +62,20 @@ final class ProxyTraffic {
         } catch (RuntimeException ignored) {
             // Counting traffic never breaks a request.
         }
+    }
+
+    /**
+     * What is known of a request beyond itself, for the live pictures: its visitor's country, and what it was judged.
+     * An exchange tells its listeners from the last added to the first, so the answer is judged (ServedAnswers, added
+     * after this count) by the time this asks.
+     */
+    private static @NonNull HitFacts facts(@NonNull HttpServerExchange exchange, @NonNull String clientIp) {
+        if (ProtectedVisitors.isOurServer(clientIp)) {
+            return new HitFacts(null, HitVerdict.OWN.storageKey());
+        }
+        VisitorFacts.Facts known = VisitorFacts.INSTANCE.of(clientIp);
+        String country = known == null ? null : known.country();
+        String verdict = ServedAnswers.isAttack(exchange) ? HitVerdict.ATTACK.storageKey() : null;
+        return country == null && verdict == null ? HitFacts.NONE : new HitFacts(country, verdict);
     }
 }
